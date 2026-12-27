@@ -22,6 +22,7 @@ from server.assistant.domain.answer_set import AnswerSet, assemble
 from server.auth import authz, reach
 from server.auth.context import set_current_auth
 from server.core import instances, request_work
+from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -177,12 +178,14 @@ def test_the_wires_bound_is_the_ceiling_of_the_namespace_limit() -> None:
 def defaults(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The stored default answer sets, by namespace; `defaults[NS] = None` makes the
     read fail, and an exception there is raised as it is. Each read is counted under the
-    key `"reads"`."""
+    key `"reads"`, and whether the last one read with sequential consistency under
+    `"sequential"`."""
     held: dict[str, Any] = {"reads": 0}
 
     async def stored(org: str, namespace: str) -> list[str]:
         assert org == ORG
         held["reads"] += 1
+        held["sequential"] = sequential_reads_active()
         value = held.get(namespace, [])
         if value is None:
             raise ConnectionError("the registry could not be read")
@@ -204,6 +207,16 @@ def test_a_request_that_names_no_namespaces_reads_the_default_set_within_reach(
     sets = assemble(names, readable, audience="")
     assert (sets.namespaces, sets.unread_count) == ((NS, "docs-public"), 2)
     assert defaults["reads"] == 1
+
+
+def test_the_default_set_is_read_as_an_admin_last_wrote_it(
+    gate: list[str], defaults: dict[str, Any]
+) -> None:
+    """Fails when an answer reads the default set without sequential consistency, so that
+    a replica behind an admin's change still serves the members the admin removed."""
+    defaults[NS] = ["docs-public"]
+    assert _resolved(None)[0] == (NS, "docs-public")
+    assert defaults["sequential"] is True
 
 
 def test_a_request_that_names_a_set_never_reads_the_default(

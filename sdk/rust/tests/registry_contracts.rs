@@ -3168,6 +3168,16 @@ fn memory_update_by_id() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.update_by_id:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.update_by_id:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["new_version"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.update_by_id:new_version"
@@ -12597,6 +12607,11 @@ fn assistant_ask() {
         "assistant.ask:clarification"
     );
     assert_eq!(
+        encoded["decision_history"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.ask:decision_history"
+    );
+    assert_eq!(
         encoded["completion"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:completion"
@@ -12842,6 +12857,16 @@ fn decision_review() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "decision.review:audience"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.review:source_class"
+    );
+    assert_eq!(
         encoded["review_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "decision.review:review_id"
@@ -12877,9 +12902,9 @@ fn decision_review() {
         "decision.review:as_admin"
     );
     assert_eq!(
-        encoded["people"],
+        encoded["stored_people"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "decision.review:people"
+        "decision.review:stored_people"
     );
 }
 #[test]
@@ -17179,6 +17204,11 @@ fn profile_render() {
         encoded["labels"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "profile.render:labels"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "profile.render:applied"
     );
 }
 #[test]
@@ -27255,8 +27285,7 @@ fn knowledge_vector_search_status() {
 #[test]
 fn knowledge_vector_search_set() {
     let value: clickhouse_loom::VectorSearchSetInput =
-        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"method\":\"exact\"}")
-            .unwrap();
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::VectorSearchSetOutput = serde_json::from_str("{\"dry_run\":{\"method\":\"exact\",\"partitions\":1,\"parts\":1,\"table_parts\":1,\"part_budget\":1,\"memory_bytes\":1,\"storage_bytes\":1,\"build_seconds\":1,\"rebuild_seconds\":1,\"cold_load_seconds\":1}}").unwrap();

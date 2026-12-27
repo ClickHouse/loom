@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import Sentence, sentences
+
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
@@ -14,17 +16,19 @@ _DEFAULT = r"default (?:generic )?type argument"
 _BOTH = re.compile(
     rf"[Ww]here are (?:the )?([A-Z]\w*) interface and its {_DEFAULT} (?:defined|declared)\??"
 )
-_RETURN = re.compile(
-    r"(?:[Hh]ow|[Ww]hy) does (?:the )?(?:default )?([A-Z]\w*) (?:call )?signature "
-    r"(?:keep|return|preserve|retain) (?:the )?(?:(?:same|exact|original|specific|concrete) )?"
-    r"([a-z]+)(?: type)?(?: (?:that )?I (?:pass|supply|provide)(?: in)?)?\? "
+_PRESERVES = re.compile(r" (?:keep|return|preserve|retain) ")
+_SUPPLIED = re.compile(
+    r" (?:that )?(?:I|you) (?:(?:pass|supply|provide)(?: in| to it)?|give (?:it|to it))$"
 )
+_IDENTITY = {"same", "exact", "original", "specific", "concrete", "precise"}
 _VALUE = r"(unknown|any|number|string|boolean)"
 _TRACE = re.compile(
-    rf"(?:[Ff]ollow|[Tt]race) (?:([A-Z]\w*)'s|its) {_DEFAULT} to (?:the|its) "
-    r"(?:declaration|definition)(?: (?:that|which) (?:accepts|allows|supports) "
-    r"(?:extra|additional|arbitrary|other) (?:properties|fields|keys) "
-    rf"(?:with|of type) {_VALUE}(?: values)?)?[.?]?"
+    rf"(?:[Ff]ollow|[Tt]race) (?:([A-Z]\w*)'s|its|the) {_DEFAULT} (?:back )?to (?:the|its) "
+    r"(?:declaration|definition)\b"
+)
+_EXTRA = re.compile(
+    r" (?:that|which) (?:accepts|allows|supports|permits) "
+    r"(?:extra|additional|arbitrary|other) (properties|fields|keys) "
 )
 
 
@@ -57,21 +61,107 @@ class DefaultRequest(NamedTuple):
     value: str
 
 
+def _signature(subject: str) -> str:
+    words = subject.split()
+    if len(words) < 4 or words[0].lower() not in ("how", "why") or words[1] != "does":
+        return ""
+    words = words[3:] if words[2] == "the" else words[2:]
+    if words[-3:-1] in (["signature", "of"], ["signature", "for"]):
+        name, modifiers = words[-1], words[:-3]
+    elif words[-1] == "signature" and len(words) >= 2:
+        modifiers = words[:-1]
+        if modifiers[0].endswith("'s"):
+            name = modifiers.pop(0)[:-2]
+        elif modifiers[-1] == "call" and len(modifiers) > 1:
+            name = modifiers.pop(-2)
+        else:
+            name = modifiers.pop()
+    else:
+        return ""
+    allowed = {"TypeScript", "default", "generic", "call"}
+    if not set(modifiers) <= allowed or len(modifiers) != len(set(modifiers)):
+        return ""
+    return name if re.fullmatch(r"[A-Z]\w*", name) else ""
+
+
+def _argument(text: str) -> str:
+    words = _SUPPLIED.sub("", text).split()
+    if len(words) > 1 and words[0] in {"the", "my", "a", "an"}:
+        words.pop(0)
+    if len(words) > 1 and words[0] in _IDENTITY:
+        words.pop(0)
+    if words[:2] == ["type", "of"]:
+        words = words[2:]
+        if len(words) > 1 and words[0] in {"the", "my", "a", "an"}:
+            words.pop(0)
+    elif len(words) > 1 and words[-1] == "type":
+        words.pop()
+        if words and words[0].endswith("'s"):
+            if len(words) > 1 and words[1] in _IDENTITY:
+                words.pop(1)
+            words[0] = words[0][:-2]
+    return words[0] if len(words) == 1 and re.fullmatch(r"[a-z]\w*", words[0]) else ""
+
+
+def _value(text: str) -> str | None:
+    if not text:
+        return ""
+    extra = _EXTRA.match(text)
+    if not extra:
+        return None
+    # The index records the value type. A key type cannot establish it.
+    constraint = text[extra.end() :]
+    if extra[1] == "keys" and "values" not in constraint.split():
+        return None
+    role, _, value = constraint.rpartition(" ")
+    allowed = {"with", "of type"}
+    if value == "values":
+        role, _, value = role.rpartition(" ")
+    else:
+        allowed.update(
+            ("with values of type", "whose values have type", "whose values are of type")
+        )
+    return value if role in allowed and re.fullmatch(_VALUE, value) else None
+
+
+def _binding(trace: Sentence, signature: Sentence | None) -> DefaultRequest | None:
+    action = trace.action
+    if not (link := _TRACE.match(action)):
+        return None
+    value = _value(action[link.end() :])
+    if value is None:
+        return None
+    # A default without a signature has to supply its own owner.
+    if signature is None:
+        return DefaultRequest(link[1], "", value) if link[1] else None
+    roles = _PRESERVES.split(signature.text, maxsplit=1)
+    if len(roles) != 2:
+        return None
+    name, argument = _signature(roles[0]), _argument(roles[1])
+    if not name or not argument or link[1] and name != link[1]:
+        return None
+    return DefaultRequest(name, argument, value)
+
+
+def _request(query: str) -> DefaultRequest | None:
+    if both := _BOTH.fullmatch(query):
+        return DefaultRequest(both[1], "", "")
+    parts = sentences(query)
+    if len(parts) == 1:
+        return _binding(parts[0], None)
+    if len(parts) == 2:
+        first, second = parts
+        return _binding(first, second) or _binding(second, first)
+    return None
+
+
 def default_request(query: str, catalog: FileCatalog) -> DefaultRequest | None:
     """Require a request for both ends, with no unaccounted names or clauses."""
-    if len(query) > 256 or not query.isascii() or not catalog._contracts:
+    if len(query) > 256 or not query.isprintable() or not catalog._contracts:
         return None
-    query = query.removeprefix("In TypeScript, ")
-    if both := _BOTH.fullmatch(query):
-        request = DefaultRequest(both[1], "", "")
-    else:
-        call = _RETURN.match(query)
-        trace = _TRACE.fullmatch(query, call.end() if call else 0)
-        if not trace or bool(call) == bool(trace[1]):
-            return None
-        request = DefaultRequest(
-            call[1] if call else trace[1], call[2] if call else "", trace[2] or ""
-        )
+    request = _request(" ".join(query.split()).removeprefix("In TypeScript, "))
+    if not request:
+        return None
     origin = _owner(catalog, request.name)
     if not origin or origin.kind != "interface":
         return None

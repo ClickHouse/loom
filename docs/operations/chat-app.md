@@ -484,7 +484,11 @@ under `Sources`:
 - `ui.help_pointer`: an answer that found nothing ends with "For help: `<pointer>`.".
 
 Both URLs must be http or https with no user name, query, fragment or white space, or
-the config is refused with `invalid_value`; a trailing `/` is dropped.
+the config is refused with `invalid_value`; a trailing `/` is dropped. A replica of the
+previous build refuses a config naming `ui.docs_base_url`, `ui.dashboard_url`,
+`ui.show_statements`, `ui.owner_line` or `ui.cost_footer` (`unknown_key`): set them only
+once no replica of that build runs, and take them out of the config before rolling back
+to it.
 
 ### Charts, feedback and Delete
 
@@ -573,20 +577,21 @@ lists them; a person the app does not answer reads why instead, as a question of
 would, and a replica that is not ready, or a catalogue Loom did not answer, says so. A
 bot gets no Home. `loom.chat_app.home_views{result}` counts the views: `published`,
 `refused`, `unavailable`, or `failed` when Loom or the platform did not answer. A Home
-whose person Loom could not confirm logs `grant_check_failed` with the reason, an error
-line when Loom refused the app's own setup, as a question does. A person starting a
-conversation with the app in the agent view gets `ui.suggested_prompts`, at most four,
-each a title of at most 40 characters and a message of at most 300, and the welcome
-text, once per conversation. The prompts and the welcome ask Loom nothing.
+whose person Loom could not confirm logs a `grant_check_failed` warning with the reason,
+since it is not tried again as a question is, and an error line when Loom refused the
+app's own setup, as a question does. A person starting a conversation with the app in the
+agent view gets `ui.suggested_prompts`, at most four, each a title of at most 40
+characters and a message of at most 300, and the welcome text, once per conversation.
+The prompts and the welcome ask Loom nothing.
 
 The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at
 most 3,000 characters, its links kept. Without it the app says "Ask me about your
 organisation's sources. I answer with dated citations." The help command posts the text
 in one message with one line more, so it holds one block fewer than a message of the
 platform takes, 49 paragraphs, headings, lists, quotes and the like on the first
-platform, each within the platform's characters a block and all of them within its
-characters a message (3,000 and 12,000 there), and at most one table, of at most 20 rows
-and 20 columns there. A file that cannot be read is refused with
+platform, each within the platform's characters a block and all of them, with that
+line, within its characters a message (3,000 and 12,000 there), and at most one table, of
+at most 20 rows and 20 columns there. A file that cannot be read is refused with
 `home_markdown_unreadable`, a longer one, or one that does not fit one message, with
 `home_markdown_too_long`.
 
@@ -598,6 +603,11 @@ the key. A new text rolls the Pods.
 homeMarkdown: |
   Ask me about the **handbook** and the runbooks. I answer with dated citations.
 ```
+
+A replica of the previous build refuses a config naming `ui.commands`,
+`ui.suggested_prompts` or `ui.home_markdown_file` (`unknown_key`), and so the config the
+chart writes for `homeMarkdown`: set them only once no replica of that build runs, and
+take them out before rolling back to it.
 
 A replica keeps each person's sources for 10 minutes and never shows them to anyone
 else, so a source a person gains or loses, or a channel an admin confirms, shows within
@@ -707,9 +717,9 @@ again cannot change, such as `auth_invalid` when Loom refuses the app's token or
 bot's key.
 
 `loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
-person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight
-for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight` show how full
-the slots are. `loom.chat_app.audience_mismatch` counts answers not posted because Loom
+person, their question or a limit; a rise in `queue_wait` or `per_person` says the limits
+are too tight for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight`
+show how full the slots are. `loom.chat_app.audience_mismatch` counts answers not posted because Loom
 did not read them for the audience the app sent, as from a Loom too old to read one:
 upgrade Loom. `loom.chat_app.audience_map_fallback` counts answers in a mapped channel
 made under another rule.

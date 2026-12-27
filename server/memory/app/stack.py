@@ -588,6 +588,7 @@ def _render(
                 item.key,
                 revision=item.version or 0,
                 doc_version=int(getattr(hit, "doc_version", 0) or 0),
+                stored_at=stored,
             )
         fill.add(entry)
     return MemoryStackOutput(

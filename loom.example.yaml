@@ -3522,11 +3522,12 @@ settings:
   # session_brief_max_windows: 4
 
   # Seconds an (org, namespace, agent) mentor read serves before the agent is read
-  # again. A read under a plain label scope is made once for the deployment and stored,
-  # and the old one serves meanwhile, up to twice that age; one under another scope is
-  # cached per process. The profile as each token is told it for one audience is kept at
-  # most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
-  # section, no call hints, empty mentor.brief). [live]
+  # again. A read is made once for the deployment and stored per label scope, and the
+  # old one serves meanwhile, up to twice that age; one whose scope did not resolve, or
+  # in an org past `label_removals_max`, is each process's own and kept as briefly as a
+  # failed read. The profile as each token is told it for one audience is kept at most
+  # the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section,
+  # no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
   # At most this many hints per session, each code once, counted in each namespace the
@@ -4004,10 +4005,10 @@ settings:
   # past it the org's own builds are held. 1.0 = no per-org share. [live]
   # vector_index_memory_org_share_max: 1.0
 
-  # Builds of a vector index that has never been ready running at once in the
-  # deployment, 1 to 32, as each index's pass counts them when it begins; the others
-  # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
-  # [live]
+  # Builds of a vector index that has never been ready, or of a coded copy's clusters,
+  # running at once in the deployment, 1 to 32, as each index's pass counts them when it
+  # begins; the others wait as `queued`, oldest first. A rebuild that drops copies of
+  # rows takes no slot. [live]
   # vector_index_builds_in_flight: 2
 
   # Of those, builds of one org at once, 1 to 32. [live]
@@ -4079,12 +4080,16 @@ settings:
   # vector_ivf_codes_multiplier: 50
 
   # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it;
-  # also the most rows of the coded copies one search reads whole. [live]
+  # which its coded copy is clustered, set to `ivf` or with its graph asked for (set to
+  # `hnsw` or built by default), and a graph that did not serve when its first clusters
+  # build was queued serves only once they pass their recall check; an `ivf` read's
+  # probes are cut to it, and it is the most rows of the coded copies one search reads
+  # whole. [live]
   # vector_method_threshold_documents: 2200000
 
-  # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
-  # yet. [live]
+  # The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past
+  # which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf`
+  # read's probes are cut to it. [live]
   # vector_method_threshold_memory: 1070000
 
   # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
@@ -4131,9 +4136,15 @@ settings:
   # vector_index_candidate_ceiling: 1000
 
   # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read
-  # is answered by the scan, and that namespace scans for 30 seconds in this process.
-  # [live]
+  # is answered by the scan, and that namespace reads its fallback for 30 seconds in
+  # this process (`vector_graph_fallback`). [live]
   # vector_index_read_timeout_ms: 1000
+
+  # What ranks a document namespace whose graph is asked for, set to `hnsw` or built by
+  # default, while that graph cannot serve a search: `copy`, its coded copy (through its
+  # clusters once they are verified), or `exact`, a full-precision scan. A namespace's
+  # own choice (`knowledge.vector_search_set`) wins. [live]
+  # vector_graph_fallback: "copy"
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
@@ -6668,9 +6679,10 @@ settings:
   # memory_ask_knowledge_top_k: 5
 
   # memory.ask keeps declared-external, unattested rows out of the synthesis pool and
-  # the derived aggregate its searches compute (they still surface as hits), and the
-  # chunks, session digests, observations and shared-scope lifted facts that repeat one
-  # out of the pool. Off = they are synthesized and counted like any other row. [live]
+  # the derived aggregate its searches compute (they still surface as hits), the chunks,
+  # session digests, observations and shared-scope lifted facts that repeat one out of
+  # the pool, and the raw conversation turns stored or queued as external out of
+  # synthesis. Off = they are synthesized and counted like any other row. [live]
   # memory_ask_exclude_unverified_external: true
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
@@ -8193,8 +8205,9 @@ settings:
   # two windows' starts until the larger N has passed, never below zero. [restart]
   # retention_memory_usage_events_days: 0
 
-  # Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's
-  # longest `served_to` window) to 3,650. Applied by the retention pass. [live]
+  # Days both receipt tables, and the citation credits read against them, keep a row,
+  # for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied
+  # by the retention pass. [live]
   # retention_read_receipts_days: 190
 
   # The supervisor re-applies table TTLs from settings + namespace rows on this timer as

@@ -126,15 +126,19 @@ async def erase(
         )
 
 
-async def account_active(org: str, subjects: list[str], *, ch: _CHClient | None = None) -> bool:
-    """The existing delegation standing rule, read uncached for credential checkout."""
+async def account_active(
+    org: str, owners: list[str], holders: list[str], *, ch: _CHClient | None = None
+) -> bool:
+    """The existing delegation standing rule, read uncached for credential checkout: the
+    accounts any of `owners` owns, and the grants held under any of `holders`."""
     if pg.enabled():
         # A spelling Postgres cannot store matches no row there; the others still may.
-        spellings = [s.lower() for s in subjects if not pg.unstorable(s)]
-        found = await pg.fetch_rows(_PG_STANDING, org, spellings)
+        owned = [s.lower() for s in pg.storable(owners)]
+        held = [s.lower() for s in pg.storable(holders)]
+        found = await pg.fetch_rows(_PG_STANDING, org, owned, held)
         row = found[0] if found else None
     else:
-        row = await _clickhouse_standing(org, subjects, ch)
+        row = await _clickhouse_standing(org, owners, holders, ch)
     if row is None:
         return False
     # An operator with neither registration nor grant is not a disabled account.
@@ -143,29 +147,36 @@ async def account_active(org: str, subjects: list[str], *, ch: _CHClient | None 
     )
 
 
-# Summed over one probe of each person index per spelling (`each_spelling`).
+# `$2` the owners, `$3` the holders, each list summed over one probe of its person index
+# per spelling (`each_spelling`).
 _PG_STANDING = f"""
-    SELECT coalesce(sum(o.owned), 0)::bigint AS owned,
-           coalesce(sum(o.owned_live), 0)::bigint AS owned_live,
-           coalesce(sum(g.granted), 0)::bigint AS granted,
-           coalesce(sum(g.granted_live), 0)::bigint AS granted_live
-    FROM {each_spelling("$2::text[]")} AS s
-    CROSS JOIN LATERAL (
-        SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
-        FROM loom.namespaces
-        WHERE org = $1 AND {equals(folded("owner_email"), "s.spelling")}
+    SELECT o.owned, o.owned_live, g.granted, g.granted_live
+    FROM (
+        SELECT coalesce(sum(p.owned), 0)::bigint AS owned,
+               coalesce(sum(p.owned_live), 0)::bigint AS owned_live
+        FROM {each_spelling("$2::text[]")} AS s
+        CROSS JOIN LATERAL (
+            SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
+            FROM loom.namespaces
+            WHERE org = $1 AND {equals(folded("owner_email"), "s.spelling")}
+        ) AS p
     ) AS o
-    CROSS JOIN LATERAL (
-        SELECT count(*) FILTER (WHERE status = 'active') AS granted,
-               count(*) FILTER (WHERE {LIVE_GRANT}) AS granted_live
-        FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = s.spelling
+    CROSS JOIN (
+        SELECT coalesce(sum(p.granted), 0)::bigint AS granted,
+               coalesce(sum(p.granted_live), 0)::bigint AS granted_live
+        FROM {each_spelling("$3::text[]")} AS s
+        CROSS JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE status = 'active') AS granted,
+                   count(*) FILTER (WHERE {LIVE_GRANT}) AS granted_live
+            FROM loom.namespace_grants
+            WHERE org = $1 AND lower(subject) = s.spelling
+        ) AS p
     ) AS g
 """
 
 
 async def _clickhouse_standing(
-    org: str, subjects: list[str], ch: _CHClient | None
+    org: str, owners: list[str], holders: list[str], ch: _CHClient | None
 ) -> dict[str, Any] | None:
     with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await (ch or _default_client()).query_one(
@@ -175,14 +186,18 @@ async def _clickhouse_standing(
             FROM (
                 SELECT count() AS owned, countIf(active = 1) AS live
                 FROM loom.namespaces FINAL
-                WHERE org = {{org:String}} AND lower(owner_email) IN {{subjects:Array(String)}}
+                WHERE org = {{org:String}} AND lower(owner_email) IN {{owners:Array(String)}}
             ) AS o CROSS JOIN (
                 SELECT countIf(status = 'active') AS granted, countIf({LIVE_GRANT}) AS live
                 FROM loom.namespace_grants FINAL
-                WHERE org = {{org:String}} AND lower(subject) IN {{subjects:Array(String)}}
+                WHERE org = {{org:String}} AND lower(subject) IN {{holders:Array(String)}}
             ) AS g
             """,
-            params={"org": org, "subjects": [s.lower() for s in subjects]},
+            params={
+                "org": org,
+                "owners": [s.lower() for s in owners],
+                "holders": [s.lower() for s in holders],
+            },
         )
     return row
 

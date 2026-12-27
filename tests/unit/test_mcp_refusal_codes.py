@@ -330,12 +330,27 @@ def test_each_4xx_refusal_is_a_tool_result_with_its_reason_and_step(
 def test_a_401_refusal_stays_a_transport_error_and_no_part_holds_the_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The JSON-RPC error MCP serves for `delegation_required` holds neither the link nor
+    the row's step, which shows a link the answer leaves out: its data names a step that
+    holds without the link, and its message says the same."""
     row = REFUSALS_BY_REASON["delegation_required"]
     out = _mcp_answer(monkeypatch, _refusal(row))
     assert "result" not in out
-    assert f"({row.reason})" in out["error"]["message"]
-    assert CONSENT_LINK not in json.dumps(out["error"])
-    assert out["error"]["data"]["next_step"] == row.next_step
+    error = out["error"]
+    step = "Ask the person the call acts for to consent again, then retry."
+    assert {k: v for k, v in error["data"].items() if k != "request_id"} == {
+        "code": "AUTH_INVALID",
+        "message": "refused",
+        "reason": "delegation_required",
+        "next_step": step,
+        "status": 401,
+        "category": "auth",
+        "retryable": False,
+        "op": PATH.removeprefix("/v1/"),
+        "tool": TOOL,
+    }
+    assert f"AUTH_INVALID (delegation_required): refused Next: {step}" in error["message"]
+    assert "consent_link" not in json.dumps(error) and CONSENT_LINK not in json.dumps(error)
 
 
 def test_a_503_refusal_is_a_transport_error_with_its_reason_and_step(

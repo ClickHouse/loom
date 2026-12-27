@@ -15,6 +15,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.assistant.api.models import (
+    DECISION_HISTORY_DESCRIPTION,
     NOT_CHECKED_MAX,
     AskOptions,
     AssistantChart,
@@ -24,9 +25,11 @@ from server.assistant.api.models import (
     AssistantNotChecked,
     ChartDropped,
     Clarification,
+    DecisionHistory,
     MessageSpeaker,
     ScreenWithheld,
 )
+from server.assistant.domain.decision_history import HISTORY_GROUPS_MAX
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_NAME_CHARS
 from server.assistant.domain.steps import LABEL_MAX, Phase
 from server.core.read_envelope import AudienceInput, Coverage
@@ -166,8 +169,9 @@ class AnswerStep(BaseModel):
 class AnswerChecks(BaseModel):
     """What the answer's checks found, which `loom.citations` and a whole answer carry:
     its citations, how far it rests on what Loom holds, the names it may have invented,
-    what it read and searched, and what it did with the caller's history. `audience` and
-    `live` are sent only when the request set them."""
+    what it read and searched, what it did with the caller's history, and the change
+    history of each decision it cites two or more versions of. `audience` and `live` are
+    sent only when the request set them."""
 
     citations: list[AssistantCitation]
     support: str
@@ -182,6 +186,11 @@ class AnswerChecks(BaseModel):
     wrapped_up: bool
     not_checked: list[AssistantNotChecked] = Field(max_length=NOT_CHECKED_MAX)
     history_used: AssistantHistoryUsed
+    decision_history: list[DecisionHistory] = Field(
+        default_factory=list,
+        max_length=HISTORY_GROUPS_MAX,
+        description=DECISION_HISTORY_DESCRIPTION,
+    )
 
 
 class _ChatHead(BaseModel):

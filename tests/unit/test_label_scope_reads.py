@@ -72,6 +72,11 @@ _WITHHOLD = (
     "a withhold's decision of the addresses a read leaves out: a row it reads past the "
     "reader's condition only leaves more out"
 )
+_KEPT_KEYS = (
+    "the keys a list picks one version of where a person reads their kept version and the "
+    "shared one: it serves no row, and a row it reads past the reader's condition only "
+    "leaves out a second version that condition admits"
+)
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
@@ -325,6 +330,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:live_writer_record",
             "server.memory.store.records:supersede_active_record",
             "server.memory.store.records:tombstone_kind_records",
+            "server.memory.store.records_copy:heads_of_keys",
             "server.memory.store.redaction:_key_history",
             "server.memory.store.redaction:profile_keys_built_from",
             "server.memory.store.refusals:_delete_old_vector",
@@ -400,6 +406,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.lexical:ranked_sql",
             "server.knowledge.store.lexical:ranked",
             "server.knowledge.store.lexical:tie_group",
+            "server.knowledge.store.link_checks:_report",
             "server.knowledge.store.near_duplicates:_checked_out",
             "server.knowledge.store.near_duplicates:_page_chunks",
             "server.knowledge.store.near_duplicates:_page_keys",
@@ -943,6 +950,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             # (`item_links_read.lineage_holders`)
             "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
+            "server.knowledge.store.item_links:relabel_record",
         ),
         _WRITE,
     ),
@@ -974,31 +982,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _BACKGROUND,
     ),
-    **dict.fromkeys(
-        (
-            "server.knowledge.store.item_derive:pending_unsourced",
-            "server.knowledge.store.link_checks:backfill_sql",
-            "server.knowledge.store.link_checks:linked_keys",
-            "server.knowledge.store.link_checks:new_links",
-            "server.knowledge.store.link_checks:owner_sources",
-        ),
-        _UPKEEP,
-    ),
+    "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:newest_live_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
     "server.memory.store.pg_records:write": (
-        "a Postgres record write's read, under the key's record lock, of the head it replaces "
-        "with its writer's label fields: it folds onto the head only when `admits` passes "
-        "(`records._served_head`), restates over another writer's labelled head "
-        "(`records._foreign_label`), and quotes it in no conflict row when the row carries a "
-        "label"
-    ),
-    "server.memory.store.records:key_heads": (
-        "a finding's keyed head read: its record write decides on every row, and the links "
-        "read and the confirmation read none of a namespace whose rows the request's label "
-        "scope may leave out (`LabelScope.leaves_out`)"
+        "a Postgres record write's reads, under the key's record lock, of the head it replaces "
+        "with its writer's label fields and of its own writer's row at the key: it folds onto "
+        "the head only when `admits` passes (`records._served_head`), restates over another "
+        "writer's labelled head (`records._foreign_label`), quotes it in no conflict row when "
+        "either row carries a label, and publishes the head's closed version with the head's "
+        "label and the record with its own writer's"
     ),
     **dict.fromkeys(
         (
@@ -1084,6 +1079,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _WITHHOLD,
     ),
+    "server.memory.store.reads:_kept_keys": _KEPT_KEYS,
     **dict.fromkeys(
         (
             "server.knowledge.store.document_purge:purge_revisions",
@@ -1189,6 +1185,12 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
+    "server.memory.store.records:scoped_record_rows": (
+        "with `for_write` alone: a finding's record write decides on the namespace's own "
+        "record whatever its writer may read, so a hidden one still moves the link and "
+        "retracts the stale confirmations, the link carrying its removals; the links read "
+        "and the confirmation take the request's scope"
+    ),
     "server.memory.store.records:held_decision_record_history": (
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"
@@ -1607,18 +1609,27 @@ async def sampled(ch, copy: Copy, org):
 
 async def untyped(ch, copy, org):
     return await ch.query_all(copy.count, {"org": org})
+
+
+async def nested(ch, copy: Copy, org):
+    async def nested_read():
+        return await ch.query_all(copy.count, {"org": org})
+
+    return await nested_read()
 """
 
 
 def test_the_check_reads_a_field_of_a_typed_parameter_as_every_instance_gives_it() -> None:
     """Fails when a read of a statement held in a field of a module-level instance, through
     a parameter annotated with its class, is not seen as a read of what each instance's
-    field reads, so a read with no condition would pass."""
+    field reads, so a read with no condition would pass. A closure reads the field of its
+    enclosing function's parameter as that function would."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIELD_FIXTURE)
     index = label_reads.analyse([module])
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
     assert {name: fn.tables for name, fn in reads.items()} == {
         "counted": {"memory_embeddings"},
         "sampled": {"memory_chunks"},
+        "nested_read": {"memory_embeddings"},
     }
     assert not any(fn.guarded for fn in reads.values())

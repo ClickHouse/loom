@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import sentences
 from loom.file_links import _OTHER_INTENT, Link
 from loom.file_selection import _locations, _ordered_anchors, _parts, _root, _spelling
 
@@ -14,14 +15,35 @@ if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
 
-_QUESTION = re.compile(
-    r"(?:(?:(?:an?|the) )?(?:(?:bad|invalid|malformed|missing|corrupt|unsupported|empty) )?"
-    r"([a-z]{4,}) (?:passed|sent|given|supplied|provided|fed) to "
-    r"([\w.]+)((?: [a-z]+){0,8})\. )?where does ([\w.]+) (?:delegate|hand off) "
-    r"(?:(?:an?|the) )?([a-z]{4,}) ([a-z]{4,}),? "
-    r"and (?:which|what) (?:helper|function|method) (?:returns|propagates) "
-    r"(?:(?:an?|the) )?([a-z]{4,}) (?:error|failure)\??",
-    re.I | re.ASCII,
+_NAME = r"([a-z_]\w*(?:\.[a-z_]\w*)*)"
+_BAD = r"(?:bad|invalid|malformed|missing|corrupt|unsupported|empty)"
+_INPUT = rf"(?:(?:an?|the) )?(?:{_BAD} )?([a-z]{{4,}})"
+_STATE = r"(?:an error|a failed|a failure) state"
+_RESULT = rf"(?:leaves|puts|can leave|can put) (?:the|my|a) ([a-z]+) in {_STATE}"
+_PAST = r"(?:passed|sent|given|supplied|provided|fed)"
+_SEND = r"(?:I|we) (?:give|send|pass|supply|provide|feed)"
+_REPORT = re.compile(
+    rf"{_INPUT} {_PAST} to {_NAME}(?: {_RESULT})?",
+    re.I,
+)
+_FAILURE = re.compile(
+    rf"(?:the|my|a) ([a-z]+) (?:fails|(?:enters|goes into|ends up in|is left in) {_STATE})",
+    re.I,
+)
+_PASSIVE = re.compile(rf"{_INPUT} is {_PAST} to {_NAME}", re.I)
+_SENT = re.compile(rf"{_SEND} {_INPUT} to {_NAME}", re.I)
+_GIVEN = re.compile(rf"{_SEND} {_NAME} {_INPUT}", re.I)
+_RECEIVED = re.compile(rf"{_NAME} (?:receives|gets|is given) {_INPUT}", re.I)
+_FIND = r"(?:find|show|identify|locate)"
+_HANDOFF = re.compile(r" (?:delegates?|hands? off) ", re.I)
+_BY = re.compile(r" (?:is )?(?:delegated|handed off) by ", re.I)
+_TASK = re.compile(r"(?:(?:an?|the) )?([a-z]{4,}) ((?:of|for) (?:(?:an?|the) )?)?([a-z]{4,})")
+_HELPER = re.compile(
+    rf"(?:(?:{_FIND} )?(?:which|what)|{_FIND} (?:the|a)) (?:helper|function|method) ", re.I
+)
+_RETURN = re.compile(r"(?:(?:that )?(?:returns|propagates)|returning|propagating) ", re.I)
+_ERROR = re.compile(
+    r"(?:(?:an?|the) )?(?:([a-z]{4,}) (?:error|failure)|(?:error|failure) from ([a-z]{4,}))"
 )
 _OTHER = re.compile(
     r"\b(?:if|unless|except|or|not|no|never|before|after|instead|without|but|then|while|when|during|between)\b",
@@ -51,14 +73,20 @@ def _roots(word: str) -> set[str]:
 class Evidence(NamedTuple):
     actions: frozenset[bytes]
     operations: frozenset[bytes]
+    receiver_errors: frozenset[bytes]
     subjects: frozenset[bytes]
+    inputs: frozenset[bytes]
+    topics: frozenset[bytes]
 
 
 class Delegation(NamedTuple):
     link: Link
-    subjects: tuple[str, ...]
+    subject: str
+    topic: str
     action: str
     operation: str
+    reported: bool
+    receiver_state: bool = False
 
     def paths(
         self,
@@ -66,35 +94,164 @@ class Delegation(NamedTuple):
         digest: Callable[[str], bytes],
     ) -> tuple[str, ...]:
         proof = evidence.get(self.link)
-        if not proof or not any(digest(w) in proof.operations for w in _roots(self.operation)):
+        if not proof:
             return ()
-        if not any(digest(w) in proof.actions for w in _roots(self.action)):
-            return ()
-        paths = self.link.caller.path, self.link.target.path
-        for subject in self.subjects:
-            if not any(digest(w) in proof.subjects for w in _roots(subject)):
+        for word, terms in (
+            (self.operation, proof.receiver_errors if self.receiver_state else proof.operations),
+            (self.action, proof.actions),
+            (self.subject, proof.subjects),
+            (self.topic, proof.inputs if self.reported else proof.topics),
+        ):
+            if word and not any(digest(w) in terms for w in _roots(word)):
                 return ()
-        return paths
+        return self.link.caller.path, self.link.target.path
+
+
+def _delivered(event: str, name: str) -> str:
+    if sent := _SENT.fullmatch(event) or _PASSIVE.fullmatch(event):
+        return sent[1] if sent[2] == name else ""
+    received = _GIVEN.fullmatch(event) or _RECEIVED.fullmatch(event)
+    return received[2] if received and received[1] == name else ""
+
+
+def _reported_input(report: str, name: str, owner: str, topic: str) -> bool:
+    """Bind the input to the named recipient and the failure to its receiver."""
+    if direct := _REPORT.fullmatch(report[:1].lower() + report[1:]):
+        return (
+            direct[1] == topic
+            and direct[2] == name
+            and (not direct[3] or direct[3].lower() == owner)
+        )
+    if start := re.match(r"(?:when|if) ", report, re.I):
+        event, _, result = report[start.end() :].partition(", ")
+    elif ", so " in report:
+        event, _, result = report.partition(", so ")
+    else:
+        parts = re.split(r" (?:when|if) ", report, flags=re.I)
+        if len(parts) != 2:
+            return False
+        result, event = parts
+    failure = _FAILURE.fullmatch(result)
+    return bool(failure and failure[1].lower() == owner and _delivered(event, name) == topic)
+
+
+def _handoff(clause: str, name: str, event: str) -> tuple[str, str, str] | None:
+    """Active and passive clauses must name the sender, never the recipient."""
+    clause = re.sub(rf"^{_FIND} (?=where )", "", clause, flags=re.I)
+    if not (lead := re.match(r"where(?:'s| is| does)? ", clause, re.I)):
+        return None
+    task = clause[lead.end() :]
+    if verb := _BY.search(task):
+        if "does" in lead[0].lower():
+            return None
+        task, subject = task[: verb.start()], task[verb.end() :]
+    elif verb := _HANDOFF.search(task):
+        if lead[0].lower() not in ("where ", "where does "):
+            return None
+        subject, task = task[: verb.start()], task[verb.end() :]
+    else:
+        return None
+    if not re.fullmatch(_NAME, subject, re.I):
+        return None
+    if event:
+        # "for" may name the caller or the input. Only a verified input
+        # in the reported failure can supply a missing object.
+        if task.endswith(" for " + name):
+            if subject in ("it", name):
+                return None
+            task = task.removesuffix(" for " + name)
+        elif subject != name:
+            return None
+        if action_only := re.fullmatch(r"(?:the )?([a-z]{4,})", task):
+            return subject, event, action_only[1]
+    if not (obj := _TASK.fullmatch(task)):
+        return None
+    first, relation, second = obj.groups()
+    topic, action = (second, first) if relation else (first, second)
+    return (subject, topic, action) if not event or event == topic else None
+
+
+def _consequence(text: str, name: str) -> tuple[str, str] | None:
+    """A relative clause must bind the failing receiver and the bad input."""
+    if not (result := re.match(rf" (?:that|which) {_RESULT} ", text)):
+        return None
+    relation, _, condition = text[result.end() :].partition(" ")
+    bad_input = rf"(?:(?:an?|the) )?{_BAD} ([a-z]{{4,}})"
+    if relation in ("when", "if"):
+        if delivered := _delivered(condition, name):
+            return result[1], delivered
+        arg = (
+            re.fullmatch(rf"(?:(?:an?|the) )?([a-z]{{4,}}) is {_BAD}", condition)
+            or re.fullmatch(rf"(?:{_SEND}|{_PAST}) {bad_input}", condition)
+            or re.fullmatch(rf"{bad_input} is {_PAST}(?: in)?", condition)
+        )
+    elif relation in ("for", "on"):
+        arg = re.fullmatch(bad_input, condition)
+    else:
+        return None
+    return (result[1], arg[1]) if arg else None
+
+
+class _Request(NamedTuple):
+    report: str
+    receiver: str
+    subject: str
+    topic: str
+    action: str
+    operation: str
+
+
+def _questions(text: str, name: str) -> _Request | None:
+    parts = sentences(text)
+    if not parts:
+        return None
+    # The two roles may share a sentence. A report cannot fill either role.
+    asks = re.split(",? and ", parts[-1].action, flags=re.I)
+    if len(asks) == 1 and len(parts) >= 2:
+        asks.insert(0, parts[-2].action)
+        parts = parts[:-1]
+    if len(asks) != 2 or len(parts) > 2:
+        return None
+    report = ""
+    if len(parts) == 2:
+        if parts[0].asked:
+            return None
+        report = parts[0].text
+    helper_first = _HELPER.match(asks[0])
+    if helper_first:
+        asks.reverse()
+    helper = _HELPER.match(asks[1])
+    if not helper or not (verb := _RETURN.match(asks[1], helper.end())):
+        return None
+    failure = _ERROR.match(asks[1], verb.end())
+    if not failure or _OTHER.search(asks[0]) or _OTHER.search(failure[0]):
+        return None
+    receiver = event = ""
+    if tail := asks[1][failure.end() :]:
+        if report or helper_first or not (consequence := _consequence(tail, name)):
+            return None
+        receiver, event = consequence
+    sender = _handoff(asks[0], name, event)
+    if not sender or (helper_first and sender[0] == "it"):
+        return None
+    return _Request(report, receiver, *sender, failure[1] or failure[2])
 
 
 def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
     """Require a single named caller and one directed call before reading source."""
-    if not catalog._links or len(query) > 256 or not query.isascii():
+    if not catalog._links or len(query) > 256:
         return None
     text = query.replace("::", ".")
-    match = _QUESTION.fullmatch(text)
-    if (
-        not match
-        or not _bounded(catalog)
-        or _OTHER_INTENT.search(text)
-        or _OTHER.search(text)
-        or text.lower().count(" and ") != 1
-    ):
-        return None
     names = _ordered_anchors(text)
     if len(names) != 1:
         return None
     name = names[0]
+    if (
+        not (request := _questions(text, name))
+        or not _bounded(catalog)
+        or _OTHER_INTENT.search(text)
+    ):
+        return None
     callers = catalog._matches(name)
     if len(callers) != 1:
         return None
@@ -113,27 +270,28 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
         or len(catalog._matches(target.qualified.replace("::", "."))) != 1
     ):
         return None
-    context, recipient, effect, subject, topic, action, operation = match.groups()
-    subjects: tuple[str, ...]
-    # A name in an earlier sentence must receive the same input the question describes.
-    if context:
-        if recipient != name or context.lower() != topic.lower():
+    report, receiver, subject, topic, action, operation = request
+    if report or receiver:
+        owner = caller.qualified.split("::")[-2].lower()
+        if receiver and (len(caller.qualified.split("::")) != 3 or receiver != owner):
             return None
-        if effect:
-            owner = caller.qualified.split("::")[-2].lower()
-            if not re.fullmatch(
-                rf" (?:leaves|puts) (?:the|my|a) {re.escape(owner)}"
-                r" in (?:an error|a failed|a failure) state",
-                effect.lower(),
-            ):
-                return None
-        subjects = (topic,) if subject in ("it", name) else (topic, subject)
-    elif subject == name and _root(topic) in _parts(caller.name) | _parts(target.name):
+        if report and not _reported_input(report, name, owner, topic):
+            return None
+        if subject != name and (not subject.islower() or _root(subject) == _root(topic)):
+            return None
+        return Delegation(
+            link,
+            "" if subject in ("it", name) else subject,
+            topic,
+            action,
+            operation,
+            True,
+            bool(receiver or re.search(rf"\b{_STATE}\b", report, re.I)),
+        )
+    if subject == name and _root(topic) in _parts(caller.name) | _parts(target.name):
         # Both names are checked against the selected source headers.
-        subjects = ()
-    else:
-        return None
-    return Delegation(link, subjects, action, operation)
+        return Delegation(link, "", topic, action, operation, False)
+    return None
 
 
 _HEADER = re.compile(r"func (?:\(\w+ \*?(\w+)\) )?(\w+)\(")
@@ -224,17 +382,187 @@ def _actions(lines: list[str], helper: _Declaration) -> set[str]:
     return actions
 
 
-def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> set[str]:
-    terms = _parts(_doc(lines, row)) | _parts(caller[0])
-    # A regular expression is a pattern. An add operation is evidence of
-    # registration only if it consumes the value returned by this call.
-    if terms & {"regexp", "regex"}:
-        terms.add("pattern")
+_PARAMETER = re.compile(
+    r"([A-Za-z_]\w*)(?:[ \t]+(?:\.\.\.)?(?:\[\])?\*?(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*))?"
+)
+_PRIMITIVES = frozenset(
+    "any bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 "
+    "rune string uint uint8 uint16 uint32 uint64 uintptr".split()
+)
+_GENERIC = _parts("data value arg input pair")
+_INPUT_VERBS = frozenset(
+    "accepts adds checks converts decodes dispatches imports loads parses processes reads "
+    "receives registers takes validates".split()
+)
+
+
+_ELEMENT_PROPERTY = re.compile(
+    r"(?:a |the )?(?:sequence|list|set|collection|slice|array) of "
+    r"([a-z]+)/([a-z]+) pairs, where (?:the|each) ([a-z]+) "
+    r"(?:has|supports|uses) (?:a |an )?([a-z]+)(?: support)?"
+)
+
+
+def _input_words(doc: str, name: str) -> set[str]:
+    verb, _, description = doc.partition(" ")
+    if verb not in _INPUT_VERBS:
+        return set()
+    if obj := re.fullmatch(r"(?:(?:an?|the) )?([a-zA-Z]+)", description):
+        return _parts(obj[1])
+    # A collection can describe a property of an input element. A mention
+    # elsewhere may describe the result of converting that element.
+    property_of = _ELEMENT_PROPERTY.fullmatch(description)
+    if not property_of or property_of[3] not in property_of.group(1, 2):
+        return set()
+    named = _parts(name)
+    if named & {"regex", "regexp"}:
+        named.update(("regex", "regexp"))
+    return named.intersection(_parts(property_of[4]))
+
+
+def _topics(doc: str, link: Link) -> set[str]:
+    # A question without a reported input can name either operation, but
+    # a value explicitly produced from something else cannot be its input.
+    names = _parts(link.caller.name) | _parts(link.target.name)
+    output = re.match(
+        r"(?:creates|builds|makes|generates|returns|emits) (?:an? |the )?(\w+) from ", doc
+    )
+    if output:
+        names.difference_update(_parts(output[1]))
+    return names
+
+
+def _parameters(params: str) -> dict[str, str]:
+    # A grouped declaration shares the type that follows the last name.
+    typed: dict[str, str] = {}
+    kind = ""
+    for raw in reversed(params.split(",")):
+        part = _PARAMETER.fullmatch(raw.strip())
+        if not part or part[1] in typed:
+            return {}
+        kind = part[2] or kind
+        if not kind:
+            return {}
+        typed[part[1]] = kind
+    return typed
+
+
+def _inputs(header: str, name: str, doc: str, call: re.Match[str], earlier: str) -> set[str]:
+    params, _, result = header.partition(name + "(")[2].partition(")")
+    args = call[0].partition("(")[2][:-1].rstrip().removesuffix("...")
+    if not params or "(" in params or '"' in args or "'" in args:
+        return set()
+    typed = _parameters(params)
+    names = typed.keys() - {call[2]}
+    passed = names & {arg.strip() for arg in args.split(",")}
+    # A short declaration or a grouped var can introduce a nearer binding.
+    if re.search(r"\b(?:var|const|type)\b|:=", earlier) and passed.intersection(
+        re.findall(r"\w+", earlier)
+    ):
+        return set()
+    inputs = _parts(" ".join(passed))
+    for param in passed:
+        if typed[param] not in _PRIMITIVES:
+            inputs.update(_parts(typed[param]))
+    # Only fill gaps in an opaque signature. The object of a verb such as
+    # "creates" describes the output, even if it never appears in the return type.
+    if passed and passed == names and inputs <= _GENERIC:
+        inputs |= _input_words(doc, name) - _parts(result)
+    return inputs
+
+
+_CONTAINER = r"(?:\[\]|map\[\w+\])\*?(?:\w+\.)?\w+"
+_ALLOCATE = re.compile(rf"(\w+) := make\({_CONTAINER}, (\w+)(?:/[1-9]\d*)?\)")
+_LOOP = re.compile(r"for (\w+) := 0; \1 < (\w+); \1(?:\+\+| \+= [1-9]\d*) \{")
+
+
+def _setup(body: list[str], index: int) -> list[str]:
+    return [code for line in body[1:index] if (code := line.partition("//")[0].strip())]
+
+
+def _stores_error(header: str, call: re.Match[str], prior: list[str], later: list[str]) -> bool:
+    """Keep the receiver and the forwarded input bound across the setup."""
+    receiver = re.match(r"func \((\w+) \*\w+\)", header)
+    arg = call[0].partition("(")[2][:-1].removesuffix("...")
+    if not receiver or not arg.isidentifier() or not re.fullmatch(rf"{receiver[1]}\.\w+", call[1]):
+        return False
+    # _assigns allows another call with a discarded second result. Its first
+    # result must not overwrite the receiver field that held this error.
+    if any(
+        line.startswith(f"{call[1]},") and _ASSIGN.fullmatch(line.partition("//")[0].strip())
+        for line in later
+    ):
+        return False
+    if prior and prior[0] == f"if {call[1]} == nil {{":
+        prior = prior[1:]
+    if not prior:
+        return True
+    if len(prior) != 1:
+        return False
+    value = call[0].partition(",")[0]
+    if decl := re.fullmatch(rf"var (\w+) {_CONTAINER}", prior[0]):
+        return decl[1] == value and value not in (receiver[1], arg)
+    # An unrelated result saved on the receiver cannot rebind either argument.
+    return bool(re.fullmatch(rf"{receiver[1]}\.\w+, _ = \w+\(\w+\)", prior[0]))
+
+
+def _returns_error(lines: list[str], err: str) -> bool:
+    return bool(
+        len(lines) == 3
+        and lines[0] == f"if {err} != nil {{"
+        and lines[1] in (f"return nil, {err}", f'return "", {err}', f"return 0, {err}")
+        and lines[2] == "}"
+    )
+
+
+def _reads_input(target: list[str], name: str, index: int, call: re.Match[str]) -> bool:
+    params = _parameters(target[0].partition(name + "(")[2].partition(")")[0])
+    if len(params) != 1:
+        return False
+    param = next(iter(params))
+    arg = call[0].partition("(")[2][:-1].strip()
+    if param == "_" or not re.fullmatch(rf"{param}(?:\.\.\.|\[\w+(?:\+\d+)?\])?", arg):
+        return False
+    prior = _setup(target, index)
+    if not prior:
+        return True
+    # An element may be read in a counted loop after checking the same input.
+    if len(prior) not in (5, 6) or not (check := _ASSIGN.fullmatch(prior[0])):
+        return False
+    count = prior[0].partition(",")[0]
+    if (
+        not count.isidentifier()
+        or param in (count, check[1])
+        or check[0].partition("(")[2][:-1].removesuffix("...") != param
+        or not _returns_error(prior[1:4], check[1])
+        or not (loop := _LOOP.fullmatch(prior[-1]))
+        or loop[1] in (count, param)
+        or loop[2] != count
+        or not re.fullmatch(rf"{param}\[{loop[1]}(?:\+\d+)?\]", arg)
+    ):
+        return False
+    return len(prior) == 5 or bool(
+        (out := _ALLOCATE.fullmatch(prior[4])) and out[1] not in (count, param) and out[2] == count
+    )
+
+
+def _subjects(
+    lines: list[str], row: _Declaration, caller: list[str]
+) -> tuple[set[str], set[str], bool]:
+    doc = _doc(lines, row)
+    verb = doc.partition(" ")[0]
+    subjects = _parts(verb) | set(_spelling(row.name)[:1])
+    inputs: set[str] = set()
+    stores = False
+    # An add operation is evidence of registration only if it consumes the returned value.
     value = ""
-    for line in caller[1:-1]:
+    for i, line in enumerate(caller[1:-1], start=1):
         code = line.partition("//")[0].strip()
         if (m := _ASSIGN.fullmatch(code)) and m[1] != "_":
             value = code.partition(",")[0]
+            prior = _setup(caller, i)
+            inputs = _inputs(caller[0], row.name, doc, m, " ".join(prior))
+            stores = bool(inputs) and _stores_error(caller[0], m, prior, caller[i + 1 : -1])
         elif (
             value
             and value.isidentifier()
@@ -243,9 +571,11 @@ def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> set[str
         ):
             # An earlier use could bind or overwrite the value.
             if re.fullmatch(rf"(?:return )?\w+\.add[A-Z]\w*\((?:{value}|\w+\({value}\))\)", code):
-                terms.add("register")
+                subjects.add("register")
             break
-    return terms
+    if inputs & {"regexp", "regex"}:
+        inputs.add("pattern")
+    return subjects, inputs, stores
 
 
 def error_operations(
@@ -277,26 +607,30 @@ def error_operations(
         if not target or not target[0].endswith(", error) {"):
             continue
         terms: set[bytes] = set()
+        receiver_errors: set[bytes] = set()
+        subjects, inputs, stores = _subjects(lines[a.path], a, caller)
         for i in range(1, len(target) - 3):
             match = _ASSIGN.fullmatch(target[i])
             if not match or not match[1].isidentifier() or match[1] == "_":
                 continue
             err, _, operation = match.groups()
-            if (
-                target[i + 1] == f"if {err} != nil {{"
-                and target[i + 2] in (f"return nil, {err}", f'return "", {err}', f"return 0, {err}")
-                and target[i + 3] == "}"
-            ):
+            if _returns_error(target[i + 1 : i + 4], err):
                 # In a callback name the verb can precede the type suffix.
-                words = _spelling(operation)
+                words = _spelling(re.sub(r"Fn$", "Func", operation))
                 if words:
                     verb = words[-2] if len(words) > 1 and words[-1] == "func" else words[0]
                     if len(verb) >= 4:
-                        terms.add(digest(verb))
+                        key = digest(verb)
+                        terms.add(key)
+                        if stores and _reads_input(target, b.name, i, match):
+                            receiver_errors.add(key)
         if terms:
             result[link] = Evidence(
                 frozenset(digest(w) for w in _actions(lines[b.path], b)),
                 frozenset(terms),
-                frozenset(digest(w) for w in _subjects(lines[a.path], a, caller)),
+                frozenset(receiver_errors),
+                frozenset(map(digest, subjects)),
+                frozenset(map(digest, inputs)),
+                frozenset(map(digest, _topics(_doc(lines[a.path], a), link))),
             )
     return result

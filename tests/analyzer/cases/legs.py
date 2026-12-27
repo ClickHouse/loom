@@ -1280,7 +1280,18 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         hits=_memory_hits(c),
         max_chars_per_memory=800,
         max_chars_total=4000,
+        held_out=True,
         ch=ch,
+    )
+
+
+async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The user turns that hold a value a count question names, with and without the
+    turns the ask's probation holds."""
+    from server.memory.app.ask_literal_evidence import fetch_turns_with_literal
+
+    await fetch_turns_with_literal(
+        org=ORG, namespace=NS, literal="Chicago", limit=5, held_out=c["held"], ch=ch
     )
 
 
@@ -1332,6 +1343,14 @@ async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
     since = datetime(2026, 1, 1, tzinfo=UTC).date()
     await served.served_sum(ORG, NS, since, ch=ch)
     await served.served_sums(ORG, [NS], since, ch=ch)
+
+
+async def _item_lost_at(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest lost-read marker of a writer identity key, which a write's hold waits
+    out."""
+    from server.memory.store import run_reads
+
+    await run_reads.item_lost_at(ORG, "wid:tok:jti-1", datetime(2026, 1, 1))
 
 
 async def _sharing_agents(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1859,6 +1878,13 @@ def cases() -> list[Case]:
             DE,
             _deep_evidence,
             {"hits": ("named", "record", "both"), "asked": (False, True)},
+            rows=_LINK_ROWS,
+        ),
+        Case(
+            "literal_turns",
+            "server.memory.app.ask_literal_evidence",
+            _literal_turns,
+            {"held": (False, True)},
         ),
         Case(
             "source_bodies",
@@ -1881,6 +1907,7 @@ def cases() -> list[Case]:
             ),
         ),
         Case("served.sums", "server.memory.store.served", _served_sums, {}),
+        Case("run_reads.item_lost_at", "server.memory.store.run_reads", _item_lost_at, {}),
         Case("me_routes.sharing_agents", "server.identity.app.me_routes", _sharing_agents, {}),
         Case(
             "scope_ended.runs",

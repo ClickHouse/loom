@@ -19,7 +19,7 @@ from server.memory.domain.quote_turns import (
     said_time,
     section_window,
     section_window_text,
-    speaker_keys,
+    speaker_person_keys,
     turn_labels,
 )
 
@@ -132,14 +132,14 @@ def test_the_outcome_quote_s_speaker_takes_their_participant_s_person_keys():
     turns[2], turns[1] = replace(turns[2], speaker_ref=0), replace(turns[1], speaker_ref=1)
     turn_map = replace(_map(tuple(turns)), participants=people)
     said, other = locate_quotes(["We ship the beta on Friday", "Budget first"], TEXT, turn_map)
-    assert speaker_keys((said, other), turn_map) == ("k-ana",)
+    assert speaker_person_keys((said, other), turn_map) == ("k-ana",)
     # A bot's turn, a turn with no known speaker, no turn and no map name no person.
-    assert speaker_keys((other,), turn_map) == ()
+    assert speaker_person_keys((other,), turn_map) == ()
     (first,) = locate_quotes(["Morning, everyone."], TEXT, turn_map)
-    assert speaker_keys((first,), turn_map) == ()
+    assert speaker_person_keys((first,), turn_map) == ()
     (lost,) = locate_quotes(["We ship on Monday"], TEXT, turn_map)
-    assert speaker_keys((lost,), turn_map) == speaker_keys((said,), None) == ()
-    assert speaker_keys((), turn_map) == ()
+    assert speaker_person_keys((lost,), turn_map) == speaker_person_keys((said,), None) == ()
+    assert speaker_person_keys((), turn_map) == ()
 
 
 def test_a_quote_in_a_later_recording_file_counts_from_that_files_start():

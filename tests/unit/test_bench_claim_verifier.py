@@ -1477,6 +1477,19 @@ def test_a_scoring_default_the_file_leaves_out_moves_the_fingerprint(
     assert fingerprint(cv.judge_config(_example(), path)[0]) != before
 
 
+def test_the_fingerprint_hashes_the_prompt_texts_a_run_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the fingerprint reads the prompt files apart from `load_prompts`: a run
+    that reads other texts, from another directory or by another decoding, would keep the
+    pinned fingerprint."""
+    before = fingerprint(cv.pinned_config())
+    texts = cv._prompt_files(_example())
+    read = {**texts, "verify.md": texts["verify.md"] + "\n"}
+    monkeypatch.setattr(cv, "_prompt_files", lambda spec: read)
+    assert fingerprint(cv.pinned_config()) != before
+
+
 def test_the_pinned_fingerprint_is_the_example_specs() -> None:
     pinned = json.loads(PINNED_PATH.read_text())["judges"]["claim_verifier"]
     config = cv.pinned_config()

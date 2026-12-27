@@ -58,8 +58,9 @@ def test_the_instruction_cites_a_decisions_quote_and_names_its_people_as_read() 
             "has one, names its source title, speaker, said time and link, but not the quoted "
             "words, which loom_memory_get reads. When you state a decision, cite the version "
             "whose quote you state. Name a decision maker or owner only as a loom_memory_get "
-            'row gives them, and add "unconfirmed" when the basis is field or asserted; never '
-            "infer either, from the quote's speaker or otherwise." in text
+            'row or a loom_memory_chain seed_decision gives them, and add "unconfirmed" when '
+            "the basis is field or asserted; never infer either, from the quote's speaker or "
+            "otherwise." in text
         )
 
 

@@ -634,13 +634,21 @@ def held_addresses_sql(
 
 
 async def admitted_heads(
-    org: str, namespace: str, source_uris: list[str]
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    columns: Sequence[str] = _HEAD_LABELS,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """`head_labels` less the heads the label condition leaves out: what a read that
-    serves a head's existence, revision or labels without its text answers from."""
+    """Each live head of `source_uris` as `get_many_by_uris` finds it (`head_columns`),
+    `columns` and the label columns, less the heads the label condition leaves out: what a
+    read that serves a head's existence, revision or labels without its text answers
+    from."""
     if not source_uris:
         return {}
-    heads = await head_labels(org, namespace, source_uris)
+    selected = (*columns, *label_scope.DEPENDENT_COLUMNS)
+    heads = await head_columns(org, namespace, source_uris, selected, deleted=False, ch=ch)
     return _admitted(heads, namespace, await label_scope.scope(org, [namespace]))
 
 
@@ -1716,14 +1724,15 @@ async def _linked_at_heads(
 class DocumentHead(NamedTuple):
     """A document's row version, its stored `content_sha256` ('' on a row stored
     without one), the user it belongs to ('-' for the namespace's own), the revision
-    its text was last written as and whether the head is a deleted one, which only a
-    read that asks for deleted heads returns."""
+    its text was last written as, whether the head is a deleted one, which only a
+    read that asks for deleted heads returns, and the removals its row carries."""
 
     version: int
     content_sha256: str
     user_id: str
     revision: int
     deleted: bool = False
+    reach_removed: tuple[str, ...] = ()
 
 
 async def document_heads(
@@ -1762,7 +1771,12 @@ async def document_heads(
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
             if uri not in newest or newest[uri].version < head.version:
                 newest[uri] = DocumentHead(
-                    head.version, head.content_sha256, head.user_id, head.revision, head.deleted
+                    head.version,
+                    head.content_sha256,
+                    head.user_id,
+                    head.revision,
+                    head.deleted,
+                    head.reach_removed,
                 )
         live = (u for u, head in newest.items() if not head.deleted)
         headless = _headless(own_write, live, heads)
@@ -1780,7 +1794,7 @@ async def _head_rows(
     unless `deleted`."""
     rows = await ch.query_all(
         "SELECT source_uri, version, content_sha256, user_id, revision,"
-        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
+        " superseded_at IS NOT NULL AS deleted, reach_removed FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)}"
         + ("" if deleted else " AND superseded_at IS NULL")
@@ -1794,6 +1808,7 @@ async def _head_rows(
             str(r["user_id"]),
             int(r["revision"]),
             bool(r["deleted"]),
+            tuple(str(e) for e in r["reach_removed"]),
         )
         for r in rows
     }

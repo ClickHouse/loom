@@ -676,8 +676,11 @@ then drop the copy by hand. To keep the change only the copy holds, run
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
    names every coded table and its vector columns, before you run it. The `chunks` line
-   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
-   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   moves the other way, off the codec: once every server process runs migration 441,
+   `chunks.embedding` needs the vectors of access mirrors and derived shadows alone:
+   every other one of the copy's width, of a
+   [model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors), is in
+   `chunk_ivf`, and no search reads the rest
    ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
    plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
@@ -784,9 +787,13 @@ the labels:
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
 ```
 
-It exits 0 when every read with a namespace of 25,000 rows passed, 1 when one failed,
-and 2 when it could not measure: too few probes, a refused precondition, an error, or no
-such namespace. After a pass its last line gives the largest
+A read the server sends nowhere under the cell's settings, such as a memory copy's read
+of more rows than `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` lets an index read, is printed
+`not sent` with the reason and is not measured; run the tool again after changing a
+setting a `not sent` line names. The tool exits 0 when every read with a
+namespace of 25,000 rows passed, or when the one read `--read` names is not sent; 1 when
+one failed; and 2 when it could not measure: too few probes, a refused precondition, an
+error, or no such namespace. After a pass its last line gives the largest
 `LOOM_NAMESPACE_SCAN_CEILING_ROWS` the passed reads cover. A deployment that holds
 `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` off turns it on only after a run without `--org`
 exits 0. Run it again at each upgrade, and with `--org` and `--namespace` for a namespace
@@ -842,7 +849,7 @@ release Loom runs on.
 
 A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
 loaded them, and the build and the search read that list through `clusterAllReplicas`
-([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
+([warm-up](../features/document-vector-search.md#warm-up-and-fallback)). A ClickHouse
 of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
 `loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
 server does not know, the check covers only the server each read reaches, and a cluster
@@ -1447,7 +1454,7 @@ search abstains.
 | `LOOM_MEMORY_SEARCH_MIN_SIMILARITY`           | `0.22`                                                                    | Fallback cosine floor under which hits are dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`        | `0.3`                                                                     | Fallback top-hit similarity under which a search abstains.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT`             | `0.0`                                                                     | Weight of provenance (`source_class`, `verified`) in ranking; `0` is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, out of `memory.ask` synthesis; they still appear as hits.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and raw conversation turns stored or queued as `external`, out of `memory.ask` synthesis; the rows still appear as hits.                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_ENTITY_EXTRACT_ENABLED`                 | `true`                                                                    | Background LLM entity tagging. Turn it off to save LLM spend on a quiet instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace LLM spend cap over the current hour and the 24 before it; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 

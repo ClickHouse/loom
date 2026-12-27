@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -58,6 +59,7 @@ from server.memory.api.models_decision import (
 )
 from server.memory.api.models_trust import Origin, QuoteOut
 from server.memory.app import decision_owners
+from server.memory.app.decision import read_class
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
@@ -100,7 +102,6 @@ from server.memory.domain.lineage import (
     Quote,
     parse_citation,
 )
-from server.memory.domain.provenance import copied_of
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import (
     DEFAULT_KINDS,
@@ -156,13 +157,15 @@ def _writer(head: MemoryRow) -> _Writer:
 
 
 class _Parts(NamedTuple):
-    """A decision record's statement parts and its people fields, and the record."""
+    """A decision record's statement parts and its people fields, the record, and the class
+    it stores; '' for a record that stores none, and with no record."""
 
     outcome: str
     category: str
     scenario: str
     people: People = People()
     active: ActiveRecord | None = None
+    source_class: str = ""
 
 
 @dataclass(slots=True)
@@ -463,10 +466,10 @@ async def _waiting_rows(
         row = _fold(head, read) if edge is not None or not is_mined(head) else None
         if row is None:
             continue
-        # The page lists the row by that edge; it is served, judged and filtered as the
+        # The page lists the row by that edge; it is served, judged and filtered by the
         # edge that speaks for it, as every read of the decision and decision.review take
-        # it, and as the marked view filters: by its origin and the check flags it serves.
-        # A recorded decision has none.
+        # it: by its origin, as the marked view filters too, and by the check flags it
+        # serves. A recorded decision has none.
         speaking = versions.edge(k.memory_id, mined, key_edges) or edge
         origin = speaking.origin if speaking is not None else k.origin
         if input.origin not in (None, origin):
@@ -634,7 +637,7 @@ def _fold(head: MemoryRow, read: decision_reviews.RecordsRead) -> _Kept | None:
 
 async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dict[_Writer, _Parts]:
     """The outcome, category, scenario and people fields of the active decision record of
-    every writer under `keys`, with the record."""
+    every writer under `keys`, with the record and the class it stores."""
     if not keys:
         return {}
     found = await active_decision_records(org, namespace, sorted(set(keys)))
@@ -648,6 +651,7 @@ async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dic
             str(rec.get("scenario") or ""),
             active.people,
             active,
+            r.source_class,
         )
     return out
 
@@ -716,10 +720,10 @@ async def _served(
     revisions: Mapping[tuple[str, str], RevisionDoc],
 ) -> list[QueueRow]:
     """The rows `kept` as served, after one round of reads side by side: the turns around
-    their quotes in the namespaces the caller reads, and the addresses of the persons of
-    the rows that serve them and their use guidance's inputs, each within what the
-    request's budget leaves, at most GUIDANCE_TIMEOUT_S. `docs` holds the documents the
-    rows cite and those their edges quote."""
+    their quotes in the namespaces the caller reads, the addresses of the persons of the
+    rows that serve them, within what the request's budget leaves, and their use
+    guidance's inputs, within that and at most GUIDANCE_TIMEOUT_S. `docs` holds the
+    documents the rows cite and those their edges quote."""
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
@@ -736,11 +740,14 @@ async def _served(
         trusted[mid] = _trust(r, files, part.people if part is not None else None)
         if not r.high and part is not None:
             people[mid] = part.people
-    left = min(GUIDANCE_TIMEOUT_S, request_time_left_s(_OP))
+    left = request_time_left_s(_OP)
+    guided = min(GUIDANCE_TIMEOUT_S, left)
     (maps, texts), guidance, addresses = await asyncio.gather(
         _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
-        decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=left, op=_OP),
-        served_addresses(input.org, list(people.values()), timeout_s=left),
+        decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=guided, op=_OP),
+        served_addresses(
+            input.org, list(people.values()), timeout_s=None if math.isinf(left) else left
+        ),
     )
     ctx = _Context(
         caller,
@@ -813,7 +820,8 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         memory_id=mid,
         namespace=head.namespace,
         memory_key=head.memory_key,
-        source_class=copied_of(head.source_class),
+        # The row's class and, where the record its text is read from stores one, that too.
+        source_class=read_class(parts.source_class, head),
         sensitivity=head.sensitivity or "",
         content_sha256="" if high else r.facts.current_sha256,
         version=int(head.version or 0),

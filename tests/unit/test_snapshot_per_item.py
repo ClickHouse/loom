@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import authz, namespace_labels
-from server.core import label_scope, naming, per_item_scope, pg, secrets_at_rest
+from server.core import label_scope, naming, per_item_scope, pg, request_work, secrets_at_rest
 from server.core.errors import DerivationPendingError, OverloadedError
 from server.core.hashing import sha256_value
 from server.core.label_scope import ItemRef, LabelScope
@@ -143,7 +143,7 @@ async def test_a_snapshot_serves_the_per_item_rows_its_scope_says_and_counts_the
     kept_left_out: int,
     setting: str | None,
 ) -> None:
-    with per_item_scope.bound(scope):
+    with per_item_scope.bound(scope), request_work.collect_served() as noted:
         read = await snapshot_rows.read_namespace(team, org="o", namespace="team")
         applied = per_item_scope.applied_entry()
     assert [r["memory_key"] for r in read.rows] == ["plain", "labelled"]
@@ -154,10 +154,13 @@ async def test_a_snapshot_serves_the_per_item_rows_its_scope_says_and_counts_the
     assert read.kept_left_out == kept_left_out
     assert applied is not None
     assert (applied.left_out, applied.setting) == (left_out, setting)
-    # The rows are read under the caller's own item check, which no collection limit clamps.
-    assert {(s.items, s.clamp, s.counts) for s in team.scopes} == {
-        (Items.ADMITTED, frozenset(), False)
+    # The rows are read under the caller's own item check, which no collection limit clamps,
+    # and which marks no call where the request serves no document.
+    assert {(s.items, s.clamp, s.counts, s.checks_rows) for s in team.scopes} == {
+        (Items.ADMITTED, frozenset(), False, scope.items is Items.NONE)
     }
+    # The label set of each per-item row served, for the run's record of its reads.
+    assert noted.admitted == ({SHADOW: {ITEM_SET, KEPT_SET}} if served else {})
 
 
 async def test_a_read_with_no_scope_bound_reads_no_per_item_row(team: _CH) -> None:

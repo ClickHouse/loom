@@ -19,7 +19,7 @@ import { act, fireEvent, render, screen, within } from "../../test/rtl";
 import { CollectionSettingsDialog } from "../CollectionSettingsDialog";
 import { NamespaceSettingsDialog } from "../NamespaceSettingsDialog";
 import { GovernanceTab } from "./GovernanceTab";
-import type { SettingsSubject } from "./tabs";
+import { NOTHING_TO_SET, REPOSITORY_GOVERNANCE, type SettingsSubject } from "./tabs";
 
 const NOT_SERVED = "This server does not serve this setting yet.";
 const HASH = "b".repeat(64);
@@ -58,7 +58,7 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
     new Response(JSON.stringify(body), { status, headers });
   if (path === "/v1/namespace.get") return json({ found: true, ...stored });
   if (path !== "/v1/namespace.register" && path !== "/v1/collection.settings_set")
-    return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+    return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   await gate;
   const next = answers.shift() ?? { registered: true, namespace: ROLE_NAMESPACE };
   return Array.isArray(next)
@@ -631,5 +631,34 @@ describe("the Governance tab's per-item limits", () => {
     expect(screen.getByLabelText(RECALL)).toBeDisabled();
     expect(screen.getByLabelText(BULK)).toBeDisabled();
     expect(posted()).toEqual([]);
+  });
+});
+
+describe("the Governance tab of a repository's namespace", () => {
+  // Fails when a repository's tab says only what a tab no setting fills yet says, draws a
+  // namespace's rows, or a namespace's tab says the repository's line.
+  it("says its own line in place of the rows, and a namespace's tab does not say it", async () => {
+    stored = INFO;
+    const view = render(
+      <GovernanceTab
+        subject={NAMESPACE}
+        info={INFO}
+        admin
+        locked={false}
+        reread={vi.fn(async () => INFO)}
+        hold={(run) => run()}
+        repository
+      />,
+    );
+    await settle();
+    expect(view.container).not.toHaveTextContent(NOTHING_TO_SET);
+    expect(view.container).toHaveTextContent(REPOSITORY_GOVERNANCE);
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(posted()).toEqual([]);
+    view.unmount();
+
+    await tab();
+    expect(screen.getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
+    expect(screen.queryByText(REPOSITORY_GOVERNANCE)).toBeNull();
   });
 });

@@ -19,6 +19,7 @@ def _run() -> Any:
         search_input=SimpleNamespace(query="when did I move?"),
         question="when did I move?",
         settings=settings,
+        held_out=True,
         ranked=[],
         memories=[],
     )

@@ -328,13 +328,14 @@ def questions_digest(questions: Sequence[Mapping[str, Any]]) -> str:
 
 def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
     """An arm's rows as a report saved them: what `compare` reads, the kind, and the
-    returned keys, which a report of the comparison saves again."""
+    returned keys with their ranks, which a report of the comparison saves again."""
     return [
         Row(
             query=str(r["query"]),
             gold_keys=[],
             hit_rank=r["hit_rank"],
             returned=list(r["returned"]),
+            ranks=list(r["ranks"]),
             error=str(r["error"]),
             kind=str(r["kind"]),
         )
@@ -344,13 +345,17 @@ def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
 
 def load_runs(base_path: str, treat_path: str) -> tuple[dict[str, Any], list[ArmScores]]:
     """Two saved `--out` reports as a pair of arms: the baseline arm of each, named by its
-    file. Returns the first report. ValueError when a report records no `PAIRED_BY` key,
-    when the runs answered other questions (a query, gold key set or kind, or their order,
-    by `questions_sha256`), or when they read another `--top-k`, `--op` or
-    `--namespace-scope`: rows pair by position, and a saved row keeps no gold key."""
+    file. Returns the first report. ValueError when a report records no `PAIRED_BY` key
+    or keeps a baseline row with no `ranks`, when the runs answered other questions (a
+    query, gold key set or kind, or their order, by `questions_sha256`), or when they read
+    another `--top-k`, `--op` or `--namespace-scope`: rows pair by position, and a saved
+    row keeps no gold key."""
     reports = [json.loads(Path(path).read_text()) for path in (base_path, treat_path)]
     for path, report in zip((base_path, treat_path), reports, strict=True):
-        if missing := [key for key in PAIRED_BY if key not in report]:
+        missing = [key for key in PAIRED_BY if key not in report]
+        if not missing and any("ranks" not in row for row in report["arms"][0]["rows"]):
+            missing.append("ranks in its rows")
+        if missing:
             raise ValueError(
                 f"{path} records no {', '.join(missing)}: sweep again with this checkout's "
                 "--out to save a report that pairs"
@@ -608,6 +613,7 @@ def gate_report(
                 "hit_rank": r.hit_rank,
                 "rr": round(r.rr, 4),
                 "returned": r.returned,
+                "ranks": r.ranks,
                 "error": r.error,
             }
             for r in s.rows

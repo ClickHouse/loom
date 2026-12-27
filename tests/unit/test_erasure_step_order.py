@@ -223,6 +223,10 @@ NS_BACKENDS = [
 # census (patched clean) issue no statements.
 _SILENT: tuple[tuple[str, str], ...] = ()
 
+# A consent the scope names, revoked already, goes with every version; then the older
+# versions that name the scope of one narrowed since.
+_CONSENTS = ("delegation_consents.delete", ((D, "loom.delegation_consents"),) * 2)
+
 # under the link worker's queue lease: taken first, released last
 _CODE_LINKS = (
     ("OTHER", "INSERT"),
@@ -499,6 +503,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("citation_credits.delete", ((L, "loom.citation_credits"),)),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
@@ -817,8 +822,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
-    # No consent names the user: the step writes nothing.
-    ("delegation_consents.delete", _SILENT),
+    _CONSENTS,
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     # The checks and locks naming the user on any memory, then the versions they wrote of
@@ -914,6 +918,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("citation_credits.delete", ((L, "loom.citation_credits"),)),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
@@ -1116,8 +1121,7 @@ async def test_namespace_saga_trace(
         ("media_jobs.cut", _SILENT),
         _ARCHIVE_IMPORTS_NS,
         _push_delete(erased),
-        # No consent names the namespace: the step writes nothing.
-        ("delegation_consents.delete", _SILENT),
+        _CONSENTS,
         (
             "query_history_sources.delete",
             (

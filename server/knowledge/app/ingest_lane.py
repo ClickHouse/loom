@@ -11,19 +11,20 @@ later entry answers `not_attempted`, and nothing of those is written. An entry i
 written whole or not at all. The batch is read and decided before anything is written:
 one keyed read of the copies at the entries' addresses and at the listed ids moved
 documents name (`store.documents_at`), the exclusion list, the source's controls and the
-card's tags once, each entry planned (its access list, its payload, its fields, the
-source's retention and first-run window, a document type extracted once its address and
-the source's copy cap admit it), one read of the person erasures' keep-out entries, one
-screen of every text to write, then the address another writer holds, the source's copy
-cap, the unchanged rule and each entry's label, as put decides them. The texts the call
-inflates or extracts, those of entries answered without a write included, hold at most
-`BATCH_TEXT_BYTES_MAX` bytes, however far their payloads inflate: the entry past it
-answers `failed` with `BATCH_SPLIT`. A source with an unfurl option then quotes the
-pages each entry's links point to after its text, under one deadline for the batch, less
-each page the keep-out entries it read hold, and screens the entries that quote one
-again. The entries left are written by one chunks insert and one documents commit; a
-whole-call failure of that write (the turn's guard, a store, the provider) writes none
-of them, and its first entry answers `failed`.
+card's tags once, each entry planned (its access list, a text's payload inflated before
+its fields are checked and a document type's bytes decoded after them, the source's
+retention and first-run window, a document type extracted once its address admits it
+and the source's copy cap does, or may once the keep-out read retires a copy), one read
+of the person erasures' keep-out entries, one screen of every text to write, then the
+address another writer holds, the source's copy cap, the unchanged rule and each entry's
+label, as put decides them. The texts the call inflates or extracts, those of entries
+answered without a write included, hold at most `BATCH_TEXT_BYTES_MAX` bytes, however
+far their payloads inflate: the entry past it answers `failed` with `BATCH_SPLIT`. A
+source with an unfurl option then quotes the pages each entry's links point to after its
+text, under one deadline for the batch, less each page the keep-out entries it read
+hold, and screens the entries that quote one again. The entries left are written by one
+chunks insert and one documents commit; a whole-call failure of that write (the turn's
+guard, a store, the provider) writes none of them, and its first entry answers `failed`.
 
 A copy a person erasure's keep-out holds is retired as the keep-out entries are read,
 before any entry is decided, as a put retires it before its screen. It stays retired
@@ -178,9 +179,13 @@ class _Lane:
             *(copy_uri(turn.src, e.moved_from) for e in entries if e.moved_from),
         ]
         self.home = ""  # where the copies live, once `enter` took it
-        # The source's room there before any entry is decided, which a document type's
-        # copy must fit before it is extracted (`turns.CopyRoom.fits`).
+        # The source's room there before any entry is decided: a document type is
+        # extracted once its address admits it and this room does (`turns.CopyRoom.fits`),
+        # or may once the keep-out read retires a copy (`may_free_room`).
         self.room = turns.CopyRoom.of(turn, self.home)
+        # Whether the keep-out read may leave the source more room (`may_free_room`), read
+        # once a home.
+        self._may_free: bool | None = None
         # Whether an entry set the mirror latch, or made the mirror, for the call: the
         # latch is checked once per call, before its first write to the mirror.
         self.latched = False
@@ -211,7 +216,7 @@ class _Lane:
         entries' addresses, and at the listed ids moved documents name, are read there
         once."""
         self.turn, self.home = turn, turn.home
-        self.room = turns.CopyRoom.of(turn, turn.home)
+        self.room, self._may_free = turns.CopyRoom.of(turn, turn.home), None
         await self._private.enter_async_context(turns.mirror_scope(turn.src, turn.home))
         with sequential_reads():  # a replica behind a person's write would say free
             self.held = await store.documents_at(turn.src.org, turn.home, self._read)
@@ -226,6 +231,27 @@ class _Lane:
         moved_from = self.entries[i].moved_from
         listed = self.held.get(copy_uri(self.turn.src, moved_from)) if moved_from else None
         return listed is not None and listed["actor"] == SYNC_WORKER_ACTOR
+
+    async def may_free_room(self) -> bool:
+        """Whether a person erasure erased whole the document of a copy held at one of the
+        call's addresses: the keep-out read may retire that copy before `_decided` counts
+        the source's room, so a new copy past the cap now may fit then. One read of those
+        entries (`suppression.erased_whole`); an unreadable one answers True, and the
+        keep-out read after the plan, if any entry is planned, ends the turn on it."""
+        if self._may_free is None:
+            src = self.turn.src
+            addresses = [
+                assigned_uri(src.source_id, e.document_id)
+                for e, uri in zip(self.entries, self.uris, strict=True)
+                if uri in self.held
+            ]
+            try:
+                self._may_free = bool(addresses) and bool(
+                    (await suppression.erased_whole(src.org, src.namespace, addresses)).entries
+                )
+            except suppression.SuppressionUnreadable:
+                self._may_free = True
+        return self._may_free
 
     def withheld_counts(self) -> Counter[str]:
         """The access lists kept from readers, by reason, of the entries up to the one
@@ -376,11 +402,13 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     before anything of it is read, and _Split once its text, inflated or extracted,
     takes the call past its text bound. A text is inflated before the fields are checked,
     as a put inflates it, so one past the live bound is `too_large` whatever its fields.
-    A document type is extracted only where its copy fits (`CopyRoom.fits`): another
-    writer's document at the address ends the batch (SOURCE_ADDRESS_TAKEN), and a new
-    copy of a source already at its cap is `over_cap`, as a put of the original answers
-    both before its extraction. The first list a mirrored source with no mirror accepts
-    makes the mirror, as a put of it does, and the call's copies live there."""
+    A document type is extracted once its address admits it and the source's copy cap
+    does (`CopyRoom.fits`), or may once the keep-out read retires a copy of the call
+    (`_Lane.may_free_room`). Otherwise another writer's document at the address ends the
+    batch (SOURCE_ADDRESS_TAKEN) and a new copy past the cap is `over_cap`, both answered
+    before its extraction, as a put of the original answers them. The first list a
+    mirrored source with no mirror accepts makes the mirror, as a put of it does, and the
+    call's copies live there."""
     turns.refuse_revision_put(lane.turn, entry.document_id)
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
@@ -430,8 +458,9 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         if not fmt:
             raise Answered("no_extractor")
         # Refused before it costs an extraction, as a put of the original is: another
-        # writer's document at the address, or a new copy while the source is at its cap.
-        if not await lane.room.fits(uri, held):
+        # writer's document at the address, or a new copy while the source is at its cap
+        # and no copy the keep-out read may retire would leave it room.
+        if not await lane.room.fits(uri, held) and not await lane.may_free_room():
             raise Answered("over_cap")
         text, hidden = await _extracted(lane, data, fmt, entry.mime_type, upload.title)
     tags, metadata = turns.upload_fields(

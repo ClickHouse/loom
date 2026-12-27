@@ -145,16 +145,19 @@ or made nullable. It needs two things:
   `contract N`.
 
 `tests/unit/snapshots/stable_op_contracts.json` pins the input and output schema of every op
-with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the
-registry differs from it, and its update mode refuses to write a change that breaks a
-contract without raising it. `scripts/gates/stable_contract_changelog.py` compares a pull
-request with its merge base and checks its changelog entry and the released row. A read op
-with a contract answers the shared envelope: `coverage`, `applied`, `truncated`, `cut`,
-`ignored_args`, `namespaces_unread_count` and `set_changed`, with every `next` a call to send
-as is. `knowledge.get` is the one exception: its `coverage` holds the extraction report, the
-same as `extraction`, until its contract 2, announced below, makes it the shared block. An
-answer may leave out a field it leaves unset: read a missing one as its default (null, an
-empty list or false).
+with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the registry
+differs from it, and its update mode refuses to write a change that breaks a contract without
+raising it. `scripts/gates/stable_contract_changelog.py` compares a pull request with its merge
+base: any change to a pinned schema, an additive one included, and a first pin or an unpin,
+needs a changelog entry that names each op or route it changes in backticks, under a category
+that takes an entry, a break also needs the released row, and an unpin a `removed` row for the
+op in `server/operations/deprecations.py` in the same change. A read op with a contract answers
+the shared envelope: `coverage`, `applied`, `truncated`, `cut`, `ignored_args`,
+`namespaces_unread_count` and `set_changed`, with every `next` a call to send as is.
+`knowledge.get` is the one exception: its `coverage` holds the extraction report, the same as
+`extraction`, until its contract 2, announced below, makes it the shared block. An answer may
+leave out a field it leaves unset: read a missing one as its default (null, an empty list or
+false).
 
 A route outside `/v1/{op}` can carry a contract number as well, under the same rules: the
 snapshot pins its request, response and error bodies and the events it streams, keyed by
@@ -166,7 +169,7 @@ its path, and a changelog entry names the route by its path. The routes with a c
 
 | Route | Contract | Pinned |
 | --- | --- | --- |
-| `/oauth/token` | 1 | response, error |
+| `/oauth/token` | 1 | response (token-exchange grant), error |
 | `/v1/assistant/chat/completions` | 1 | request, response, event `loom.chart`, event `loom.citations`, event `loom.done`, event `loom.step`, event `loom.text_done`, event `loom.text_retry`, event `mirrored` |
 | `/v1/whoami` | 1 | response |
 <!-- prettier-ignore-end -->
@@ -183,6 +186,7 @@ error. A server a release behind names each field it does not know; `knowledge.g
 past time names `links` and `explain`, which it serves only as they stand now, and names
 `links` for a catalogue card, which no link names. A field sent as null is not checked, and
 neither is a name the op does not have.
+
 `sdk/testdata/stable_op_vectors.json` holds, per op with a contract, one request per input
 field, each nested model holding every field unless an example gives its value, and one
 answer with every output field. The Python, TypeScript and Ruby tests send every request
@@ -192,8 +196,10 @@ every request and answer through the generated types.
 a pull request's merge base with the head's input models for each op the head leaves at that
 contract, so within one contract a build takes every request of the base's stable-op
 vectors.
-Each group page lists, per MCP toolset, the options the op's listing leaves out; a call that
-sends one is served under that option's own rules ([MCP toolsets](mcp.md#toolsets)).
+
+The group page of an op with a contract lists, for each MCP toolset that lists the op, the
+options that listing leaves out; a call that sends one is served under that option's own
+rules ([MCP toolsets](mcp.md#toolsets)).
 
 The changes announced or made at a contract:
 
@@ -898,7 +904,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.synthesize`](operations/knowledge.md#knowledgesynthesize) | Complete a task over WHOLE documents, not a search slice: every active chunk of the named documents is read in order, in windows that respect section boundaries, each window is noted once, and the… | viewer | idempotent, no replay | no | yes |
 | [`knowledge.update_metadata`](operations/knowledge.md#knowledgeupdate_metadata) | Edit doc-level metadata (title, description, tags, automatic anchors, content checks, the documents it replaces), or confirm that a stale section still holds after its code changed (`confirm`). | writer | idempotent | no | yes |
 | [`knowledge.upsert`](operations/knowledge.md#knowledgeupsert) | The fields of knowledge.add, and what the write declares it came from beside what its run recorded. | writer | idempotent | no |  |
-| [`knowledge.vector_search_set`](operations/knowledge.md#knowledgevector_search_set) | Set the vector search method of one class and scope of a namespace. | admin | idempotent | no | yes |
+| [`knowledge.vector_search_set`](operations/knowledge.md#knowledgevector_search_set) | Set the vector search method of one class and scope of a namespace, what a documents scope reads while its graph cannot serve, or both. | admin | idempotent | no | yes |
 | [`knowledge.vector_search_status`](operations/knowledge.md#knowledgevector_search_status) | Read a namespace's vector search method of every class and scope. | viewer | read | no |  |
 
 ### learnings

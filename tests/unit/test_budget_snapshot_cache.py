@@ -448,14 +448,18 @@ async def test_a_user_erasure_drops_the_orgs_entries_in_its_process(
     from server.erasure.app import saga_steps
     from server.erasure.store import steps_memory
 
-    async def scrub(org: str, user_id: str, spellings: list[str]) -> int:
+    async def scrub(org: str, user_id: str, spellings: list[str], naming: list[str]) -> int:
         return 3
 
     async def spellings(org: str, user_id: str) -> list[str]:
         return [user_id]
 
+    async def naming(org: str, user_id: str, spellings: list[str]) -> list[str]:
+        return [user_id]
+
     monkeypatch.setattr(steps_memory, "scrub_events_by_user", scrub)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(saga_steps, "naming_spellings", naming)
     for pair in (("o", "a"), ("o", "b"), ("p", "a")):
         await budget.namespace_over_cap(*pair)
     assert await saga_steps._step_scrub_events_by_user("o", "alice") == 3
