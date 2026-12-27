@@ -841,6 +841,16 @@ fn start(s: &str) -> (Mode, &str) {
     ("old", "new", "accepted"),
     [
         ("mode = Mode::Mask;", "mode = Mode::Mask;", True),
+        ("let text = text.trim();", "", True),
+        ("let text = text.trim();", "let text = text.trim_start_matches(' ');", True),
+        ("let text = text.trim();", 'let text = "";', False),
+        ("let text = text.trim();", 'let text = text.trim(); let text = "";', False),
+        ("let text = text.trim();", "let text = text.trim_end_matches('*');", False),
+        ("let (mut mode", 'let text = ""; let (mut mode', False),
+        ("        None\n", "        return Err(());\n", False),
+        ("        None\n", "        return Err(())\n", False),
+        ("        None\n", "        panic!()\n", False),
+        ("        None\n", "        { return Err(()); }\n", False),
         ("start(", "mode(", True),
         ("let filter = Filter", "// Keep mode\n    let filter = Filter", True),
         (

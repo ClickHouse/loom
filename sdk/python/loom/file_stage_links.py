@@ -631,6 +631,15 @@ def _constructed(mod: _Module, key: str, seen: set[str]) -> tuple[Node, list[Nod
         )
         if not parse or parse[1] not in seen or parse[1] not in mod.facts[key][1]:
             continue
+        # A shadowing binding can replace the input before the call.
+        if i and (
+            i != 1
+            or not re.fullmatch(
+                rf"let {source[1]} = {source[1]}\.trim(?:_start|_end)?(?:\(\)|_matches\(' '\));",
+                _text(steps[0]),
+            )
+        ):
+            return None
         if any(re.search(rf"\b{result[1]}\b", _text(s)) for s in steps[i + 1 :]):
             return None
         helper = _steps(mod.functions[parse[1]])
@@ -649,6 +658,21 @@ def _constructed(mod: _Module, key: str, seen: set[str]) -> tuple[Node, list[Nod
     return None
 
 
+def _can_assign_in(node: Node) -> bool:
+    """Follow simple branch results only. An enclosing exit discards the assignment."""
+    if node.type != "block":
+        return node.type in ("let_declaration", "expression_statement", "if_expression")
+    if not node.named_child_count:
+        return False
+    tail = node.named_children[-1]
+    if tail.type == "expression_statement":
+        return bool(
+            tail.named_children
+            and tail.named_children[0].type in ("if_expression", "assignment_expression")
+        )
+    return bool(re.fullmatch(r"None|\(None, \w+\)", _text(tail)))
+
+
 def _local_variants(steps: list[Node], fields: Node) -> dict[str, str]:
     """Only the final field may use the local outside initialization and guarded writes."""
     values: dict[str, str] = {}
@@ -660,9 +684,13 @@ def _local_variants(steps: list[Node], fields: Node) -> dict[str, str]:
         if init := re.fullmatch(r"let (\w+) = (\w+::\w+);", _text(step)):
             values[init[1]] = init[2]
             bindings[init[1]] = step
-        elif pair := re.fullmatch(r"let \(mut (\w+), \w+\) = \w+\(\w+\)\??;", _text(step)):
-            mutable.add(pair[1])
-            bindings[pair[1]] = step
+        elif step == steps[0] and (
+            pair := re.fullmatch(r"let \(mut (\w+), \w+\) = \w+\((\w+)\)\??;", _text(step))
+        ):
+            fn = step.parent.parent if step.parent else None
+            if fn and _text(fn.child_by_field_name("parameters")) == f"({pair[2]}: &str)":
+                mutable.add(pair[1])
+                bindings[pair[1]] = step
     if not bindings:
         return {}
     uses: Counter[str] = Counter()
@@ -693,8 +721,7 @@ def _local_variants(steps: list[Node], fields: Node) -> dict[str, str]:
             ):
                 values[name] = value
                 continue
-        if node.type in ("closure_expression", "macro_invocation") or node.type.endswith("_item"):
-            can_assign = False
+        can_assign = can_assign and _can_assign_in(node)
         pending.extend((child, can_assign) for child in node.named_children)
     # The caller requires a plain field initializer, accounting for the sole use.
     return {name: value for name, value in values.items() if uses[name] == 1}
