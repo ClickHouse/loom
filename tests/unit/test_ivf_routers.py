@@ -132,15 +132,18 @@ async def test_no_serving_generation_routes_by_none(store: _Store) -> None:
 async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace set to another method keeps its `generation` row: its reads route by
-    no cluster, so its writers load and assign none, but while a move from `ivf` to it
-    is still checked; a move to `ivf` routes by none until its check passed."""
+    """A namespace set to another method than `ivf` or `hnsw`, or following a default
+    whose graph is not asked for, keeps its `generation` row:
+    its reads route by no cluster, so its writers load and assign none, but while a move
+    from `ivf` to it is still checked; a move to `ivf` routes by none until its check
+    passed."""
     values = {(NS, methods.GENERATION_SLOT): "2:a1"}
     moves: dict[tuple[str, str], vi.Move] = {}
+    graphs: set[str] = set()
     loads: list[str] = []
 
     async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
-        return index_state.SlotValues(values, moves=moves)
+        return index_state.SlotValues(values, moves=moves, graphs=graphs)
 
     async def load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids:
         loads.append(value)
@@ -151,10 +154,31 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch.setattr(ivf_routers, "load_generation", load)
     copy_routers.reset_cache()
 
-    for method in ("", vi.BRUTE_FORCE, vi.HNSW):
+    for method in ("", vi.BRUTE_FORCE, "codes_first"):
         values[(NS, vi.METHOD)] = method
         assert await ivf_routers.centroids(ORG, NS, MODEL) is None
     assert loads == []
+
+    # A namespace set to `hnsw` routes by the generation its clusters build named: its
+    # writers file their rows into its clusters, which a search its graph cannot serve
+    # reads.
+    values[(NS, vi.METHOD)] = vi.HNSW
+    cents = await ivf_routers.centroids(ORG, NS, MODEL)
+    assert cents is not None and cents.generation == 2
+    assert loads == ["2:a1"]
+    loads.clear()
+    copy_routers.reset_cache()
+
+    # So does one that follows the class default, `hnsw`, once the build's discovery
+    # asked for its graph; with none asked for, it routes by none (above).
+    values[(NS, vi.METHOD)] = ""
+    graphs.add(NS)
+    cents = await ivf_routers.centroids(ORG, NS, MODEL)
+    assert cents is not None and cents.generation == 2
+    assert loads == ["2:a1"]
+    graphs.clear()
+    loads.clear()
+    copy_routers.reset_cache()
 
     # A move to `ivf` whose check has not passed: what it moves from serves.
     values[(NS, vi.METHOD)], values[(NS, vi.BUILD)] = vi.IVF, vi.QUEUED

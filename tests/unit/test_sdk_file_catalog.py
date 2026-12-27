@@ -994,3 +994,69 @@ def test_partial_scopes_cannot_make_an_ordinary_qualified_match_unique():
     assert not incomplete.shortlist(query, expected_commit=_HEAD)
     assert not incomplete.shortlist("Which file defines factory.readFrame?", expected_commit=_HEAD)
     assert incomplete.shortlist("sendFrame", expected_commit=_HEAD) == ("other.ts",)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What code puts a space between the channel and the payload?",
+        "Which routine separates the channel from the payload?",
+        "How do we select the channel or the payload?",
+        "How is the payload split into a channel and a header?",
+        "Where does it read the channel then decode the payload?",
+        "How do we open a channel with a payload?",
+        "How does it convert the channel to a payload?",
+        "How are the channel and the payload stored? I saw two entries.",
+    ],
+)
+def test_a_method_suffix_cannot_supply_a_second_subject(query: str) -> None:
+    members = _file(
+        "lib/transit.py",
+        _symbol("channel", "lib.transit::Pipe::channel"),
+        _symbol("raw_channel", "lib.transit::Pipe::raw_channel"),
+    )
+    assert not _catalog(members).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How are channels opened?",
+        "How to open channels?",
+        "I selected an entry and got a channel. Where is its identifier assigned?",
+    ],
+)
+def test_a_single_topic_can_still_use_a_related_method(query: str) -> None:
+    members = _file(
+        "lib/transit.py",
+        _symbol("channel", "lib.transit::Pipe::channel"),
+        _symbol("raw_channel", "lib.transit::Pipe::raw_channel"),
+    )
+    assert _catalog(members).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)
+
+
+@pytest.mark.parametrize("verb", ["channel", "register"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "Where to {}?",
+        "Show me how to {}.",
+        "Where is the code to {}?",
+        "Find the function to {}.",
+        "What is the function to {}?",
+        "Which method is used to {}?",
+        "Where can I find the code to {}?",
+        "Is there a way to {}?",
+        "Can you tell me where to {}?",
+        "Where does the code decide to {}?",
+    ],
+)
+def test_an_infinitive_can_ask_about_a_single_operation(verb: str, pattern: str) -> None:
+    member = f"lib.transit::Pipe::{verb}"
+    related = "_do_" + verb
+    module = _file(
+        "lib/transit.py", _symbol(verb, member), _symbol(related, f"lib.transit::Pipe::{related}")
+    )
+    action = "open channels" if verb == "channel" else verb
+    query = pattern.format(action)
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)

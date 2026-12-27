@@ -85,6 +85,9 @@ class World:
         self.checks: list[bool] = []
         self.identities: list[dict[str, Any] | None] = []
         self.retired_reads: list[int] = []
+        # The newest lost-read marker of the writer identity asked about; None for none.
+        self.lost_at: datetime | None = None
+        self.lost_asked: list[str] = []
 
 
 def _record(key: str, *items: ItemEntry, entries: Sequence[str] = (), **more: Any) -> RunReads:
@@ -141,6 +144,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             raise run_reads.RunReadsUnavailable("down")
         return w.unrecorded_until
 
+    async def identity_lost_at(org: str, key: str) -> datetime | None:
+        w.lost_asked.append(key)
+        return w.lost_at
+
     async def people_reading(org: str, namespace: str) -> frozenset[str] | None:
         return w.people
 
@@ -184,6 +191,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(run_reads, "items_recorded", lambda: w.recorded)
     monkeypatch.setattr(run_reads, "unrecorded_until", unrecorded_until)
     monkeypatch.setattr(run_reads, "window_start", lambda: SINCE)
+    monkeypatch.setattr(run_reads, "identity_lost_at", identity_lost_at)
     monkeypatch.setattr(readers, "people_reading", people_reading)
     monkeypatch.setattr(item_check, "check_for_readers", check_for_readers)
     monkeypatch.setattr(labels.label_item_sets, "retired", retired)
@@ -577,8 +585,8 @@ async def test_reads_the_writer_identity_lost_hold_its_writes_for_the_window(
 ) -> None:
     """Fails when the writer identity key's lost item reads tell the writer to write from a
     new run, which they hold too, or to resend in 5 seconds: they hold every write of that
-    writer until they leave the window, whose length bounds the retry hint, since a
-    marker's time is not read."""
+    writer until they leave the window, whose length bounds the retry hint when no
+    marker's time is read."""
     key = "wid:ses:sid-1"
     world.records[key] = _record(key, _entry(1, key), items_lost=frozenset({key}))
     with pytest.raises(DerivationPendingError) as e:
@@ -590,6 +598,23 @@ async def test_reads_the_writer_identity_lost_hold_its_writes_for_the_window(
         f"Retry after {window} seconds"
     )
     assert detail["message"] == labels.IDENTITY_ITEMS_LOST_TEXT and world.stored_sets == []
+    assert world.lost_asked == [key]
+
+
+async def test_the_writer_identitys_hold_lasts_until_its_newest_marker_leaves_the_window(
+    world: World,
+) -> None:
+    """Fails when a writer whose newest lost-read marker leaves the window in 90 seconds
+    is told to wait the whole window: an agent that follows the hint would stop writing
+    for hours after the hold ended."""
+    key = "wid:ses:sid-1"
+    world.records[key] = _record(key, _entry(1, key), items_lost=frozenset({key}))
+    world.lost_at = SINCE + timedelta(seconds=90)
+    with pytest.raises(DerivationPendingError) as e:
+        await _write()
+    detail = _classified(e.value)
+    assert (detail["retryable"], detail["retry_after_s"]) == (True, 90)
+    assert detail["next_step"].startswith("Retry after 90 seconds")
 
 
 async def test_item_reads_are_read_with_their_markers(

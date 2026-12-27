@@ -30,6 +30,7 @@ from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeT
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_profile import ProfileRenderOutput
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app import read_receipts, run_reads
 from server.memory.domain.labels import MirrorRead
@@ -1621,6 +1622,22 @@ async def test_a_reply_whose_answer_holds_no_row_records_no_shadows_sets(store: 
     hit = MemorySearchOutput.model_construct(results=[SimpleNamespace()])
     await _record(_bot(), _noted(admitted=admitted), answer=hit)
     assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
+
+
+async def test_a_profile_render_records_the_sections_it_served_alone(store: _CH) -> None:
+    # The render notes each section it serves: one that served none records the namespace
+    # it read alone, so a profile read under `none` records no set that carries items.
+    SETS["team~derived"] = ((41, ("r1#0",)), (42, ("r2#0",)))
+    admitted = {"team~derived": (41, 42)}
+    render = OPERATIONS_BY_NAME["profile.render"]
+    empty = ProfileRenderOutput(rendered="", section_count=0, total_chars=0)
+    await _record(_bot(), _noted(admitted=admitted), op=render, answer=empty)
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+    one = ProfileRenderOutput(rendered="x", section_count=1, total_chars=1, labels=["kept"])
+    await _record(
+        _bot(), _noted(("team~derived", 42, []), admitted=admitted), op=render, answer=one
+    )
+    assert _recorded(store) == [("r2", 0), ("team", 0)] and FALLBACKS == []
 
 
 async def test_a_get_miss_that_names_the_user_of_a_shadow_row_records_its_set(

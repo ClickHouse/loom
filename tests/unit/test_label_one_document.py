@@ -619,12 +619,10 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     store = DocumentWrites(monkeypatch)
     removed: list[DocumentRow] = []
 
-    async def remove_unserved(org: str, docs: list[DocumentRow]) -> int:
-        removed.extend(docs)
-        for d in docs:
-            gone = {"version": d.version + 1, "superseded_at": SET_AT}
-            store.documents[d.source_uri] = d.model_copy(update=gone)
-        return len(docs)
+    async def remove_unserved(org: str, doc: DocumentRow) -> None:
+        removed.append(doc)
+        gone = {"version": doc.version + 1, "superseded_at": SET_AT}
+        store.documents[doc.source_uri] = doc.model_copy(update=gone)
 
     monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
 
@@ -667,8 +665,8 @@ async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
     newer = _doc(SHADOW, 2)
     store.documents[URI] = previous
 
-    async def moved(org: str, docs: list[DocumentRow]) -> None:
-        assert org == ORG and docs == [previous]
+    async def moved(org: str, doc: DocumentRow) -> None:
+        assert org == ORG and doc == previous
         # Only the read under the write's claim sees the version that refused removal.
         store.behind[URI] = previous
         store.documents[URI] = newer

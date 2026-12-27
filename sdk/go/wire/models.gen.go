@@ -659,6 +659,7 @@ type AssistantAskOutput struct {
 	Charts                *[]AssistantChart             `json:"charts,omitempty"`
 	ChartsDropped         *[]ChartDropped               `json:"charts_dropped,omitempty"`
 	Clarification         Optional[Clarification]       `json:"clarification,omitempty"`
+	DecisionHistory       *[]DecisionHistory            `json:"decision_history,omitempty"`
 	Completion            Optional[AssistantCompletion] `json:"completion,omitempty"`
 	NamespacesRead        Optional[[]string]            `json:"namespaces_read,omitempty"`
 	NamespacesUnreadCount Optional[int64]               `json:"namespaces_unread_count,omitempty"`
@@ -2060,6 +2061,7 @@ type CitationDecision struct {
 	OwnerBasis            Optional[string] `json:"owner_basis,omitempty"`
 	OwnerResolved         *bool            `json:"owner_resolved,omitempty"`
 	Version               *string          `json:"version,omitempty"`
+	State                 *string          `json:"state,omitempty"`
 	Line                  *string          `json:"line,omitempty"`
 }
 
@@ -8243,6 +8245,11 @@ type DecisionChangeOut struct {
 	Readable  bool            `json:"readable"`
 }
 
+// DecisionHistory is a model used by Loom operations.
+type DecisionHistory struct {
+	Versions *[]HistoryVersion `json:"versions,omitempty"`
+}
+
 // DecisionLabelInput is a model used by Loom operations.
 type DecisionLabelInput struct {
 	Org       string            `json:"org"`
@@ -9468,23 +9475,24 @@ type DraftTarget struct {
 
 // DryRun is a model used by Loom operations.
 type DryRun struct {
-	Method                string            `json:"method"`
-	Partitions            int64             `json:"partitions"`
-	Parts                 int64             `json:"parts"`
-	TableParts            int64             `json:"table_parts"`
-	PartBudget            int64             `json:"part_budget"`
-	MemoryBytes           int64             `json:"memory_bytes"`
-	StorageBytes          int64             `json:"storage_bytes"`
-	BuildSeconds          int64             `json:"build_seconds"`
-	RebuildSeconds        int64             `json:"rebuild_seconds"`
-	ColdLoadSeconds       int64             `json:"cold_load_seconds"`
-	DeadRowRebuildSeconds Optional[int64]   `json:"dead_row_rebuild_seconds,omitempty"`
-	P95Ms                 Optional[float64] `json:"p95_ms,omitempty"`
-	CPUMsPerSearch        Optional[float64] `json:"cpu_ms_per_search,omitempty"`
-	OrgShare              Optional[float64] `json:"org_share,omitempty"`
-	DeploymentShare       Optional[float64] `json:"deployment_share,omitempty"`
-	Clusters              Optional[int64]   `json:"clusters,omitempty"`
-	Warnings              *[]DryRunWarning  `json:"warnings,omitempty"`
+	Method                string                 `json:"method"`
+	Partitions            int64                  `json:"partitions"`
+	Parts                 int64                  `json:"parts"`
+	TableParts            int64                  `json:"table_parts"`
+	PartBudget            int64                  `json:"part_budget"`
+	MemoryBytes           int64                  `json:"memory_bytes"`
+	StorageBytes          int64                  `json:"storage_bytes"`
+	BuildSeconds          int64                  `json:"build_seconds"`
+	RebuildSeconds        int64                  `json:"rebuild_seconds"`
+	ColdLoadSeconds       int64                  `json:"cold_load_seconds"`
+	DeadRowRebuildSeconds Optional[int64]        `json:"dead_row_rebuild_seconds,omitempty"`
+	P95Ms                 Optional[float64]      `json:"p95_ms,omitempty"`
+	CPUMsPerSearch        Optional[float64]      `json:"cpu_ms_per_search,omitempty"`
+	OrgShare              Optional[float64]      `json:"org_share,omitempty"`
+	DeploymentShare       Optional[float64]      `json:"deployment_share,omitempty"`
+	Clusters              Optional[int64]        `json:"clusters,omitempty"`
+	FallbackCost          Optional[FallbackCost] `json:"fallback_cost,omitempty"`
+	Warnings              *[]DryRunWarning       `json:"warnings,omitempty"`
 }
 
 // DryRunWarning is a model used by Loom operations.
@@ -10597,6 +10605,15 @@ type FailedCountsOut struct {
 	Queued     *int64 `json:"queued,omitempty"`
 }
 
+// FallbackCost is a model used by Loom operations.
+type FallbackCost struct {
+	Share               float64 `json:"share"`
+	SearchesPerSecond   float64 `json:"searches_per_second"`
+	CPUSecondsPerSearch float64 `json:"cpu_seconds_per_search"`
+	CPUSecondsPerSecond float64 `json:"cpu_seconds_per_second"`
+	Source              string  `json:"source"`
+}
+
 // FamilySpec is a model used by Loom operations.
 type FamilySpec struct {
 	Kind    string `json:"kind"`
@@ -11404,6 +11421,17 @@ type HiddenTextTotals struct {
 	NotCheckedListed     *[]string            `json:"not_checked_listed,omitempty"`
 	NoOriginalListed     *[]string            `json:"no_original_listed,omitempty"`
 	ExtractorsWithout    *[]string            `json:"extractors_without,omitempty"`
+}
+
+// HistoryVersion is a model used by Loom operations.
+type HistoryVersion struct {
+	Citation  int64   `json:"citation"`
+	MemoryKey string  `json:"memory_key"`
+	Namespace *string `json:"namespace,omitempty"`
+	Version   *string `json:"version,omitempty"`
+	SaidAt    *string `json:"said_at,omitempty"`
+	State     *string `json:"state,omitempty"`
+	Line      *string `json:"line,omitempty"`
 }
 
 // Hold is a model used by Loom operations.
@@ -26446,6 +26474,7 @@ type ProfileRenderOutput struct {
 	SectionCount int64              `json:"section_count"`
 	TotalChars   int64              `json:"total_chars"`
 	Labels       *[]string          `json:"labels,omitempty"`
+	Applied      *[]Applied         `json:"applied,omitempty"`
 }
 
 // ProfileReplaceInput is the request to profile.replace.
@@ -28944,6 +28973,7 @@ type ScopeStatus struct {
 	Reason          *string                   `json:"reason,omitempty"`
 	Detail          *string                   `json:"detail,omitempty"`
 	Progress        Optional[int64]           `json:"progress,omitempty"`
+	Fallback        Optional[string]          `json:"fallback,omitempty"`
 	Recall          Optional[float64]         `json:"recall,omitempty"`
 	Clusters        Optional[int64]           `json:"clusters,omitempty"`
 	Generation      Optional[int64]           `json:"generation,omitempty"`
@@ -33287,12 +33317,13 @@ type VectorLeg struct {
 
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	VectorClass *string `json:"vector_class,omitempty"`
-	Scope       *string `json:"scope,omitempty"`
-	Method      string  `json:"method"`
-	DryRun      *bool   `json:"dry_run,omitempty"`
+	Org         string           `json:"org"`
+	Namespace   string           `json:"namespace"`
+	VectorClass *string          `json:"vector_class,omitempty"`
+	Scope       *string          `json:"scope,omitempty"`
+	Method      Optional[string] `json:"method,omitempty"`
+	Fallback    Optional[string] `json:"fallback,omitempty"`
+	DryRun      *bool            `json:"dry_run,omitempty"`
 }
 
 // VectorSearchSetOutput is a model used by Loom operations.

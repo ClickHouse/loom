@@ -45,7 +45,10 @@ Under a scope that counts, each read that counts what it leaves out says so
 `applied`: the items and rows it served, and how many the caller's per-item check admits
 that it left out, 0 when none, so an answer reads the same whether or not unreadable
 content matched (`applied_entry`), and no number when a count failed or a read that
-counts did not finish (`note_uncounted`, `counting`).
+counts did not finish (`note_uncounted`, `counting`). The entry also names the caller's
+own profile sections that carry per-item entries and that the request served
+(`note_own_sections`): serving one is a per-item read, whose items the caller's later
+writes carry.
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), `current()` serves neither and counts nothing. The
 profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
@@ -62,7 +65,7 @@ import asyncio
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final, Literal
 
@@ -173,6 +176,14 @@ class PerItemScope:
     # The caller's own kept rows, carried by every automatic read that checks items
     # (`Items.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
+    # True while a read whose request serves no document checks its rows' items
+    # (`checking_rows`): `source_access.prepare` marks no mirror, and
+    # `namespace_labels._note_taken` notes only the sets that carry no items; the read
+    # notes what it serves.
+    checks_rows: bool = False
+    # The `(shadow, label set id)` pairs a read under `checking_rows` checks the items of;
+    # None for every set.
+    checked_sets: frozenset[tuple[str, int]] | None = None
 
 
 # Outside a bound request: no per-item content, and nothing counted.
@@ -288,6 +299,8 @@ class _Bound:
     # The read of each collection's limits the request made, by (org, collection)
     # (`limits_read`).
     limits: dict[tuple[str, str], LimitsRead] = field(default_factory=dict)
+    # The labels of the caller's own profile sections with per-item entries it served.
+    own_sections: set[str] = field(default_factory=set)
 
 
 _bound: ContextVar[_Bound | None] = ContextVar("loom_per_item_scope", default=None)
@@ -318,6 +331,25 @@ def current() -> PerItemScope:
     """The request's scope; `UNBOUND` outside one."""
     held = _bound.get()
     return held.scope if held is not None else UNBOUND
+
+
+@contextmanager
+def checking_rows(sets: frozenset[tuple[str, int]] | None = None) -> Iterator[None]:
+    """Inside the block, check every admitted item under no collection limit and count
+    nothing, for a read that then serves its rows as the request's scope says. Under a
+    scope that serves no document this sets `PerItemScope.checks_rows`; `sets`, when
+    given, limits the check to those label sets."""
+    scope = current()
+    checked = replace(
+        scope,
+        items=Items.ADMITTED,
+        clamp=frozenset(),
+        counts=False,
+        checks_rows=scope.items is Items.NONE,
+        checked_sets=sets,
+    )
+    with bound(checked):
+        yield
 
 
 def limits_read() -> dict[tuple[str, str], LimitsRead]:
@@ -373,20 +405,40 @@ def note_uncounted() -> None:
         held.uncounted = True
 
 
+def note_own_sections(labels: Iterable[str]) -> None:
+    """Record the labels of the caller's own profile sections, rows it wrote, that carry
+    per-item entries and that this request served."""
+    held = _bound.get()
+    if held is not None:
+        held.own_sections.update(labels)
+
+
+def own_sections() -> list[str]:
+    """The labels `note_own_sections` recorded for this request, sorted; none outside a
+    bound request."""
+    held = _bound.get()
+    return sorted(held.own_sections) if held is not None else []
+
+
 def applied_entry() -> Applied | None:
-    """The answer's `include_per_item` entry: the items and rows the scope served, and the
-    count, None when a count failed (`note_uncounted`); `clamped` with the limit's name
-    when a collection limit left content out (`note_clamped`), the recall limit first.
-    None when the scope does not count or no read of the request counted."""
+    """The answer's `include_per_item` entry: the items and rows the scope served, with
+    the caller's own profile sections it served that carry per-item entries
+    (`own_sections`, when there are any), and the count, None when a count failed
+    (`note_uncounted`); `clamped` with the limit's name when a collection limit left
+    content out (`note_clamped`), the recall limit first. None when the scope does not
+    count or no read of the request counted."""
     held = _bound.get()
     if held is None or not held.counted:
         return None
     scope = held.scope
     setting = next((n for n in LIMIT_NAMES if n in held.clamped), None)
+    served: dict[str, object] = {"items": scope.items.value, "rows": scope.rows.value}
+    if held.own_sections:
+        served["own_sections"] = sorted(held.own_sections)
     return Applied(
         field=FIELD,
         requested=scope.requested,
-        served={"items": scope.items.value, "rows": scope.rows.value},
+        served=served,
         setting=setting,
         reason="clamped" if setting else "left_out",
         left_out=None if held.uncounted else len(held.left_out),

@@ -228,7 +228,7 @@ export interface DocSetWindow {
 }
 
 export interface CitationDecision {
-  /** Where the decision came from: meeting, chat, document or recorded. */
+  /** Where the decision came from: meeting, chat, email, issue, document or recorded. */
   origin: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   /** The title of the source the decision's quote is from, on one line. */
   source_title?: string;
@@ -254,6 +254,8 @@ export interface CitationDecision {
   owner_resolved?: boolean;
   /** The memory version the citation names, as a decimal string. */
   version?: string;
+  /** Whether the version is the decision's current one or a later one superseded it, as a memory.history read gives it; '' when no read the citation matched says. */
+  state?: "current" | "superseded" | "";
   /** The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters. */
   line?: string;
 }
@@ -424,6 +426,28 @@ export interface ClarificationChoice {
   value: string;
 }
 
+export interface DecisionHistory {
+  /** The versions in the order they were said, one with no said time last, at most 50. */
+  versions?: HistoryVersion[];
+}
+
+export interface HistoryVersion {
+  /** The 1-based number of the citation it rests on in `citations`. */
+  citation: number;
+  /** The decision's memory key. */
+  memory_key: string;
+  /** The namespace the version was read in. */
+  namespace?: string;
+  /** The memory version cited, as a decimal string. */
+  version?: string;
+  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  said_at?: string;
+  /** current or superseded, as its read gave it; '' when it did not. */
+  state?: "current" | "superseded" | "";
+  /** The line every client shows: `Version <n>[, <state>]: <decision line>`. */
+  line?: string;
+}
+
 export interface AssistantCompletion {
   /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
   cost_usd: number | null;
@@ -495,6 +519,8 @@ export interface AssistantAskOutput {
   charts_dropped?: ChartDropped[];
   /** What the answer asks in place of answering, under the clarify option: a question, its choices and the recommended one; null for an answer. */
   clarification?: Clarification | null;
+  /** The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default. */
+  decision_history?: DecisionHistory[];
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
   namespaces_read?: string[] | null;
@@ -18554,7 +18580,8 @@ export interface KnowledgeVectorSearchSetInput {
   namespace: string;
   vector_class?: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
   scope?: string;
-  method: "exact" | "codes_first" | "hnsw" | "ivf" | "brute_force" | "default";
+  method?: "exact" | "codes_first" | "hnsw" | "ivf" | "brute_force" | "default" | null;
+  fallback?: "copy" | "exact" | null;
   dry_run?: boolean;
 }
 
@@ -18588,6 +18615,7 @@ export interface ScopeStatus {
   reason?: string;
   detail?: string;
   progress?: number | null;
+  fallback?: "copy" | "exact" | null;
   recall?: number | null;
   clusters?: number | null;
   generation?: number | null;
@@ -18653,7 +18681,16 @@ export interface DryRun {
   org_share?: number | null;
   deployment_share?: number | null;
   clusters?: number | null;
+  fallback_cost?: FallbackCost | null;
   warnings?: DryRunWarning[];
+}
+
+export interface FallbackCost {
+  share: number;
+  searches_per_second: number;
+  cpu_seconds_per_search: number;
+  cpu_seconds_per_second: number;
+  source: "measured" | "estimated";
 }
 
 export interface DryRunWarning {
@@ -27583,6 +27620,7 @@ export interface OrgSetInheritedOntologyInput {
   /** follow drops the org's copy; hide and show turn the relation off and on across the org; the memory-facts actions set its use where a namespace chose none. */
   action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts";
   if_match_sha256?: string | null;
+  /** Answer what the change would do and where it reaches (reach), and refuse as the change would, without saving it. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -28245,6 +28283,7 @@ export interface ProfileRenderOutput {
   section_count: number;
   total_chars: number;
   labels?: string[];
+  applied?: Applied[];
 }
 
 export interface ProfileReplaceInput {

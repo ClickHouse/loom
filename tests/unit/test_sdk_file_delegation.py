@@ -121,6 +121,269 @@ def test_a_named_subject_can_supply_the_only_anchor():
     assert local and local.shortlist(query, expected_commit=_SHA) == tuple(sources)
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which helper returns the error from decoding? Where does AddBundle hand off manifest validation?",
+        "Where is the validation of the manifest delegated by AddBundle? Which helper returns a decode error?",
+        "Find where AddBundle delegates manifest validation and identify the helper returning the decoding failure.",
+        "Locate the helper that propagates the decoding error. Show where AddBundle hands off manifest validation.",
+        "Where's manifest validation handed off by AddBundle? What function returns the decoding error?",
+        "Could you find where AddBundle hands off manifest validation? Please identify the function returning a decoding error.",
+    ],
+)
+def test_each_request_names_one_side_of_the_same_call(question):
+    catalog, sources = _catalog()
+    query = "I pass a malformed manifest to AddBundle, so my archive fails. " + question
+    assert catalog.source_paths_for(query, expected_commit=_SHA) == tuple(sources)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and local.shortlist(query, expected_commit=_SHA) == tuple(sources)
+        assert not local.shortlist(query.replace("decod", "encod"), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "handoff",
+    [
+        "Where is manifest validation delegated to AddBundle?",
+        "Find where AddBundle doesn't delegate manifest validation.",
+        "Where is the validation of the manifest skipped by AddBundle?",
+        "Where is the validation of the manifest delegated by import after storage?",
+        "Find where AddBundle delegates manifest validation and indexing.",
+        "Where does AddBundle delegate the validation of the output?",
+        "Where does AddBundle hand off decode validation?",
+        "Where does it hand off manifest validation?",
+    ],
+)
+def test_reordering_does_not_reverse_the_directed_call(handoff):
+    catalog, sources = _catalog()
+    query = _REPORT + " Which helper returns the decoding error? " + handoff
+    assert not delegated_error(catalog, query)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+_HANDOFF = "Where does import hand off validation for AddBundle?"
+_CONSEQUENCE = (
+    "Which helper returns the decoding error that leaves the archive in an error state "
+    "when the manifest is invalid?"
+)
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        "_, err := validate(manifest)\n    if err != nil { return }",
+        "a.files, dest.err = validate(manifest)",
+        "a.files, a.target.err = validate(manifest)",
+        "_, a.err = validate(manifest)\n    a.err = nil",
+    ],
+)
+def test_a_reported_failure_must_reach_the_receivers_state(store):
+    caller = _CALLER.replace("a.files, a.err = validate(manifest)", store)
+    catalog, sources = _catalog(caller)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("later", "preserved"),
+    [
+        ("a.err, _ = checkBackup(manifest)", False),
+        ("a.err,   _ = backup.Check(manifest) // retry", False),
+        ("_, a.err = retry(manifest)", False),
+        ("a.err, a.files = replace(manifest)", False),
+        ("other.err, _ = checkBackup(manifest)", True),
+        ("a.errBackup, _ = record(a.err)", True),
+        ("if a.err != nil { return }", True),
+    ],
+)
+def test_a_later_tuple_write_must_preserve_the_reported_error(later, preserved):
+    caller = _CALLER.replace("validate(manifest)", f"validate(manifest)\n    {later}")
+    catalog, sources = _catalog(caller)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA) == (
+            tuple(sources) if preserved else ()
+        )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "codec.Decode(nil)",
+        "codec.Decode(other)",
+        "codec.Decode(output.data)",
+        "codec.Decode(dataCopy)",
+    ],
+)
+def test_the_failing_operation_must_read_the_supplied_input(operation):
+    catalog, sources = _catalog(_CALLER, _HELPER.replace("codec.Decode(data)", operation))
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("operation", ["DecodeEntry", "PacketDecodeFunc", "PacketDecodeFn"])
+def test_the_checked_operation_may_read_an_element_of_a_forwarded_slice(operation):
+    caller = """// AddBundle imports a manifest.
+func (a *Archive) AddBundle(input ...[]byte) *Archive {
+    if a.err == nil {
+        var entries map[string]*Entry
+        entries, a.err = validate(input...)
+        return a.attach(filter(entries))
+    }
+    return a
+}
+"""
+    helper = """// validate validates a manifest.
+func validate(values ...[]byte) (map[string]*Entry, error) {
+    n, err := check(values...)
+    if err != nil {
+        return nil, err
+    }
+    out := make(map[string]*Entry, n/2)
+    for i := 0; i < n; i += 2 {
+        entry, err := DecodeEntry(values[i+1])
+        if err != nil {
+            return nil, err
+        }
+        out[string(values[i])] = entry
+    }
+    return out, nil
+}
+"""
+    helper = helper.replace("DecodeEntry", operation)
+    for arg, ok in (("values[i+1]", True), ("nil", False), ("other[i+1]", False)):
+        catalog, sources = _catalog(caller, helper.replace("values[i+1]", arg))
+        local = catalog.with_sources(sources, expected_commit=_SHA)
+        assert local and local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA) == (
+            tuple(sources) if ok else ()
+        )
+
+
+@pytest.mark.parametrize("replacement", ["data = nil", "data, _ = fetch()", "data[0] = 0"])
+def test_a_replaced_input_does_not_prove_a_receiver_error(replacement):
+    helper = _HELPER.replace("    files, err", f"    {replacement}\n    files, err")
+    catalog, sources = _catalog(_CALLER, helper)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "site,setup,closing",
+    [
+        ("caller", "a, _ = getArchive()", ""),
+        ("caller", "manifest, _ = getManifest()", ""),
+        ("caller", "if a.err == nil {\n        a, _ := newArchive()", "\n    }"),
+        ("caller", "if a.err == nil {\n        var _, a Archive", "\n    }"),
+        ("caller", "return", ""),
+        ("caller", "if (false) {", "\n    }"),
+        ("helper", "if ready {\n        var _, data []byte", "\n    }"),
+        ("helper", "if ready {\n        data, _ := fetch()", "\n    }"),
+        ("helper", "return nil, nil", ""),
+        ("helper", "if (false) {", "\n    }"),
+    ],
+)
+def test_receiver_and_input_bindings_must_survive_until_the_error(site, setup, closing):
+    caller, helper = _CALLER, _HELPER
+    if site == "caller":
+        call = "a.files, a.err = validate(manifest)"
+        caller = caller.replace(call, f"{setup}\n    {call}{closing}")
+    else:
+        helper = helper.replace("    files, err", f"    {setup}\n    files, err")
+        if closing:
+            helper = helper.replace(
+                "    return files, nil", "    return files, nil" + closing + "\n    return nil, nil"
+            )
+    catalog, sources = _catalog(caller, helper)
+    query = _HANDOFF + " " + _CONSEQUENCE
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _HANDOFF + " " + _CONSEQUENCE,
+        _HANDOFF + " Which function returns the decoding error that puts my archive "
+        "in an error state when I give AddBundle a corrupt manifest?",
+        _HANDOFF + " Which helper returns the decoding error that can leave my archive "
+        "in an error state when a malformed manifest is passed in?",
+        "Where does AddBundle delegate validation for a manifest? "
+        "Which method propagates the decode failure that puts my archive in a failed state "
+        "for a bad manifest?",
+        "Find where import delegates manifest validation for Archive.AddBundle. "
+        "What function returns the error from decoding that leaves the archive in an error state "
+        "if I supply a corrupt manifest?",
+        "Where is validation of the manifest handed off by AddBundle? "
+        "Identify the helper returning the decoding error that leaves the archive in a failure "
+        "state on a malformed manifest.",
+    ],
+)
+def test_a_failure_report_can_modify_the_requested_error(question):
+    catalog, sources = _catalog()
+    assert catalog.source_paths_for(question, expected_commit=_SHA) == tuple(sources)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and local.shortlist(question, expected_commit=_SHA) == tuple(sources)
+        assert not local.shortlist(question, expected_commit="b" * 40)
+    caller = _CALLER.replace("manifest []byte", "manifest, key []byte").replace(
+        "validate(manifest)", "validate(key)"
+    )
+    catalog, sources = _catalog(caller)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(question, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("import", "export"),
+        ("import", "AddBundle"),
+        ("hand off", "not hand off"),
+        ("validation for", "validation to"),
+        ("validation for", "confirmation for"),
+        ("validation for", "receipt validation for"),
+        ("AddBundle", "Queue.AddBundle"),
+        ("decoding error", "encoding error"),
+        ("returns", "logs"),
+        ("leaves", "never leaves"),
+        ("archive", "manifest"),
+        ("error state", "ready state"),
+        ("manifest", "certificate"),
+        ("invalid", "valid"),
+        ("invalid", "not invalid"),
+        ("invalid", "invalid during recovery"),
+        ("invalid", "invalid and which retries"),
+        ("the manifest is invalid", "I give DeleteBundle a corrupt manifest"),
+    ],
+)
+def test_embedded_failure_must_agree_with_both_sides_of_the_call(change):
+    question = _HANDOFF + " " + _CONSEQUENCE
+    assert change[0] in question
+    catalog, sources = _catalog()
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(question.replace(*change), expected_commit=_SHA)
+
+
 def test_a_second_operation_uses_the_entry_point_and_the_helpers_own_error():
     caller = """// StoreBlocks archives a segment.
 func (d *Depot) StoreBlocks(segment []byte) {
@@ -144,6 +407,25 @@ func convert(data []byte) ([]byte, error) {
     )
     assert local and local.shortlist(query, expected_commit=_SHA) == tuple(sources)
     assert not local.shortlist(query.replace("encryption", "conversion"), expected_commit=_SHA)
+    query = (
+        "Where does StoreBlocks hand off conversion for the segment? "
+        "Which function returns the encryption error that puts the depot in an error state "
+        "when a segment is malformed?"
+    )
+    assert local.shortlist(query, expected_commit=_SHA) == tuple(sources)
+    assert not local.shortlist(query.replace("segment is", "block is"), expected_commit=_SHA)
+    assert not local.shortlist(query.replace("encryption", "conversion"), expected_commit=_SHA)
+    query = (
+        "Where does archive hand off segment conversion for StoreBlocks? "
+        "I’m trying to find which helper returns the encryption error that leaves the depot "
+        "in an error state for a malformed segment."
+    )
+    assert local.shortlist(query, expected_commit=_SHA) == tuple(sources)
+    assert not local.shortlist(
+        query.replace("segment conversion", "record conversion"), expected_commit=_SHA
+    )
+    assert not local.shortlist(query.replace("find which", "ignore which"), expected_commit=_SHA)
+    assert not local.shortlist(query.replace("encryption", "decryption"), expected_commit=_SHA)
 
 
 @pytest.mark.parametrize(

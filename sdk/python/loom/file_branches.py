@@ -9,77 +9,147 @@ from collections.abc import Mapping
 from hashlib import sha256
 from typing import NamedTuple
 
-from loom.file_intent import location_request
+from loom.file_intent import sentences
+from loom.file_selection import _parts
 
 _SETTING = re.compile(
-    r"(?i:(?:(?:when|if) I (?:load|import|parse|convert|deserialize) )?with|"
-    r"when|if|for|I (?:use|set)) +"
-    r"([a-z][a-z_]*) *= *([A-Z][A-Z_]+)"
+    r"(?<!\S)(?i:(?:(?:when|if) )?(?:with|using|for|i (?:use|set)|i've set|i'm using|"
+    r"i (?P<read>load|import|parse|convert|deserialize|decode) with)|when|if) "
+    r"(?P<tick>`?)(?P<name>[a-z][a-z_]*) *= *(?P<value>[A-Z][A-Z_]+)(?P=tick)(?=[ ,]|$)"
 )
-_ENTRY = r"(?:keys?|values?|items?|entries|entry)"
-_INPUT = (
-    r"(?:(?:an?|the|my) )?(?:(?:unknown|unrecognized|unexpected|extra|additional|original) )?"
-    rf"(?:input )?{_ENTRY}(?: in (?:my|the) input)?"
+_EXTRA = re.compile(r"\b(?:unknown|unrecognized|unexpected|extra|additional|undeclared)\b")
+_INPUT = re.compile(
+    r"(?:(?:an?|the|my|this|that|these|those) )?"
+    rf"(?:(?:{_EXTRA.pattern}|original) )?(?:(?:input|incoming) )?"
+    r"(keys?|values?|items?|entries|entry|fields?|propert(?:y|ies))"
+    r"( (?:that )?i (?:didn't|did not) (?:declare|define))?"
+    r"(?: (?:in|from) (?:my |the )?input)?"
 )
-_OUTPUT = (
-    r"(?:(?:an?|the|my) )?(?:(?:result|output)(?: (?:map|mapping|dictionary))?|"
-    r"(?:returned|resulting|loaded) (?:object|data|map|mapping|dictionary))"
+_OUTPUT = re.compile(
+    r" (?:in|to|into) (?:(?:an?|the|my) )?"
+    r"(?:(?:result|output)(?: (?:map|mapping|dict|dictionary))?|"
+    r"(?:returned|resulting|(?P<loaded>loaded)) "
+    r"(?:object|data|map|mapping|dict|dictionary|result|output))$"
 )
+_UNCHANGED = re.compile(r" (?:unchanged|verbatim|intact|as[- ]is)$")
 _OBSERVATION = re.compile(
-    rf"{_INPUT} (?:appears?|arrives?|remains?|shows? up|turns? up|comes? through|is|are) unchanged"
-    r"(?: in (?:my|the|an?) (?:loaded |returned )?(?:mapping|data|object|result|output))?"
+    r" (?:appears?|arrives?|remains?|shows? up|turns? up|comes? (?:back|through)"
+    r"|ends? up|is|are)$"
+)
+_REQUEST = re.compile(
+    r"(?:where(?:'s| (?:is|are|does|do))|(?:which|what) (?:function|method|line|code|branch)"
+    r"|(?:show|tell) me where) "
+)
+_READ = _parts("load import parse convert deserialize decode")
+_WRITE_NAMES = _parts("save export dump serialize encode")
+_ACTIVE = re.compile(
+    r"(?:(?:the code|it|(?P<read>loading|importing|parsing|conversion|deserialization|decoding)) )?"
+    r"(?:cop(?:y|ies)|(?P<forward>pass(?:es)?)|(?P<carry>carr(?:y|ies))) "
 )
 _PASSIVE = re.compile(
-    rf"where (?:is|are|does|do) ({_INPUT}|it|they) (?:get )?(?:copied|passed through)"
+    r" (?:(?:is|are|gets?) )?(?:copied|passed through|carried over)"
+    r"(?: from (?:my |the )?input)?$"
 )
-_ACTIVE = re.compile(
-    r"(?:where does (?:the code|it) copy|"
-    r"(?:which|what) (?:function|method|line|code) copies) "
-    rf"({_INPUT}|it|them)"
-)
-_DESTINATION = re.compile(rf" (?:unchanged |verbatim )?(?:in|to|into) {_OUTPUT}$")
-
-
-_EXTRA = re.compile(r"\b(?:unknown|unrecognized|unexpected|extra|additional)\b")
 
 
 def _unrecognized(key: bytes) -> bytes:
     return sha256(b"unrecognized:" + key).digest()
 
 
+def _incoming(key: bytes) -> bytes:
+    return sha256(b"incoming:" + key).digest()
+
+
 def _setting(name: str, value: str) -> bytes:
     return sha256((name + "=" + value).encode()).digest()
 
 
-def _condition(report: str, action: str) -> tuple[re.Match[str], str, str] | None:
-    if assignment := _SETTING.match(report):
-        tail = report[assignment.end() :]
-        if not tail:
-            return assignment, "", action
-        if tail.startswith(", ") and _OBSERVATION.fullmatch(tail[2:]):
-            return assignment, tail[2:], action
-    elif not report and (assignment := _SETTING.search(action)):
-        if assignment.end() == len(action) and action[: assignment.start()].endswith(" "):
-            return assignment, "", action[: assignment.start()].rstrip(" ,")
+class _Transfer(NamedTuple):
+    source: str
+    output: bool
+    incoming: bool = False
+
+
+def _transfer(text: str, request: re.Match[str] | None) -> _Transfer | None:
+    """Keep the input and output separate even when a report supplies one of them."""
+    if request:
+        text = text[request.end() :]
+    core = _UNCHANGED.sub("", text)
+    target = _OUTPUT.search(core)
+    incoming = bool(target and target["loaded"])
+    if target:
+        core = core[: target.start()]
+        if request:
+            core = re.sub(r" (?:directly|straight)$", "", core)
+    elif not request:
+        # A mapping mentioned in a report need not be the returned one.
+        core = re.sub(r" in (?:my|the|an?) (?:mapping|data|object)$", "", core)
+    action = _UNCHANGED.sub("", core)
+    if request:
+        if passive := _PASSIVE.search(action):
+            return _Transfer(action[: passive.start()], bool(target), incoming)
+        if active := _ACTIVE.match(action):
+            source = action[active.end() :]
+            particle = " through" if active["forward"] else " over" if active["carry"] else ""
+            if source.endswith(particle):
+                return _Transfer(
+                    source.removesuffix(particle), bool(target), incoming or bool(active["read"])
+                )
+    elif negative := re.search(r" (?:isn't|aren't|is not|are not) changed$", action):
+        return _Transfer(action[: negative.start()], bool(target), incoming)
+    elif (action != core or _UNCHANGED.search(text)) and (report := _OBSERVATION.search(action)):
+        return _Transfer(action[: report.start()], bool(target), incoming)
     return None
 
 
 def copy_setting(query: str) -> bytes | None:
-    """Match one option, the entry to preserve and the direction of the copy."""
-    if len(query) > 256 or query.count("=") != 1 or not (request := location_request(query)):
+    """Require a single assignment and a copy of the same entry into the result."""
+    if len(query) > 256 or query.count("=") != 1:
         return None
-    if not (parts := _condition(*request)):
+    key = None
+    entry = ""
+    roles: set[str] = set()
+    output = extra = incoming = False
+    for sentence in sentences(query):
+        text = " ".join(sentence.action.split())
+        if option := _SETTING.search(text):
+            key = _setting(option["name"], option["value"])
+            incoming |= bool(option["read"])
+            before, after = text[: option.start()], text[option.end() :]
+            if before and after:
+                return None
+            text = before.rstrip().removesuffix(",") or after.removeprefix(",").strip()
+            if not text:
+                if sentence.asked:
+                    return None
+                continue
+        text = text.lower()
+        request = _REQUEST.match(text)
+        role = "request" if request else "report"
+        if (
+            role in roles
+            or (not request and sentence.asked)
+            or not (part := _transfer(text, request))
+        ):
+            return None
+        source = part.source
+        if item := _INPUT.fullmatch(source):
+            if entry and item[1] != entry:
+                return None
+            entry = item[1]
+            extra |= bool(item[2] or _EXTRA.search(source))
+        elif not entry or source not in (("they", "them") if entry.endswith("s") else ("it",)):
+            return None
+        roles.add(role)
+        output |= part.output
+        incoming |= part.incoming
+    if not key or not output or "request" not in roles:
         return None
-    assignment, observation, action = parts
-    words = action.lower()
-    if not (dest := _DESTINATION.search(words)):
+    if entry.startswith(("field", "propert")) and not extra:
         return None
-    src = words[: dest.start()]
-    move = _PASSIVE.fullmatch(src) or _ACTIVE.fullmatch(src)
-    if not move or (not observation and move[1] in ("it", "they", "them")):
-        return None
-    key = _setting(assignment[1], assignment[2])
-    return _unrecognized(key) if _EXTRA.search(move[1]) or _EXTRA.search(observation) else key
+    if incoming:
+        return _incoming(key)
+    return _unrecognized(key) if extra else key
 
 
 def _name(expr: ast.AST) -> str:
@@ -316,7 +386,7 @@ def _builtin_set(tree: ast.Module) -> bool:
 
 def _file_copies(
     source: str, names: set[str], tree: ast.Module | None
-) -> list[tuple[bytes, bool]] | None:
+) -> list[tuple[bytes, bool, bool]] | None:
     """A parse failure could hide a competing copy. Drop this shortcut for the listing."""
     # Keep the filter necessary even for a multiline or parenthesized rival.
     if "==" not in source or source.count("[") < 2 or "return" not in source:
@@ -333,7 +403,7 @@ def _file_copies(
     for cls in tree.body:
         if isinstance(cls, ast.ClassDef):
             direct.update(cls.body)
-    keys = []
+    keys: list[tuple[bytes, bool, bool]] = []
     pending: list[ast.AST] = [tree]
     while pending:
         node = pending.pop()
@@ -341,7 +411,10 @@ def _file_copies(
             found = _tail(node, builtin)
             if node not in direct and found:
                 return None
-            keys.extend(found)
+            if found:
+                words = _parts(node.name)
+                incoming = not words.isdisjoint(_READ) and words.isdisjoint(_WRITE_NAMES)
+                keys.extend((key, extra, incoming) for key, extra in found)
         # Functions cannot be declared inside Python expressions.
         pending.extend(n for n in ast.iter_child_nodes(node) if not isinstance(n, ast.expr))
     return keys
@@ -366,13 +439,17 @@ def returned_copies(
         keys = _file_copies(source, names[path], trees.get(path))
         if keys is None:
             return {}
-        for key, extra in keys:
+        for key, extra, incoming in keys:
             # One unknown candidate vetoes either shortcut, regardless of order.
             if key in matches:
                 matches[key] = ""
                 matches.pop(_unrecognized(key), None)
+                matches.pop(_incoming(key), None)
             else:
                 matches[key] = path
                 if extra:
                     matches[_unrecognized(key)] = path
+                    # A loading operation must also iterate the input's keys.
+                    if incoming:
+                        matches[_incoming(key)] = path
     return matches

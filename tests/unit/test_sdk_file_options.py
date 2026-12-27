@@ -139,6 +139,10 @@ def _records(
 
 def _pick(q=_TRACE, *, expected=(), **kwargs):
     cat, src = _records(**kwargs)
+    _check_choices(cat, src, q, expected)
+
+
+def _check_choices(cat, src, q, expected):
     local = cat.with_sources(src, expected_commit=_COMMIT)
     lazy = cat.defer_sources(lambda *args: src, expected_commit=_COMMIT)
     assert local and lazy
@@ -164,6 +168,44 @@ def _pick(q=_TRACE, *, expected=(), **kwargs):
 def test_the_bridge_and_two_endpoints_are_kept_in_flow_order(query, reverse, direct):
     first = _START.replace("copyPolicy(a.policy)", "a.policy") if direct else _START
     _pick(query, first=first, expected=_PATHS, reverse=reverse)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "how it chooses the message name",
+        "the message name that it uses",
+        "the message name it's choosing",
+        "the message name it is selecting",
+        "how it's using the message name",
+        "the message name that the picker is choosing",
+        "its choice of the message name",
+        "choosing the message name",
+    ],
+)
+def test_active_and_nominal_choices_bind_the_same_property(selection):
+    q = _TRACE.replace("the choice of message name", selection)
+    _pick(q, expected=_PATHS)
+    _pick(q.replace("message name", "message body"))
+    _pick(q.replace("message name", "customer name"))
+    _pick(q.replace("pick time", "send time"))
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "how it logs the message name",
+        "the message name that it never uses",
+        "the message name that the sender uses",
+        "the message name the sender is choosing",
+        "the message name it's not choosing",
+        "the message name it's storing",
+        "its choice of the cached message name",
+        "choosing and storing the message name",
+    ],
+)
+def test_another_consumer_or_action_cannot_supply_the_choice(selection):
+    _pick(_TRACE.replace("the choice of message name", selection))
 
 
 @pytest.mark.parametrize(
@@ -318,8 +360,9 @@ def test_another_declaration_or_build_variant_can_hide_a_competitor(extra):
 
 
 def test_a_thin_install_does_not_need_a_go_parser(monkeypatch):
+    cat, src = _records()
     monkeypatch.setitem(sys.modules, "tree_sitter_go", None)
-    _pick()
+    _check_choices(cat, src, _TRACE, ())
 
 
 @pytest.mark.parametrize(
@@ -327,6 +370,8 @@ def test_a_thin_install_does_not_need_a_go_parser(monkeypatch):
     [
         "How does UseEscapedName create a folder? ",
         "How does UseEscapedName handle an unescaped name? ",
+        "How does UseEscapedName delete an escaped name? ",
+        "How does UseEscapedName keep a name if escaped by a client? ",
         "Where is UseEscapedName missing? ",
     ],
 )
@@ -442,6 +487,162 @@ def test_filtered_tests_cannot_supply_a_competing_implementation():
     assert cat.with_sources(src, expected_commit=_COMMIT) is None
     local = cat.with_sources({p: src[p] for p in cat.source_paths}, expected_commit=_COMMIT)
     assert local and local.shortlist(_TRACE, expected_commit=_COMMIT) == _PATHS
+
+
+_PASSAGE = "How does UseEscapedName get from the admin setting into the name picker's options?"
+_CHOICE = "How is the message name chosen at pick time?"
+_FLOW = (
+    "How does UseEscapedName get from the admin into the options given to the name picker, "
+    "and how does that affect which message name is used at pick time?"
+)
+_NEED = "I need an escaped space to stay in one name."
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _FLOW,
+        _FLOW + " " + _NEED,
+        _NEED + " " + _FLOW,
+        "How does the admin pass UseEscapedName into the name picker's options? "
+        "What effect does it have on the message name selected at pick time? "
+        "An escaped space must remain in a single name.",
+        "How is UseEscapedName read from the admin setting and passed into the options "
+        "the name picker receives? How does it change the choice of message name at pick time?",
+        "How does the admin's UseEscapedName setting reach the options for the name picker "
+        "and affect which message name it chooses at pick time?",
+        "How does UseEscapedName get from an admin into the options given to a name picker? "
+        "How does that affect which message name the picker uses at pick time? "
+        "An escaped dot needs to stay in one name.",
+    ],
+)
+def test_setting_owner_consumer_and_choice_bind_across_the_question(query):
+    _pick(query, expected=_PATHS)
+    _pick(query, missing="inherits")
+    _pick(query, last=_END.replace("name = msg.EscapedName()", "name = msg.Name"))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("get from", "return to"),
+        ("from the admin", "from the worker"),
+        ("given to", "obtained from"),
+        ("name picker", "picker name"),
+        ("that affect", "the queue affect"),
+        ("affect which", "not affect which"),
+        ("which message name", "which folder name"),
+        ("at pick time", "at read time"),
+        ("is used", "is cached"),
+        ("escaped space", "unescaped space"),
+        ("one name", "a folder"),
+        ("to stay", "to disappear"),
+        ("to stay", "not to stay"),
+        ("to stay", "to stay only after a retry"),
+        ("one name.", "one name. Where is the cache?"),
+    ],
+)
+def test_a_mismatched_effect_or_preservation_subject_cannot_select_a_route(change):
+    query = _FLOW + " " + _NEED
+    assert change[0] in query
+    _pick(query.replace(*change))
+
+
+def test_a_setting_name_as_data_or_an_unrelated_selector_cannot_supply_a_role():
+    _pick(_ASK.split("? ")[1] + " A name can contain an escaped UseEscapedName.")
+    _pick(
+        _FLOW.replace("UseEscapedName", "useescapedname")
+        + " I want to keep an escaped UseEscapedName in one name."
+    )
+    _pick(_FLOW.replace("is used", "the sender uses"))
+
+
+def test_the_stage_of_selection_must_name_the_implementing_operation():
+    query = (
+        "How is UseEscapedName passed from the admin to the options for the name picker? "
+        "How does this affect which message name it uses when picking? "
+        "I need an escaped space preserved within a single name variable."
+    )
+    _pick(query, expected=_PATHS)
+    _pick(query.replace("when picking", "when filtering"))
+    _pick(query.replace("when picking", "when not picking"))
+    _pick(query.replace("name variable", "folder variable"))
+    _pick(query.replace("a single", "another"))
+    _pick(query, last=_END.replace(" Pick(", " Filter("))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _PASSAGE + " " + _CHOICE,
+        _CHOICE + " " + _PASSAGE,
+        _TRACE.replace("through", "via"),
+        "Could you please " + _TRACE.replace("Trace", "trace"),
+        "Follow UseEscapedName from the admin setting through the options for the name picker. "
+        "Which message name does it choose at pick time?",
+        "Where’s UseEscapedName passed from the admin setting to the name picker’s options? "
+        + _CHOICE,
+        "Trace the admin setting UseEscapedName through the options for the name picker. "
+        "What message name does it use at pick time?",
+    ],
+)
+def test_a_setting_and_its_final_choice_can_be_asked_separately(query):
+    _pick(query, expected=_PATHS)
+    _pick(query.replace("message name", "message subject"))
+    _pick(query.replace("name picker", "name sender"))
+    _pick(query, missing="calls")
+
+
+def test_the_owner_and_choice_are_bound_to_the_named_setting():
+    def rename(text):
+        return (
+            text.replace("Admin", "Panel")
+            .replace("EscapedName", "CanonicalKey")
+            .replace("msg.Name", "msg.Key")
+            .replace("Message", "Request")
+            .replace("Pick", "Check")
+        )
+
+    sources = dict(first=rename(_START), middle=rename(_PASS), last=rename(_END))
+    query = (
+        "How does UseCanonicalKey flow from the panel setting to the key checker's options? "
+        "Which request key does it use at check time?"
+    )
+    _pick(query, **sources, expected=_PATHS)
+    _pick(query.replace("request key", "key request"), **sources)
+    _pick(query.replace("panel setting", "admin setting"), **sources)
+    query = (
+        "How does UseCanonicalKey flow from the panel into the options sent to the key checker? "
+        "How does this change which request key gets used at check time? "
+        "I want to keep a canonical prefix in the same key."
+    )
+    _pick(query, **sources, expected=_PATHS)
+    _pick(query.replace("canonical prefix", "raw prefix"), **sources)
+    _pick(query.replace("request key", "request name"), **sources)
+    _pick(query.replace("at check time", "when checking"), **sources, expected=_PATHS)
+    _pick(query.replace("at check time", "when picking"), **sources)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _PASSAGE,
+        _CHOICE,
+        _PASSAGE.replace("from", "to").replace("into", "from") + " " + _CHOICE,
+        _PASSAGE.replace("does", "doesn't") + " " + _CHOICE,
+        _PASSAGE.replace("get", "disappear") + " " + _CHOICE,
+        _PASSAGE.replace("admin setting", "admin default setting") + " " + _CHOICE,
+        _PASSAGE + " " + _CHOICE.replace("chosen", "logged"),
+        _PASSAGE + " " + _CHOICE.replace("message name", "name message"),
+        _PASSAGE + " " + _CHOICE.replace("at pick time", "before pick time"),
+        _PASSAGE + " " + _CHOICE + " Which tests cover it?",
+        _PASSAGE + " " + _PASSAGE,
+        "Delete the escaped name. " + _TRACE,
+        "An escaped name is required when storage fails. " + _TRACE,
+    ],
+)
+def test_repeated_or_contradictory_roles_do_not_establish_an_option_trace(query):
+    _pick(query)
 
 
 @pytest.mark.parametrize(

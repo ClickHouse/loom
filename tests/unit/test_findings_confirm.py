@@ -1,10 +1,11 @@
 """`knowledge.links.confirm`: a person who administers the namespace adds their decided
-assertion of a finding's link, carrying the record's identity tuple. Every finding the
-caller cannot confirm because it is not there for them answers one 404; the record is
-read under the finding's lease with sequential consistency, so a rewrite that moved the
-link answers 409 `finding_changed`; a relation refused now, before the lease or by the
-link store under it, confirms nothing; an agent, MCP and a token bounded below the
-namespace are refused."""
+assertion of a finding's link, carrying the record's identity tuple and removal entries.
+Every finding the caller cannot confirm because it is not there for them, a record their
+label scope hides or only the namespace's derived shadow holds included, answers one 404,
+before the lease or under it; the record is read under the finding's lease with
+sequential consistency, so a rewrite that moved the link answers 409 `finding_changed`; a
+relation refused now, before the lease or by the link store under it, confirms nothing;
+an agent, MCP and a token bounded below the namespace are refused."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -22,6 +24,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.identity.domain import relations
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS, honours_read_scope
 from server.identity.domain.relations import AttributeDef, RelationDef
@@ -49,13 +52,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     return World().install(monkeypatch)
 
 
-def stored(world: World, item: str = ISSUE_2, key: str = "k1") -> str:
-    """A finding the agent wrote; its address."""
+def stored(
+    world: World, item: str = ISSUE_2, key: str = "k1", removals: tuple[str, ...] = ()
+) -> str:
+    """A finding the agent wrote, its record carrying `removals`; its address."""
     world.actor = "process:bot"
-    asyncio.run(records.write_record(record(item, key=key)))
+    asyncio.run(records.write_record(record(item, key=key), removals=removals))
     world.actor = PERSON
     world.reads.clear()
     return world.owner(key)
+
+
+def record_ids(world: World, key: str = "k1") -> set[str]:
+    return {r["record_id"] for r in world.active((NS, SCHEMA, key))}
 
 
 def confirm(finding: str, from_address: str = ISSUE_2, namespace: str = NS) -> Any:
@@ -139,31 +148,54 @@ def test_a_lead_only_relation_stays_a_lead(world: World) -> None:
     assert confirm(owner).authority == "lead"
 
 
-def test_the_reads_under_the_lease_are_sequential_decisions(world: World) -> None:
+def test_the_reads_are_sequential_decisions(world: World) -> None:
+    """The record read before the lease, and the record and links reads under it."""
     owner = stored(world)
     confirm(owner)
 
+    assert [r.what for r in world.reads][:2] == ["heads", "heads"]
     assert {r.what for r in world.reads} == {"heads", "links"}
     assert all(r.sequential and r.decision for r in world.reads)
 
 
-async def _narrowed(org: str, targets: Iterable[str] | None) -> LabelScope:
-    """A label scope that may leave out rows of each target."""
-    named = tuple(sorted(targets or ()))
-    return LabelScope(targets=named, unheld={ns: ("team#1",) for ns in named})
+def test_the_confirmation_carries_the_records_removal_entries(world: World) -> None:
+    """Fails when a confirmation is stored without the entries of the record it confirms:
+    a reader the record is hidden from would be served the person's link row."""
+    removals = ("ops#1:everyone",)
+    owner = stored(world, removals=removals)
+
+    confirm(owner)
+
+    person = next(
+        r for r in world.links.newest_links().values() if r["asserter"].startswith("person:")
+    )
+    assert (person["namespace"], person["label_set_id"], person["reach_removed"]) == (
+        NS,
+        0,
+        list(removals),
+    )
 
 
 @pytest.mark.parametrize(
     "case",
-    ["other namespace", "label scope", "unparsable", "inactive schema", "no schema", "no record"],
+    [
+        "other namespace",
+        "hidden record",
+        "shadow only",
+        "unparsable",
+        "inactive schema",
+        "no schema",
+        "no record",
+    ],
 )
-def test_every_missing_finding_answers_one_404(
-    world: World, case: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_every_missing_finding_answers_one_404(world: World, case: str) -> None:
     owner = stored(world)
     finding = owner
-    if case == "label scope":
-        monkeypatch.setattr(findings.label_scope, "scope", _narrowed)
+    if case == "hidden record":
+        world.hidden |= record_ids(world)
+    elif case == "shadow only":
+        world.superseded |= record_ids(world)
+        world.put_head((shadow_of(NS), SCHEMA, "k1"), ISSUE_2, record_id="shadowed")
     elif case == "other namespace":
         finding = owner.replace(f"record:{NS}/", "record:ops/")
     elif case == "unparsable":
@@ -174,7 +206,7 @@ def test_every_missing_finding_answers_one_404(
         world.schema_status = None
     else:
         finding = world.owner("k-missing")
-    calls = len(world.links.calls)
+    calls, taken = len(world.links.calls), len(world.taken)
 
     with pytest.raises(NotFoundError) as missing:
         confirm(finding)
@@ -183,6 +215,67 @@ def test_every_missing_finding_answers_one_404(
         "code": "RESOURCE_NOT_FOUND",
         "message": "No such finding in this namespace.",
     }
+    assert len(world.links.calls) == calls
+    assert len(world.taken) == taken, "a finding not there for the caller takes no lease"
+
+
+def test_a_repeat_confirmation_moves_the_records_removal_entries_onto_the_finding(
+    world: World,
+) -> None:
+    """Fails when a confirmation that asserts nothing new leaves the finding's rows with the
+    removal entries they were written under. The record's changed since (under Postgres a
+    record takes those of its writer's memory row, which changes apart from it), and a row
+    that keeps a dropped entry is hidden from a reader the record now admits. The person's
+    row and the agent's link take the record's entries, each keeping its writer, and the
+    repeat still answers `written: false`."""
+    owner = stored(world, removals=("ops#1:everyone",))
+    assert confirm(owner).written is True
+    for r in world.active((NS, SCHEMA, "k1")):
+        r["reach_removed"] = []
+
+    assert confirm(owner).written is False
+
+    rows = world.links.newest_links().values()
+    assert sorted((r["asserter"], r["actor"], r["reach_removed"]) for r in rows) == [
+        ("agent:process:bot", "process:bot", []),
+        ("person:human:ana@example.com", PERSON, []),
+    ]
+
+
+def test_a_namespace_the_label_scope_may_narrow_confirms_a_record_it_admits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace that holds some row the person's label scope leaves out
+    refuses every finding of it: the record is judged by its own entries, and one that
+    carries none of those the scope leaves out is confirmed."""
+    owner = stored(world)
+
+    async def narrowed(org: str, targets: Iterable[str] | None) -> LabelScope:
+        named = tuple(sorted(targets or ()))
+        return LabelScope(targets=named, unheld={ns: ("team#1:everyone",) for ns in named})
+
+    monkeypatch.setattr(label_scope, "scope", narrowed)
+
+    assert confirm(owner).written is True
+    assert world.live(owner) == [
+        ("agent:process:bot", "suspected_cause", ISSUE_2, "inferred", "lead"),
+        ("person:human:ana@example.com", "suspected_cause", ISSUE_2, "decided", "strong"),
+    ]
+
+
+def test_a_record_hidden_under_the_lease_answers_the_same_404(world: World) -> None:
+    """The record is hidden from the caller by the time the lease is held (a grant
+    revoked meanwhile): the read under the lease answers as for a missing finding, and
+    never a 409 naming what the hidden version holds."""
+    owner = stored(world)
+    stored(world, ISSUE_3)
+    world.on_take.append(lambda: world.hidden.update(record_ids(world)))
+    calls = len(world.links.calls)
+
+    with pytest.raises(NotFoundError) as missing:
+        confirm(owner, ISSUE_2)
+
+    assert missing.value.message == "No such finding in this namespace."
     assert len(world.links.calls) == calls
 
 
@@ -271,8 +364,8 @@ def test_a_relation_the_link_store_refuses_under_the_lease_confirms_nothing(
 
 
 def test_a_lagging_replica_cannot_let_a_moved_finding_be_confirmed(world: World) -> None:
-    """A replica without the rewrite answers the old item to a plain read; the read under
-    the lease is sequential, sees the rewrite and refuses."""
+    """A replica without the rewrite answers the old item to a plain read; the reads are
+    sequential, see the rewrite and refuse."""
     owner = stored(world)
     old = world.head((NS, SCHEMA, "k1"))
     stored(world, ISSUE_3)

@@ -370,7 +370,11 @@ server), the `quote` a doc, memory or live citation ends with
 ([quotes](../architecture/assistant.md#quotes)), and `decision`, a `CitationDecision`
 for a citation of a decision
 ([decision citations](../architecture/assistant.md#decision-citations); null for any
-other citation and from an older server)), and its `support` (`AssistantSupport`:
+other citation and from an older server)), its `decisionHistory`, one `DecisionHistory`
+per decision it cites two or more versions of, each `HistoryVersion` naming its
+`citation`'s 1-based number
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`[]` from an older server), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
 `AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL

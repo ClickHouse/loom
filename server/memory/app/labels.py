@@ -84,6 +84,7 @@ from server.core import (
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.error_summary import error_summary
 from server.core.errors import (
+    RUN_INCOMPLETE_NEXT_STEP,
     BackendUnavailableError,
     DerivationPendingError,
     DerivationRequiredError,
@@ -153,8 +154,6 @@ from server.observability.invocation import call_transport
 from server.operations.base import Role
 from server.settings import settings
 
-log = logging.getLogger(__name__)
-
 if TYPE_CHECKING:
     from fastapi import HTTPException
 
@@ -166,6 +165,8 @@ if TYPE_CHECKING:
     from server.memory.store import Identity, MemoryRow
     from server.memory.store.records import ActiveRecord
     from server.operations.base import Operation
+
+log = logging.getLogger(__name__)
 
 # `{fields}` in a refusal text: the fields the write's op takes besides `labels` to declare
 # a derivation (`_derivation_fields`).
@@ -216,15 +217,17 @@ DERIVATION_PENDING_TEXT: Final = (
 LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
 )
+# A person's write held by the namespace reads its run's chain lost, which the MCP session's
+# run beside the chain never holds (`run_reads.label_reads`): its advice names no session.
 RUN_INCOMPLETE_TEXT: Final = (
     "This run, a run it continues or the run the write cites lost reads while their record "
     "could not be stored, so this write's label is unknown; nothing was stored. Write from "
     "a new run that neither continues nor cites a run that lost reads."
 )
 RUN_ITEMS_LOST_TEXT: Final = (
-    "This run, a run it continues or the run the write cites read restricted documents "
-    "whose reads were not all recorded, so this write's label is unknown; nothing was "
-    "stored. Write from a new run that neither continues nor cites a run that lost reads."
+    "This run, a run it continues, the run the write cites or the MCP session's run read "
+    "restricted documents whose reads were not all recorded, so this write's label is "
+    "unknown; nothing was stored. " + RUN_INCOMPLETE_NEXT_STEP
 )
 IDENTITY_ITEMS_LOST_TEXT: Final = (
     "Reads of restricted documents this writer made within labels_token_run_window_s may "
@@ -364,9 +367,9 @@ class Declares(Protocol):
     def derived_from_run(self) -> str: ...
 
 
-class SourceRef(Protocol):
-    """A stored row a derived row is built from, as `derive_label` reads it: a memory row
-    or a document head, with its namespace and label columns."""
+class LabelledRow(Protocol):
+    """A stored row as a read serves its label (`view_of`): a memory row or a document,
+    with its namespace and the label columns that name namespaces."""
 
     @property
     def namespace(self) -> str: ...
@@ -375,10 +378,15 @@ class SourceRef(Protocol):
     def input_namespaces(self) -> Sequence[str]: ...
 
     @property
-    def label_set_id(self) -> int: ...
+    def reach_removed(self) -> Sequence[str]: ...
+
+
+class SourceRef(LabelledRow, Protocol):
+    """A stored row a derived row is built from, as `derive_label` reads it: a memory row
+    or a document head, with its namespace and label columns."""
 
     @property
-    def reach_removed(self) -> Sequence[str]: ...
+    def label_set_id(self) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -871,22 +879,39 @@ async def resolve_outcome(
     if ev.incomplete or ev.mirror_without_items:
         raise DerivationPendingError(RUN_ITEMS_LOST_TEXT, run_incomplete=True)
     if ev.identity_incomplete or ev.token_unrecorded:
-        raise DerivationPendingError(IDENTITY_ITEMS_LOST_TEXT, held_s=_identity_held_s(ev))
+        held_s = await _identity_held_s(ctx, ev)
+        raise DerivationPendingError(IDENTITY_ITEMS_LOST_TEXT, held_s=held_s)
     items = {*(e.item for e in ev.entries), *ev.cited, *(revising.items if revising else ())}
     return await _resolve(ctx, items, _write_person(ctx, ev, revising), requested, revising)
 
 
-def _identity_held_s(ev: rules.ItemEvidence) -> int:
+async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:
     """How long the writer identity's hold may last, in seconds: until a token run's read
     first made by `unrecorded_until` can no longer stand for a read within
-    `labels_token_run_window_s`, and at most the whole window for a lost read's marker,
-    whose time is not read."""
+    `labels_token_run_window_s`, and until the newest marker of its lost reads leaves that
+    window (`_lost_marker_s`)."""
+    start = run_reads.window_start()
     held = 0.0
     if ev.token_unrecorded:
-        held = (ev.unrecorded_until - run_reads.window_start()).total_seconds()
+        held = (ev.unrecorded_until - start).total_seconds()
     if ev.identity_incomplete:
-        held = max(held, float(settings.labels_token_run_window_s))
+        held = max(held, await _lost_marker_s(ctx, start))
     return max(1, math.ceil(held))
+
+
+async def _lost_marker_s(ctx: WriteContext, start: datetime) -> float:
+    """The seconds until the writer identity's newest lost-read marker leaves the window
+    that begins at `start` (`run_reads.identity_lost_at`); the whole window, the longest a
+    marker holds, when its time cannot be read or no marker is found."""
+    window = float(settings.labels_token_run_window_s)
+    key = run_reads.writer_key(ctx.principal, ctx.auth)
+    if not key:
+        return window
+    try:
+        at = await run_reads.identity_lost_at(ctx.org, key)
+    except run_reads.RunReadsUnavailable:
+        return window  # the retry hint stays an upper bound
+    return window if at is None else min(window, (at - start).total_seconds())
 
 
 async def _resolve(
@@ -1728,7 +1753,7 @@ async def _evidence(
     rows, (read, unread) = cited_rows.result(), reached.result()
     carried = {e for row in rows for e in evidence_of(row)}
     targets = sorted({naming.target_of(str(row["namespace"])) for row in rows})
-    known = await run_reads.label_state(ctx.org, [*read, *targets], also=unread)
+    known = await run_reads.label_state(ctx.org, [*read, *targets], without_defaults=unread)
     # A declared namespace the writer does not read adds its own entry alone.
     kept = {entry_text(ServedEntry(n, int(known[n].incarnation))) for n in unread}
     declared_entries = {entry_text(e) for e in run_reads.served_entries(known, read)} | kept
@@ -2985,23 +3010,21 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
 Lapses = dict[str, Mapping[str, tuple[Removal, LapseReason]]]
 
 
-async def view_of(org: str, row: Any, lapses: Lapses | None = None) -> LabelView | None:
-    """The label a read serves with `row` (a mapping, or an object with the label columns
-    as attributes), a row the reader is served: its label namespaces, whether its label
-    holds a person's entry, and its removal entries that lapsed whose namespace the reader
-    holds, each with why. None for a row with neither a label entry nor a lapsed entry: no
-    reader learns of a label from a row it is not served. An answer of many rows passes
-    one `lapses` for them all."""
+async def view_of(org: str, row: LabelledRow, lapses: Lapses | None = None) -> LabelView | None:
+    """The label a read serves with `row`, a row the reader is served: its label
+    namespaces, whether its label holds a person's entry, and its removal entries that
+    lapsed whose namespace the reader holds, each with why. None for a row with neither a
+    label entry nor a lapsed entry: no reader learns of a label from a row it is not
+    served. An answer of many rows passes one `lapses` for them all."""
     from server.auth import authz
 
-    get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
-    entries = [str(e) for e in get("input_namespaces", ()) or ()]
-    removed = sorted({str(e) for e in get("reach_removed", ()) or ()})
+    entries = [str(e) for e in row.input_namespaces]
+    removed = sorted({str(e) for e in row.reach_removed})
     if not entries and not removed:
         return None
     lapsed: list[LapsedEntry] = []
     if removed:
-        target = naming.target_of(str(get("namespace", "") or ""))
+        target = naming.target_of(row.namespace)
         held = None if lapses is None else lapses.get(target)
         if held is None:
             try:

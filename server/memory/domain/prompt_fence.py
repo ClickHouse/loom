@@ -258,16 +258,18 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # under a citation's `decision`): its decision maker and owner, read off the decision's
 # row, whose class the citation keeps no trace of, its source's title and its quote's
 # speaker, which the quoted document's upstream wrote whatever the row's class, and the
-# line built from all four; what the citation itself copies of the item its read served
-# (`AssistantCitation` under `citations`, `citation_fields.display_fields`): its title, for
-# a decision its source's title, the start of its text, for a decision the statement its
-# row holds (`decision_statement.memory_value`), a discussion's topic, its tags, its
-# locator (`origin`) and its quote (`AssistantCitation.quote`), words of the item's text
-# or, for a citation a provider citation span verified, the read text the span cites, the
-# citation naming no class of the item; the decision maker and owner a pack's guidance
-# entry of a decision line names (`ContextUseGuidance` under `use_guidance`), read off the
+# line built from all four, which a version of the answer's change history shows again
+# (`HistoryVersion.line`, under `versions`); what the citation itself copies of the item
+# its read served (`AssistantCitation` under `citations`,
+# `citation_fields.display_fields`): its title, for a decision its source's title, the
+# start of its text, for a decision the statement its row holds
+# (`decision_statement.memory_value`), a discussion's topic, its tags, its locator
+# (`origin`) and its quote (`AssistantCitation.quote`), words of the item's text or, for a
+# citation a provider citation span verified, the read text the span cites, the citation
+# naming no class of the item; the decision maker and owner a pack's guidance entry of a
+# decision line names (`ContextUseGuidance` under `use_guidance`), read off the
 # decision's record, naming no class of its decision (no other answer holds those fields,
-# nor the decision fields above, on a record under `citations`, `decision` or
+# nor the decision fields above, on a record under `citations`, `decision`, `versions` or
 # `use_guidance`:
 # `ANY_CLASS_UNDER_HELD_BY` in `tests/unit/test_untrusted_fence.py`); and what a mined
 # decision's quotes show of the meeting, chat or document it was mined from (its words,
@@ -306,6 +308,7 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "rests_on": frozenset({"scenario", "successor_scenario"}),
     "citations": frozenset({"title", "snippet", "topic", "tags", "origin", "quote"}),
     "use_guidance": frozenset({"decision_maker", "owner"}),
+    "versions": frozenset({"line"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     # a decision version's statement on `memory.history` (`DecisionVersionOut`), read from
     # the decision's records, whose class the version keeps no trace of, and any of which

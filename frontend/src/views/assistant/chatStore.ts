@@ -654,7 +654,7 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onCitations: (citations, landed, unknownNames, read, scope, coverage, set, clarification) => {
+        onCitations: (citations, landed, unknownNames, read, scope, coverage, set, decisionHistory, clarification) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
@@ -675,6 +675,7 @@ async function answer(
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
             ...(set.unread ? { unreadCount: set.unread } : {}),
             ...(homeOnly ? { homeOnly: true as const } : {}),
+            ...(decisionHistory.length > 0 ? { decisionHistory } : {}),
           }));
         },
         // Display only: the steps are not said (the live region keeps card lines and the end).

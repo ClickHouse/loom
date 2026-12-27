@@ -1,26 +1,29 @@
 """Every statement that makes a chunk live writes its vector copy row and its index row
 first.
 
-Each chunk row that carries a vector has a row in `loom.chunk_ivf`, the narrow coded
-copy of its vector (`server/knowledge/domain/vector_copy.py`), whatever its namespace's
-search method, except in a derived shadow, which a search only scans
-(`vector_copy.holds`). A namespace whose document vector search method is `hnsw` also has
-a row in `loom.chunk_vectors` for each live chunk of the serving model. A live chunk with no
-copy or index row is a chunk a read of those tables misses, so the order is fixed here,
-for the three ways a chunk becomes live: a batch insert, a copy (a move's, a re-flag's
-or a tag rewrite's) and a restore. The copy row goes in first, then the index row, and
-the failure of either is the write's failure, before `loom.chunks` holds anything. A
-chunk statement that fails after them leaves rows with no live chunk, which no read
-returns.
+Each chunk row no erasure stamped, of a model the copies are for, whose write carried a
+vector the copy can hold, though the row may store it empty, has a row in
+`loom.chunk_ivf`, the narrow coded copy of its vector
+(`server/knowledge/domain/vector_copy.py`, which says when a copy is complete), whatever
+its namespace's search method, except in a derived shadow, which a search only scans
+(`vector_copy.holds`). A namespace whose document vector search method
+is `hnsw` also has a row in `loom.chunk_vectors` for each live chunk of the serving
+model. A live chunk with no copy or index row is a chunk a read of those tables misses,
+so the order is fixed here, for the three ways a chunk becomes live: a batch insert, a
+copy (a move's, a re-flag's or a tag rewrite's) and a restore. The copy row goes in
+first, then the index row, and the failure of either is the write's failure, before
+`loom.chunks` holds anything. A chunk statement that fails after them leaves rows with no
+live chunk, which no read returns.
 
 A row of a namespace with a serving centroid generation takes its cluster, assigned by
 the process's cached centroids; any other row the fresh tier (`cid` 0), which every read
 probes, so a row is found by the first read after its write either way.
 
 Every write takes its copy rows, with no gate: the runner applies the migration
-`VECTORS_IN_COPY_MIGRATION` only once every copy is complete, and the build before this
-one, which serves beside it during a rolling upgrade, erases the copy too. A restore
-writes no copy row: the copy keeps the rows of retired versions.
+`VECTORS_IN_COPY_MIGRATION` only after it completed every copy no back-fill had
+(`vector_copy`), and the build before this one, which serves beside it during a rolling
+upgrade, erases the copy too. A restore writes no copy row: the copy keeps the rows of
+retired versions.
 
 Once every live replica of every deployment runs `VECTORS_IN_COPY_MIGRATION`
 (`vectors_dropped`), a chunk of a namespace that drops its vector

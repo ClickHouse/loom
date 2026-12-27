@@ -318,9 +318,9 @@ def item_evidence(
     writer_key: str,
     context: tuple[str, str] | None,
     recorded: bool,
-    token_reads: Iterable[MirrorRead] = (),
-    unrecorded_until: datetime = datetime.min,
-    since: datetime = datetime.min,
+    token_reads: Iterable[MirrorRead],
+    unrecorded_until: datetime,
+    since: datetime,
     truncated: bool = False,
 ) -> ItemEvidence:
     """The item evidence of a write's item entries, of `lost`, the keys that lost item

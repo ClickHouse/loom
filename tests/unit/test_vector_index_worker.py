@@ -88,9 +88,16 @@ from tests.unit.clock_fake import ManualClock
 S = index_state.sql(DOCUMENT_INDEX)
 # The deployment-wide read of the slots the clusters' upkeep reads each pass after the
 # `hnsw` turns (`vector_index_build._after_pass`) when a namespace holds a state row: its
-# `maintenance` and `generation` rows.
+# `maintenance`, `generation` and `clusters` rows. The same statement reads the `clusters`
+# rows of the builds in flight (`build.pass_flights`) and the rows the `ivf` pass reads
+# when a namespace's method is `hnsw` (`vector_ivf_build._PASS_SLOTS`), which then reads
+# the copy rows of those namespaces alone, none of which has a clusters build here.
 _UPKEEP_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
-_UPKEEP_SLOT_NAMES = {"generation", "maintenance"}
+_UPKEEP_SLOT_NAMES = {"generation", "maintenance", "clusters"}
+_READ_SLOT_NAMES = _UPKEEP_SLOT_NAMES | {methods.TABLE_SLOT}
+_PAIRED_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace(
+    "<of>", index_state.OF_PAIRS
+)
 # The times, as ages in seconds, of a ready index whose parts the build moved in twice
 # the fake's TTL merge period and an audit period ago (`Pass.ttl_grace_s`).
 _MERGED = {vi.STARTED_AT: 34_000, vi.DROPPED_AT: 33_990, vi.READY_AT: 33_000}
@@ -476,9 +483,12 @@ class _CH:
             return [self._neighbour(scope, k) for k in [k for k in kept if k != own][: p["k"]]]
         if sql in (budget.CACHE_BYTES, budget.CACHE_BYTES_ALL_REPLICAS):
             return [{"replica": "ch-1", "bytes": self.cache_used}]
-        if sql == _UPKEEP_SLOTS and "maintenance" in p["slots"]:
-            assert set(p["slots"]) <= _UPKEEP_SLOT_NAMES
-            return []  # the clusters' upkeep: an `hnsw` build holds none of its slots
+        if sql == _UPKEEP_SLOTS:
+            assert set(p["slots"]) <= _READ_SLOT_NAMES
+            return []  # an `hnsw` build holds none of the clusters' slots
+        if sql == _PAIRED_SLOTS:
+            assert p["slots"] == [methods.COPY_SLOT]
+            return []  # no copy counted yet: its graph serves, and no clusters build begins
         if sql == repo.LOAD_PROBE_STAGING:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             staged = self.staging.get(scope, [])
@@ -672,9 +682,9 @@ def _drops(ch: _CH) -> int:
 
 
 def _build_statements(ch: _CH, held: int = 0) -> list[str]:
-    """The statements since call `held` of the `hnsw` build: every one but the upkeep's
-    read of its slots (`_UPKEEP_SLOTS`)."""
-    return [sql for _, sql, _, _ in ch.calls[held:] if sql != _UPKEEP_SLOTS]
+    """The statements since call `held` of the `hnsw` build: every one but the reads of
+    the slots of the upkeep and the `ivf` pass (`_UPKEEP_SLOTS`, `_PAIRED_SLOTS`)."""
+    return [sql for _, sql, _, _ in ch.calls[held:] if sql not in (_UPKEEP_SLOTS, _PAIRED_SLOTS)]
 
 
 async def _until(
