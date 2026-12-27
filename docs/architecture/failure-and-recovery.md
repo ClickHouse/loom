@@ -862,7 +862,10 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
   of that count, and the count while the rows cannot be read.
 - **Within a host.** With `LOOM_WEB_WORKERS > 1`, processes share one bucket table in a
   memory-mapped file (`LOOM_RATELIMIT_SHARED=auto`, `LOOM_RATELIMIT_SHARED_PATH`,
-  `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`.
+  `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`. The file
+  belongs on a tmpfs, a memory-backed filesystem: on a disk filesystem a write to it can
+  wait on the journal, which holds the event loop and every check on that slot
+  ([deployment](../operations/deployment.md#container-images)).
 - **Refuse on error.** A limiter that raises (a shared table it cannot read or write)
   follows `LOOM_RATELIMIT_ON_ERROR`: `refuse` (the default) answers 503
   `BACKEND_UNAVAILABLE` with reason `rate_limiter_unavailable` and `retry_after_s` 5,

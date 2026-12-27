@@ -5545,6 +5545,11 @@ class MemorySettings(BaseModel):
     # Sources a mined decision keeps unfolded: past it, the first and latest by said time stay
     # and the earliest restating sources in between fold (their quotes emptied in place).
     memory_decision_lineage_max_sources: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
+    # Days an open decision's owner may have left (account deactivated or removed) before
+    # the decision counts toward the LoomDecisionOwnersInactive alert's gauge.
+    memory_decision_owner_inactive_alert_days: Annotated[int, LIVE] = Field(
+        default=14, ge=1, le=365
+    )
     # ---- fact-leg reads of memory_embeddings ----
     # Seconds a process caches its count of patch parts on
     # loom.memory_embeddings (server/core/vectors/patch_parts.py); the fact leg
@@ -8438,7 +8443,7 @@ class RateLimitSettings(BaseModel):
     ratelimit_shared: Literal["auto", "on", "off"] = "auto"
     # Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py).
     # The file is 0600 and never opened through a symlink. Set it for two servers
-    # sharing one cap.
+    # sharing one cap, on a tmpfs: on disk a write to it can wait on the journal.
     ratelimit_shared_path: str = ""
     # Table slots (32 bytes each). Every process of a server must agree; a
     # mismatch falls back to per-process buckets and shows in /v1/health.

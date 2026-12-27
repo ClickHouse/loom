@@ -11,6 +11,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth.reader_identity import ReaderIdentity
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, request_tail
 from server.core.ch import current_query_tag, query_tag
@@ -20,7 +21,7 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
-from server.knowledge.app import document_reads, item_links_read, source_access
+from server.knowledge.app import coverage_tally, document_reads, item_links_read, source_access
 from server.knowledge.app.item_links_read import (
     EVERY_EXTRACTOR,
     EndRef,
@@ -30,6 +31,7 @@ from server.knowledge.app.item_links_read import (
     authority_terms,
     node_links,
 )
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.addresses import canonical, decision_address, key
 from server.knowledge.domain.item_links import (
     LINEAGE_ASSERTER,
@@ -950,6 +952,199 @@ async def test_a_mirrored_node_shows_its_registration_and_bare_address(world: Li
     assert "acl-1" not in str(graph) and sid not in str(graph)
     world.admitted.clear()  # the copy's access list no longer admits the reader
     assert (await world.get(SEED))["edges"] == []
+
+
+SID = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+COPY = f"drive/notes#{SID}"
+
+
+def _unlisted_copy(world: LinkWorld) -> None:
+    """A source registered in `team` whose mirror `acl-1` holds the copy `COPY`: its
+    access list admits the reader, and search and listing do not show it to them."""
+    world.mirror_sources[("acl-1", SID)] = "team"
+    world.doc(COPY, ns="acl-1", tags=(f"source-id:{SID}",), title="Harbour notes")
+    world.admitted.add(("acl-1", COPY))
+    world.unlisted.add(("acl-1", COPY))
+
+
+@pytest.mark.parametrize("drawn_as", ["asserter_and_end", "alias", "asserter"])
+async def test_a_copy_search_and_listing_leave_out_is_no_node_of_a_read_that_did_not_name_it(
+    world: LinkWorld, drawn_as: str
+) -> None:
+    """A mirrored copy a read did not start from is kept only where search and listing
+    show it to the reader: as the item that asserts a link to the seed and is its other
+    end, as the end a seed's link reaches through the copy's alias, and as the item that
+    asserts a link between the seed and a third item. Left out, the copy is no node, its
+    link is no edge, and the seed's `degree` and `cut` count nothing of it; shown, the
+    same world serves the link."""
+    _unlisted_copy(world)
+    if drawn_as == "asserter_and_end":
+        world.link(COPY, "drive/notes", SEED, ns="acl-1")
+    elif drawn_as == "alias":
+        world.alias("drive/old-notes", COPY, ns="acl-1", reason="lookup_form")
+        world.link(SEED, SEED, "drive/old-notes")
+    else:
+        world.doc("docs/x.md")
+        world.link(COPY, SEED, "docs/x.md", ns="acl-1", relation="mentions")
+
+    graph = await world.get(SEED)
+
+    [seed] = graph["nodes"]
+    assert graph["edges"] == [] and seed["degree"] == 0
+    assert "cut" not in graph and "cut" not in seed
+    assert "drive/notes" not in str(graph) and "Harbour notes" not in str(graph)
+    world.unlisted.clear()  # search and listing show the copy to the reader
+    assert targets(await world.get(SEED)) == [
+        "docs/x.md" if drawn_as == "asserter" else "drive/notes"
+    ]
+
+
+async def test_a_copy_its_caller_names_reads_its_links_whatever_its_class(
+    world: LinkWorld,
+) -> None:
+    """A copy a read starts from is found by its address, as a read by address finds it:
+    named among the items of a call, or read for its graph alone, a copy search and
+    listing do not show the reader is the seed node, and a link an ordinary item asserts
+    to it is read. Fails when the seed lookup filters as a draw does."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    world.doc("docs/x.md")
+    world.link("docs/x.md", "docs/x.md", "drive/notes")
+    alone = KnowledgeGetInput(org=ORG, namespace="team", source_uri="drive/notes", links={})
+
+    many = await world.get_many([("team", "drive/notes")])
+    walk = await item_links_read.read_links(alone, None, call={})
+
+    for graph in (many, item_links_read.answer_graph(walk, None).model_dump(mode="json")):
+        assert [(n["address"], n["namespace"], n["hop"]) for n in graph["nodes"]] == [
+            ("drive/notes", "team", 0),
+            ("docs/x.md", "pub", 1),
+        ]
+        assert graph["nodes"][0]["degree"] == 1
+        assert [(e["from"], e["to"]) for e in graph["edges"]] == [("docs/x.md", "drive/notes")]
+
+
+async def test_a_copy_the_call_names_is_no_other_end_of_another_named_item(
+    world: LinkWorld,
+) -> None:
+    """Only the seed lookup is a read by address: a copy the call names, which search and
+    listing do not show the reader, is a seed node, and as the other end of a second
+    named item's link it is under the filter. Here the link names the copy by an alias
+    the copy asserts and the read takes both directions, so it is read at the copy's own
+    node and served once, and the other item's `degree` does not count it."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    world.alias("drive/old-notes", COPY, ns="acl-1", reason="lookup_form")
+    world.link(SEED, SEED, "drive/old-notes")
+
+    graph = await world.get_many([SEED, ("team", "drive/notes")])
+
+    assert {n["address"]: (n["hop"], n["degree"]) for n in graph["nodes"]} == {
+        SEED: (0, 0),
+        "drive/notes": (0, 1),
+    }
+    assert [(e["from"], e["to"]) for e in graph["edges"]] == [(SEED, "drive/notes")]
+
+
+async def test_a_named_copy_reads_a_link_to_it_only_where_the_direction_covers_its_end(
+    world: LinkWorld,
+) -> None:
+    """A link to a copy the call names is not read at the other named item's node, and
+    the copy's own node reads it only where the read's `direction` covers the copy's end.
+    A read of `out` links takes the other item's row alone, whose other end is under the
+    filter: both items are seed nodes and no edge is served."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    world.alias("drive/notes", COPY, ns="acl-1", reason="lookup_form")  # of its own address
+    world.link(SEED, SEED, "drive/notes")
+    named = [SEED, ("team", "drive/notes")]
+
+    graph = await world.get_many(named, direction="out")
+
+    assert {n["address"]: (n["hop"], n["degree"]) for n in graph["nodes"]} == {
+        SEED: (0, 0),
+        "drive/notes": (0, 0),
+    }
+    assert graph["edges"] == []
+    both = await world.get_many(named)  # the copy's end is covered: its node reads the link
+    assert [(e["from"], e["to"]) for e in both["edges"]] == [(SEED, "drive/notes")]
+
+
+async def test_a_named_copy_reads_a_link_to_it_only_by_its_address_or_an_alias_it_asserts(
+    world: LinkWorld,
+) -> None:
+    """A link to a copy the call names is not read at the other named item's node, and
+    the copy's own node reads it only where the link names the copy by its address or by
+    an alias the copy asserts. A link that names it through an alias a second copy
+    asserts is served at neither node: both items are seed nodes with no edge."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    shown = f"drive/plan#{SID}"
+    world.doc(shown, ns="acl-1", tags=(f"source-id:{SID}",))
+    world.admitted.add(("acl-1", shown))
+    world.alias("drive/old-notes", COPY, ns="acl-1", reason="lookup_form", owner=shown)
+    world.link(SEED, SEED, "drive/old-notes")
+
+    graph = await world.get_many([SEED, ("team", "drive/notes")])
+
+    assert {n["address"]: (n["hop"], n["degree"]) for n in graph["nodes"]} == {
+        SEED: (0, 0),
+        "drive/notes": (0, 0),
+    }
+    assert graph["edges"] == []
+
+
+async def test_the_check_keeps_an_unnamed_copy_only_where_it_is_shown(world: LinkWorld) -> None:
+    """The one check of a links read keeps an ordinary row and a copy search and listing
+    show the reader, and a copy they do not show only for a caller that names it; the
+    plan is asked to confirm the copies kept and no other."""
+    _unlisted_copy(world)
+    listed = f"drive/plan#{SID}"
+    world.doc(listed, ns="acl-1", tags=(f"source-id:{SID}",))
+    world.admitted.add(("acl-1", listed))
+    scope = await item_links_read.scope_for(ORG, "pub")
+    at = [("pub", SEED), ("acl-1", listed), ("acl-1", COPY)]
+    heads = [world.heads[a].row() for a in at]
+
+    drawn = await item_links_read.visible(ORG, scope, heads)
+
+    assert list(drawn) == at[:2] and world.confirmed == [("acl-1", listed)]
+    world.confirmed.clear()
+    named = await item_links_read.visible(ORG, scope, heads, named=True)
+    assert list(named) == at and world.confirmed == at[1:]
+
+
+async def test_a_copy_the_check_leaves_out_moves_no_count(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The filter runs between the read check and the live confirmation: a copy past its
+    source's recheck age that search and listing do not show the reader is left out
+    before any source is asked about it, so it is not counted `recheck_unavailable`. The
+    same copy, named, is confirmed as a read by address confirms it: a source that
+    cannot answer withholds it and the count says so."""
+    world.doc(COPY, ns="acl-1", tags=(f"source-id:{SID}",))
+    plan = source_access.ReadPlan(
+        org=ORG,
+        sources={("acl-1", SID): "team"},
+        reader=ReaderIdentity("u1", frozenset({"u1@acme.example"}), frozenset({"acme.example"})),
+        recheck_ages={("acl-1", SID): source_access.RecheckAge(60, "no-such-kind")},
+    )
+    head = world.heads[("acl-1", COPY)].row()
+    shared = AccessList(owner="u2", domains=("acme.example",))
+
+    async def check(candidates: list[dict[str, Any]], *, chunks: bool) -> list[Any]:
+        return [source_access.Admitted("team", c, head, access=shared) for c in candidates]
+
+    monkeypatch.setattr(plan, "_check", check)
+    scope = LinkScope(
+        ORG, ("pub",), 0, plan, ("acl-1",), LabelScope(targets=("pub",)), EVERY_EXTRACTOR
+    )
+
+    with coverage_tally.collect() as drawn:
+        assert await item_links_read.visible(ORG, scope, [head]) == {}
+    with coverage_tally.collect() as named:
+        assert await item_links_read.visible(ORG, scope, [head], named=True) == {}
+    assert (drawn.counts(), named.counts()) == ({}, {"recheck_unavailable": 1})
 
 
 @pytest.mark.parametrize("ended", ["", "node", "asserter"])

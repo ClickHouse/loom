@@ -75,6 +75,7 @@ from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import (
     capture_review,
     change_requests,
+    decision_owners,
     definition_disputes,
     link_suggestions,
     stewardship,
@@ -102,6 +103,7 @@ from server.memory.domain.worklist import (
     CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
+    DECISION_OWNER_INACTIVE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     ENTITY_SUGGESTION,
@@ -429,6 +431,7 @@ LISTERS: dict[str, Lister] = {
     CHANNEL_PROPOSED: channels_proposed,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
+    DECISION_OWNER_INACTIVE: decision_owners.owners_inactive,
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
@@ -458,7 +461,9 @@ LISTERS: dict[str, Lister] = {
 # write, `LEARNING` shows an admin more seeders than a caller below, `LINK_SUGGESTION`
 # shows a held row's suggestions only to who sees the held row, `CHANGE_REQUEST` counts
 # the memories the caller may read, `MISLEADING_MEMORY` lists the rows in the caller's
-# read scope, and `NAMES_REPLACED` reads its rows in the caller's label scope.
+# read scope, `NAMES_REPLACED` reads its rows in the caller's label scope, and
+# `DECISION_OWNER_INACTIVE` counts and names only the decisions the caller's label
+# condition admits.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         ANSWER_REPORT,

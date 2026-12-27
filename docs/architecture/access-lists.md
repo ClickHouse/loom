@@ -234,6 +234,26 @@ assignment. A source worker's own registration refuses it
 as a restriction. The class holds no content, and the key is no row of its own, so
 erasure is unchanged.
 
+A links read finds by address only the items it starts from: the item `knowledge.get`
+served and, through `item_links_read.seed_refs`, the items it names, the item a search's
+`linked_to` names and the items a tracker read names by ref. Every other mirrored copy it
+checks is one it draws: the other end of a link, the item that asserts a link or an alias,
+a search hit that `expand.links` reads and a candidate of `not_linked`. It keeps such a
+copy under the same filter, once, at the check that admits the copy
+(`item_links_read.visible`), after the read check and before any source is asked about the
+copy, so no `recheck_unavailable` is counted for a copy it leaves out. That check is the
+one behind `knowledge.get` with `links`, the links a derived rule computes, a search's
+`expand.links`, `linked_to` and `not_linked`, a tracker read's edges, the code plane's
+closure, the bisect's read of an issue's causes, an entity suggestion's example, the dry
+run of an entity decision and a link audit's sample. A link whose asserter or other end
+the filter leaves out is not read at that node: no `degree`, `cut`, `remaining` or cursor
+of the node counts it, and a walk does not go on through the copy. A copy the call names
+is under the filter too where it is another item's other end: that link is not read at the
+other item's node, and the copy's own node reads it only where the read's `direction`
+covers the copy's end and the link names the copy by its address or by an alias the copy
+asserts. The proof an answer retains renews the read check before the answer is sent, not
+this filter.
+
 A report names the address of the copy it is about. `knowledge.reports.list` and
 `knowledge.reports.get` show that address to a caller whom the copy's list admits now,
 whatever its class: the reporter hands the address to the namespace's administrators, as

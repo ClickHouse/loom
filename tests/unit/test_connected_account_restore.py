@@ -190,6 +190,9 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     async def behind(*args, **kwargs):
         return knowledge_restore.Behind(0, [])
 
+    async def none_ahead(*args, **kwargs):
+        return knowledge_restore.Ahead(0, 0)
+
     async def readable(*args, **kwargs):
         return True
 
@@ -235,7 +238,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(knowledge_restore, "hold", zero)
     monkeypatch.setattr(knowledge_restore, "hold_documents_behind", behind)
     monkeypatch.setattr(knowledge_restore, "past_horizon", empty)
-    monkeypatch.setattr(knowledge_restore, "documents_ahead", zero)
+    monkeypatch.setattr(knowledge_restore, "documents_ahead", none_ahead)
     monkeypatch.setattr(knowledge_restore, "held_sources", empty)
     monkeypatch.setattr(knowledge_restore, "dataset_sources_lost", empty)
     monkeypatch.setattr(knowledge_restore, "count_document_indexes", zero)
