@@ -451,7 +451,7 @@ same fields.
 
 | Field                       | What it holds                                                                                                |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `title`, `link`             | The item's title, and its https link (`""` for none).                                                        |
+| `title`, `link`             | The item's title and its https link (`""` for none); for a decision, its source's title and quote's link.    |
 | `modified_at`, `created_at` | When it last changed (for a decision, its `said_at`) and was created at its source, ISO UTC.                 |
 | `date`, `date_kind`         | The modified date, else the created one, and which one it is.                                                |
 | `synced_at`                 | When its source last confirmed the copy current.                                                             |
@@ -1096,8 +1096,9 @@ chart kept in the browser's copy of a conversation included: a spec holding anyt
 outside the shape above (a key the host does not write, a data URL, a named dataset, a
 transform, another schema, more than 10,000 values, or a `y` that is no number) reads
 "This chart could not be shown." and draws nothing, and a value is only ever drawn as
-text, a list or an object (an array, map or tuple column's value) as its JSON text.
-Categories keep the result's order, every line runs from left to right, and a pie starts
+text, a list or an object (an array, map or tuple column's value) as its JSON text. A
+null or empty category or series is named "(empty)" on the axis, in the legend and in
+the table. Categories keep the result's order, every line runs from left to right, and a pie starts
 at 12 o'clock with one slice per row, the slices of one category in its colour and the
 category listed once with its total and share. A time axis is labelled in UTC: by month or
 by day, or by the time of day when the times fall inside days, with the day as well when
@@ -1697,7 +1698,8 @@ A corpus answer's system block is, in order: the instructions, the corpus block,
 source catalogue and the namespace's guide (`server/assistant/domain/corpus_context.py`).
 The tools follow it, then the final user message: the fitted history
 ([caller history](#caller-history)), the caller context line, the question, any length
-hint and `Current time: <ISO-8601 UTC>`, to the second.
+hint, the sentence of `require_quotes` when it is on ([quotes](#quotes)) and
+`Current time: <ISO-8601 UTC>`, to the second.
 Every answer's final user message ends with that line, in corpus mode or not; the time
 is never in the system block.
 
@@ -2989,10 +2991,17 @@ chat route names `loom.citation_retry` and `loom.require_quotes` there; the Pyth
 TypeScript SDKs raise `NotAppliedError` when `require_quotes` was sent and the answer
 carries a doc, memory or live citation without a quote. It reads a quoted memory or live
 marker as no citation, and a quoted doc marker as a citation of a source or section the
-answer did not read, marked unverified. Its instructions never teach the quote. A current
-chat route sends `loom.text_retry` only to a request that sets `loom.citation_retry`, so
-an SDK or a dashboard bundle a release behind, which sets none, reads its stream as it
-did.
+answer did not read, marked unverified. Its instructions never teach the quote. An SDK's
+generated op client checks both fields of `assistant.ask` as it checks every field of the
+op's contract, so a call that sends either, `citation_retry: false` included, raises the
+not-applied error on such a build's answer, which was already paid for. A current chat
+route sends `loom.text_retry` only to a request that sets `loom.citation_retry`, so
+an SDK, a dashboard bundle or a chat app a release behind, which sets none, reads its
+stream as it did. A current build teaches the quote on every answer, though, and such a
+client does not parse a quoted marker: a dashboard bundle a release behind shows the
+quote inside a doc or memory source's name, and a chat app a release behind numbers two
+quotes of one memory or live source as two sources and shows a quoted memory citation
+without its version.
 
 Migration 442 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing writes the
 table until every live replica runs that migration, since an older replica's erasure has

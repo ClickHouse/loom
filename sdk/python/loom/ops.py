@@ -10934,7 +10934,7 @@ class DocSetWindow(TypedDict, total=False):
 
 
 class CitationDecision(TypedDict, total=False):
-    "The decision a verified memory citation names, as the read it matched served it."
+    "The decision a verified memory citation names, read off every read that holds its version."
 
     origin: Required[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     source_title: NotRequired[str]

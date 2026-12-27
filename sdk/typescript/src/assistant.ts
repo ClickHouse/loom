@@ -129,8 +129,8 @@ export interface AssistantCitation {
   decision: CitationDecision | null;
 }
 
-/** The decision a verified memory citation names, as the read it matched served it. A text
- *  field the read did not carry is ''. */
+/** The decision a verified memory citation names, read off every read that holds its
+ *  version. A text field none of them carried is ''. */
 export interface CitationDecision {
   /** Where the decision came from: `meeting`, `chat`, `document` or `recorded`. */
   origin: string;

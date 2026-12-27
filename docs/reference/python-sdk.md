@@ -551,9 +551,8 @@ one that is malformed, and from an older server, which answers as usual. `screen
 says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
 withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
 with no text, citation, chart or clarification; `""` when it did not, and from an older
-server. A
-verified `live` citation names the call it verified against: `operation` (also its
-`ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
+server. A verified `live` citation names the call it verified against: `operation` (also
+its `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
 A citation of a discussion says so in `discussion` (`chat` or `meeting`) and names its
 `topic`, such as a channel, when its store names one; both are empty otherwise.
@@ -571,10 +570,11 @@ that fails its check one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
 server runs only when asked, and its `loom.text_retry` event voids the text streamed so
 far, as it does when a clarification replaces it: the pieces already yielded stay
-yielded, and `AssistantAnswer.text` holds only the text written after it. `require_quotes=True` refuses an answer whose doc, memory or
-live citation carries no verified quote, and an answer from a server that did not apply
-it, one with such a citation without a quote, raises `NotAppliedError`. Both are sent in
-the body's `loom` object when true. With `progress=True` the stream also yields an
+yielded, and `AssistantAnswer.text` holds only the text written after it.
+`require_quotes=True` refuses an answer whose doc, memory or live citation carries no
+verified quote, and an answer from a server that did not apply it, one with such a
+citation without a quote, raises `NotAppliedError`. Both are sent in the body's `loom`
+object when true. With `progress=True` the stream also yields an
 `AssistantProgress` (`steps`) at each `loom.step` and an `AssistantTextRetry` at each
 `loom.text_retry`, in stream order. Otherwise those events, `loom.text_done` and any
 other `loom.*` event, such as one a newer server sends, are skipped, and `loom.done` is
