@@ -41,7 +41,7 @@ from loom.file_selection import (
     _root,
     repository_path,
 )
-from loom.file_slices import slice_request, slice_sites
+from loom.file_slices import SliceSite, conflicting_slice, slice_request, slice_sites
 from loom.file_stage_links import Stage, can_stage, rust_loader, stage_links, stage_paths
 from loom.file_topics import Topic
 from loom.file_traversals import walk_request, walks
@@ -735,12 +735,12 @@ def _limit_terms(catalog: FileCatalog, sources: Mapping[str, str]) -> _LimitInde
 
 def _slice_terms(
     catalog: FileCatalog, sources: Mapping[str, str], unique: frozenset[bytes]
-) -> Mapping[bytes, str]:
-    slices: dict[bytes, str] = {}
-    for value, part, path in slice_sites(catalog, sources):
+) -> Mapping[bytes, SliceSite | None]:
+    slices: dict[bytes, SliceSite | None] = {}
+    for value, part, site in slice_sites(catalog, sources):
         marker = _digest(value + "." + part)
         # Distinguish an ambiguous slice from an unrelated source question.
-        slices[marker] = "" if marker in slices or unique.isdisjoint(_terms(part)) else path
+        slices[marker] = None if marker in slices or unique.isdisjoint(_terms(part)) else site
     return MappingProxyType(slices)
 
 
@@ -1037,7 +1037,7 @@ class SourceCatalog:
     _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
 
     _copies: Mapping[bytes, str] = field(repr=False)
-    _slices: Mapping[bytes, str] = field(repr=False)
+    _slices: Mapping[bytes, SliceSite | None] = field(repr=False)
     _stages: Mapping[tuple[str, str], Stage | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
@@ -1370,8 +1370,9 @@ class SourceCatalog:
             return _locations(query, (self._bounds[key],)) if key in self._bounds else ()
         if self._slices and (cut := _slice_query(query)) and cut[0] in self._slices:
             marker, context, contrast = cut
-            if not (chosen := self._slices[marker]):
+            if not (slice_site := self._slices[marker]):
                 return ()
+            chosen = slice_site.path
             positions = next(d.positions for d in self._documents if d.path == chosen)
             if not context.issubset(positions) or (
                 contrast
@@ -1416,6 +1417,15 @@ class SourceCatalog:
         ):
             return ()
         if not best.supported or not modifiers.issubset(best.doc.positions):
+            return ()
+        if (
+            self._slices
+            and not anchor
+            and (marker := conflicting_slice(query))
+            and (site := self._slices.get(_digest(marker)))
+            and site.exclusive
+            and site.path == best.doc.path
+        ):
             return ()
         guarded = self._error_location(request, best, rivals)
         if repeated and not guarded:

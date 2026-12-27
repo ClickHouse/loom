@@ -258,6 +258,11 @@ def content_words(text: str) -> frozenset[str]:
     return frozenset(w for w in _WORD_RE.findall(_text(text).lower()) if w not in _patterns().stop)
 
 
+def fact_words(hit: Any) -> frozenset[str]:
+    """Words a second fact would have to repeat to add no new evidence."""
+    return content_words(_hit_text(hit))
+
+
 def _hit_text(h: Any) -> str:
     return re.sub(r"\s*\(#[^)]*\)\s*$", "", str(getattr(h, "content_excerpt", "") or ""))
 
@@ -306,7 +311,17 @@ def facts_first(hits: list[Any], *, margin: float = FACT_LEAD_MARGIN) -> list[An
         return hits
     best = max(sim(h) for h in non_facts)
     best_rank = max(float(getattr(h, "rank_score", 0.0) or 0.0) for h in non_facts)
-    lead = [h for h in hits if h not in non_facts and sim(h) >= best - margin]
+    # A reference lifted over a transcript must still follow the fact
+    # named by the request, even if the fact's cosine is lower.
+    lead = [
+        h
+        for h in hits
+        if h not in non_facts
+        and (
+            sim(h) >= best - margin
+            or (getattr(h, "score_components", None) or {}).get("named_match")
+        )
+    ]
     if not lead:
         return hits
     # The assembler re-sorts by rank_score, so the lead is lifted just above
@@ -324,6 +339,14 @@ def facts_first(hits: list[Any], *, margin: float = FACT_LEAD_MARGIN) -> list[An
                 pass
     lead_ids = {id(h) for h in lead}
     return lead + [h for h in hits if id(h) not in lead_ids]
+
+
+def can_suppress(hit: Any, *, settled_only: bool) -> bool:
+    """A fact the answer can still drop must leave independent evidence in the pool."""
+    # Even a strong name match can disappear at its head or code check.
+    return not (getattr(hit, "score_components", None) or {}).get("named_match") and not (
+        settled_only and may_be_undecided(hit)
+    )
 
 
 def drop_junk_and_restatements(
@@ -376,7 +399,7 @@ def drop_junk_and_restatements(
         if words and any(words <= prev or prev <= words for prev in seen if prev):
             dropped["restatement"] = dropped.get("restatement", 0) + 1
             continue
-        if not (settled_only and may_be_undecided(h)):
+        if can_suppress(h, settled_only=settled_only):
             seen.append(words)
         kept.append(h)
     ordered = _drop_redundant_evidence(facts_first(kept), dropped, settled_only=settled_only)
@@ -404,9 +427,9 @@ def _drop_redundant_evidence(
         if is_hint_key(getattr(h, "memory_key", "")):
             out.append(h)
             continue
-        words = content_words(_hit_text(h))
+        words = fact_words(h)
         if src == "fact":
-            if words and not is_replaced(h) and not (settled_only and may_be_undecided(h)):
+            if words and not is_replaced(h) and can_suppress(h, settled_only=settled_only):
                 facts.append(words)
             out.append(h)
             continue

@@ -24,6 +24,7 @@ from loom.file_selection import (
     looks_named,
     repository_path,
 )
+from loom.file_slices import split_matcher
 from loom.file_sources import (
     DeferredSources,
     SourceCatalog,
@@ -235,7 +236,9 @@ class FileCatalog:
         # A lowercase request can match the filename of the contract itself.
         if implementation and any(self._contract_at(path, name) for path in answer):
             return ()
-        return () if names_annotation(query, answer) else answer
+        return (
+            () if names_annotation(query, answer) or split_matcher(query, answer, self) else answer
+        )
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
