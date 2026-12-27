@@ -814,13 +814,7 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     # A review stands on the decision, not on the document it was first said in, so a
     # decision whose document is gone counts while its review stands.
     reviewed = [_reviewed(r, reviews[review_ref(r)]) for r in precision]
-    by_origin = ds.report_figures(
-        reviewed,
-        scored.labelled,
-        scored.lineage,
-        rule.origins,
-        checked=decision_sample.CHECKED_PEOPLE,
-    )
+    by_origin = ds.report_figures(reviewed, scored.labelled, scored.lineage, rule.origins)
     by_source = ds.source_figures(reviewed, scored.recalled)
     reported = {
         "org": org,

@@ -16,16 +16,18 @@ from server.core.errors import PreconditionFailedError, ValidationError
 from server.identity.api.models_ontology_inherited import NamespaceOntologyVerbsInput
 from server.identity.app import namespace_ontology as onto
 from server.identity.app import ontology_inherited, ontology_lease, ontology_refs
-from server.identity.domain.ontology_layers import SEED_BY_NAME
+from server.identity.domain.ontology_layers import ORG_LAYER, SEED_BY_NAME
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relation_map import stored_form
 from server.observability import degradations
 from server.settings import settings
+from tests.unit._ontology_rows import stored_row
 from tests.unit.claims_fake import memory_claims
 from tests.unit.ontology_refs_fake import Leases
 from tests.unit.ontology_refs_fake import row as ref_row
 from tests.unit.test_namespace_ontology import (  # noqa: F401 — fixtures
     READ,
+    T0,
     Ontology,
     RefRows,
     Refs,
@@ -175,6 +177,37 @@ async def test_memory_facts_actions_pin_and_inherit_unpins(
     assert (inherited.folds, stays.folds) == ([], [])
     again = await _inherited("stop_using_for_memory_facts", name="blocks", dry_run=True)
     assert (again.written, again.folds) == (False, [])
+
+
+async def test_inherit_memory_facts_takes_the_use_the_org_layer_chooses(
+    table: Ontology, fleet: list[int], clock: list[datetime], counted: list[dict[str, Any]]
+) -> None:
+    """Fails when a consequence says a seed relation's memory-facts use comes from the seed,
+    or stays not used, where the org layer's row of it chooses the use: the org uses
+    caused_by, so eng's pinned use stays."""
+    org_row = {
+        **stored_row("relation_verb", "caused_by"),
+        "org": "acme",
+        "namespace": ORG_LAYER,
+        "created_at": T0,
+        "updated_at": T0,
+        "created_by": "",
+        "source": "",
+    }
+    await table.ch.insert("loom.namespace_ontology", [org_row])
+    await _inherited("use_for_memory_facts", name="caused_by")
+    clock[0] = clock[0].replace(minute=1)
+    inherited = await _inherited("inherit_memory_facts", name="caused_by")
+    assert inherited.consequence == (
+        "eng takes caused_by's memory-facts use from org acme again; it stays used here."
+    )
+    assert (inherited.entry.memory_facts, inherited.entry.memory_facts_own) == (True, False)
+    clock[0] = clock[0].replace(minute=2)
+    pinned = await _inherited("use_for_memory_facts", name="caused_by")
+    assert pinned.consequence == (
+        "caused_by stays used for memory facts in eng, now chosen here; inherit_memory_facts "
+        "gives the choice back to org acme."
+    )
 
 
 async def test_a_failed_count_drops_the_count_and_never_the_change(
@@ -732,3 +765,80 @@ async def test_the_consequence_counts_facts_once_the_claim_is_released(
     out = await _inherited("use_for_memory_facts", name="caused_by")
     assert out.written and "8 stored facts written as causes" in out.consequence
     assert claims.taken and held == [set()]
+
+
+def _org_row(kind: str, name: str, **fields: Any) -> dict[str, Any]:
+    """A row of the org layer of acme, accepted."""
+    return {
+        **stored_row(kind, name, **fields),
+        "org": "acme",
+        "namespace": ORG_LAYER,
+        "created_at": T0,
+        "updated_at": T0,
+        "created_by": "",
+        "source": "",
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        (
+            "relation_verb",
+            "Not changed: depends_on is registered by org acme; it is always used for memory "
+            "facts while accepted.",
+        ),
+        (
+            "entity_type",
+            "Not changed: memory-facts use applies to relations from the seed only, and "
+            "depends_on is org acme's entity type.",
+        ),
+    ],
+)
+async def test_a_memory_facts_action_on_an_org_term_names_the_org_that_registered_it(
+    table: Ontology, fleet: list[int], kind: str, message: str
+) -> None:
+    """Fails when the refusal says eng registered a term the org did, or says an org
+    entity type is used for memory facts."""
+    await table.ch.insert("loom.namespace_ontology", [_org_row(kind, "depends_on")])
+    with pytest.raises(ValidationError) as refused:
+        await _inherited("use_for_memory_facts", kind=kind, name="depends_on")
+    assert (refused.value.message, refused.value.extra["reason"]) == (
+        message,
+        "memory_facts_seed_only",
+    )
+
+
+async def test_an_org_term_holding_a_spelling_a_change_brings_back_is_named_the_orgs(
+    table: Ontology, fleet: list[int], clock: list[datetime], counted: list[dict[str, Any]]
+) -> None:
+    """Fails when an org term that holds a spelling a show or a use brings back is named a
+    seed relation or eng's own term, with `other_origin` to match: a hide in eng frees it,
+    never a retire."""
+    await _inherited("hide", name="references")
+    await table.ch.insert(
+        "loom.namespace_ontology",
+        [_org_row("entity_type", "RelatedTo"), _org_row("relation_verb", "causing")],
+    )
+    clock[0] = clock[0].replace(minute=1)
+    with pytest.raises(ValidationError) as refused:
+        await _inherited("show", name="references")
+    assert refused.value.message == (
+        "Not changed: references would match the same words (related_to) as the org entity "
+        "type RelatedTo in eng; hide RelatedTo first, or keep references hidden."
+    )
+    assert (refused.value.extra["other"], refused.value.extra["other_origin"]) == (
+        "RelatedTo",
+        "org",
+    )
+    # memory facts use the org's verb `causing`, stored as caused_by's inverse `causes` is
+    with pytest.raises(ValidationError) as refused:
+        await _inherited("use_for_memory_facts", name="caused_by")
+    assert refused.value.message == (
+        "Not changed: caused_by would store its inverse causes as the org relation causing "
+        "does in eng; hide causing first, or keep caused_by unused."
+    )
+    assert (refused.value.extra["other"], refused.value.extra["other_origin"]) == (
+        "causing",
+        "org",
+    )

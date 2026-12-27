@@ -19,9 +19,19 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "Agent.methods": {
+    "automatic_read": [
+      "op",
+      "body",
+      "user_id",
+      "session_id",
+      "run_id",
+      "agent_id",
+      "timeout_s"
+    ],
     "call": [
       "op",
       "body",
@@ -128,7 +138,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -151,7 +162,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "clients": {
     "account": {
@@ -2527,6 +2539,10 @@
               "body",
               "options"
             ],
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -2548,6 +2564,10 @@
               "options"
             ],
             "domain_verify": [
+              "body",
+              "options"
+            ],
+            "export_ontology": [
               "body",
               "options"
             ],
@@ -2575,7 +2595,19 @@
               "body",
               "options"
             ],
+            "list_ontology": [
+              "body",
+              "options"
+            ],
             "model_calls": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
+              "body",
+              "options"
+            ],
+            "register_ontology": [
               "body",
               "options"
             ],
@@ -2592,6 +2624,10 @@
               "options"
             ],
             "set_identity_source": [
+              "body",
+              "options"
+            ],
+            "set_inherited_ontology": [
               "body",
               "options"
             ],
@@ -3721,11 +3757,16 @@
           "outcome",
           "reasoning",
           "alternatives",
+          "owner",
+          "due",
+          "decision_maker",
           "reason",
-          "note"
+          "note",
+          "proposed_revision_id"
         ],
         "review_queue": [
           "origin",
+          "kind",
           "source",
           "has_check_flags",
           "needs_evidence",
@@ -5802,6 +5843,7 @@
     }
   },
   "loom.__all__": [
+    "AccessListDict",
     "Agent",
     "AgentTools",
     "AnswerAlreadyStarted",
@@ -5837,12 +5879,17 @@
     "LabelRefused",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
+    "LoomPerItemWarning",
     "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "PUSH_CONTRACT",
+    "PUSH_PROFILE_DIGEST",
+    "PUSH_READER",
     "PartResult",
     "PastTimeNotAnswered",
     "Postable",

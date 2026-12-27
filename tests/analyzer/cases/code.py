@@ -198,6 +198,10 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
     await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callers", with_revision=True, with_sites=True
+    )
+    await repo.compiler_calls_at_sites(ORG, NS, [("src/Core/Settings.cpp", 10)])
+    await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, ordered=False
     )
     await repo.edges_for_symbols(
@@ -377,6 +381,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.state_entries([(ORG, NS)], "k")
     # A per-commit payload's second-level read (CommitCache)
     await repo.commit_cache_row(ORG, NS, "commit:diagram:v1:k", commit="a" * 40)
+    # The files a reconciliation's backfill refused, read before each measure
+    await repo.ingest_refusals(ORG, NS)
     await repo.is_registered_repository(ORG, NS)
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)

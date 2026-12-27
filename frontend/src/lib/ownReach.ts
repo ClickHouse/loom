@@ -3,8 +3,9 @@ import { readsOrg } from "./role";
 import { shared } from "./sharedReads";
 import { useStore } from "./state";
 
-/** namespace.get's answer for `namespace` as a token row (`reachedNamespaces` in the store);
- *  null when not found, deleted or refused (403/404); any other failure rejects. */
+/** namespace.get's answer for `namespace` as a token row (`reachedNamespaces` in the store),
+ *  marked as one list_mine did not answer (`added`); null when not found, deleted or refused
+ *  (403/404); any other failure rejects. */
 async function reachRow(org: string, namespace: string): Promise<MyNamespaceEntry | null> {
   try {
     const info = await getNamespace({ org, namespace });
@@ -17,6 +18,7 @@ async function reachRow(org: string, namespace: string): Promise<MyNamespaceEntr
       description: info.description,
       joined_at: null,
       is_new: false,
+      added: true,
     };
   } catch (e) {
     if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return null;
@@ -65,8 +67,8 @@ export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]
 }
 
 /** An org or platform admin's org namespaces as token rows in the store's `orgNamespaces`,
- *  which the picker lists. Fail-quiet: without the list, links still open through
- *  `reachAtBoot`. */
+ *  which the picker lists, each marked as one list_mine did not answer (`added`). Fail-quiet:
+ *  without the list, links still open through `reachAtBoot`. */
 export async function reachOrg(org: string): Promise<void> {
   const listed = await sharedOrgNamespaces(org).catch(() => null);
   if (!listed) return;
@@ -79,6 +81,7 @@ export async function reachOrg(org: string): Promise<void> {
       description: n.description,
       joined_at: null,
       is_new: false,
+      added: true,
     })),
   );
 }

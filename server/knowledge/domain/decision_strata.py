@@ -684,18 +684,12 @@ def _state(f: Figure, min_n: int) -> FigureState:
     return "pass" if measured >= GATE[f.key] else "fail"
 
 
-def gate(
-    figs: Mapping[str, Figure], *, min_n: int = 0, unmeasured: Collection[str] = ()
-) -> dict[str, Figure]:
-    """Each figure with its state: `not_measured` for a key of `unmeasured`, which nothing
-    measures yet, whatever its items; else `too_few` below `min_n` items (0 included, only
-    when `min_n` is above 0), then over no items `not_measured` for an attribution or
-    lineage precision and `fail` for decision precision and a recall figure, then the
-    comparison with `GATE`."""
-    return {
-        key: replace(f, state="not_measured" if key in unmeasured else _state(f, min_n))
-        for key, f in figs.items()
-    }
+def gate(figs: Mapping[str, Figure], *, min_n: int = 0) -> dict[str, Figure]:
+    """Each figure with its state: `too_few` below `min_n` items (0 included, only when
+    `min_n` is above 0), then over no items `not_measured` for an attribution or lineage
+    precision and `fail` for decision precision and a recall figure, then the comparison
+    with `GATE`."""
+    return {key: replace(f, state=_state(f, min_n)) for key, f in figs.items()}
 
 
 def passes(figs: Mapping[str, Figure]) -> bool:
@@ -1245,26 +1239,25 @@ class Reviewed:
     source: str  # the source of the item it was first said in
     outcome: ReviewOutcome
     stated: frozenset[str] = frozenset()  # the people fields its mined version stated
-    corrected: frozenset[str] = frozenset()  # of them, those a person's correction changed
+    # the people fields a person's standing correction changed, stated or not
+    corrected: frozenset[str] = frozenset()
 
 
-def precision_figures(
-    reviewed: Iterable[Reviewed], *, checked: Collection[str]
-) -> dict[str, dict[str, Figure]]:
+def precision_figures(reviewed: Iterable[Reviewed]) -> dict[str, dict[str, Figure]]:
     """The precision sample's figures per origin of `STRATUM_ORIGINS` (`REVIEWED_KEYS`):
     decision precision, correct / (correct + wrong), and each people field's precision over
-    the correct decisions whose mined version stated it, kept / (kept + corrected). A people
-    field outside `checked`, which no review can correct, counts nothing; a pending decision
-    counts nowhere."""
+    the correct decisions whose mined version stated it, kept / (kept + corrected). A field
+    a correction set that the mined version did not state counts nothing, and a pending
+    decision counts nowhere."""
     t = _Tally()
     for r in reviewed:
         if r.outcome == "pending":
             continue
         t.add((r.origin,), "decision_precision", r.outcome == "correct")
         if r.outcome == "correct":
-            for name in r.stated:
-                if name in checked:
-                    t.add((r.origin,), PEOPLE_PRECISION[name], name not in r.corrected)
+            for name, key in PEOPLE_PRECISION.items():
+                if name in r.stated:
+                    t.add((r.origin,), key, name not in r.corrected)
     return {o: {k: figs[k] for k in REVIEWED_KEYS} for o, figs in t.figures().items()}
 
 
@@ -1273,24 +1266,16 @@ def report_figures(
     labelled: Mapping[str, Mapping[str, Figure]],
     lineage: Mapping[str, Mapping[str, Figure]],
     origins: Sequence[str],
-    *,
-    checked: Collection[str],
 ) -> dict[str, dict[str, Figure]]:
     """Per origin of `origins`, every figure from the half that measures it, in
     `FIGURE_KEYS` order, gated with `ALERT_MIN_N`: the precision figures of `reviewed`
-    (`precision_figures`), and the recall and lineage figures of `labelled` and `lineage`.
-    A people field outside `checked`, which no review can correct, reads `not_measured`
-    whatever its items, so it never fails."""
+    (`precision_figures`), and the recall and lineage figures of `labelled` and `lineage`."""
     half = {
-        **dict.fromkeys(REVIEWED_KEYS, precision_figures(reviewed, checked=checked)),
+        **dict.fromkeys(REVIEWED_KEYS, precision_figures(reviewed)),
         **dict.fromkeys(LABELLED_KEYS, labelled),
         **dict.fromkeys(LINEAGE_KEYS, lineage),
     }
-    unmeasured = {k for name, k in PEOPLE_PRECISION.items() if name not in checked}
-    return {
-        o: gate({k: half[k][o][k] for k in FIGURE_KEYS}, min_n=ALERT_MIN_N, unmeasured=unmeasured)
-        for o in origins
-    }
+    return {o: gate({k: half[k][o][k] for k in FIGURE_KEYS}, min_n=ALERT_MIN_N) for o in origins}
 
 
 def below_gate(figures_by_origin: Mapping[str, Mapping[str, Figure]]) -> list[str]:

@@ -303,6 +303,7 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_files",
     "loom.code_gh_items",
     "loom.code_index_state",
+    "loom.code_ingest_refusals",
     "loom.code_paths_batches",
     "loom.code_paths_parts",
     "loom.code_pr_decision_reads",
@@ -1903,10 +1904,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
     "loom.namespace_ontology": (
-        "admin-registered kinds/names for the ontology, with the usage notes and code refs "
-        "an admin declared, each entity type's parent type, the label of the file or "
-        "starter that set a term, and the entity kinds' specs: patterns and field names, "
-        "no values."
+        "admin-registered terms of a namespace or of its org's layer (namespace `_org`): "
+        "kinds, names, aliases, parent types, usage notes and code refs an admin declared, "
+        "the label of the file or starter that set a term, and the entity kinds' specs: "
+        "patterns and field names, no values."
     ),
     "loom.ontology_files": (
         "the last applied version per ontology file and namespace: the source label and "

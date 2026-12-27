@@ -12,6 +12,33 @@ import { decisionReviewed, installApi, meetingDecision, posted, queuePage, queue
 const KEY = "decision:redis";
 const OPEN = `/memories?memory=${encodeURIComponent(KEY)}`;
 
+test("Escape as More actions opens leaves the decision ready to review", async ({ page }) => {
+  await installApi(page);
+  await page.route("**/v1/memory.get", (r) => r.fulfill({ json: meetingDecision(KEY) }));
+  await page.goto(OPEN);
+  const drawer = page.getByRole("dialog", { name: KEY });
+  const more = drawer.getByRole("button", { name: "More actions" });
+  await expect(more).toBeVisible();
+
+  // Send Escape on the first frame of the menu, before its keyboard effects settle.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const menu = document.querySelector('[role="menu"][aria-label="More actions"]');
+      if (!menu) return;
+      observer.disconnect();
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await more.click();
+  await expect(page.getByRole("menu", { name: "More actions" })).toBeHidden();
+  await expect(more).toBeFocused();
+  await expect(page.getByRole("tooltip")).toBeHidden();
+  await expect(drawer.getByRole("button", { name: "Confirm" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+});
+
 test("a participant confirms a meeting decision as written, and Undo withdraws it", async ({ page }) => {
   await installApi(page);
   const reviews: Record<string, unknown>[] = [];
@@ -33,6 +60,7 @@ test("a participant confirms a meeting decision as written, and Undo withdraws i
   const confirm = drawer.getByRole("button", { name: "Confirm" });
   await expect(confirm).toBeVisible();
   await drawer.getByRole("button", { name: "More actions" }).click();
+  await expect(page.getByRole("menu", { name: "More actions" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Verify" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   expect(await violations(page)).toEqual([]);
@@ -164,9 +192,7 @@ test("a writer marks a meeting decision wrong, and Undo reopens it", async ({ pa
   await expect(drawer.getByRole("button", { name: "Mark as wrong…" })).toBeVisible();
 });
 
-test("the Meetings and chat tab lists a waiting decision with its marks, and Confirm takes it off", async ({
-  page,
-}) => {
+test("the Decisions tab lists a waiting decision with its marks, and Confirm takes it off", async ({ page }) => {
   await installApi(page);
   const reads: Record<string, unknown>[] = [];
   const reviews: Record<string, unknown>[] = [];
@@ -180,14 +206,20 @@ test("the Meetings and chat tab lists a waiting decision with its marks, and Con
     reviews.push(call);
     return r.fulfill({ json: decisionReviewed(row, call) });
   });
-  // The Review queue's counts: the tab counts what namespace.worklist counts.
+  // The Review queue's counts: the tab counts what namespace.worklist counts, a departed
+  // owner of open decisions among them.
   await page.route("**/v1/namespace.worklist", (r) =>
     r.fulfill({
-      json: { kinds: [{ kind: "discussion_decision", total: reviews.length ? 0 : 1, settle_role: "writer" }] },
+      json: {
+        kinds: [
+          { kind: "discussion_decision", total: reviews.length ? 0 : 1, settle_role: "writer" },
+          { kind: "decision_owner_inactive", total: 0, settle_role: "writer" },
+        ],
+      },
     }),
   );
   await page.goto("/admin/review_queue?tab=meetings_chat");
-  const tab = page.getByRole("tab", { name: /Meetings and chat/ });
+  const tab = page.getByRole("tab", { name: /Decisions/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await expect(tab).toContainText("1");
   const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });

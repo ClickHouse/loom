@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import importlib
 import json
 import re
 from collections.abc import Iterator
@@ -952,6 +953,27 @@ def _own_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
     return [n for n in ast.walk(fn) if id(n) not in nested]
 
 
+def _record_tables(
+    rel: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, table: ast.Attribute
+) -> list[str]:
+    """The tables a call's `table=<parameter>.<field>` names: that field of each record of
+    the parameter's annotated class that `rel` holds at module level. They are read from
+    the imported module, since a record names its table through another module's
+    constant."""
+    assert isinstance(table.value, ast.Name), f"{rel}:{fn.name} names no parameter's field"
+    args = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
+    annotated = {a.arg: a.annotation for a in args}
+    record = annotated.get(table.value.id)
+    assert isinstance(record, ast.Name), f"{rel}:{fn.name}: {table.value.id} names no record"
+    module = importlib.import_module(rel.removesuffix(".py").replace("/", "."))
+    of_class = getattr(module, record.id)
+    tables = sorted(
+        {str(getattr(v, table.attr)) for v in vars(module).values() if isinstance(v, of_class)}
+    )
+    assert tables, f"{rel} holds no {record.id} at module level"
+    return tables
+
+
 def _calls() -> list[tuple[str, str, str, str, str]]:
     """(file, enclosing function, resolution, table, column) of each call. Each call
     passes its statement's `limit`, which sets the shortlist floor's multiplier."""
@@ -1004,15 +1026,20 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                     found.append(
                         (rel, fn.name, "module constant", str(constants[table.id]), column)
                     )
+                elif isinstance(table, ast.Attribute):
+                    tables = _record_tables(rel, fn, table)
+                    found += [(rel, fn.name, "module record", t, column) for t in tables]
                 else:
-                    bound = locals_[table.id]  # type: ignore[attr-defined]
+                    assert isinstance(table, ast.Name), f"{rel}:{fn.name} names no table"
+                    bound = locals_[table.id]
                     assert isinstance(bound, ast.Call) and bound.func.id == "code_vector_table"  # type: ignore[attr-defined]
                     found.append((rel, fn.name, "code_vector_table", "", column))
     return found
 
 
 def _site_key(site: vcr.Site) -> tuple[str, str, str, str, str]:
-    table = site.table if site.resolved in ("literal", "module constant") else ""
+    named = ("literal", "module constant", "module record")
+    table = site.table if site.resolved in named else ""
     return (site.file, site.function, site.resolved, table, site.column)
 
 
@@ -1245,6 +1272,7 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.memory.app.retrieval import chunks, fact_sql
+    from server.memory.app.retrieval.fact_rank import _FactRankTerms
     from server.memory.domain.search_types import SearchQuery
 
     top_k = MemorySearchInput.model_fields["top_k"].default
@@ -1262,23 +1290,25 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
         top_k=top_k,
         scope="private",
     )
-    terms = type(
-        "T",
-        (),
-        {
-            k: "0"
-            for k in (
-                "entity_boost_expr",
-                "lexical_score_expr",
-                "preference_boost_expr",
-                "reinforcement_boost_expr",
-                "tag_boost_expr",
-                "category_boost_expr",
-                "prior_group_select",
-                "rank_score_expr",
-            )
-        },
-    )()
+    # The leg's own terms record, every expression a constant: a field the leg reads is
+    # one the record has.
+    zero = "0"
+    terms = _FactRankTerms(
+        entity_boost_expr=zero,
+        tag_boost_expr=zero,
+        category_boost_expr=zero,
+        demote_expr=zero,
+        conflicted_demote_expr=zero,
+        sensitivity_demote_expr=zero,
+        reinforcement_boost_expr=zero,
+        lexical_score_expr=zero,
+        recency_boost_expr=zero,
+        chronological_boost_expr=zero,
+        temporal_anchor_boost_expr=zero,
+        preference_boost_expr=zero,
+        rank_score_expr=zero,
+        prior_group_select=zero,
+    )
     params: dict[str, Any] = {}
     asyncio.run(fact_sql._fact_leg_sql(q, None, [], params, terms, False))  # type: ignore[arg-type]
     assert params["internal_limit"] == _limit("fact_leg")

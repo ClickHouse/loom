@@ -295,6 +295,34 @@ async def test_a_text_result_is_read_in_the_character_set_it_declares(
     assert document.text == text
 
 
+async def test_a_request_reads_its_call_s_result_and_one_that_names_another_is_refused() -> None:
+    """Fails when a text fetch whose request names no `result` is refused at load, which
+    stops a worker whose profile read pages before the request's `result` was written,
+    or asks for JSON and reads its page as UTF-8 whatever character set it declares; or
+    when a request whose `result` contradicts its call loads: a text fetch's that reads
+    JSON, or a structured listing's that reads text, whose answer would hold no JSON to
+    read; or when a JSON text call is refused for either."""
+    unnamed = _text_fetch()
+    del unnamed["fetch"]["http"]["result"]
+    body = "Caf\u00e9 notes.".encode("latin-1")
+    headers = {"content-type": "text/plain; charset=iso-8859-1"}
+    site = Origin(lambda request: httpx.Response(200, content=body, headers=headers))
+    document = await _reader(site, unnamed).fetch("one", deadline=_soon())
+    assert (document.text, site.requests[-1].headers["accept"]) == ("Caf\u00e9 notes.", "text/*")
+    text = _text_fetch()
+    text["fetch"]["http"]["result"] = "json"
+    listing = _mapping()
+    listing["list"]["http"]["result"] = "text"
+    for wrong in (text, listing):
+        with pytest.raises(ValueError, match="an HTTP request's result is text for a text call"):
+            load(json.dumps(wrong).encode())
+    for result in ("json", "text"):
+        either = _mapping()
+        either["fetch"]["result"] = "json_text"
+        either["fetch"]["http"]["result"] = result
+        load(json.dumps(either).encode())
+
+
 async def test_a_text_result_in_a_character_set_the_reader_does_not_decode_is_protocol() -> None:
     """Fails when a text answer that declares a character set the reader does not
     decode is read as UTF-8 rather than refused, or is refused before the mapping's

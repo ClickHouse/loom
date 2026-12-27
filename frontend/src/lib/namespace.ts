@@ -162,7 +162,7 @@ export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamesp
 
 /** `copy`, made from list_mine's `rows`, with what list_mine put beside them on the array
  *  (`MineRows`): every copy of stored rows goes through it, since a copy that dropped
- *  `token_roles_read` would read a scoped token's unread roles as none (`tokenRolesUnread`). */
+ *  `token_roles_read` would read a role the server answered as none as unknown (`rowRole`). */
 export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceEntry[]): MineRows {
   const { completes_registration, token_roles_read } = rows as MineRows;
   return Object.assign(copy, { completes_registration, token_roles_read });

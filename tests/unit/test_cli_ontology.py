@@ -1923,8 +1923,8 @@ def test_a_register_refused_over_the_seed_inverse_names_both_ways_out(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `set` refused over the inverse a seed relation takes from the seed, which
-    an own verb stores, names no command for either way out its text gives: no `loom
-    ontology` command sends an inverse."""
+    an own verb stores, names no command for either way out its text gives: `set` sends no
+    inverse, so the note names the call that does."""
     server = wired(BLOCKS)
     text = (
         "Not registered: blocks takes the inverse blocked_by from the seed, and blocked_by "

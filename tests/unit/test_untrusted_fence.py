@@ -7,15 +7,17 @@ client whose model reads it, on every schema profile."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import functools
 import json
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
-from typing import Any, Final, Literal, cast, get_args, get_origin
+from typing import Any, Final, Literal, TypedDict, cast, get_args, get_origin
 
 import pytest
+from pydantic import BaseModel
 
 from server.assistant.app import agent, search_results
 from server.assistant.app.tools import Receipt
@@ -637,7 +639,9 @@ def test_a_mined_decision_record_s_people_are_fenced_on_record_reads(read: str) 
     written = _decision_record("asserted", "reviewed", "asserted")
     answer = model(
         rows=[
-            m.MemoryRecordRow(record_id=rid, memory_key=_MINED_KEY, record=record)
+            m.MemoryRecordRow(
+                record_id=rid, schema_name="decision", memory_key=_MINED_KEY, record=record
+            )
             for rid, record in (("r2", mined), ("r1", written))
         ]
     )
@@ -651,6 +655,60 @@ def test_a_mined_decision_record_s_people_are_fenced_on_record_reads(read: str) 
     assert second == served["rows"][1]
     assert count == len(sourced)
     assert lean_results.tool_text(model, served).startswith(UNTRUSTED_NOTE)
+
+
+@pytest.mark.parametrize("read", ["memory.record.query", "memory.record.history"])
+def test_a_person_with_no_basis_is_fenced_on_a_decision_record_alone(read: str) -> None:
+    """A record read names each record's schema: a decision's maker and owner served with
+    no basis, as a record written before decisions stored one serves them, are fenced, and
+    the owner of a record of another schema that holds a `scenario` too, which its writer
+    chose, is not. A record whose row names no schema, empty or left out (MCP serves a row
+    without its empty values), is read as a decision's when it holds a `scenario`, as
+    before rows named one."""
+    from server.memory.api import models_records as m
+
+    model = m.MemoryRecordQueryOutput if read.endswith("query") else m.MemoryRecordHistoryOutput
+    said = {"category": "release", "scenario": "Release day", "outcome": "Ship on Monday"}
+    decision = said | {"decision_maker": _MINED_MAKER, "owner": "Bo Chen"}
+    risk = m.MemoryRecordRow(
+        record_id="r1", schema_name="risk", record={"scenario": "The vendor folds", "owner": "Ada"}
+    )
+    answer = model(
+        rows=[
+            m.MemoryRecordRow(record_id="r2", schema_name="decision", record=decision),
+            m.MemoryRecordRow(record_id="r3", schema_name="", record=decision),
+        ]
+    )
+    served = answer.model_dump(mode="json")
+    served["rows"].append({"record_id": "r4", "record": decision})
+    other = model(rows=[risk]).model_dump(mode="json")
+
+    fenced, count = fence_untrusted(served, NONCE)
+
+    people = ("decision_maker", "owner")
+    held = decision | {k: _fenced(k, decision[k]) for k in people}
+    assert [row["record"] for row in fenced["rows"]] == [held] * 3
+    assert [row.get("schema_name") for row in fenced["rows"]] == ["decision", "", None]
+    assert count == 3 * len(people)
+    assert other["rows"][0]["schema_name"] == "risk"
+    assert fence_untrusted(other, NONCE) == (other, 0)
+    assert not lean_results.tool_text(model, other).startswith(UNTRUSTED_NOTE)
+
+
+def test_a_person_a_source_gives_is_fenced_on_a_record_of_any_schema() -> None:
+    """A person with a basis that says a source gave it is fenced whatever the record's
+    schema: the basis is read before the schema."""
+    from server.memory.api import models_records as m
+
+    record = {"scenario": "The vendor folds", "owner": "Ada", "owner_basis": "field"}
+    served = m.MemoryRecordQueryOutput(
+        rows=[m.MemoryRecordRow(record_id="r1", schema_name="risk", record=record)]
+    ).model_dump(mode="json")
+
+    fenced, count = fence_untrusted(served, NONCE)
+
+    assert fenced["rows"][0]["record"] == record | {"owner": _fenced("owner", "Ada")}
+    assert count == 1
 
 
 def test_a_decision_record_conflict_over_a_person_fences_both_values() -> None:
@@ -2860,7 +2918,7 @@ def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_histo
     (`snapshot_rows.restore_rows`). So `memory.history` fences both reasons on the
     restored version; a version written in Loom serves them as stored."""
     from server.identity.api.models import _SnapshotMemoryRow
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
 
     payload = _SnapshotMemoryRow(
         memory_id="55555555-5555-5555-5555-555555555555",
@@ -2880,7 +2938,7 @@ def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_histo
         lock_reason=_SAID,
     )
     (row,) = restore_rows(
-        [payload],
+        [RestoredRow.as_sent(payload)],
         org="o",
         target_namespace="n",
         rebind_agent=None,
@@ -3363,9 +3421,10 @@ _LOCATED_HOPS = (
     "which a call sends back to name a node (`LOCATED_UNFENCED`)"
 )
 _LOCATED_NOTES = (
-    "the notes of failed runs: the fence wraps each `note` and leaves the ids of the "
-    "transition the run ended on, the agent that reported it and the time the server "
-    "stamped on it (`LOCATED_UNFENCED`)"
+    "the notes of failed runs: the fence wraps each `note`, the agent that reported it "
+    "and the step its run came from (`src`), which the run's recorder wrote, and leaves "
+    "the id of the node the run ended on and the time the server stamped on it "
+    "(`LOCATED_UNFENCED`)"
 )
 # Each content field of an item a walked op serves (`_walked_verdicts`) that names its
 # class (`source_class`), or of a record nested in one, that the fence leaves as it is, by
@@ -3836,15 +3895,14 @@ DECISION_TEXT_UNCLASSED: dict[str, str] = {
 def _fenced_by_basis(answer: Any, path: str) -> bool:
     """Whether the fence wraps the people field at `path` of `answer` (its model) whatever
     its basis and the class: held under a key of `UNCLASSED_PEOPLE_UNDER`, on a record
-    whose model serves its basis beside it."""
+    that serves its basis beside it (`_holder_fields`)."""
     record, _, name = path.rpartition(".")
     basis = prompt_fence.PEOPLE_BASIS_FIELDS.get(name)
     if basis is None or _held_under(record.rpartition(".")[2]) not in (
         prompt_fence.UNCLASSED_PEOPLE_UNDER
     ):
         return False
-    model = _record_model(answer, path)
-    return model is not None and basis in model.model_fields
+    return basis in _holder_fields(answer, path)
 
 
 def _unclassed_decision_text() -> dict[str, str]:
@@ -4258,16 +4316,52 @@ PEOPLE_BY_BASIS: Final = frozenset(
 )
 
 
-def _record_model(answer: Any, path: str) -> Any:
-    """The model of the record that holds the field at `path` of `answer` (its model), or
-    None when a part on the way is untyped."""
-    model = answer
-    for part in path.split(".")[:-1]:
-        field = model.model_fields.get(part.rstrip("[]{}"))
-        model = _model_of(field.annotation) if field is not None else None
-        if model is None:
-            return None
-    return model
+def _holder_fields(answer: Any, path: str) -> set[str]:
+    """The fields of the records that hold the field at `path` of `answer` (its model), each
+    part read as the content census reads it (`content.record_fields`): a pydantic model, a
+    TypedDict or a dataclass, any of the records a part's type holds under that part's
+    `[]` or `{}`. Fails when no record holds it, so no path is left out unseen."""
+    from server.operations import content
+
+    *parts, name = path.split(".")
+    records = [answer]
+    for part in parts:
+        field = part.rstrip("[]{}")
+        records = [
+            nested
+            for record in records
+            if (tp := dict(content.record_fields(record)).get(field)) is not None
+            for nested, suffix in content.text_shape(tp)[1]
+            if field + suffix == part
+        ]
+    held = [fields for r in records if name in (fields := dict(content.record_fields(r)))]
+    assert held, f"{answer.__name__}: no record holds {path}"
+    return set().union(*held)
+
+
+class _PeopleHeld(TypedDict):
+    scenario: str
+    owner: str
+
+
+@dataclasses.dataclass
+class _PeopleKept:
+    owner: str
+    owner_basis: str
+
+
+class _PeopleAnswer(BaseModel):
+    held: list[_PeopleHeld]
+    kept: dict[str, _PeopleKept]
+
+
+def test_the_basis_census_reads_a_typed_dict_and_a_dataclass_record() -> None:
+    """A person held by a TypedDict or a dataclass, as a search hit's section or a code
+    lesson is, is read beside the fields of its record, not skipped."""
+    assert _holder_fields(_PeopleAnswer, "held[].owner") == {"scenario", "owner"}
+    assert _holder_fields(_PeopleAnswer, "kept{}.owner") == {"owner", "owner_basis"}
+    with pytest.raises(AssertionError, match="no record holds held\\[\\].due_text"):
+        _holder_fields(_PeopleAnswer, "held[].due_text")
 
 
 def test_a_field_fenced_by_its_basis_is_a_decision_s_person() -> None:
@@ -4289,8 +4383,7 @@ def test_a_field_fenced_by_its_basis_is_a_decision_s_person() -> None:
                 prompt_fence.PEOPLE_ECHO_UNDER
             ):
                 continue
-            model = _record_model(op.output_model, v.path)
-            fields = model.model_fields if model is not None else {}
+            fields = _holder_fields(op.output_model, v.path)
             answer = not record and name in prompt_fence.UNTRUSTED_FIELDS_UNDER[""]
             if basis in fields or prompt_fence.DECISION_MARK in fields or answer:
                 reached.add(v.key)
@@ -4414,10 +4507,9 @@ _SENT_AS_AT = "which a call sends back as `at` to say where the agent is"
 LOCATED_UNFENCED: dict[str, str] = {
     "id": f"a node's id, {_SENT_AS_AT} and in `procedure.record_run`'s `path`",
     "tool": f"a node's tool name, {_SENT_AS_AT}",
-    "src": "the id of the node a transition leaves, a node's id as `id` is",
-    "dst": f"the id of the node a transition leads to, {_SENT_AS_AT}",
+    "src": "the id of the node a transition ahead leaves, a node's id as `id` is",
+    "dst": f"the id of the node a transition or a failed run leads to, {_SENT_AS_AT}",
     "dst_tool": f"the next node's tool name, {_SENT_AS_AT}",
-    "agent": "the agent that reported the failed run, left as a row's `agent` is on every read",
     "ts": "the time the server stamped on the failed run",
 }
 
@@ -4444,10 +4536,15 @@ async def _located_strings(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[st
     return served | {"failure_notes": [k for k, held in note.items() if isinstance(held, str)]}
 
 
-def _located_unfenced(served: dict[str, list[str]]) -> set[str]:
-    """The fields of `served` (`_located_strings`) the fence leaves on a copied answer."""
+def _located_unfenced(served: dict[str, list[str]]) -> set[tuple[str, str]]:
+    """The fields of `served` (`_located_strings`) the fence leaves on a copied answer,
+    each with the key that holds its object: a transition's `src` is left and a failed
+    run's is not."""
     return {
-        name for under, names in served.items() for name in names if not _fenced_path([name], under)
+        (under, name)
+        for under, names in served.items()
+        for name in names
+        if not _fenced_path([name], under)
     }
 
 
@@ -4461,13 +4558,18 @@ async def test_every_string_a_located_procedure_serves_is_fenced_or_named(
     now or gone, or when one of the three objects holds no field the fence wraps."""
     served = await _located_strings(monkeypatch)
     left = _located_unfenced(served)
-    assert sorted(left - LOCATED_UNFENCED.keys()) == []
-    assert sorted(LOCATED_UNFENCED.keys() - left) == []
+    left_names = {name for _, name in left}
+    assert sorted(left_names - LOCATED_UNFENCED.keys()) == []
+    assert sorted(LOCATED_UNFENCED.keys() - left_names) == []
     assert all(LOCATED_UNFENCED.values())
-    assert {under: sorted(set(names) - left) for under, names in served.items()} == {
+    fenced = {
+        under: sorted(name for name in names if (under, name) not in left)
+        for under, names in served.items()
+    }
+    assert fenced == {
         "active": ["text"],
         "hops": ["condition", "dst_text", "guidance", "pitfalls"],
-        "failure_notes": ["note"],
+        "failure_notes": ["agent", "note", "src"],
     }
 
 
@@ -4480,7 +4582,7 @@ async def test_the_guard_finds_a_located_transition_s_text_unfenced(
     served = await _located_strings(monkeypatch)
     under = {k: v for k, v in prompt_fence.UNTRUSTED_FIELDS_UNDER.items() if k != "hops"}
     monkeypatch.setattr(prompt_fence, "UNTRUSTED_FIELDS_UNDER", under)
-    assert _located_unfenced(served) - LOCATED_UNFENCED.keys() == {
+    assert {name for _, name in _located_unfenced(served)} - LOCATED_UNFENCED.keys() == {
         "dst_text",
         "condition",
         "guidance",
@@ -8018,7 +8120,7 @@ def test_a_mark_s_lines_fence_the_decision_text_its_note_quotes_and_name_a_copie
 
 
 async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, every_row_read: None
 ) -> None:
     """`memory.export_evidence`: a chunk linked to a memory that was ever copied names
     `imported`, one linked only to memories of Loom's own class names none unless its

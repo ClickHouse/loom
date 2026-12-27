@@ -69,13 +69,23 @@ Every namespace inherits Loom's [seed relations](team-vocabulary.md#seed-relatio
 
 A copy a register made also stores the seed's relation fields the register did not send, so the copy of `references` above lists the seed's `aliases` and `from_types` beside its own `inverse`.
 
-`memory_facts: true` or `false` on a seed relation says the namespace chose whether memory facts use it; left out, the namespace takes the seed's default, not used.
+`memory_facts: true` or `false` on a seed relation says the namespace chose whether memory facts use it; left out, the namespace takes the org's choice where the org layer sets the relation, else the seed's default, not used.
+
+A namespace also inherits its [org's terms](team-vocabulary.md#org-vocabulary). A document lists the ones the namespace stores a row of, with the same three keys naming `org`. The fields an org term shares are every field but `code_refs`, `entity` and the aliases the namespace adds:
+
+| Key            | Means                                               | The entry holds                                                                                         |
+| -------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `follow: org`  | The namespace follows the org term.                 | Its own `code_refs`, `entity` and added `aliases`; a shared field is refused (write `copy_of: org`).    |
+| `copy_of: org` | The namespace keeps its own copy, `pending` or not. | The fields of the copy, which later org changes do not reach.                                           |
+| `hide: org`    | The term is hidden in the namespace.                | A hidden follow's own fields, or a hidden copy's fields; with `status: pending`, a hidden pending copy. |
+
+An org term is hidden, never retired, and takes no `memory_facts`. A follow, copy or hide of a term the namespace does not inherit (the org holds none, or retired it, or the namespace is a code namespace) is refused `not_inherited` on its row when the plan would write it. A row the namespace keeps after the org retired the term is its own term. A hidden copy that sets no shared field reads back as a hidden follow, which a plan shows as a change on its row.
 
 ## Comments
 
 YAML carries two comments above an entry, which a reader of the file sees and nothing reads back:
 
-- Above a `follow` or `copy_of` entry, the seed relation's shared fields as they were at export (`seed at export: …`), each value cut at 80 characters. The entry does not hold them, so a re-export after the seed changes changes only this line.
+- Above a `follow` or `copy_of` entry, the inherited term's shared fields as they were at export (`seed at export: …`, `org acme at export: …`), each value cut at 80 characters. The entry does not hold them, so a re-export after the seed or the org changes changes only this line.
 - Above a term with code refs in repositories you cannot read, how many: `# 2 code refs in repositories you cannot read are left out`. The refs are never named.
 
 ## Export
@@ -190,7 +200,7 @@ Without `base`, every field the file and Loom hold differently is the file's to 
 
 A file exported with `with_meta` carries each term's `sha256` at export; with no `base`, a term whose digest in Loom no longer matches is compared against the version the file was exported from, so edits made in Loom since are kept.
 
-`prune` moves a term the file dropped one step: an own term is retired, a seed relation's copy follows the seed again, a hide shows, and a follow drops its own fields and memory-facts use. With `base`, it steps only a row Loom holds at the layer the base held it at. A layer Loom moved since the base, such as a copy it hid or a follow it copied, wins over the prune with no conflict: the row is `untouched` and stays as Loom holds it, memory facts included. To step it anyway, apply with `only` naming the term and no `base`. So a prune sent again with the same base writes nothing: each row the first apply stepped is at another layer than the base's, or already where the step leads.
+`prune` moves a term the file dropped one step: an own term is retired, a copy of a seed relation or an org term follows it again, a hide shows, and a follow drops its own fields and memory-facts use. With `base`, it steps only a row Loom holds at the layer the base held it at. A layer Loom moved since the base, such as a copy it hid or a follow it copied, wins over the prune with no conflict: the row is `untouched` and stays as Loom holds it, memory facts included. To step it anyway, apply with `only` naming the term and no `base`. So a prune sent again with the same base writes nothing: each row the first apply stepped is at another layer than the base's, or already where the step leads.
 
 ### Writing exactly the plan
 
