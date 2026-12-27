@@ -262,28 +262,62 @@ def _actions(lines: list[str], helper: _Declaration) -> set[str]:
     return actions
 
 
-def _inputs(header: str, name: str, description: str, call: re.Match[str]) -> set[str]:
+_PARAMETER = re.compile(
+    r"([A-Za-z_]\w*)(?:[ \t]+(?:\.\.\.)?(?:\[\])?\*?(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*))?"
+)
+_PRIMITIVES = frozenset(
+    "any bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 "
+    "rune string uint uint8 uint16 uint32 uint64 uintptr".split()
+)
+_GENERIC = _parts("data value arg input pair")
+_INPUT_VERBS = frozenset(
+    "accepts adds checks converts decodes dispatches imports loads parses processes reads "
+    "receives registers takes validates".split()
+)
+
+
+def _parameters(params: str) -> dict[str, str]:
+    # A grouped declaration shares the type that follows the last name.
+    typed: dict[str, str] = {}
+    kind = ""
+    for raw in reversed(params.split(",")):
+        part = _PARAMETER.fullmatch(raw.strip())
+        if not part or part[1] in typed:
+            return {}
+        kind = part[2] or kind
+        if not kind:
+            return {}
+        typed[part[1]] = kind
+    return typed
+
+
+def _inputs(header: str, name: str, doc: str, call: re.Match[str]) -> set[str]:
     params, _, result = header.partition(name + "(")[2].partition(")")
     args = call[0].partition("(")[2][:-1].rstrip().removesuffix("...")
     if not params or "(" in params or '"' in args or "'" in args:
         return set()
-    # Grouped parameters each introduce a name. A method receiver is not an argument.
-    names = {p.strip().partition(" ")[0] for p in params.split(",")} - {call[2]}
+    typed = _parameters(params)
+    names = typed.keys() - {call[2]}
     passed = names & {arg.strip() for arg in args.split(",")}
     inputs = _parts(" ".join(passed))
-    if passed and passed == names:
-        # A short parameter name can borrow the documented object, but the rest
-        # of the sentence may describe a result or a side effect.
-        obj = re.match(r"(?:(?:an?|the) )?([a-zA-Z]+)\b", description)
+    for param in passed:
+        if typed[param] not in _PRIMITIVES:
+            inputs.update(_parts(typed[param]))
+    # Only fill gaps in an opaque signature. The object of a verb such as
+    # "creates" describes the output, even if it never appears in the return type.
+    if passed and passed == names and inputs <= _GENERIC:
+        verb, _, description = doc.partition(" ")
+        obj = re.fullmatch(r"(?:(?:an?|the) )?([a-zA-Z]+)", description)
         hints = _parts(name)
-        if obj:
+        if obj and verb in _INPUT_VERBS:
             hints.update(_parts(obj[1]))
         inputs |= hints - _parts(result)
     return inputs
 
 
 def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> tuple[set[str], set[str]]:
-    verb, _, description = _doc(lines, row).partition(" ")
+    doc = _doc(lines, row)
+    verb = doc.partition(" ")[0]
     subjects = _parts(verb) | set(_spelling(row.name)[:1])
     inputs: set[str] = set()
     # An add operation is evidence of registration only if it consumes the returned value.
@@ -292,7 +326,7 @@ def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> tuple[s
         code = line.partition("//")[0].strip()
         if (m := _ASSIGN.fullmatch(code)) and m[1] != "_":
             value = code.partition(",")[0]
-            inputs = _inputs(caller[0], row.name, description, m)
+            inputs = _inputs(caller[0], row.name, doc, m)
         elif (
             value
             and value.isidentifier()

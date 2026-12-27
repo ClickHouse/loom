@@ -286,3 +286,49 @@ def test_a_conditional_report_still_requires_source_evidence(case):
     catalog, sources = _catalog(caller, helper, linked=case != "link")
     local = catalog.with_sources(sources, expected_commit=_SHA)
     assert local and not local.shortlist(f"{_REPORT} {_QUESTIONS}", expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("param", ["manifest", "data", "x"])
+def test_an_object_the_caller_creates_cannot_substitute_for_input(param):
+    caller = (
+        _CALLER.replace("imports a manifest.", "creates a receipt from a manifest.")
+        .replace("manifest []byte) {", f"{param} []byte) error {{")
+        .replace(
+            "a.files, a.err = validate(manifest)",
+            f"a.receipt, a.err = validate({param})\n    return a.err",
+        )
+    )
+    helper = _HELPER.replace("[]string", "*Receipt")
+    catalog, sources = _catalog(caller, helper)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    q = "My archive fails when I send a bad receipt to AddBundle. Where does it delegate receipt validation? Which helper propagates the decode error?"
+    assert local and not local.shortlist(q, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "param,kind",
+    [("m", "Manifest"), ("x", "*Manifest"), ("data", "[]forms.Manifest"), ("m, other", "Manifest")],
+)
+def test_a_forwarded_parameter_keeps_its_declared_type(param, kind):
+    caller = (
+        _CALLER.replace("imports a manifest.", "imports a bundle.")
+        .replace("manifest []byte", param + " " + kind)
+        .replace("validate(manifest)", "validate(" + param.split(",")[0] + ")")
+    )
+    catalog, sources = _catalog(caller, _HELPER.replace("data []byte", "data " + kind))
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    q = "Manifest sent to AddBundle leaves the archive in an error state. " + _QUESTIONS
+    assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)
+
+
+def test_typed_parameters_must_reach_the_call_and_ignore_the_package_name():
+    caller = _CALLER.replace("manifest []byte", "src receipt.Manifest, key Certificate").replace(
+        "validate(manifest)", "validate(src)"
+    )
+    catalog, sources = _catalog(caller, _HELPER.replace("data []byte", "data receipt.Manifest"))
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local
+    q = f"{_REPORT} {_QUESTIONS}"
+    assert local.shortlist(q, expected_commit=_SHA) == tuple(sources)
+    for wrong in ("receipt", "certificate"):
+        assert not local.shortlist(q.replace("manifest", wrong), expected_commit=_SHA)
