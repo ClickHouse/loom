@@ -1251,7 +1251,7 @@
         "code_closure_repair_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Closure repair: a bare function name the commit added with exactly ONE live definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several definitions leave them declined. Capped per commit."
+          "description": "Bind unresolved calls at 0.6 when a name the commit adds has one live definition in the repository. With dependent repair on, Java callers go through the parser to check imports and overloads. Capped per commit."
         },
         "code_closure_repair_max_names": {
           "default": 500,
@@ -1822,7 +1822,7 @@
         "code_ingest_dependents_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Each ingest pass drains the overflow."
+          "description": "Recheck callers of changed symbols and importers of changed Java, Python, JavaScript or TypeScript files. A competing Kotlin or Scala file also triggers a Java import check. Each ingest pass drains the overflow."
         },
         "code_ingest_dependents_max_files": {
           "default": 200,
