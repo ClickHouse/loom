@@ -1795,7 +1795,11 @@
               "items": [
                 "x"
               ],
-              "items_total": 1
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
             },
             "withheld_from_readers": 1,
             "source_uri": "x",
@@ -1838,7 +1842,11 @@
               "items": [
                 "x"
               ],
-              "items_total": 1
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
             },
             "withheld_from_readers": 1,
             "label_checked": true,
@@ -6700,7 +6708,11 @@
               "items": [
                 "x"
               ],
-              "items_total": 1
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
             },
             "withheld_from_readers": 1,
             "label_checked": true,
@@ -7242,7 +7254,11 @@
           "items": [
             "x"
           ],
-          "items_total": 1
+          "items_total": 1,
+          "shared_unchanged": {
+            "memory_id": "x",
+            "key": "x"
+          }
         },
         "withheld_from_readers": 1,
         "audience": "x",
@@ -8878,7 +8894,11 @@
           "items": [
             "x"
           ],
-          "items_total": 1
+          "items_total": 1,
+          "shared_unchanged": {
+            "memory_id": "x",
+            "key": "x"
+          }
         },
         "withheld_from_readers": 1,
         "label_checked": true,

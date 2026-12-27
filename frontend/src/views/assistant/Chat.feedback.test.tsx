@@ -209,6 +209,35 @@ describe("the thumbs", () => {
     expect(submits).toEqual([{ org: "acme", run_id: RUN, label: "correct" }]);
   });
 
+  it("put a label sent before Ask again back with the answer when no new text comes", async () => {
+    let answer!: (r: Response) => void;
+    answers.push(() => new Promise<Response>((resolve) => (answer = resolve)));
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    chats.push(
+      () =>
+        new Response(new ReadableStream<Uint8Array>({ start: (c) => void (stream = c) }), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+    );
+    show();
+    const user = userEvent.setup();
+    await user.click(up());
+    await user.click(screen.getByRole("button", { name: "Ask again, answer 1" }));
+    await waitFor(() => expect(turnOf().state).toBe("answering"));
+    await act(async () => answer(stored("correct")()));
+
+    await act(async () => {
+      stream.enqueue(enc.encode("data: [DONE]\n\n"));
+      stream.close();
+    });
+    await waitFor(() => expect(turnOf().state).toBe("done"));
+    expect(turnOf().completion?.runId).toBe(RUN);
+    expect(turnOf().feedback).toBe("correct");
+    expect(up()).toHaveAttribute("aria-pressed", "true");
+    expect(readConversation("c1", alice)?.turns[0].feedback).toBe("correct");
+  });
+
   it("show none on a conversation opened while chat is not set up, which keeps no label", () => {
     window.__LOOM_ASSISTANT = false;
     try {
@@ -552,19 +581,24 @@ describe("the owner line", () => {
 
   it("gives up a read that never answers after a second and a half", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    let aborted = false;
-    steward = (_target, signal) =>
-      new Promise<Response>((_, reject) =>
+    let asked = 0;
+    let aborted = 0;
+    steward = (_target, signal) => {
+      asked = Date.now();
+      return new Promise<Response>((_, reject) =>
         signal?.addEventListener("abort", () => {
-          aborted = true;
+          aborted = Date.now();
           reject(new DOMException("aborted", "AbortError"));
         }),
       );
+    };
     show();
     await thumbsDown();
     expect(screen.getByText(TO_ADMINS)).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(1500));
-    expect(aborted).toBe(true);
+    // Read on the faked clock: the read starts with the timer that gives it up, so a shorter
+    // bound aborts it well before a second and a half.
+    expect(aborted - asked).toBeGreaterThan(1400);
     expect(screen.getByText(TO_ADMINS)).toBeInTheDocument();
   });
 });

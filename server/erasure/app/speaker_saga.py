@@ -48,9 +48,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.auth import aliases, authz, machines
+from server.auth.directory import ClassificationUnavailable
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import admits_org_wide, org_wide_view_read
+from server.auth.org_view import admits_org_wide, note_view_admitted, org_wide_view_read
 from server.code.app import person_rows
 from server.core import governance_journal, leases, pg
 from server.core.background import bounded_gather
@@ -563,11 +564,14 @@ def _needs_admin(ns: str) -> AuthInsufficientError:
 
 
 async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> DecisionReach:
-    """Who may erase this scope: admin on its one namespace, or an org admin for several;
-    an org admin admitted by the org-wide view alone never names a restricted namespace
-    hidden from it or a collection it may not read. A refusal by a view a failed read cut
-    is marked the server's (`org_view.org_wide_view_read`). The reach of the decisions the
-    saga purges: the org for an org-wide admin, else the scope's namespaces."""
+    """Who may erase this scope: admin on its one namespace, or an org admin for several; an
+    org admin admitted by the org-wide view alone never names a restricted namespace hidden
+    from it or a collection it may not read, and the call's stored answer records a viewer
+    check of each restricted name and collection the view admitted
+    (`org_view.note_view_admitted`). A refusal by a view a failed read cut, or because the
+    classification of a name the view admitted could not be read, is marked the server's
+    (`org_view.org_wide_view_read`). The reach of the decisions the saga purges: the org for
+    an org-wide admin, else the scope's namespaces."""
     scope = parse_speaker_scope(input.scope_value)
     org, named = input.org, sorted(scope.namespaces)
     if any(is_reserved_name(ns) for ns in named):
@@ -590,6 +594,12 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
                 if cut:
                     note_answered_unverified()
                 raise _needs_admin(ns)
+        # A repeat asks again what the view's restricted and collection verdicts decided.
+        try:
+            await note_view_admitted(auth, org, named)
+        except ClassificationUnavailable:
+            note_answered_unverified()
+            raise _needs_admin(named[0]) from None
     return "org" if authz.org_wide_admin(auth, org) else "scope"
 
 

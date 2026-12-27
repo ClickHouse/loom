@@ -985,8 +985,8 @@ and posted again where the answer now goes, and under `asker` delivery the statu
 earlier pass set is set idle. A pass whose lease lapsed may still claim its progress
 message, where it sent the answer, before the current pass claims its own: the current
 pass deletes that message and shows its own in its place, and `dm_conversation` never
-names the question's conversation. Loom reads for `asker` delivery with the asker's own reach, so no step
-label of it reaches the conversation.
+names the question's conversation. Loom reads for `asker` delivery with the asker's own
+reach, so no step label of it reaches the conversation.
 
 Every exit clears the signals (`Progress.settle`): the answer posted, a refusal or
 failure after the checks, a dead turn, a lost answer and a Stop. The progress message is
@@ -1534,7 +1534,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.answers{outcome,reason}`               | counter   | settled turns by outcome and reason                                                               |
 | `loom.chat_app.loom_duplicates{reason}`               | counter   | questions Loom refused because another request has the turn key                                   |
 | `loom.chat_app.misconfigured_turns{reason}`           | counter   | turns Loom refused as misconfigured: what to alert on                                             |
-| `loom.chat_app.refusals{reason}`                      | counter   | turns refused for their conversation, their person or a limit                                     |
+| `loom.chat_app.refusals{reason}`                      | counter   | turns refused for their conversation, their person, their question or a limit                     |
 | `loom.chat_app.requeued{reason}`                      | counter   | turns Loom had no room for that went back to wait                                                 |
 | `loom.chat_app.ready`                                 | gauge     | 1 while every readiness check passes, else 0                                                      |
 | `loom.chat_app.not_ready{check}`                      | gauge     | 1 for each check failing at the last pass, 0 for each passing one                                 |

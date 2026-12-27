@@ -39,6 +39,7 @@ from server.core import (
     per_item_scope,
     pg,
     pg_lease,
+    request_work,
     secrets_at_rest,
     usage_counters,
 )
@@ -53,10 +54,11 @@ from server.core.errors import (
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.label_scope import ItemRef
 from server.core.nesting import MAX_NESTING, nests_past, repeats_a_path
-from server.core.per_item_scope import Items, Rows
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app import item_check, source_access
 from server.memory.app import labels, suite_holds
+from server.memory.domain import labels as label_rules
 from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.labels import LabelSet
@@ -181,15 +183,16 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     none, the caller's own (those its writer actor wrote), or every one, less the others'
     rows carrying an item of a collection whose limit refuses the caller
     (`per_item_scope.refusing`, named in `applied`). Every per-item row read and not
-    served is counted as left out. A call with no scope bound (a worker, a test) reads no
-    per-item row, a kept one included, checks no item and counts nothing."""
+    served is counted as left out. The label sets of the per-item rows served are noted
+    for the run's record of its reads, which a read that checks rows alone leaves to it
+    (`per_item_scope.checking_rows`). A call with no scope bound (a worker, a test) reads
+    no per-item row, a kept one included, checks no item and counts nothing."""
     scope = per_item_scope.current()
     if scope.rows is Rows.NONE and not scope.counts:
         with label_scope.per_item_ceiling(Rows.NONE):
             read = await _namespace_rows(ch, org=org, namespace=namespace)
         return NamespaceRows([r for r in read.rows if not _kept(r)])
-    checked = replace(scope, items=Items.ADMITTED, clamp=frozenset(), counts=False)
-    with per_item_scope.bound(checked):
+    with per_item_scope.checking_rows():
         found, label, kept = await _namespace_rows(ch, org=org, namespace=namespace, kept=True)
     shadow = naming.shadow_of(namespace)
     per_item = label.per_item.get(shadow, frozenset())
@@ -215,6 +218,8 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     for limit in sorted(set(refused.values())):
         per_item_scope.note_clamped(limit)
     per_item_scope.note_left_out(left)
+    if served_sets := {int(r.get("label_set_id") or 0) for r, _ in served} - {0}:
+        request_work.note_admitted({shadow: served_sets}, {})
     kept -= sum(1 for r, _ in served if _kept(r))
     return NamespaceRows(rows, served, max(kept, 0))
 
@@ -720,19 +725,26 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
     the target, the target for one stored in the shadow), tombstoned with its vectors and
     chunks as a keyed write's is (`handlers.tombstone_unannounced`), so the key has one
     current version across both names, the restored one. A head only a person may change
-    stays, as the restore leaves such a head's own name. Returns how many were
-    tombstoned."""
+    stays, as the restore leaves such a head's own name. A kept version, restored or
+    live, is neither: it sits beside the shared one (`label_rules.holds_kept`). Returns
+    how many were tombstoned."""
     from server.memory.app.handlers import tombstone_unannounced
     from server.memory.app.labels import SUPERSEDED_TRACE
 
     newest: dict[tuple[str, str, KeyInNamespace], Mapping[str, Any]] = {}
     for r in rows:
+        if label_rules.holds_kept(r):
+            continue
         key = (str(r["org"]), naming.target_of(str(r["namespace"])), key_in_namespace(r))
         if key not in newest or int(r["version"]) > int(newest[key]["version"]):
             newest[key] = r
     others = [other_name(identity_key(r)) for r in newest.values()]
     heads = await store.memory_rows_by_identity_keys(others, ch=ch, sequential=True)
-    left = [h for h in heads.values() if not protection.is_protected(h)]
+    left = [
+        h
+        for h in heads.values()
+        if not protection.is_protected(h) and not label_rules.holds_kept(h)
+    ]
     if not left:
         return 0
     done = await tombstone_unannounced(

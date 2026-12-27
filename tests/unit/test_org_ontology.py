@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
 from server.core.errors import ValidationError
@@ -154,7 +155,10 @@ _ORG_INPUTS: dict[str, tuple[frozenset[str], frozenset[str], bool]] = {
 }
 
 # the fields an org input gives its own meaning (`_org_input`'s `described`)
-_ORG_WORDED = {"org.register_ontology": frozenset({"code_refs", "entity", "if_match_sha256"})}
+_ORG_WORDED = {
+    "org.register_ontology": frozenset({"code_refs", "entity", "if_match_sha256"}),
+    "org.set_inherited_ontology": frozenset({"dry_run"}),
+}
 
 
 def _field_shape(f: FieldInfo, described: bool = True) -> tuple[Any, ...]:
@@ -186,7 +190,7 @@ def test_each_org_input_field_is_its_namespace_twins_field(name: str) -> None:
     kept = {n: f for n, f in twin.items() if n not in unsent}
     assert set(org) == set(kept) | extra
     # a field the org words itself keeps all but its description
-    # (test_an_org_register_field_it_words_itself_keeps_its_twin_s_bounds)
+    # (test_an_org_field_it_words_itself_keeps_its_twin_s_bounds)
     worded = _ORG_WORDED.get(name, frozenset())
     differ = [
         n
@@ -512,7 +516,7 @@ async def test_a_reach_links_only_the_namespaces_the_caller_reads(
 _ORG_DECLARED = {
     "org.register_ontology": {"dry_run", "if_match_sha256", "code_refs", "entity"},
     "org.list_ontology": {"with_reach"},
-    "org.set_inherited_ontology": {"action"},
+    "org.set_inherited_ontology": {"action", "dry_run"},
 }
 
 
@@ -546,13 +550,33 @@ def test_an_org_input_field_has_its_namespace_twin_s_http_schema(name: str) -> N
     assert all(mine[k]["description"] for k in own)
 
 
-@pytest.mark.parametrize("field", ["if_match_sha256", "code_refs", "entity"])
-def test_an_org_register_field_it_words_itself_keeps_its_twin_s_bounds(field: str) -> None:
-    """Fails when a field the org register gives its own meaning (`described`) accepts
-    another value or default than its namespace twin's."""
-    mine = models.OrgRegisterOntologyInput.model_json_schema()["properties"][field]
-    theirs = NamespaceRegisterOntologyInput.model_json_schema()["properties"][field]
-    assert {k: v for k, v in mine.items() if k != "description"} == theirs
+@pytest.mark.parametrize(
+    ("org", "twin", "field"),
+    [
+        (models.OrgRegisterOntologyInput, NamespaceRegisterOntologyInput, "if_match_sha256"),
+        (models.OrgRegisterOntologyInput, NamespaceRegisterOntologyInput, "code_refs"),
+        (models.OrgRegisterOntologyInput, NamespaceRegisterOntologyInput, "entity"),
+        (models.OrgSetInheritedOntologyInput, NamespaceSetInheritedOntologyInput, "dry_run"),
+    ],
+)
+def test_an_org_field_it_words_itself_keeps_its_twin_s_bounds(
+    org: type[BaseModel], twin: type[BaseModel], field: str
+) -> None:
+    """Fails when a field an org input gives its own meaning (`described`) accepts another
+    value or default than its namespace twin's."""
+    mine = org.model_json_schema()["properties"][field]
+    theirs = twin.model_json_schema()["properties"][field]
+    assert {k: v for k, v in mine.items() if k != "description"} == {
+        k: v for k, v in theirs.items() if k != "description"
+    }
+
+
+@pytest.mark.parametrize(
+    "model", [models.OrgRegisterOntologyInput, models.OrgSetInheritedOntologyInput]
+)
+def test_an_org_dry_run_names_the_reach_it_answers(model: type[BaseModel]) -> None:
+    """Fails when an org op's dry_run meaning leaves out the `reach` its dry run answers."""
+    assert "reach" in model.model_fields["dry_run"].description
 
 
 def test_the_org_register_s_precondition_names_the_org_s_list() -> None:

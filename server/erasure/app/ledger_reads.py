@@ -7,8 +7,9 @@ governance pass's link repair of removed sources leaves alone; the unfinished na
 erasures that source worker setup writes (an approval, an account enrollment) are fenced
 by; the session sagas that will still run, which a session delete reuses and caps by;
 the erasures not completed, which the boot copy of the conversation messages' saved
-state leaves out; and the namespaces an org holds rows in, as an org deletion finds them,
-which the evidence pack narrows to the caller's org-wide scope.
+state leaves out; the namespaces an org holds rows in, as an org deletion finds them,
+which the evidence pack narrows to the caller's org-wide scope; and whether the user
+erasures a fence read name one of a set of people (`names_a_person`).
 
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
@@ -17,8 +18,10 @@ first step and its end after the last; under the ClickHouse authority they read
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterable
 from typing import Any
 
+from server.auth import aliases
 from server.core import pg
 from server.erasure.domain.scopes import Unfinished, may_cover, unfinished
 from server.erasure.store import census, ledger, org_deletions, pg_ledger, steps_pg
@@ -71,13 +74,38 @@ async def org_namespaces(org: str) -> list[str]:
 
 
 async def unfinished_since(
-    org: str, since_s: int, margin_s: int, *, limit: int | None = None
+    org: str,
+    since_s: int,
+    margin_s: int,
+    *,
+    limit: int | None = None,
+    skip_abandoned: bool = False,
 ) -> list[dict[str, Any]]:
     """The org's erasures that had not finished by `since_s` (`ledger.unfinished_since`,
-    `pg_ledger.unfinished_since`)."""
+    `pg_ledger.unfinished_since`), an abandoned one left out when `skip_abandoned`."""
     if pg.enabled():
-        return await pg_ledger.unfinished_since(org, since_s, margin_s, limit=limit)
-    return await ledger.unfinished_since(org, since_s, margin_s, limit=limit)
+        return await pg_ledger.unfinished_since(
+            org, since_s, margin_s, limit=limit, skip_abandoned=skip_abandoned
+        )
+    return await ledger.unfinished_since(
+        org, since_s, margin_s, limit=limit, skip_abandoned=skip_abandoned
+    )
+
+
+async def names_a_person(
+    org: str, erased: Collection[str], people: Iterable[str], *, conn: Any = None
+) -> bool:
+    """Whether one of `erased`, the lower-cased values of the user erasures a fence read,
+    names a spelling of one of `people`: one directory read for each person, lower-cased,
+    and none while `erased` is empty. Raises when the directory cannot be read. Under
+    Postgres a caller inside a transaction passes its connection (`conn`)."""
+    if not erased:
+        return False
+    for person in {p.lower() for p in people}:
+        found = await aliases.spellings(org, person, conn=conn)
+        if any(s.lower() in erased for s in found):
+            return True
+    return False
 
 
 async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str, Any]]:

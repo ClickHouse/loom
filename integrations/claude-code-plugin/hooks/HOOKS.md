@@ -499,6 +499,20 @@ SessionStart's detached `loom-instructions offer-refresh`
   SessionStart primer says so (`endpointPerItemNotice`): the plugin cannot
   change the URL Claude Code connects to. A server that does not read
   `include_per_item` from the MCP URL ignores it there.
+- **Own sections that carry per-item entries.** When the start pack served
+  profile sections you wrote whose labels carry per-item entries (the
+  `own_sections` of its `include_per_item` entry in `applied`), the primer
+  names them, and no item, or counts them when their names are too long to
+  list, in one line (`ownSectionsLine`): loading them is a per-item read, so
+  the session's writes carry their items, and readers the items' access lists
+  leave out cannot read those writes. The line gives the ways to end that:
+  `automatic_per_item` at `false` (and `include_per_item=false` in
+  `server_url`, or in the MCP server's URL for Codex and a hand-wired client,
+  which have no such option), or deleting the sections, and a new session. The
+  server counts a per-item read toward the reader's later writes for
+  `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the new session's writes stop carrying
+  those items once that window has passed since the sections were last loaded.
+  Such a section is your own row, so the session is not flagged.
 
 ## Events, in firing order
 
