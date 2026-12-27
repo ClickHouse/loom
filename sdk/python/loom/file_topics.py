@@ -153,13 +153,13 @@ def _declared(
     return len(overlaps) >= 2 and len(set().union(*overlaps)) >= 3
 
 
-_INFINITIVE = re.compile(
-    r"^(?:(?:(?:show|tell) me )?(?:how|where)"
-    r"|(?:where is|show(?: me)?|find|locate|identify) (?:the |a )?"
-    r"(?:code|method|function|routine|place|way))\s+to\s+(?=[a-z])",
+# Only count "to" when it introduces a noun phrase. In "which method is
+# used to register" it introduces the requested operation.
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:and|or|then|plus|from|into|with|between|versus|vs"
+    r"|to\s+(?:an?|the|this|that|these|those|my|our|your|its|their))\b",
     re.I,
 )
-_OTHER_SUBJECT = re.compile(r"\b(?:and|or|then|plus|from|into|with|between|versus|vs|to)\b", re.I)
 
 
 def _sibling(modules: tuple[Topic, ...], words: set[str], query: str) -> tuple[str, ...]:
@@ -177,8 +177,7 @@ def _sibling(modules: tuple[Topic, ...], words: set[str], query: str) -> tuple[s
             and _QUESTION_START.match(parts[-1].action)
         ):
             continue
-        action = _INFINITIVE.sub(" ", part.action)
-        if _OTHER_SUBJECT.search(action):
+        if _OTHER_SUBJECT.search(part.action):
             return ()
     matches = [m for m in modules if m.simple & words]
     if len(matches) != 1:

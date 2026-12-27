@@ -1043,6 +1043,12 @@ def test_a_single_topic_can_still_use_a_related_method(query: str) -> None:
         "Show me how to {}.",
         "Where is the code to {}?",
         "Find the function to {}.",
+        "What is the function to {}?",
+        "Which method is used to {}?",
+        "Where can I find the code to {}?",
+        "Is there a way to {}?",
+        "Can you tell me where to {}?",
+        "Where does the code decide to {}?",
     ],
 )
 def test_an_infinitive_can_ask_about_a_single_operation(verb: str, pattern: str) -> None:
