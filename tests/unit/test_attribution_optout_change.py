@@ -358,6 +358,36 @@ def test_the_ops_audit_row_counts_the_people_and_names_none() -> None:
         ("collection.settings_set", {"namespace": "col-a"}),
     ],
 )
+def test_the_ops_audit_row_counts_the_namespaces_a_list_names_and_keeps_no_length(
+    op_name: str, fields: dict[str, Any]
+) -> None:
+    """Fails when the op's audit row keeps more of a list of namespaces than how many it
+    names: a name, or a length that grows with one. The settings read names each to a
+    reader who reaches it, and any viewer of the namespace reads the row."""
+    op = OPERATIONS_BY_NAME[op_name]
+    assert op.audit_subject is not None
+    lists = ("default_label", "preferred_namespaces", "assistant_default_namespaces")
+    answer = {"registered": False, "created": False}
+
+    def kept(names: list[str] | None) -> dict[str, Any]:
+        sent = op.input_model(org="acme", **fields, **dict.fromkeys(lists, names))
+        subject = op.audit_subject(sent, answer)
+        return {name: subject[name] for name in lists}
+
+    short, longer = kept(["b", "finance"]), kept(["board-of-directors", "finance"])
+    assert short == longer == dict.fromkeys(lists, 2)
+    # A list left out keeps the stored one and an empty one clears it: the row tells which.
+    assert kept(None) == dict.fromkeys(lists)
+    assert kept([]) == dict.fromkeys(lists, 0)
+
+
+@pytest.mark.parametrize(
+    ("op_name", "fields"),
+    [
+        ("namespace.register", {"namespace": "team", "owner_email": ADMIN}),
+        ("collection.settings_set", {"namespace": "col-a"}),
+    ],
+)
 def test_an_opt_out_list_is_refused_over_mcp_and_names_the_commands(
     op_name: str, fields: dict[str, Any]
 ) -> None:

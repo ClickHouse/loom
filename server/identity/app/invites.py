@@ -36,7 +36,7 @@ import idna
 
 from server.auth import org_connections
 from server.auth.attempts import Attempts
-from server.auth.authz import subject_grant_role
+from server.auth.authz import account_grant_role
 from server.auth.delegation import creator_account_active
 from server.auth.fail_closed import reset, unreadable
 from server.auth.grant_claims import invite_change
@@ -364,14 +364,15 @@ def _revoked(org: str, maker: str, made_at: int) -> bool:
 
 
 async def _maker_admin(org: str, namespace: str, maker: str) -> bool:
-    """Whether `maker`'s grants make them admin there (`authz.subject_grant_role`) and
-    their account is active. Read as the gate's grant cache reads, past the admin grant of
-    a namespace just registered on another replica, so a lagging read neither refuses the
-    admin the gate let in nor lists their new link as stopped. A read that fails answers
-    503, so a link is not given up for an outage."""
+    """Whether `maker`'s grants make them admin there (`authz.account_grant_role`: the
+    maker is an account, whatever handle a link stores it under) and their account is
+    active. Read as the gate's grant cache reads, past the admin grant of a namespace just
+    registered on another replica, so a lagging read neither refuses the admin the gate
+    let in nor lists their new link as stopped. A read that fails answers 503, so a link
+    is not given up for an outage."""
     reset()  # this decision's own reads, not an earlier one's in the request
     with own_write_reads():
-        role = await subject_grant_role(org, namespace, maker)
+        role = await account_grant_role(org, namespace, maker)
         active = await creator_account_active(org, maker)
     if unreadable():
         raise BackendUnavailableError("the inviter's grants could not be read: try again")

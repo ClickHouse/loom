@@ -190,7 +190,7 @@ Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code 
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml writes comments above a term (the seed's fields at export for a seed term it follows or copies, and the count of its code refs left out); json has none. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml writes comments above a term (the inherited term's fields at export for a term it follows or copies, and the count of its code refs left out); json has none. |
 | `with_meta` | `bool` | `False` | Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it, which changes with every write to the term in Loom; off by default. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -583,7 +583,7 @@ List namespaces the caller is a member of (own + granted).
 
 ## `namespace.list_ontology`
 
-List the namespace's vocabulary: its own terms and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`, those with one…
+List the namespace's vocabulary: its own terms, the org's and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`…
 
 `POST /v1/namespace.list_ontology` · MCP `loom_namespace_list_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -596,9 +596,9 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only entries of this kind; None lists every kind. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
-| `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
+| `origin` | `Literal['seed', 'org', 'namespace'] \| None` | `None` | Only the entries of one layer: the seed's, the org's or the namespace's own; None lists every layer. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
 | `counts` | `bool` | `False` | Also count the entities of each accepted entity type. |
 | `files_source` | `str \| None` | `None` | Only the applied version of this file, by the source label its apply recorded. |
@@ -617,6 +617,9 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it by their latest typing); null without `counts` or when the count failed. |
 | `files` | `list[AppliedFile]` | The last applied version of each ontology file, latest first, at most 100. |
 | `files_truncated` | `bool` | True when more files were applied than listed; send files_source to read one. |
+| `org_layer` | `bool` | True when the org layer holds vocabulary this namespace inherits. |
+| `org_changes` | `list[OrgChange]` | The org terms (and the org's changes of seed relations) changed in the last 7 days, latest first, at most 3; org_changes_total counts them all. |
+| `org_changes_total` | `int` | How many org changes of the last 7 days there are, past the 3 org_changes lists. |
 
 ## `namespace.list_ontology_starters`
 
@@ -867,6 +870,7 @@ Register an entity type or relation verb for a namespace.
 | `parent_type` | `str \| None` | `None` | entity_type only: the entity type this one is a kind of, '' for a top-level type; null keeps the stored one. |
 | `derived` | `DerivedIn \| None` | `None` | relation_verb only: make this entry a rule computed at read from a path of stored relations, with no relation fields. |
 | `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
+| `if_match_inherited_sha256` | `str \| None` | `None` | The inherited_sha256 list_ontology served for the term, or 'absent' when it served none: the save is refused (409) when the org changed the term since, so an org change never makes a save of a followed term a copy unseen; null checks… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -993,6 +997,7 @@ Follow, hide or show a seed term in this namespace, or choose whether memory fac
 | `name` | `str` | required | Name of the inherited term. |
 | `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` | required | follow drops this namespace's copy and keeps its own fields; hide and show turn the term off and on here; the memory-facts actions apply to relations from the seed only, and inherit_memory_facts drops this namespace's own choice so the… |
 | `if_match_sha256` | `str \| None` | `None` | Digest from the listing; the change is refused when the term changed since. |
+| `if_match_inherited_sha256` | `str \| None` | `None` | inherited_sha256 from the listing, or 'absent' when it served none; the change is refused when the org changed the term since. |
 | `dry_run` | `bool` | `False` | Answer what the change would do, and refuse as the change would, without saving it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1001,15 +1006,15 @@ Follow, hide or show a seed term in this namespace, or choose whether memory fac
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `kind` | `str` |  |
-| `name` | `str` |  |
-| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` |  |
+| `kind` | `str` | Kind of the term (echoes the request). |
+| `name` | `str` | Name of the term (echoes the request). |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` | The action asked (echoes the request). |
 | `entry` | `_OntologyEntry` | The term as list_ontology serves it after the change (with dry_run, as it would). |
 | `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
 | `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
 | `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
 | `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
-| `dry_run` | `bool` |  |
+| `dry_run` | `bool` | True when the change was only previewed (echoes the request). |
 
 ## `namespace.snapshot`
 
@@ -1038,7 +1043,11 @@ Freeze a namespace's curated state as a portable JSON payload.
 | `grant_count` | `int` | Number of rows in `grants`. |
 | `audit_tail_count` | `int` | Number of rows in `audit_tail`. |
 | `include_embeddings` | `bool` | Echoes the request; the payload carries no vectors either way. |
-| `memories` | `list[_SnapshotMemoryRow]` | Every non-tombstoned memory row, oldest first, whatever its status. |
+| `memories` | `list[_SnapshotMemoryRow]` | Every non-tombstoned memory row the caller reads, oldest first, whatever its status, but those in `labelled_memories`. |
+| `labelled_memories` | `list[_SnapshotLabelledRow]` | The rows whose label carries items or a person's kept entry, oldest first: by default the caller's own (`include_per_item`), with `true` every one the caller's per-item check admits, within the collections' `bulk_per_item`. |
+| `labelled_memory_count` | `int` | Number of rows in `labelled_memories`. |
+| `kept_left_out` | `int` | The rows of the namespace kept for a person that the payload does not hold. |
+| `applied` | `list[Applied]` | The `include_per_item` entry: the rows the scope served, and how many the caller's per-item check admits that the payload leaves out. |
 | `types` | `list[_SnapshotTypeRow]` | The namespace's per-tag configuration rows. |
 | `grants` | `list[_SnapshotGrantRow]` | Active grants only; pending requests and revoked grants are left out. |
 | `audit_tail` | `list[_SnapshotAuditRow]` | The newest audit rows of the namespace, newest first, at most `include_audit_tail_n`. |

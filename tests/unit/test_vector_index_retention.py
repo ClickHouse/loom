@@ -309,7 +309,7 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
     memory_upto = ("~", "", "", "", "")
     for store, after, upto in (
         (repo, "doc://", "doc://z"),
-        (memory_repo, memory_repo._cursor(""), memory_upto),
+        (memory_repo, memory_repo.parse_cursor(""), memory_upto),
     ):
         span = {**_SCOPE, "dim": 3072, "after": after, "upto": upto, **expiry}
         for staged in (False, True):

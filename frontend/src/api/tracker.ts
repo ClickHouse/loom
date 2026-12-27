@@ -150,7 +150,8 @@ export async function trackerItem(
  *  — the `code.repos` of the tracker plane. `tracker.source.list` is org-level, viewer
  *  role, experimental; this literal is its dashboard reach in the manifest
  *  (`server/operations/reach_manifest.py`, `dashboard`). A deployment that does not
- *  serve it answers 404, which the section renders as a stated result. */
+ *  serve it answers `UNKNOWN_OP`, or a 404 with no code, which the section renders as a
+ *  stated result. */
 export async function listTrackerSources(
   org: string,
   opts: RequestOpts & { fresh?: boolean } = {},

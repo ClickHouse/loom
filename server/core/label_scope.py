@@ -50,6 +50,7 @@ from typing import Any, Final, Literal, NamedTuple, cast, get_args
 from pydantic import BaseModel
 
 from server.core import ch_params, collection_tree, naming, readiness, set_ids
+from server.core.hashing import sha256_value
 from server.core.per_item_scope import Rows
 from server.core.principals import EVERYONE, PUBLIC
 from server.core.set_ids import pg_int64
@@ -202,6 +203,9 @@ DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
         "loom.item_link_ends": "carries_removals",
         "loom.document_facets": "carries_removals",
         "loom.item_derivations": "carries_removals",
+        # A link's target check: the link row's removals, and in `holder_removed` those of
+        # the rows that hold its target, which decide per reader whether it resolves.
+        "loom.link_target_checks": "carries_removals",
     }
 )
 # The derived tables that carry `label_set_id` and `reach_removed`.
@@ -1018,7 +1022,8 @@ class LabelScope:
         are the sets read on the reader's own rows and the writer they bind (`own_only`,
         `own_actor`). The mode itself is not: a caller that caches by the key and reads
         under another mode than `admitted`, by its `per_item` or a block's ceiling, keys on
-        that mode as well."""
+        that mode as well. It holds no set, only tuples, strings, numbers, booleans and
+        None, so its JSON is the same in every process."""
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),
@@ -1033,10 +1038,20 @@ class LabelScope:
             self.own_actor,
         )
 
+    @property
+    def digest(self) -> str:
+        """`cache_key` hashed, the same in every process: what a store that every process
+        shares keys a read's answer on. A stored answer outlives the build that counted it,
+        so a change to what a condition admits under an unchanged key raises the store's
+        kind (`mentor.KIND`)."""
+        return sha256_value(self.cache_key)
+
 
 def _admit_key(admit: AdmitContext) -> tuple[Any, ...]:
-    """What `_admitted_sql` binds of `admit`, for `LabelScope.cache_key`."""
-    return (tuple(sorted(admit.allowed)), admit.persons, admit.writer_entry)
+    """What `_admitted_sql` binds of `admit`, for `LabelScope.cache_key`: its entries and
+    its person entries, each sorted, and its writer identity's kept entry."""
+    exact, prefix = admit.persons
+    return tuple(sorted(admit.allowed)), (tuple(sorted(exact)), prefix), admit.writer_entry
 
 
 def _column(column: str, alias: str) -> tuple[str, str]:
@@ -1633,15 +1648,17 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     return bool(entries) and carries_none and set_admitted(entries, scope.admit)
 
 
-def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:
+def judged_rows[R: Mapping[str, Any]](
+    rows: Sequence[R], *, deleted_column: str, version_column: str = "version"
+) -> list[R]:
     """The rows `admits` judges one key or address by, of its newest row under each name
     it is held under (`naming.key_names`): its live rows, those with no stamp in
-    `deleted_column`, else its newest deleted one, the later in `rows` of two at one
-    version. A tombstone carries the label of the row it replaced, so a row deleted or
-    moved stays hidden from a caller who could not read it, and a live row under the other
-    name outranks it."""
+    `deleted_column`, else its newest deleted one by `version_column`, the later in `rows`
+    of two at one version. A tombstone carries the label of the row it replaced, so a row
+    deleted or moved stays hidden from a caller who could not read it, and a live row under
+    the other name outranks it."""
     live = [row for row in rows if row.get(deleted_column) is None]
-    return live or sorted(rows, key=lambda row: int(row["version"]))[-1:]
+    return live or sorted(rows, key=lambda row: int(row[version_column]))[-1:]
 
 
 def present(namespace: str) -> str:
@@ -2034,7 +2051,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
-                "loom.link_target_checks",
                 "loom.address_alias_owners",
                 "loom.document_facet_items",
             ),
@@ -2056,6 +2072,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_files",
                 "loom.code_gh_items",
                 "loom.code_index_state",
+                "loom.code_ingest_refusals",
                 "loom.code_paths_batches",
                 "loom.code_paths_parts",
                 "loom.code_pr_decision_reads",
@@ -2100,6 +2117,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.agent_run_claims",
                 "loom.agent_runs",
                 "loom.agent_spend_hourly",
+                "loom.citation_credits",
                 "loom.code_hook_events",
                 "loom.code_run_links",
                 "loom.code_search_outcome",

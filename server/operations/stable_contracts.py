@@ -3,11 +3,14 @@ for changing them.
 
 An op with `contract >= 1` is pinned: `tests/unit/snapshots/stable_op_contracts.json`
 holds its input and output schemas flattened path by path (`flatten`), and a change to
-them is classified (`diff_contract`). An additive change only updates the snapshot. A
-breaking change raises the op's contract by exactly one, under a row of
-`server/operations/deprecations.py` that names the field (`check_bumps`); the pull
-request gate (`scripts/gates/stable_contract_changelog.py`) also asks for a changelog
-entry naming the op and for that row in the newest release.
+them is classified (`diff_contract`). An additive change updates the snapshot. A breaking
+change raises the op's contract by exactly one, under a row of
+`server/operations/deprecations.py` that names the field (`check_bumps`). For either, and
+for a first pin or an unpin, the pull request gate
+(`scripts/gates/stable_contract_changelog.py`) asks for a changelog entry that names the
+op in backticks, under a category that takes an entry; for a break the entry is a Backward
+Incompatible Change that says `contract N`, and the row is in the newest release. An unpin
+also takes a `removed` row for the op (`check_bumps`).
 
 The diff and bump rules read only snapshots and deprecation rows, so the gate imports this
 module on a checkout with no dependencies installed: the models, the registry and the
@@ -65,17 +68,6 @@ _SEPARATOR_CHARS: Final = re.escape("".join(sorted(_SEPARATORS)))
 _SEPARATOR: Final = re.compile(f"[{_SEPARATOR_CHARS}]")
 # The sides a client sends (a refusal's body is parsed to retry), and those it reads.
 INPUT_SIDES: Final = frozenset({"input", "request", "error"})
-# The fields every read op's answer shares, as `server.core.read_envelope.Envelope`
-# declares them.
-ENVELOPE_FIELDS: Final = (
-    "coverage",
-    "applied",
-    "truncated",
-    "cut",
-    "ignored_args",
-    "namespaces_unread_count",
-    "set_changed",
-)
 # Where the deprecation rows live, as the gate reads them at a release tag.
 DEPRECATIONS_FILE: Final = "server/operations/deprecations.py"
 
@@ -297,6 +289,8 @@ def _sides(entry: Mapping[str, Any]) -> list[str]:
 
 # A path's last segment: `.name`, `[]`, `[0]`, `{}` or `|type`.
 _LAST_SEGMENT = re.compile(rf"(\.[^{_SEPARATOR_CHARS}]+|\[\d*\]|\{{\}}|\|[^{_SEPARATOR_CHARS}]+)$")
+# The last segment of a path a client can be made to send: a property or a tuple's item.
+_NEEDED_SEGMENT = re.compile(rf"(\.[^{_SEPARATOR_CHARS}]+|\[\d+\])$")
 
 
 def _parent(path: str) -> str:
@@ -309,6 +303,13 @@ def _parent(path: str) -> str:
 def top_field(path: str) -> str:
     """The top-level field a path lies under."""
     return _SEPARATOR.split(path, maxsplit=1)[0]
+
+
+def _can_be_needed(path: str) -> bool:
+    """Whether a client can be made to send the value at `path`: a top-level field, a
+    property or a tuple's item. A union's branch, a map's values and a list's items are
+    each a value a client may send, never one it must."""
+    return not _SEPARATOR.search(path) or _NEEDED_SEGMENT.search(path) is not None
 
 
 def _types(attrs: Mapping[str, Any]) -> set[str]:
@@ -493,15 +494,8 @@ def diff_contract(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[Contra
                 if path != "$" and _parent(path) in came:
                     continue
                 attrs = b[path]
-                # A union's new branch, a map's values and a list's items are each a value
-                # a client may send, never one it must: only a property or a tuple's item
-                # can be needed.
-                last = _LAST_SEGMENT.search(path)
                 needed = (
-                    sent
-                    and attrs["required"]
-                    and "default" not in attrs
-                    and (last is None or last.group()[0] == "." or last.group()[1:-1].isdigit())
+                    sent and attrs["required"] and "default" not in attrs and _can_be_needed(path)
                 )
                 kind: ChangeKind = "required_added" if needed else "added"
                 changes.append(ContractChange(key, side, path, kind, needed))
@@ -629,7 +623,7 @@ def envelope_conformance(op: Operation) -> list[str]:
     shared = flatten(Envelope, side="output")
     errors = [
         f"{op.name}: {path} differs from the shared envelope"
-        for name in ENVELOPE_FIELDS
+        for name in Envelope.model_fields
         for path in sorted(_under(shared, name) | _under(flat, name))
         if flat.get(path) != shared.get(path)
     ]
@@ -648,7 +642,6 @@ def _under(flat: Iterable[str], name: str) -> set[str]:
 
 __all__ = [
     "DEPRECATIONS_FILE",
-    "ENVELOPE_FIELDS",
     "INPUT_SIDES",
     "KEPT_KEYS",
     "SNAPSHOT_VERSION",

@@ -698,12 +698,12 @@ class PreviewBackfill(BaseModel):
 
 
 class ProfilePreview(BaseModel):
-    """What a profile change would do to the source's stored items: a stable sample of
-    them, read as the caller may read them, and nothing written."""
+    """What a profile change would do to the source's stored items: a sample of them,
+    read as the caller may read them, and nothing written."""
 
-    # The readable items previewed, at most 200; an item the caller cannot read is
-    # neither listed nor counted, nor a mirrored copy search and listing leave out for
-    # the caller.
+    # The items previewed, at most 200: of a mirrored source the copies the caller's
+    # listing of it selects first. An item the caller cannot read is neither listed nor
+    # counted.
     sampled: int
     # The items with a change, a match, a drop or a refusal, at most 50.
     items: list[PreviewItem] = Field(default_factory=list)
@@ -2400,7 +2400,8 @@ class KnowledgeSourceSync(BaseModel):
     # switched_off, switch_unread, no_model, held, held:<code>, pass_bound or
     # label:<reason> (label:rollout_incomplete until every live build stores a decision's
     # label and keeps its removals on its record, label:derivation_pending until the label
-    # state can be read). '' when none.
+    # state can be read, label:document_revised for a document written again while the
+    # run read it). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,

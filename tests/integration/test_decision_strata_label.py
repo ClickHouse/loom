@@ -23,7 +23,6 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -282,20 +281,19 @@ async def test_two_writers_agree_and_a_third_adjudicates_their_disagreement(
 async def test_three_claims_for_the_last_seat_seat_two(
     org: str, client: httpx.AsyncClient, mint_test_token: Callable[..., str]
 ) -> None:
-    """Fails when a claim does not read the set's claims again after writing its own, so
-    that three writers racing for a two-seat set all hold it. The two first by claim time
-    are seated and each is told so; a third whose earlier claim commits after their
-    re-reads may also be told it took the set, and holds no seat."""
+    """Three writers race for a two-seat set of one item: the two first by claim time are
+    seated and each is told so; a third whose earlier claim commits after their re-reads
+    may also be told it took the set, and holds no seat."""
     ns, _ = await _drawn(client, mint_test_token, org, meetings=1)
-    tokens = [_person(mint_test_token, org, ns, role="writer") for _ in range(3)]
+    people = [f"labeller-{uuid.uuid4().hex[:6]}@example.com" for _ in range(3)]
+    tokens = [_writer(mint_test_token, org, ns, who) for who in people]
     outs = await asyncio.gather(*(_ok(client, t, org, ns, action="claim") for t in tokens))
     answered = sorted(len(o["items"]) for o in outs)
     assert answered in ([0, 1, 1], [1, 1, 1]), answered
-    by_item: dict[str, list[ds.ClaimRow]] = defaultdict(list)
-    for r in await _claims(org, ns):
-        by_item[str(r["item_id"])].append(ds.ClaimRow.of(r))
-    seated = {ds.claimants(rows, kind="labelling") for rows in by_item.values()}
-    assert len(seated) == 1 and len(next(iter(seated))) == 2, seated
+    claims = [ds.ClaimRow.of(r) for r in await _claims(org, ns)]
+    seated = ds.claimants(claims, kind="labelling")
+    told = {who for who, out in zip(people, outs, strict=True) if out["items"]}
+    assert len(seated) == 2 and told.issuperset(seated), (seated, told)
 
 
 async def test_a_writer_labels_what_they_claimed_and_reaches_no_admin_suite_operation(

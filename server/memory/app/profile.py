@@ -9,11 +9,14 @@ loom.agent_events.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from html import escape
-from typing import Any
+from typing import Any, Final
 
-from server.core import label_scope
+from server.core import label_scope, per_item_scope
 from server.core.errors import caller_text
+from server.core.label_scope import LabelScope
+from server.core.per_item_scope import PerItemScope, Rows
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput
 from server.memory.api.models_profile import (
@@ -33,6 +36,10 @@ from server.observability.store.event_reads import MASKED_EVENTS
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# The table the render reads, which names each row's writer (`label_scope.OWN_ACTOR_COLUMNS`),
+# so a label set read on the reader's own rows alone is read on the caller's.
+_MEMORY: Final = "loom.memory"
 
 
 def _canonical_json_str(s: str) -> str:
@@ -321,6 +328,11 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     Implementation uses memory_repo directly so this is one CH query +
     one fanned hydrate, not N+1 calls through handle_memory_list +
     handle_memory_get.
+
+    Sections that carry per-item content are served as the request's per-item scope says
+    (`per_item_scope.current`): the statement reads every section the caller's per-item
+    check admits, the scope's rows mode decides which of them are served (`_left_out`),
+    and those it leaves out are counted from the same read (`note_left_out`).
     """
     import json as _json
 
@@ -368,13 +380,15 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     from server.core.ch import own_write_reads
     from server.memory.domain.temporal_sql import served_status_sql
 
-    with own_write_reads():  # the section a call ago appended to
+    # The section a call ago appended to; a statement that fails names no count.
+    with own_write_reads(), per_item_scope.counting():
         rows = await ch.query_all(
             f"""
-            SELECT memory_key, agent, value, char_limit, updated_at
+            SELECT memory_key, agent, value, char_limit, updated_at,
+                   memory_id, namespace, actor, label_set_id
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND {label_scope.namespaces_sql(label, params)}
+              AND {label_scope.namespaces_sql(label, params, table=_MEMORY)}
               {agent_clause}
               {user_clause}
               -- FINAL collapses only the keys holding a profile version, found without
@@ -385,7 +399,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
                   SELECT agent, user_id, session_id, memory_key
                   FROM loom.memory
                   WHERE org = {{org:String}}
-                    AND {label_scope.key_sql(label, params)}
+                    AND {label_scope.key_sql(label, params, table=_MEMORY)}
                     {agent_clause}
                     {user_clause}
                     AND memory_type = 'profile'
@@ -403,9 +417,15 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
             params=params,
         )
 
+    scope = per_item_scope.current()
+    # The (label, memory id) of each section the scope left out.
+    left_out: list[tuple[str, str]] = []
     # Deserialize JSON-encoded values (memory.value is canonical JSON).
     sections: list[tuple[str, str]] = []
     for r in rows:
+        if _left_out(r, label, scope):
+            left_out.append((str(r["memory_key"]), str(r["memory_id"])))
+            continue
         try:
             raw = r.get("value") or ""
             parsed = _json.loads(raw) if raw else ""
@@ -419,8 +439,12 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     if input.labels is not None:
         by_label = {lbl: val for lbl, val in sections}
         sections = [(lbl, by_label[lbl]) for lbl in input.labels if lbl in by_label]
+        # A section the call did not ask for was never going to be served.
+        asked = set(input.labels)
+        left_out = [(lbl, mid) for lbl, mid in left_out if lbl in asked]
     else:
         sections.sort(key=lambda p: p[0])
+    per_item_scope.note_left_out(mid for _lbl, mid in left_out)
 
     rendered = _render_sections(sections, input.format)
 
@@ -430,6 +454,20 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
         total_chars=len(rendered),
         labels=[lbl for lbl, _ in sections],
     )
+
+
+def _left_out(row: Mapping[str, Any], label: LabelScope, scope: PerItemScope) -> bool:
+    """Whether the request's per-item scope leaves out `row`, a section read under every
+    per-item row the caller's check admits: one whose label set carries items (its
+    shadow's `LabelScope.per_item` sets, or those read on the reader's own rows alone,
+    `own_only`), which `none` never serves and `own` serves only where the caller wrote
+    it, as `label_scope.admits` keeps rows under those modes."""
+    if scope.rows is Rows.ADMITTED:
+        return False
+    namespace, set_id = str(row.get("namespace") or ""), int(row.get("label_set_id") or 0)
+    if not any(set_id in sets.get(namespace, ()) for sets in (label.per_item, label.own_only)):
+        return False
+    return scope.rows is Rows.NONE or not scope.own_actor or row.get("actor") != scope.own_actor
 
 
 def _render_sections(sections: list[tuple[str, str]], fmt: str) -> str:

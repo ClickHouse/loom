@@ -253,7 +253,7 @@ The audit row is written in the destination and counts memories of the source. A
 
 The audit rows of `memory.copy_rule.set`, `memory.copy_to` and `memory.cross_promote` name the source in `from_namespace` too, and are answered with it blank to the same callers, as is the source row's `from_memory_id` that a `memory.cross_promote` row holds; the rest of their subject is as stored. The ledger rows of those calls keep `from_namespace` among their arguments, and a run's ledger row keeps its answer's as `out_from_namespace`; `erasure.export` answers both blank to the same callers; no other answer serves a ledger row's arguments.
 
-`audit.list`, `erasure.export` and the audit tail of `namespace.snapshot` answer by the caller, as the snapshot's memory rows keep their lineage. A subject that cannot be parsed is answered as the mark alone, a source whose check fails is treated as one the caller does not read, and a field the projection does not know is dropped. The stored row is not changed, and `row_hash` covers the stored subject.
+`audit.list`, `erasure.export` and the audit tail of `namespace.snapshot` answer by the caller, as the snapshot's memory rows keep their lineage. A subject that cannot be parsed is answered as the mark alone, a source whose check fails is treated as one the caller does not read, and a field the projection does not know is dropped. The stored row is not changed, and `row_hash` covers the stored subject: `audit.list` answers it as `''` beside a subject that leaves the source's name, its counts or the source row's id out.
 
 ## Run
 

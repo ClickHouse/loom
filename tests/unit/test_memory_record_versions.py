@@ -79,6 +79,9 @@ class _MergingCH:
         if "loom.memory_record_fields" in sql:
             return []
         rows = self.mirror if "loom.memory_record_versions" in sql else self.live
+        if "loom.memory_record_versions FINAL" in sql:
+            # FINAL keeps the last row inserted of each version.
+            rows = list({(r["record_id"], r["version"]): r for r in rows}.values())
         rows = [
             r
             for r in rows
@@ -88,14 +91,6 @@ class _MergingCH:
             and r["tombstoned_at"] is None
         ]
         rows.sort(key=lambda r: (r["updated_at"], r["version"]), reverse=True)
-        if "LIMIT 1 BY record_id, version" in sql:
-            seen: set[tuple[str, int]] = set()
-            rows = [
-                r
-                for r in rows
-                if (r["record_id"], r["version"]) not in seen
-                and not seen.add((r["record_id"], r["version"]))
-            ]
         return [
             {
                 "rid": r["record_id"],
@@ -189,6 +184,44 @@ def test_every_version_serves_the_extractor_as_maker_empty(monkeypatch) -> None:
     item = past_time_records._item(then, states, SCHEMA_NAME)
     assert item.record == {"outcome": "Weekly releases", "decision_maker": ""}
     assert item.field_states == {"outcome": "value", "decision_maker": "absent"}
+
+
+def test_each_read_names_the_schema_of_its_record(monkeypatch) -> None:
+    """Fails when a record read serves a row without its schema: the MCP fence reads a
+    person served with no basis as a source's on a decision's record alone, which it tells
+    by the row's schema."""
+    (row,) = _history(_MergingCH([_row("active", 100, T0, None, "incident")]), monkeypatch)
+    assert row.schema_name == "incident"
+    ch = _MergingCH([_row("active", 100, T0, None, SCHEMA_NAME)])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    (current,) = asyncio.run(h._records_by_ids("o", "n", [RID]))
+    assert current.schema_name == SCHEMA_NAME
+    then = {"rid": RID, "record_json": "{}", "next_version": 0, "status": "active"}
+    then |= {"version": 100, "since": "current"}
+    assert past_time_records._item(then, {}, "incident").schema_name == "incident"
+
+
+def test_a_record_with_no_key_names_the_schema_it_was_read_by(monkeypatch) -> None:
+    """Fails when a record with no key, which has no Postgres head and is read from
+    ClickHouse by the schema the query names, a column that read does not select, is served
+    without that schema."""
+
+    async def no_heads(*_: Any) -> tuple[list[dict], dict]:
+        return [], {}
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+            if "loom.memory_record_fields" in sql:
+                return []
+            row = {"rid": RID, "memory_key": "", "mid": "", "record_json": '{"state": "open"}'}
+            return [row | {"status": "active", "updated_at": T0, "version": "1"}]
+
+    monkeypatch.setattr(h.pg_records, "heads_by_ids", no_heads)
+    monkeypatch.setattr(h.label_scope, "_loader", None)
+    monkeypatch.setattr(h, "get_client", lambda: _CH())
+    (row,) = asyncio.run(h._heads_by_ids("o", "n", [RID], "incident"))
+    assert (row.record_id, row.memory_key, row.schema_name) == (RID, "", "incident")
+    assert row.record == {"state": "open"}
 
 
 def test_current_reads_stay_on_the_live_table(monkeypatch) -> None:

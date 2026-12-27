@@ -453,13 +453,17 @@ def _every_column_row() -> mr.MemoryRow:
 
 def test_a_restored_row_equals_its_source_on_every_column_except_the_identity_overrides() -> None:
     from server.identity.app.namespace_snapshot import snapshot_memory_row
-    from server.memory.app.snapshot_rows import RESTORE_IDENTITY_OVERRIDES, restore_rows
+    from server.memory.app.snapshot_rows import (
+        RESTORE_IDENTITY_OVERRIDES,
+        RestoredRow,
+        restore_rows,
+    )
 
     src = _every_column_row()
     source_row = mr.build_memory_version_row(src)  # the loom.memory row as CH would return it
     payload_row = snapshot_memory_row(source_row)
     (restored,) = restore_rows(
-        [payload_row],
+        [RestoredRow.as_sent(payload_row)],
         org="dst-org",
         target_namespace="dst-ns",
         rebind_agent=None,
@@ -481,7 +485,7 @@ def test_a_restored_row_equals_its_source_on_every_column_except_the_identity_ov
 
 def test_an_older_payload_restores_with_the_model_defaults_and_a_fresh_created_at() -> None:
     from server.identity.api.models import _SnapshotMemoryRow
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
 
     old = _SnapshotMemoryRow(
         memory_id="44444444-4444-4444-4444-444444444444",
@@ -498,7 +502,12 @@ def test_an_older_payload_restores_with_the_model_defaults_and_a_fresh_created_a
     )
     before = datetime.now(UTC).replace(tzinfo=None)
     (row,) = restore_rows(
-        [old], org="o", target_namespace="n", rebind_agent="b", version_base=1, actor=""
+        [RestoredRow.as_sent(old)],
+        org="o",
+        target_namespace="n",
+        rebind_agent="b",
+        version_base=1,
+        actor="",
     )
     assert row["created_at"] >= before.replace(microsecond=0) and row["agent"] == "b"
     assert row["status"] == "active" and row["sensitivity"] == "" and row["value"] == '"v"'

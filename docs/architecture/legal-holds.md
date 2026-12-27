@@ -931,7 +931,17 @@ an unheld namespace's index is dropped with its state as before. The census leav
 held document's rows of both tables, which a build may have refilled before it counts. A
 release runner asks for the index rebuild when either table holds a vector of its
 documents, and its residue counts neither: the rebuild drops both, and the count after it
-reads both.
+reads both. The runner reads both tables, the staging table first, before its steps and,
+when that read finds no vector, again after them. A build's fill statement that read the
+documents' chunks before `chunks.supersede` deleted them can write their rows into the
+staging table after the first read, and the build's swap would move them into the index
+table. The step `chunk_ivf.recentre`, which runs after `chunks.supersede`, waits out every
+fill statement that may have read them before it deletes anything, the namespace's or,
+for a user's runner, the org's, so the second read finds their rows in one table or the
+other. Steps that fail, or a second read that fails, after a first read with no vector
+ask for the rebuild unread: a label-reached erasure's rerun no longer finds the
+documents, while the release leg leaves the page's rows waiting for a later run, which
+reads both tables before its steps and after them as this one did.
 
 **The waits.** The step `erasure_hold_waits.record`, before `verify.residue`, writes one
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds
@@ -982,7 +992,8 @@ delivery lands. A parked delivery keeps the row `waiting` until it is retried an
 is deleted: the entry shows under `waiting_on_holds` with a null `hold_id`, and
 `postgres.parked_knowledge_deliveries` of `GET /v1/health?include=postgres` counts the
 delivery. The index is rebuilt
-once per call when any released document had vectors. The runners and the rebuild run inside
+once per call when any released document had vectors, before its steps or after them
+("The index" above). The runners and the rebuild run inside
 `journalled_by("erasure.request")`: the erasure's governance record covers what they delete,
 as it covers its saga's steps. A page whose documents overflow one filter runs as two
 halves, down to one document. A finished row is written `done`, with one

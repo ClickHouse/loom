@@ -5,7 +5,9 @@ SDK, and the next step it names reaches every coded body that sets none."""
 from __future__ import annotations
 
 import ast
+import functools
 import re
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -114,6 +116,79 @@ def _class_reasons() -> dict[str, str]:
     return out
 
 
+class _Call(NamedTuple):
+    """A call under `server/` outside the table with a literal `reason=`, under the name it
+    calls, or for a `super().__init__`, the class whose body holds it."""
+
+    name: str
+    call: ast.Call
+
+
+class _Scan(NamedTuple):
+    calls: tuple[_Call, ...]
+    # Each reason a dict under `server/` names in a `"reason"` entry.
+    dict_reasons: frozenset[str]
+
+
+def _reason_calls(tree: ast.Module) -> Iterator[_Call]:
+    for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
+        for call in [n for n in ast.walk(cls) if isinstance(n, ast.Call)]:
+            func = call.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "__init__"
+                and isinstance(func.value, ast.Call)
+                and isinstance(func.value.func, ast.Name)
+                and func.value.func.id == "super"
+                and _keyword(call, "reason")
+            ):
+                yield _Call(cls.name, call)
+    for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
+        func = call.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        if _keyword(call, "reason"):
+            yield _Call(name, call)
+
+
+def _dict_reasons(tree: ast.Module) -> set[str]:
+    """Each reason a dict of `tree` names in a `"reason"` entry: a string, or a name the
+    module binds to one at its top level."""
+    out: set[str] = set()
+    bound = {
+        t.id: text
+        for stmt in tree.body
+        if isinstance(stmt, ast.Assign | ast.AnnAssign)
+        and (text := _literal(stmt.value)) is not None
+        for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
+        if isinstance(t, ast.Name)
+    }
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        for key, value in zip(node.keys, node.values, strict=True):
+            if _literal(key) != "reason":
+                continue
+            if (text := _literal(value)) is not None:
+                out.add(text)
+            elif isinstance(value, ast.Name) and value.id in bound:
+                out.add(bound[value.id])
+    return out
+
+
+@functools.cache
+def _scan() -> _Scan:
+    """What `raise_sites` and `oauth_reasons` read of `server/`, from one parse of each
+    module: parsing them all takes tens of seconds."""
+    calls: list[_Call] = []
+    reasons: set[str] = set()
+    for path in SERVER.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        reasons |= _dict_reasons(tree)
+        if path != TABLE:
+            calls += _reason_calls(tree)
+    return _Scan(tuple(calls), frozenset(reasons))
+
+
 def raise_sites(classes: dict[str, set[tuple[int, str, str]]]) -> dict[str, set[Site]]:
     """Each literal reason raised by an error class under `server/` outside the table, with
     what each site answers: a call of the class with `reason="..."`, a
@@ -136,27 +211,9 @@ def raise_sites(classes: dict[str, set[tuple[int, str, str]]]) -> dict[str, set[
 
     for reason_holder, reason in _class_reasons().items():
         add(reason, reason_holder, None)
-    for path in SERVER.rglob("*.py"):
-        if path == TABLE:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
-            for call in [n for n in ast.walk(cls) if isinstance(n, ast.Call)]:
-                func = call.func
-                if (
-                    isinstance(func, ast.Attribute)
-                    and func.attr == "__init__"
-                    and isinstance(func.value, ast.Call)
-                    and isinstance(func.value.func, ast.Name)
-                    and func.value.func.id == "super"
-                    and (reason := _keyword(call, "reason"))
-                ):
-                    add(reason, cls.name, _keyword(call, "code"), call)
-        for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
-            func = call.func
-            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-            if name in classes and (reason := _keyword(call, "reason")):
-                add(reason, name, _keyword(call, "code"), call)
+    for name, call in _scan().calls:
+        if name in classes and (reason := _keyword(call, "reason")):
+            add(reason, name, _keyword(call, "code"), call)
     return sites
 
 
@@ -164,28 +221,7 @@ def oauth_reasons() -> set[str]:
     """Each reason a dict under `server/` names in a `"reason"` entry, the form of the fields
     an OAuth error body carries (`OAuthError.extra`): a string, or a name its module binds
     to one at its top level."""
-    out: set[str] = set()
-    for path in SERVER.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        bound = {
-            t.id: text
-            for stmt in tree.body
-            if isinstance(stmt, ast.Assign | ast.AnnAssign)
-            and (text := _literal(stmt.value)) is not None
-            for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
-            if isinstance(t, ast.Name)
-        }
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Dict):
-                continue
-            for key, value in zip(node.keys, node.values, strict=True):
-                if _literal(key) != "reason":
-                    continue
-                if (text := _literal(value)) is not None:
-                    out.add(text)
-                elif isinstance(value, ast.Name) and value.id in bound:
-                    out.add(bound[value.id])
-    return out
+    return set(_scan().dict_reasons)
 
 
 def _answer(site: Site) -> tuple[int, str, str]:

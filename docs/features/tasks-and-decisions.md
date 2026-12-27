@@ -451,15 +451,17 @@ superseded in the record plane and does not keep the record.
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category`, `with_outcome_only` or the decision filters, in the call's namespace and up to 10 readable `namespaces`. |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run used.                                                                                        |
 
-`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
-rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
-(what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
-and status, and answers a decision's record as `seed_decision`. A row copied from outside Loom names its
-`source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the text of a copied
-row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A question's panel
-and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's
-chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and without the flag
-why it holds, one sentence per link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
+`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row rests
+on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it (what the
+decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind and
+status, and answers a decision's record as `seed_decision`. From a decision it also follows the decisions of other
+scopes it restates or revises and its versions ([a decision's history](#a-decisions-history)). A row copied from outside
+Loom names its `source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the
+text of a copied row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A
+question's panel and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read
+a decision's chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and
+without the flag why it holds, one sentence per link
+([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -859,6 +861,25 @@ Past a reply budget the oldest `rows` are cut first, then the newest versions, a
 clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
 cut kept none.
 
+`memory.chain` from a decision the extractor mined follows its lineage links as well as its memory edges: `why` reaches
+the decision of another scope it restates or revises and the versions it replaced, `impact` the decisions of other
+scopes that restate or revise it. A decision the walk reached is followed on the side it was reached on alone, the seed
+on each side asked. Each is a node of its own, at the hop of the node it starts from plus the links from there. A
+decision of another namespace names its `namespace`, so one key in two namespaces is two nodes, and serves its live rows
+there. A version names its `version_id` and serves the decision's row with that version's outcome as its text; the
+current version sits one hop past the decision, with no edge between them, and each older one a hop past the version
+that replaces it, so the versions read newest said first, and a decision of one version shows none. A version's outcome
+is served only where `memory.history` would serve its statement, and the chain audits no read: a version of a decision
+with a `high` version, one whose text a deletion or an erasure refused, or one an expiry anonymized, shows no text and
+its sentence quotes none, and a version the history does not list, such as one of a life of the key that a delete ended,
+shows neither text nor said time. An edge names the `from_namespace`, `to_namespace`, `from_version` and `to_version` of
+its ends, each left out when empty, and its sentence names an end of another namespace `<key> in <namespace>` and a
+version `<key> as said <day>`. A decision or version the caller cannot read (a namespace outside what the caller reads,
+or a token bounded to one user) is left out with its edge and counted nowhere: `not_shown` counts only the keys the walk
+reached over memory edges. The walk shows 200 nodes a direction at most; the lineage nodes on each side take what is
+left of 200 once both walks placed theirs, and `cut` says when they stopped there. When the lineage links cannot be
+read, the chain serves the walk alone and names `memory.chain: decision_links_unread` in `degraded`.
+
 When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
 history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the
 namespaces the caller reads cannot be read, no source serves a title, address or link, and the history names
@@ -958,8 +979,10 @@ A record another write changed meanwhile, such as an erasure's scrub, stays as t
 before every live server keeps the people fields names none. The same person's confirm sent again, where a new
 confirm would be offered to them, restamps the fields its record names that are still `field` or `asserted` and answers
 `changed: true`. An accept writes the proposed version's `field` and `asserted` people fields as `reviewed`. The
-answer's `people` holds the fields as stored, each linked person's address for the caller, and `unlinked` names those
-stored as a name alone, linked to no person.
+answer's `stored_people` holds the fields as stored, each linked person's address for the caller, and `unlinked` names
+those stored as a name alone, linked to no person; its `source_class` names the decision's class when it was copied.
+Wherever the prompt fence runs on the answer, a person a source gave or stored with no basis is fenced as on every read
+of the decision; MCP does not serve `decision.review`.
 Until every live server runs a build that keeps the people fields, a correction that sends one is refused with 503
 `OVERLOADED`, reason `rollout_incomplete`.
 
@@ -980,15 +1003,26 @@ who did. An id that names no pending revision answers 409 `no_pending_revision`,
 refused with 503 `OVERLOADED`, reason `rollout_incomplete`.
 
 `memory.get` and `memory.get_by_id` of a decision serve `review_actions`, and for each action closed to the caller its
-reason in `review_refusals` and its sentence in `review_refusal_text`, which names the item's kind and its source. In
-the memory drawer the decision shows **Confirm**, with a tooltip saying what a confirm means there, **Edit and
-confirm…** on a conversation's decision, **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a
-decision marked wrong); a closed action shows its sentence, and a participant who may not edit gets **Copy link to
-this decision**, its address for someone who can: in the Review queue while it waits there, else in the memory drawer.
-**Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones included. A
-conversation's decision with review actions is edited only through **Edit and confirm…**: the drawer's **Edit**,
-**Delete** and **Report a problem…** stay off it. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers
-none of these in its drawer. From the command line:
+reason in `review_refusals` and its sentence in `review_refusal_text`, which names the item's kind and its source.
+`memory.get` also serves its `lineage_folded` when a source was folded past the lineage limit. In the memory drawer the
+decision shows **Decision maker**, **Owner** and **Due**, each with its basis as a badge (**From a quote**, **From a
+tracker field · not confirmed**, **Not confirmed**, **Confirmed by a person**, **Recorded in the session that made it**)
+and each role's definition on hover or focus; a read that could not load them says so in their place. It shows
+**Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** wherever `review_actions` holds
+`correct`, **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed
+action shows its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for
+someone who can: in the Review queue while it waits there, else in the memory drawer. **Edit and confirm…** edits the
+outcome, the reasoning, the alternatives and the people fields, each with **Clear**; after a save, each person field
+sent says whether it is linked to a person. **Confirm** takes the place of **Verify** on every decision that offers
+review actions, recorded ones included. A pending proposed revision shows its changes, its quotes, **Accept…** and
+**Decline…**, from the drawer's one `memory.get` read. A mined decision with review actions is edited only through
+**Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it, and a recorded one keeps
+them. The drawer's **History** lists a decision's versions by said time first, each with its sources and the memory
+versions that hold its text, each named as its row below is (**Current**, or when it was written) and linked to it, then
+the memory versions. A history page that names no decision version (from a server a release behind, or cut to its
+budget) shows the memory versions alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these
+in its drawer.
+From the command line:
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
@@ -1055,23 +1089,33 @@ keeps the speaker, the time and the link. Its proposed revision names the change
 included, with reason `sensitive`; the decision's read by id, which is audited, serves its text, its hash and those
 reviews. A row is served, judged and kept by `origin`, `has_check_flags` and `participant_mine` as the source that
 speaks for its decision, which may be a later one than the item that lists it: its origin, its quote, its check flags
-and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. A read
-that could not decide the actions, the read of that source among them, offers none and names
-`decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. An item
+that only proposes a change to the decision lists it only when no other live source of the decision passes the list's
+`origin`, window and `source_uri`. A read that could not decide the actions, the read of that source among them,
+offers none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
-In the dashboard the Review queue's **Meetings and chat** tab reads this list, with its count
+In the dashboard the Review queue's **Decisions** tab reads this list, with its count
 ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,
-**Meetings** and **Slack** the origin, and the chips the filters; **Include older than 30 days** lifts the window.
-**All** sends no `origin`, so it lists every row of the default view: decisions of every origin, recorded ones
-included, and each kind but `owner_inactive`. The tab offers confirm, correct, mark wrong and withdraw on each row,
-and names an item whose title the caller cannot read as a meeting, or as a conversation for chat; a proposed revision
-is accepted or declined through `decision.review`, or with `loom review accept` and `loom review decline`. While a
-decision waits, the memory drawer's **Unconfirmed** label and **Copy link to this decision** open the tab on that
-decision (`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers **Show all from** its
-meeting, the decisions of that meeting at every date (`source_uri` in the address). A decision the list leaves out,
-confirmed or with its meeting gone, keeps a plain label, and its Copy link opens it in the memory drawer. A sensitive
-decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command line,
-which lists every kind and origin ([without the
+**Meetings**, **Chat**, **Email**, **Issues** and **Documents** the origin, and the chips the filters; **Include older
+than 30 days** lifts the window. **All** sends no `origin`, so it lists every row of the default view: decisions of
+every origin, recorded ones included, and each kind but `owner_inactive`. Each row shows what it waits for: a
+proposed revision's changes (Field, Current, Proposed) with **Accept…** and **Decline…**, a people lead's
+**Owner not confirmed** or **Decision maker not confirmed**, and a decision whose owner left **Owner left:** and the
+owner's name, with **Edit and confirm…** opening on Owner. Above the list, while the Review queue's count says a
+person left with open decisions they own, each such person is one line from `namespace.worklist`'s
+`decision_owner_inactive` entries (20 at most, then how many more), and **Show decisions whose owner left** sets the
+filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left: everyone**.
+The tab counts `discussion_decision` and `decision_owner_inactive`, each once. The tab offers confirm, correct, mark
+wrong and withdraw on each row, and names an item whose title the caller cannot read by what it is: a meeting, a
+conversation, an email thread, an issue or a document. A sensitive decision's revision names its changed fields
+alone, with the served sentence in place of **Accept…** and **Decline…**: its drawer reads and accepts it. A proposed
+revision is also accepted or declined with `loom review accept` and `loom review decline`. While a decision waits,
+the memory drawer's confirmation label and **Copy link to this decision** open the tab on that decision
+(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`, with `kind=owner_inactive` when its owner's departure is
+all it waits for), whose row offers **Show all from** its item, the decisions of that item at every date (`source_uri`
+in the address). A decision the list leaves out keeps a plain label, and its Copy link opens it in the memory drawer.
+A sensitive decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command
+line, which lists every kind and origin ([without the
 dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
 
 ```bash
@@ -1353,7 +1397,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Labels**: each decision is labelled as a row derived from the document as stored into the namespace the rows go to
   ([derivation legs](../architecture/labels.md#derivation-legs)). A decision from a document of a namespace with a
   default label, or from one that carries removals, carries the same removals, on its row and on its record (under the
-  Postgres memory authority a record read judges the record by its row, and the record history carries no removals).
+  Postgres memory authority a live record read judges the record by its row).
   A decision the document still states whose row lacks one of them is revised with it the next time the document is
   mined: a new revision the source sync mines, or a run of this command. The sync does not mine a document again for
   this alone, so a decision mined before its document passed the removals on, from a document unchanged since, gains

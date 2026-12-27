@@ -746,22 +746,23 @@ async def _record(
     """The confirm's audit row, then its widening record in the governance journal, each
     counting the rows written. The audit row also names each row written by its kind and
     id, which names no content: at most `declassify_rows_max` ids, more than a journal
-    record holds."""
+    record holds. A record that fails is logged and counted and leaves the rows rewritten
+    (`governance_journal.record_widening`), so the confirm answers what it wrote, or the
+    refusal that stopped it."""
     count, moved = len(written), _moved(written)
     body = _body(input, preview, drop=drop, count=count, moved=moved)
     await _audit(input, {**body, "rows": _ids(written)})
     body.pop("reason")
-    await governance_journal.record(
-        governance_journal.Change(
-            kind=OP,
-            effect="widening",
-            org=input.org,
-            namespace=input.namespace,
-            filed_on="namespace",
-            body=body,
-            actor=writer_actor() or "",
-        )
+    change = governance_journal.Change(
+        kind=OP,
+        effect="widening",
+        org=input.org,
+        namespace=input.namespace,
+        filed_on="namespace",
+        body=body,
+        actor=writer_actor() or "",
     )
+    await governance_journal.record_widening(change, what=OP)
 
 
 __all__ = [

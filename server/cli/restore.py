@@ -1035,10 +1035,11 @@ async def _reconcile(
     unfinished = 0
     if journal is not None:
         # Before the ledger's erasures, so the holds and revocations it makes again are in
-        # force first, and one of an org whose hold it could not make again is held back.
-        # Its own records of the ledger's erasures and redactions are skipped: those run
-        # from the ledger's richer entries. So is its record of an erasure named for a new
-        # request, which nothing runs. Before anything is published again.
+        # force first, and one of an org whose hold it could not make again is held back,
+        # a completed one and an open one alike. Its own records of the ledger's erasures
+        # and redactions are skipped: those run from the ledger's richer entries. So is
+        # its record of an erasure named for a new request, which nothing runs. Before
+        # anything is published again.
         unfinished = await _journal_replay(
             journal,
             store,
@@ -1052,6 +1053,8 @@ async def _reconcile(
         )
         tally.failed += unfinished
         erasures = journal.hold_back(erasures)
+        still_open = journal.hold_back(still_open)
+        tally.listed["open_erasures"] = len(still_open)
     # Counted as they go, so the restore's record has them however the run ends.
     unfinished += await _erasures(ch, store, point, erasures, still_open, steps, tally)
     tally.failed += await _index_reset(steps, journal, indexes)
@@ -1308,9 +1311,9 @@ async def _dry_run(
     Postgres restore the sources to list in full again and the heads of purged documents
     to delete, the legal holds the restored store is behind on, the record heads and
     projection records to send again or close, the journal's records to make again with
-    the listed `erasures` a missing legal hold holds back, and after a Postgres restore
-    the instance transfers to end. Its exit code. The journal's replay skips the record
-    of an erasure in `to_request_again`, as an apply's does."""
+    the listed `erasures` and `still_open` ones a missing legal hold holds back, and
+    after a Postgres restore the instance transfers to end. Its exit code. The journal's
+    replay skips the record of an erasure in `to_request_again`, as an apply's does."""
     with timed(steps, "source_cleanup"):
         # A dry run asks no provider anything.
         failed = await _private_sources(ch, apply=False, restored=store, revoke=False)
@@ -1337,6 +1340,7 @@ async def _dry_run(
             ahead={"loom.legal_holds": holds.rows},
         )
         journal.hold_back(erasures)
+        journal.hold_back(still_open)
     return max(min(failed, 1), await _transfers(ch, store, apply=False, live=live, steps=steps))
 
 
