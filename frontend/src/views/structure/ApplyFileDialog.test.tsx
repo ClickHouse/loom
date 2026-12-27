@@ -12,15 +12,16 @@
  * applied shown to be skipped, the sentence for a file that changes nothing, a viewer's
  * preview, and the status line's sentence. Prune asked again when a re-plan retires more,
  * or when it is ticked again after a failed plan without it, and closed once the dialog
- * has gone, Apply busy through the plan a no to Prune starts, an earlier version removed with the focus on the picker that replaces it,
- * the controls that change what Apply sends disabled through a running apply, and Cancel,
- * Close and Escape once it is sent, a plan that lost its connection said as a read, and at
- * the org scope the reach above the table, a confirm before the apply with the reach of
- * what it sends, the status line saying while that reach is read, a failed or stalled reach
- * plan said as a read that applied nothing, a lost connection after the apply was sent said
- * as a write that may have landed, Apply and Skip refused held while a re-plan runs, Cancel,
- * Close and Escape closing the dialog while that reach is read, which ends the read and
- * opens no confirm, and the scope named as "org acme".
+ * has gone, Apply busy through the plan a no to Prune starts, an earlier version removed
+ * with the focus on the picker that replaces it, the controls that change what Apply sends
+ * disabled through a running apply, and Cancel, Close and Escape once it is sent, a plan
+ * that lost its connection said as a read, and at the org scope the reach above the table,
+ * a confirm before the apply with the reach of what it sends, the status line saying while
+ * that reach is read, a failed or stalled reach plan said as a read that applied nothing, a
+ * lost connection after the apply was sent said as a write that may have landed, Apply and
+ * Skip refused held while a re-plan runs, Cancel, Close and Escape closing the dialog while
+ * that reach is read, which ends the read and opens no confirm, and the scope named as
+ * "org acme".
  */
 import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
