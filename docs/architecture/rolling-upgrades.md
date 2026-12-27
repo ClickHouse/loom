@@ -23198,7 +23198,7 @@ in ClickHouse as before.
      term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
      not show; the mixed-version gate does not check this rule.
 
-939. **A large document namespace's coded copy is clustered for its graph, and a
+948. **A large document namespace's coded copy is clustered for its graph, and a
      namespace admin chooses what a search reads while its graph cannot serve** (no
      migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire
      change: `knowledge.vector_search_set` takes `fallback` and no longer needs
