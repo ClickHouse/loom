@@ -6401,8 +6401,8 @@ def test_a_memory_commit_is_admitted_once_a_reconcile_held_back_the_open_erasure
     terminal state, the policy read of a memory commit of that org lists it and the
     commit waits. An applied run that holds the erasure back marks the row abandoned
     (`pg_ledger.abandon`), at a time a later run reads as since the point, and the policy
-    read, which leaves an abandoned row out, admits the commit: before and after the
-    erasure is made again. A second run that still holds it back keeps the first mark."""
+    read, which leaves an abandoned row out, admits the commit. A second run that still
+    holds it back keeps the first mark."""
     from server.erasure.store import pg_ledger
     from server.memory.store import refusals
 

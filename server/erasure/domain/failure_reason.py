@@ -5,9 +5,9 @@ The saga writes `<step>: <Kind>`, `<step>: <CODE>: <message>`, a bare `<Kind>` o
 NONCURRENT_UNEXPIRED_REASON when the only residue is noncurrent versions; recovery
 writes `max_attempts (N) exceeded`, then `; last: <reason>`; `loom reconcile` writes
 REPLAY_PENDING_REASON while it replays an erasure after a restore, and over the row of
-one it holds back for a legal hold. A build from before the
-error kind rule stored the driver's text after the kind, and that text can carry a
-statement or a server address, so a reason is cut to these shapes wherever it is read.
+one it holds back for a legal hold. A build from before the error kind rule stored the
+driver's text after the kind, and that text can carry a statement or a server address,
+so a reason is cut to these shapes wherever it is read.
 
 Pure and I/O-free.
 """

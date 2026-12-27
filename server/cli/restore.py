@@ -1576,8 +1576,8 @@ async def _erasures(
     is counted and the rest run: the republication of memory rows runs whatever an
     erasure did, and the knowledge documents held for publication are published only when
     every entry completed and none that completed was held back (`_republish`). After a
-    Postgres restore the registry's mirror
-    then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
+    Postgres restore the registry's mirror then takes the deliveries the replays owe it
+    (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
