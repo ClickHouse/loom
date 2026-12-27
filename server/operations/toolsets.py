@@ -552,6 +552,10 @@ _MCP_ATOMIC_OPS: frozenset[str] = frozenset(
 )
 
 
+# A reader with one known key needs neither a workspace pack nor an operation router.
+RECALL_TOOLSET = "recall"
+MCP_RECALL_OPS = frozenset({"memory.get", "search.query"})
+
 # The "context" toolset: the governed read surface. It lists the typed read tools, each
 # with a fixed set of options (server/transport/mcp_context.py), and `loom_op`, which
 # routes read ops only on a connection whose every part is read-only. Ordered: the listing
@@ -561,7 +565,7 @@ CONTEXT_TOOLSET = "context"
 _MCP_CONTEXT_OPS: tuple[str, ...] = ("search.query", "knowledge.get", "live.query")
 # The toolsets whose `loom_op` routes read ops only: a connection routes writes when any
 # part of its toolset is not one of them.
-READ_ONLY_TOOLSETS: frozenset[str] = frozenset({"readonly", CONTEXT_TOOLSET})
+READ_ONLY_TOOLSETS: frozenset[str] = frozenset({"readonly", CONTEXT_TOOLSET, RECALL_TOOLSET})
 
 
 # Every toolset name `settings.mcp_toolset` and the per-request `?toolset=`
@@ -577,6 +581,7 @@ MCP_TOOLSETS: tuple[str, ...] = (
     "assistant",
     "all",
     CONTEXT_TOOLSET,
+    RECALL_TOOLSET,
 )
 # `readonly` is a projection, not a curated roster: it lists the
 # `all` surface minus every write / higher-than-viewer tool, computed in
@@ -584,7 +589,7 @@ MCP_TOOLSETS: tuple[str, ...] = (
 # CURATED_TOOLSETS and NOT a value of the `op_toolsets` catalogue facet — it is
 # a URL-selected view for a read-only registration, not a membership tier.
 # Ops MCP serves through a hand-written synthetic descriptor listed on every
-# toolset but `assistant` instead of the registry-derived one: the transport's
+# toolset but `assistant` and `recall` instead of the registry-derived one: the transport's
 # listing skips their registry entry (the synthetic descriptor carries the tool
 # name, text and schema clients already hold). The curated rosters above name only
 # registry-listed ops; `op_toolsets` counts these on every listing. The assistant
@@ -1020,9 +1025,8 @@ def op_toolsets(name: str) -> list[str]:
     """Every toolset whose listing carries the op named ``name`` (the
     catalogue's ``toolsets`` facet): ``all`` when `listed_under_all`,
     ``core`` (with the code tools flag for a code op), ``coding``,
-    ``atomic``, ``tasks``, ``tracker``, ``context``, ``assistant``. A hidden op is on the
-    assistant roster or nowhere; an unknown op is nowhere. Sorted for a stable
-    wire shape."""
+    ``atomic``, ``tasks``, ``tracker``, ``context``, ``recall``, ``assistant``. Hidden ops belong
+    only to the assistant roster, if listed. Sorted for a stable wire shape."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(name)
@@ -1032,6 +1036,8 @@ def op_toolsets(name: str) -> list[str]:
         return [ASSISTANT_TOOLSET] if name in MCP_ASSISTANT_OPS else []
     if name in SYNTHETIC_TOOL_OPS:
         listed = {"all", *CURATED_TOOLSETS}
+        if name in MCP_RECALL_OPS:
+            listed.add(RECALL_TOOLSET)
         if name in MCP_ASSISTANT_OPS:
             listed.add(ASSISTANT_TOOLSET)
         return sorted(listed)
@@ -1050,6 +1056,8 @@ def op_toolsets(name: str) -> list[str]:
         out.add("tracker")
     if name in _MCP_CONTEXT_OPS:
         out.add(CONTEXT_TOOLSET)
+    if name in MCP_RECALL_OPS:
+        out.add(RECALL_TOOLSET)
     if name in MCP_ASSISTANT_OPS:
         out.add(ASSISTANT_TOOLSET)
     return sorted(out)

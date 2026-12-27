@@ -1214,10 +1214,10 @@ def route(
     args = params.get("arguments") or {}
     if not isinstance(args, dict):
         return req, None  # `_call_tool` answers INVALID_PARAMS
-    from server.transport.mcp_tools import assistant_connection
+    from server.transport.mcp_tools import assistant_connection, recall_connection
 
-    if assistant_connection(toolset):
-        return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
+    if assistant_connection(toolset) or recall_connection(toolset):
+        return req, None  # Fixed read rosters refuse the router itself in `_call_tool`.
     name = str(args.get("op") or "").strip()
     if name.lower() in LOOM_OP_HELP_NAMES:
         hint = 'call {"op": "help", "query": "<words>"}'

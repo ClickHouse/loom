@@ -1,12 +1,41 @@
 # Store an investigation agent's memory
 
 An investigation agent produces several kinds of state, and Loom has a plane for each. This
-page says which plane each kind goes to. Over MCP, an op your toolset does not list is called
-by name through `loom_op`.
+page says which plane each kind goes to. A writer on the `core` MCP toolset can
+call unlisted operations by name through `loom_op`.
 
 > **Warning:** one JSON blob per checkpoint through `memory.set` breaks recall. The embedded
 > text is a JSON prefix, the claim sits past the embed clip, and questions abstain.
 > `namespace.audit` flags this shape; see [optimize a namespace](optimize-namespace.md).
+
+## Hand off a support case
+
+1. Save a short finding with `loom_memory_set` in a team namespace. Use a stable
+   key such as `support/case/42/finding`. Lead with the confirmed result. Include
+   the affected component and version, evidence references, completed checks,
+   and what the next engineer must verify. Label open hypotheses separately.
+   Store the full report as a document.
+2. Give the next engineer viewer access to that namespace. For the reading session
+   use one plain MCP entry at [`/mcp?toolset=recall`](../reference/mcp.md#the-recall-toolset).
+   Verify that `tools/list` returns just `loom_memory_get` and `loom_search`.
+   A separate plugin entry or startup hook can still add its own context.
+3. For the same case, call `loom_memory_get` once with the key and namespace.
+   A miss ends the exact lookup. For a different ticket, search by symptom,
+   component and version with `loom_search`. Use a component tag shared across
+   incidents. An exact case tag would exclude other tickets.
+4. Compare the finding with current evidence. Reuse a completed check only if
+   its scope, inputs and evidence still match. Always verify mutable state and
+   required runbook checks. On a miss, conflict or stale finding, follow the
+   normal investigation.
+
+For example, a handoff can say “Replica recovery stopped on a full disk.
+The recovery log in case 42 records the failed allocation. Check free space
+and the latest allocation error before investigating network latency.”
+
+When evaluating a handoff, score applicable findings, misleading leads and
+misses separately. Compare repeated checks, model requests, elapsed time and
+cost per correct diagnosis. Check that both clients see a corrected finding
+with the [shared memory checks](../getting-started/evaluate.md#shared-memory-across-clients).
 
 ## Where each kind of state goes
 

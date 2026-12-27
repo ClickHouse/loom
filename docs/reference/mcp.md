@@ -789,7 +789,7 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   tools never runs a state change unprompted. They are hints; the role check at
   call time is the boundary.
 
-Three synthetic tools are listed on every toolset but `assistant`, which lists
+Three synthetic tools are listed on every toolset except `assistant` and `recall`, which list
 `loom_search` from the registry entry of `search.query` instead, and not on the listing
 of code tools alone ([Endpoint](#endpoint)), where they stay callable by name.
 A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
@@ -927,12 +927,12 @@ worker erases once idle, to a new name only, as over HTTP
 A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
-every other toolset except `assistant`); `memory.extraction_status` (every batch queued
+every other toolset except `assistant` and `recall`); `memory.extraction_status` (every batch queued
 in the namespace) is hidden and `memory.extraction_status_mine` (the batches the caller
 queued, by `queue_id`, at most 20 a call) is callable by name or through `loom_op`
-on every toolset except `assistant` (`readonly` included). Its write twin,
+on every toolset except `assistant` and `recall` (`readonly` included). Its write twin,
 `memory.extraction_retry_mine`, replays the caller's failed batches once more;
-`loom_op` routes it on every toolset but `readonly`, `context` and `assistant`.
+`loom_op` routes it on every toolset but `readonly`, `context`, `recall` and `assistant`.
 
 **Code index uploads.** `LOOM_MCP_CODE_UPLOAD_TOOLS=true` (default off) takes
 `code.scip_ingest`, `code.scip_status`, `code.paths_ingest` and `code.paths_status` off the
@@ -960,13 +960,10 @@ the default: they report the four ops as hidden whatever the setting.
 
 ### Toolsets
 
-A toolset decides what is **listed**; every non-hidden op stays callable by
-tool name, or through `loom_op`, whatever the toolset. Three exceptions: on
-`assistant` only its own reads are callable; on `readonly`, named by
-`?toolset=` or by `LOOM_MCP_TOOLSET` when the request names none, `loom_op`
-routes read ops only; and on `context`, named either way, `loom_op` routes read ops
-only and a tool whose op is not a read is refused when called by name too
-([the `context` toolset](#the-context-toolset)).
+A toolset decides what is **listed**. Most toolsets also accept non-hidden operations
+by tool name or through `loom_op`. The `assistant` and [`recall`](#the-recall-toolset)
+toolsets accept only their listed reads. On `readonly`, `loom_op` routes reads only.
+The [`context` toolset](#the-context-toolset) also refuses writes called by name.
 
 | Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | For                                            |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -974,6 +971,7 @@ only and a tool whose op is not a read is refused when called by name too
 | `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, `decision.record`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `code.bisect_candidates`, `code.pr_check`, `code.impact`, `code.read`, `code.edit_context`, `code.rename_plan`. `tracker.duplicate_check` runs through `loom_op`.                                                                                                                                     | coding agents                                  |
 | `tracker`   | `tracker.answer`, `binding`, `component`, `duplicate_check`, `flaky`, `item`, `links`, `release`, `similar`, `test_signal`, plus `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                                                                                                                                                                 | sessions working a failing test, crash or PR   |
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`, `run.active`, `question.ask`.                                                                                                                                                                                                                                                                                                                                                                                     | a session acting as an agent with a task inbox |
+| `recall`    | `loom_memory_get` and `loom_search`. No startup recall or profile.                                                                                                                                                                                                                                                                                                                                                                                                                                         | investigation handoffs                         |
 | `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                                                                                            | minimal, policy-shaped agents                  |
 | `readonly`  | The `all` listing minus every tool whose `readOnlyHint` is false; `loom_op` routes read ops only.                                                                                                                                                                                                                                                                                                                                                                                                          | read-only registrations                        |
 | `context`   | The typed read tools `loom_search` (`search.query`), `loom_fetch` (`knowledge.get`) and `loom_query` (`live.query`), each with its fixed set of options, then `loom_op`, which routes read ops only; no `loom_activate`. Any op whose `readOnlyHint` is false, `assistant.ask` included, is refused, through `loom_op` or called by its tool name, whatever the token's role. Joins any curated roster: `core+context` and `coding+context` keep the other roster's tools and route writes by role.        | agents that read a team's content              |
@@ -982,7 +980,7 @@ only and a tool whose op is not a read is refused when called by name too
 
 Curated rosters combine: `?toolset=coding+tracker`, `coding,tracker`, or an
 unescaped `+` that arrives as a space. Only curated rosters join (`all`,
-`readonly` and `assistant` are whole surfaces), and an unknown part makes the whole value
+`readonly`, `recall` and `assistant` are whole surfaces), and an unknown part makes the whole value
 unknown, so the listing falls back to the deployment default. The rosters are
 the frozensets in `server/operations/toolsets.py`; `ops.capabilities` reports
 each op's `toolsets`. A second MCP registration on another toolset
@@ -1011,6 +1009,22 @@ accuracy falls as the list grows. The measured size of each listing is
 holds each roster under a token ceiling. Prefer leaving an op callable by name
 over listing it; [Adding an operation](../development/adding-an-operation.md) covers
 when and how to list one.
+
+### The `recall` toolset
+
+Use `/mcp?toolset=recall` for a reader that needs a [case handoff](../guides/investigation-agent-memory.md#hand-off-a-support-case).
+The server advertises tools alone. Startup instructions contain no profile, hints or
+memories. With automatic loading, only `loom_memory_get` asks to load up front.
+
+- `loom_memory_get` reads an exact key. The caller can request specific `fields`.
+- `loom_search` defaults to three memory excerpts in the addressed namespace
+  (`top_k=3`, `bodies="excerpt"`, `sections=["memory"]`, `namespace_scope="this"`).
+  Explicit options on these reads still apply, including options outside the listing.
+
+Other tools, including `loom_op` and `loom_activate`, return `UNKNOWN_OP`.
+The selector applies to this connection. Give the reader a viewer token for the
+intended namespace. An older server can fall back to its default for an unknown
+selector. Check `tools/list` before using a deployment with mixed versions.
 
 ### The `context` toolset
 
@@ -1292,6 +1306,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
+| `recall`, `standard` | 2 | 1,356 | 1.4 | 339 |
 | `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |

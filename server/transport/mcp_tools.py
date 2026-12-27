@@ -71,7 +71,9 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
+    MCP_RECALL_OPS,
     PLUGIN_HOOK_OPS,
+    RECALL_TOOLSET,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
     capped_list_properties,
@@ -413,6 +415,8 @@ def search_output_schema() -> dict[str, Any]:
 
 def _op_output_schema(op: Operation) -> dict[str, Any]:
     """The `outputSchema` of an op's tool."""
+    if op.name == "search.query":
+        return search_output_schema()
     schema = structured_output_schema(op.output_model)
     if op.name == "code.search":
         # The transport may answer in place of the op, with codes the op does not have.
@@ -706,6 +710,30 @@ def without_private(tool: dict[str, Any]) -> dict[str, Any]:
     return {**tool, "inputSchema": _without(tool["inputSchema"], {"private"})}
 
 
+# A search hit names the writer, user and session to pass on an exact follow-up.
+RECALL_FIELDS = {
+    "memory.get": frozenset(
+        {
+            "memory_key",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "fields",
+            "follow",
+        }
+    ),
+    "search.query": frozenset({"query", "namespace", "top_k", "tags", "page", "bodies"}),
+}
+
+
+def recall_connection(requested: str | None) -> bool:
+    """Whether the resolved connection serves only exact reads and searches."""
+    from server.settings import settings
+
+    return resolve_toolset(requested, settings.mcp_toolset) == RECALL_TOOLSET
+
+
 def assistant_connection(requested: str | None) -> bool:
     """Whether a connection's ``?toolset=`` (resolved against the deployment's) is the
     assistant toolset, where only its reads are callable."""
@@ -740,6 +768,14 @@ def _curated_description(toolset: str, op_name: str) -> str | None:
     coding tier trims a few sentences a coding session does not act on; the assistant
     toolset replaces those that point at tools it does not carry; the rest share
     TOOL_DESCRIPTIONS."""
+    if toolset == RECALL_TOOLSET:
+        return {
+            "memory.get": "Read a known memory_key once. A miss ends an exact lookup.",
+            "search.query": (
+                "Find related findings by symptom when the key is unknown. "
+                "Searches memory in this namespace by default."
+            ),
+        }[op_name]
     if is_assistant(toolset):
         return _ASSISTANT_TOOL_DESCRIPTIONS.get(op_name) or _TOOL_DESCRIPTIONS.get(op_name)
     if op_name in CONTEXT_TOOL_DESCRIPTIONS and has_context(toolset):
@@ -812,7 +848,11 @@ def mentor_text_for_toolset(text: str, toolset: str | None) -> str:
 def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
     """``ops``' tool names plus the synthetic ones, on a resolved toolset."""
     names = {op.mcp_tool_name for op in ops}
-    return names if is_assistant(resolved) else names | SYNTHETIC_TOOL_NAMES
+    return (
+        names
+        if is_assistant(resolved) or resolved == RECALL_TOOLSET
+        else names | SYNTHETIC_TOOL_NAMES
+    )
 
 
 def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
@@ -865,6 +905,8 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     readonly = toolset == "readonly"
     if is_assistant(toolset):
         return assistant_ops()
+    if toolset == RECALL_TOOLSET:
+        return [op for op in ALL_OPERATIONS if op.name in MCP_RECALL_OPS and op.read_only]
     code_tools = bool(settings.mcp_code_tools)
     core_ops = curated_roster(toolset, code_tools=code_tools, hook_ops=hook_ops) or frozenset()
     # The code tools are the coding tier's point: listed there regardless of
@@ -899,6 +941,8 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
 def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
     if configured.strip().casefold() != "auto":
         return {name.strip() for name in configured.split(",") if name.strip()}
+    if toolset == RECALL_TOOLSET:
+        return {"memory.get"}
     if loads_on_demand(profile):
         # Nothing asks this plugin's session for a first Loom call: no schema is
         # read on every request of a session that may never make one.
@@ -1177,6 +1221,10 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        if toolset == RECALL_TOOLSET:
+            input_schema = _without(
+                input_schema, input_schema["properties"].keys() - RECALL_FIELDS[op.name]
+            )
         if unlisted := _unlisted(op.name, toolset):
             input_schema = _without(input_schema, unlisted)
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
@@ -1206,7 +1254,7 @@ async def _tools_descriptor(
         if profile == "full":  # the one profile that sends it
             descriptor["outputSchema"] = _op_output_schema(op)
         descriptors.append(descriptor)
-    if not is_assistant(toolset) and (not code_only or context):
+    if toolset != RECALL_TOOLSET and not is_assistant(toolset) and (not code_only or context):
         descriptors.extend(
             _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
         )

@@ -470,8 +470,11 @@ A save that lacks either one, and names no session, is refused with the tag to a
 
 ## Choosing a toolset
 
-A toolset decides which tools `tools/list` shows, not what is callable. Every op not
-hidden from MCP stays callable by name or through `loom_op`. Under `all`, an experimental
+For a reader that looks up cases, use [`?toolset=recall`](../../reference/mcp.md#the-recall-toolset).
+It serves only `loom_memory_get` and `loom_search` and loads no profile or memories at startup.
+
+A toolset selects the tools in `tools/list`. Most also accept unlisted operations
+by name or through `loom_op`. Under `all`, an experimental
 op that neither the core nor the atomic roster lists is left out of the listing; code
 tools are listed only with `LOOM_MCP_CODE_TOOLS=true`. Fewer listed tools means less
 context spent on every turn. The byte size of each listing is in the

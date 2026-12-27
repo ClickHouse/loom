@@ -25,6 +25,7 @@ from server.operations.toolsets import (
     ASSISTANT_FORCED_ARGS,
     CONTEXT_TOOLSET,
     MCP_TOOLSETS,
+    RECALL_TOOLSET,
     SYNTHETIC_TOOL_OPS,
     is_assistant,
     namespace_from_connection,
@@ -33,7 +34,7 @@ from server.operations.toolsets import (
 from server.transport.mcp_config import _LOOM_SEARCH_TOOL_NAME
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
 from server.transport.mcp_schemas import _HIDDEN_IDENTITY_PROPS, _HIDDEN_OP_PROPS
-from server.transport.mcp_tools import _unlisted, listed_tool_names
+from server.transport.mcp_tools import RECALL_FIELDS, _unlisted, listed_tool_names
 
 # Per hand-written tool, the input fields its schema leaves out on every listing. A
 # declaration, never applied to the schema: a name the schema lists and this list holds
@@ -101,6 +102,8 @@ def hidden_fields(op: Operation, toolset: str) -> frozenset[str]:
     argument tables, and the declared synthetic, tier and context lists."""
     wire = wire_fields(op.input_model)
     fields = frozenset(wire)
+    if toolset == RECALL_TOOLSET:
+        return fields - RECALL_FIELDS[op.name]
     hidden = set(_HIDDEN_IDENTITY_PROPS)
     parts = toolset_parts(toolset)
     context = CONTEXT_TOOLSET in parts

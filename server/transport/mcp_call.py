@@ -82,7 +82,10 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
+    ASSISTANT_TOOLSET,
     MCP_ASSISTANT_OPS,
+    MCP_RECALL_OPS,
+    RECALL_TOOLSET,
     cap_assistant_lists,
 )
 from server.tasks.app.run_resolve import claimed_active_run
@@ -173,6 +176,7 @@ from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     hint_naming,
+    recall_connection,
 )
 from server.transport.namespace_resolve import UNKNOWN_NAMESPACE
 from server.transport.next_render import (
@@ -1014,17 +1018,18 @@ async def _bind_session_run(
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
 
 
-def _assistant_refusal(req_id: Any, name: str, auth: Any) -> dict[str, Any] | None:
-    """The refusal for a tool the assistant toolset does not carry, None for one it does.
-    The token may allow more; this connection serves only the toolset's reads."""
+def _roster_refusal(req_id: Any, name: str, auth: Any, roster: str) -> dict[str, Any] | None:
+    """A fixed read roster admits only its own reads, even for a writer token."""
     op = TOOLS_BY_NAME.get(name)
-    if op is not None and op.name in MCP_ASSISTANT_OPS and op.read_only:
+    allowed = MCP_ASSISTANT_OPS if roster == ASSISTANT_TOOLSET else MCP_RECALL_OPS
+    if op is not None and op.name in allowed and op.read_only:
         return None
     if op is not None:
         # A registry op the toolset leaves out is ledgered by its name; an unknown name,
         # chosen by the client, is not written to the ledger at all.
-        emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=ASSISTANT_CONSUMER)
-    msg = f"Tool {quoted_name(name)} is not available on the assistant toolset."
+        consumer = ASSISTANT_CONSUMER if roster == ASSISTANT_TOOLSET else ""
+        emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=consumer)
+    msg = f"Tool {quoted_name(name)} is not available on the {roster} toolset."
     body = {"error": msg, "code": UNKNOWN_OP}
     if shown_name(name) is not None:
         body["tool"] = name
@@ -1068,19 +1073,22 @@ async def _resolve_connection_tool(
     toolset: str | None,
     schema_profile: str | None = None,
 ) -> Operation | dict[str, Any]:
-    """`_resolve_tool`, and on the assistant toolset first its refusal of any tool it does
-    not carry, then its refusal of a list over the connection's cap (`cap_assistant_lists`),
-    then its forced arguments and consumer stamped over the model's own and the arguments
-    it drops (`run_id`) removed (in place), so the model cannot argue any of them away. A
-    token whose `consumer` claim names another consumer keeps its claim
-    (`resolve_consumer_and_source`)."""
+    """Refuse tools outside a fixed read roster and apply recall defaults before
+    identity binding. The assistant also caps lists, stamps its forced arguments
+    and consumer, and drops run_id. A token's consumer claim takes precedence."""
     on_assistant = assistant_connection(toolset)
     set_assistant_call(on_assistant)
+    if on_assistant or recall_connection(toolset):
+        roster = ASSISTANT_TOOLSET if on_assistant else RECALL_TOOLSET
+        refused = _roster_refusal(req_id, name, auth, roster)
+        if refused is not None:
+            return refused
+        if not on_assistant:
+            # Search clamps top_k and chooses a workspace before model validation.
+            for key, value in mcp_argument_defaults(TOOLS_BY_NAME[name].name, roster).items():
+                arguments.setdefault(key, value)
     if not on_assistant:
         return await _resolve_tool(req_id, name, auth, client_name, toolset, schema_profile)
-    refused = _assistant_refusal(req_id, name, auth)
-    if refused is not None:
-        return refused
     # The roster carries `memory.search`, which the other listings hide in favour of
     # `loom_search`: an investigation reads one plane at a time.
     tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
