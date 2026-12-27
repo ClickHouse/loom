@@ -1850,6 +1850,9 @@ type DecisionStage = wire.DecisionStage
 // DecisionTotals is a model used by Loom operations.
 type DecisionTotals = wire.DecisionTotals
 
+// DecisionVersionOut is a model used by Loom operations.
+type DecisionVersionOut = wire.DecisionVersionOut
+
 // DecisionView is a model used by Loom operations.
 type DecisionView = wire.DecisionView
 
@@ -3898,6 +3901,9 @@ type LineageAuditEvent = wire.LineageAuditEvent
 
 // LineageCandidate is a model used by Loom operations.
 type LineageCandidate = wire.LineageCandidate
+
+// LineageOut is a model used by Loom operations.
+type LineageOut = wire.LineageOut
 
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
@@ -17420,7 +17426,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.extraction_status":               {{"reply_offset", ""}},
 	"memory.extraction_status_mine":          {{"reply_offset", ""}},
 	"memory.health":                          {{"reply_offset", ""}, {"audience", "audience"}},
-	"memory.history":                         {{"reply_offset", ""}, {"audience", "audience"}},
+	"memory.history":                         {{"audience", "audience"}},
 	"memory.import_curated":                  {{"audience", "audience"}},
 	"memory.inspect":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.instructions_plan":               {{"audience", "audience"}},

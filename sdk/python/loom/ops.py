@@ -9854,7 +9854,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
     "memory.health": {"reply_offset": "", "audience": "audience"},
-    "memory.history": {"reply_offset": "", "audience": "audience"},
+    "memory.history": {"audience": "audience"},
     "memory.import_curated": {"audience": "audience"},
     "memory.inspect": {"reply_offset": "", "audience": "audience"},
     "memory.instructions_plan": {"audience": "audience"},
@@ -21539,6 +21539,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
     held_derived: NotRequired[Optional[list["HeldDerived"]]]
+    held_derived_total: NotRequired[Optional[int]]
     added_rows: NotRequired[Optional[list["AddedOutcome"]]]
     added_rows_total: NotRequired[Optional[int]]
     added_erased: NotRequired[Optional[dict[str, int]]]
@@ -38359,9 +38360,6 @@ class MemoryHistoryInput(TypedDict, total=False):
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -38381,9 +38379,6 @@ class MemoryHistoryBody(TypedDict, total=False):
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -38403,6 +38398,7 @@ class MemoryHistoryOutput(TypedDict, total=False):
     rows: Required[list["MemoryHistoryRow"]]
     next_cursor: NotRequired[Optional[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    decision_versions: NotRequired[list["DecisionVersionOut"]]
 
 
 class MemoryHistoryRow(TypedDict, total=False):
@@ -38447,6 +38443,33 @@ class HeldFor(TypedDict, total=False):
 
     start: Required[str]  # date-time as ISO-8601 text
     end: NotRequired[Optional[str]]
+
+
+class DecisionVersionOut(TypedDict, total=False):
+    "One version of a decision, as its sources said it."
+
+    version_id: Required[str]
+    said_at: NotRequired[Optional[str]]
+    current: NotRequired[bool]
+    superseded: NotRequired[bool]
+    statement: NotRequired[str]
+    changed_by: NotRequired[str]
+    lineage: NotRequired[list["LineageOut"]]
+    memory_versions: NotRequired[list[str]]
+    source_gone: NotRequired[bool]
+
+
+class LineageOut(TypedDict, total=False):
+    "One source of a decision version: the document that said it."
+
+    origin: Required[str]
+    source_title: NotRequired[str]
+    speaker: NotRequired[str]
+    said_at: NotRequired[Optional[str]]
+    link: NotRequired[str]
+    offset_ms: NotRequired[Optional[int]]
+    address: NotRequired[str]
+    stance: NotRequired[str]
 
 
 class MemoryImportInput(TypedDict, total=False):

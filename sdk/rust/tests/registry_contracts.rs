@@ -3519,6 +3519,11 @@ fn memory_history() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.history:coverage"
     );
+    assert_eq!(
+        encoded["decision_versions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.history:decision_versions"
+    );
 }
 #[test]
 fn memory_changes() {
@@ -11784,6 +11789,11 @@ fn erasure_status() {
         encoded["held_derived"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:held_derived"
+    );
+    assert_eq!(
+        encoded["held_derived_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:held_derived_total"
     );
     assert_eq!(
         encoded["added_rows"],

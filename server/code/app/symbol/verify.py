@@ -488,6 +488,25 @@ async def _symbol_not_found(
     )
 
 
+def _missing_call_reason(bare: str, *, mentioned: bool, scip_subject: bool) -> tuple[str, str]:
+    if mentioned:
+        return (
+            "no_edge_name_mentioned",
+            f"`{bare}` appears in the subject's text but no resolved edge exists — "
+            "macro, template instantiation, lambda body, or dynamic dispatch",
+        )
+    if not scip_subject:
+        return (
+            "no_edge_subject_not_compiler_indexed",
+            "at least one matching definition is not compiler-indexed, so absence is not evidence",
+        )
+    return (
+        "no_edge_body_incomplete",
+        "the check did not cover the complete source of every matching "
+        "definition, so the name's absence proves nothing",
+    )
+
+
 async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> CodeVerifyOutput:
     # The standing blind spots every graph verdict inherits. Stated once, attached to every
     # not_established, so a zero can never be read as "none exists".
@@ -635,30 +654,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 )
                 if gap is not None:
                     return gap.model_copy(update=sites)
-            if mentioned:
-                reason, why = (
-                    "no_edge_name_mentioned",
-                    (
-                        f"`{bare}` appears in the subject's text but no resolved edge exists — "
-                        "macro, template instantiation, lambda body, or dynamic dispatch"
-                    ),
-                )
-            elif not scip_subject:
-                reason, why = (
-                    "no_edge_subject_not_compiler_indexed",
-                    (
-                        "at least one matching definition is not compiler-indexed, "
-                        "so absence is not evidence"
-                    ),
-                )
-            else:
-                reason, why = (
-                    "no_edge_body_incomplete",
-                    (
-                        "the check did not cover the complete source of every matching "
-                        "definition, so the name's absence proves nothing"
-                    ),
-                )
+            reason, why = _missing_call_reason(bare, mentioned=mentioned, scip_subject=scip_subject)
             return CodeVerifyOutput(
                 verdict="not_established",
                 reason=reason,

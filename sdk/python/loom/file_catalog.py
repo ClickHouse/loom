@@ -12,6 +12,7 @@ from typing import Any
 from loom.file_links import Link, connected, read_links
 from loom.file_selection import (
     _complete,
+    _is_package_reference,
     _locations,
     _ordered_anchors,
     definition_reference,
@@ -31,7 +32,6 @@ from loom.pointers import implementation_path
 _FILES = 500
 _ROWS = 8192
 _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
-_QUALIFIED = re.compile(r"(?:/\.)?[a-zA-Z_]\w*(?:[.-]\w+)*::[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)*")
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +147,7 @@ class FileCatalog:
             return ()
         name, implementation = definition_reference(query)
         # Root packages and hyphenated modules can only match their stored spelling.
-        stored = (name.startswith("/.") or "-" in name) and _QUALIFIED.fullmatch(name) is not None
+        stored = _is_package_reference(name)
         if stored or looks_named(name):
             matches = self._matches(name.replace("::", "."), stored=stored)
             if stored and not any(d.qualified == name for d in matches):

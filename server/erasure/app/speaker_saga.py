@@ -1294,6 +1294,11 @@ def plan_document(
 Source = tuple[str, str]  # (namespace, address): an item a derived row or decision was drawn from
 
 
+def runs_of(sources: Iterable[Source], runs: Mapping[Source, frozenset[str]]) -> frozenset[str]:
+    """The keyed runs of the person's words in `sources`, by source in `runs`."""
+    return frozenset().union(*(runs.get(s, frozenset()) for s in sources))
+
+
 class Runs:
     """One page's sources: which of them the request erases (a listed item of one of its
     namespaces with a label it removes, or one of the person's copies behind a mirror line
@@ -1336,7 +1341,7 @@ class Runs:
 
     def of(self, sources: Iterable[Source]) -> frozenset[str]:
         """The runs of the loaded `sources`."""
-        return frozenset().union(*(self.runs.get(s, frozenset()) for s in sources))
+        return runs_of(sources, self.runs)
 
     async def _read(
         self,
@@ -1569,9 +1574,10 @@ def _below_the_head(
 async def _purge_quoting_below(run: SpeakerRun, ns: str, below: Mapping[str, int | None]) -> None:
     """Before `speaker.purge_versions` purges below the heads of `below` (None: every
     row of the address), the decisions mined from those versions that quote the person
-    recorded and purged (`_purge_found`): the maps that tell them go with the versions,
-    and the step that recorded a document may be one that judged its decisions at the
-    head alone (a build N-1, or `speaker.rewrite` after `speaker.decisions` ran)."""
+    recorded and judged (`_purge_found`), the extractor's purged and another writer's kept
+    with the person removed: the maps that tell them go with the versions, and the step
+    that recorded a document may be one that judged its decisions at the head alone (a
+    build N-1, or `speaker.rewrite` after `speaker.decisions` ran)."""
     if below:
         found = await _saga_decisions(run, ns, await run.selection(ns), {}, below)
         await _purge_found(run, ns, found)

@@ -87,6 +87,8 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "companion_writer",
         "declares_derivation",
         "isolates_contexts",
+        "public_client",
+        "client_id_url",
     }
 )
 # What a grants-only bot calls: it reads and manages grants, and reads no content.
@@ -465,6 +467,8 @@ def label(flags: BotFlags) -> str:
         said.append("requires an audience")
     if flags.delegation == "consented":
         said.append("reads as consenting people")
+    if flags.public_client:
+        said.append("public client: reads as the people who approve it")
     if flags.companion_writer:
         said.append(f"writes through {flags.companion_writer}")
     if flags.declares_derivation:
