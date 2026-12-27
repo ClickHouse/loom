@@ -931,11 +931,8 @@ def _pg_read_sql() -> str:
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
-    # Each address folded as `GrantMap` compares it with an ASCII address, the expressions
-    # of the `namespaces_owner_address` and `namespaces_contact_address` indexes. `aliased`
-    # probes them by each alias: `OFFSET 0` keeps each NOT EXISTS a probe, never a join the
-    # generic plan would make over the org's rows, and materialized it runs once, where
-    # `tied`'s arrays are copied into every use of `t.held`.
+    # Each address folded as `GrantMap` compares it with an ASCII address: the expressions
+    # of the `namespaces_owner_address` and `namespaces_contact_address` indexes.
     as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
@@ -952,6 +949,9 @@ def _pg_read_sql() -> str:
         f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
         f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
     )
+    # `aliased` probes those indexes by each alias; its `OFFSET 0` is the rule
+    # `pg_registry.each_spelling` states. MATERIALIZED runs the probes once: the statement
+    # inlines `tied`, which copies `t.held`, and with it `aliased`, into each use.
     return f"""WITH released AS MATERIALIZED (
     SELECT n.org, {tie} FROM loom.namespaces AS n
     WHERE $3 AND n.released_aliases <> '{{}}'

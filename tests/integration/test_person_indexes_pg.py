@@ -91,12 +91,12 @@ _SEED = (
               ARRAY['user' || i]
        FROM generate_series(0, $2::int - 1, 1000) AS i""",
 )
-# The person's verified aliases (`$2`): another account holds the first as its login handle,
-# spelled with the Kelvin sign, which `str.lower()` lowers to `k`, so it ties nobody; no
-# account holds the second, which the grant map holds and reads the grants of.
+# The person's verified aliases (`$2`): another account holds the first only as its login
+# handle, spelled with the Kelvin sign, which `str.lower()` lowers to `k`, so it ties nobody;
+# no account holds the second, which the grant map holds and reads the grants of.
 _ALIASES = (
     """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
-       VALUES ($1, 'kelvin', U&'\\212Aate@example.com', U&'\\212Aate@example.com')""",
+       VALUES ($1, 'kelvin', U&'\\212Aate@example.com', 'kelvin@example.com')""",
     """INSERT INTO loom.person_aliases (org, person, address, origin, state, version)
        SELECT $1, $2, a, 'admin', 'verified', 1
        FROM unnest(ARRAY['kate@example.com', 'alias@example.com']) AS a""",
@@ -316,8 +316,8 @@ async def test_an_alias_another_account_holds_as_str_lower_reads_it_ties_nobody(
 ) -> None:
     """Another account holds an alias where its login handle, in any state, or its verified
     email is the address as `str.lower()` lowers it: the Kelvin sign and ASCII letters in
-    any case fold, a dotted capital I lowers to no ASCII letter, and an email a password
-    account only typed holds nothing, where a linked one holds it."""
+    any case fold, a dotted capital I lowers to text that is not ASCII, so it holds nothing,
+    and an email a password account only typed holds nothing, where a linked one holds it."""
     person = await _seed(admin, 1_000)
     await admin.execute(
         "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
@@ -326,7 +326,8 @@ async def test_an_alias_another_account_holds_as_str_lower_reads_it_ties_nobody(
         " ($1, 'dotted', U&'\\0130vy@example.com', '', '', true),"
         " ($1, 'typed', 'typist', 'Typed@example.com', 'hash', true),"
         " ($1, 'linked', 'linker', 'Linked@example.com', 'hash', true),"
-        " ($1, 'gone', U&'Le\\212Ay@example.com', '', '', false)",
+        " ($1, 'gone', U&'Le\\212Ay@example.com', '', '', false),"
+        " ($1, 'signed', 'mk', U&'Ma\\212Ae@example.com', '', true)",
         ORG,
     )
     await admin.execute(
@@ -345,6 +346,7 @@ async def test_an_alias_another_account_holds_as_str_lower_reads_it_ties_nobody(
             "typed@example.com",
             "linked@example.com",
             "leky@example.com",
+            "make@example.com",
         ],
     )
     found = await grant_cache._read(ORG, person)
