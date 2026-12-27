@@ -4344,9 +4344,6 @@ async def _update(
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED), and of a
         # native source as a change of its own (`paused_alone`).
         return await _set_paused(src, input, input.paused)
-    # Before the worker check: an assigned source's switch is its own change.
-    if domain.is_assigned(src) and domain.changed_fields(input) == {"mine_decisions"}:
-        return await _set_mining(src, input, bool(input.mine_decisions))
     _require_mined(src, input.mine_decisions, input.kind_options)
     _require_native(src)
     if input.repo is not None and not domain.served(src):
@@ -4446,8 +4443,8 @@ async def _set_alone(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput | None:
     """The answer of a change set in a call of its own, beside only its dry run and its
-    confirm: the `reads_as` mapping, the discovery switch, the recheck age or the group
-    evidence. None when the call sends none of them."""
+    confirm: the `reads_as` mapping, the discovery switch, the recheck age, the group
+    evidence or an assigned source's mining switch. None when the call sends none of them."""
     if input.reads_as is not None:
         return await _set_reads_as(src, input, input.reads_as)
     if input.discover_org_wide is not None:
@@ -4456,6 +4453,9 @@ async def _set_alone(
         return await _set_recheck_age(src, input, input.recheck_after_s)
     if input.group_evidence is not None:
         return await _set_group_evidence(src, input)
+    # Before the worker check: an assigned source's switch is its own change.
+    if domain.is_assigned(src) and domain.changed_fields(input) == {"mine_decisions"}:
+        return await _set_mining(src, input, bool(input.mine_decisions))
     return None
 
 
