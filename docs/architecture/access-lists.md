@@ -372,17 +372,26 @@ TypeScript SDKs carry the server's version, which only the release pull request 
 the tag run's `check`; until that release a build from `main` names the release already
 out and is served as an earlier client, which serves less.
 
+A profile render (`profile.render`, and the profile that `context.pack`, the memory stack
+and the MCP session primer inline) reads every section the caller's per-item check
+admits, serves a section whose label carries items as the answer's rows say (under
+`"own"` only one the caller wrote, under `none` none) and counts the sections it leaves
+out in the same entry.
+
 The profile the MCP session primer inlines is a read the server makes on its own, in
 every surface that serves the primer (`initialize` and `server/discover` instructions, the
 `loom` prompt, `loom://primer` and `loom_activate`). Its render binds its own scope
 (`per_item_scope.primer_scope`): a `recall` read under the connection's
 `?include_per_item=` (`per_item_scope.connection`), or under `"own"` when the URL names
 none. So `true` takes the `recall_per_item` limit, and the sections the scope left out
-are counted in one line that ends the profile, which points at `profile.render`. On the
-assistant's connection the URL's value is the answer's: `assistant.ask` sends the value
-its scope was resolved from on the URL of the in-process connection its tool calls use,
-where each call of an op that takes the field reads it in place of its own, and in the
-body of each read the answer makes for itself, such as its catalogue.
+are counted in one line that ends the profile, which points at `profile.render`. A tool
+call on the connection reads its own field.
+
+An `assistant.ask` answer's tool calls are requests of their own on the in-process MCP
+connection of the assistant toolset. Each call of an op that takes `include_per_item`
+carries the value the answer's scope was resolved from, whatever the model sent, as the
+answer's other forced arguments do (`Tools.forced`), and so does the body of each read
+the answer makes for itself, such as its catalogue.
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts apart from the profile they inline, a worker), a read serves no

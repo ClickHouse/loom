@@ -41,7 +41,7 @@ per-item content:
   caller's per-item check admits within each collection's `recall_per_item`. The value
   is read in any case, `on`, `yes` and `1` as `true` and `off`, `no` and `0` as `false`;
   any other value reads as none named. A tool call on the connection reads its own
-  `include_per_item`, except on the [assistant toolset](#the-assistant-toolset).
+  `include_per_item`.
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
   `full` (adds `outputSchema`, which an answer's `structuredContent` validates
@@ -1563,14 +1563,11 @@ so during a rolling upgrade only the token limits the connection: point a client
   a `memory.ask` consistency row under deferred consistency; and the model response
   cache. An assistant call opens no MCP session run, and its `initialize` and `loom`
   prompt write no profile-read row: its primer inlines no profile.
-- **Per-item content follows the connection's `?include_per_item=`.** Every call of an op
-  that takes `include_per_item` reads the URL's value in place of its own, since each
-  serves the one answer the connection was opened for, and with none named a call reads
-  its own field. An op that takes no `include_per_item` reads as it does elsewhere. An
-  `assistant.ask` that sends `include_per_item` sends it on the URL of the connection its
-  tool calls use, and in the body of each read it makes for itself, such as the
-  catalogue a corpus answer lists, so an answer asked with `false` reads no per-item
-  content.
+- **Per-item content follows the answer.** An `assistant.ask` that sends
+  `include_per_item` sets it on every call of an op that takes the field, whatever the
+  model sent, and in the body of each read it makes for itself, such as the catalogue a
+  corpus answer lists, so an answer asked with `false` reads no per-item content. An op
+  that takes no `include_per_item` reads as it does elsewhere.
 - **Results are the full output**, as HTTP returns them, since a citation needs the
   identities, versions and attestations the trimmed shape drops; a `memory.search` runs
   with `explain: false`, so its hits carry no per-hit score breakdown. A

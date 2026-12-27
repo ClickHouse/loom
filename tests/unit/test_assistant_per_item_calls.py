@@ -2,16 +2,17 @@
 content as the answer's request asked.
 
 `assistant.ask` takes `include_per_item`, and its tool calls are requests of their own on
-the in-process MCP connection of the assistant toolset. The answer sends the value its
-request's scope was resolved from on that connection's URL, and every call on the
-assistant's connection reads the URL's value in place of its own field. A call on any
-other connection keeps its own: there the value is the primer's alone. A read the answer
-makes for itself, such as its catalogue, sends the value in its body.
+the in-process MCP connection of the assistant toolset. Every call of an op that takes the
+field carries the value the answer's scope was resolved from, whatever the model sent, as
+the answer's other forced arguments do; the model is never offered the field. A read the
+answer makes for itself, such as its catalogue, sends the value in its body. The
+connection's `?include_per_item=` sets no tool call's field, on any toolset.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -25,6 +26,7 @@ from server.assistant.domain import corpus_context
 from server.core import per_item_scope
 from server.core.per_item_scope import CensusClass, Items, RequestFacts, Rows, resolve
 from server.knowledge.api.models_catalog import CatalogCard, CatalogItem, KnowledgeCatalogOutput
+from server.operations.arguments import PerItemInput
 from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -35,20 +37,20 @@ from tests.unit.mcp_probe import _Out, serve_probe
 ASKED: list[per_item_scope.Sent] = [None, False, "own", True]
 
 
-@pytest.mark.parametrize(
-    ("asked", "path"),
-    [
-        (None, "/mcp?toolset=assistant"),
-        (False, "/mcp?toolset=assistant&include_per_item=false"),
-        ("own", "/mcp?toolset=assistant&include_per_item=own"),
-        (True, "/mcp?toolset=assistant&include_per_item=true"),
-    ],
-)
-def test_the_answers_connection_carries_what_it_asked(
-    asked: per_item_scope.Sent, path: str
+@pytest.mark.parametrize("asked", ASKED)
+def test_a_call_of_an_op_that_takes_the_field_carries_what_the_answer_asked(
+    asked: per_item_scope.Sent,
 ) -> None:
-    assert tools.Tools("acme", "n", "alice", "answer", include_per_item=asked).mcp_path == path
-    assert per_item_scope.connection_value(path.partition("include_per_item=")[2] or None) == asked
+    """Forced on `memory.get`, which takes the field, when the answer sent one; never on
+    `help.search`, which takes none; offered to the model on neither."""
+    native = tools.Tools("acme", "n", "alice", "answer", include_per_item=asked)
+    carried = {} if asked is None else {per_item_scope.FIELD: asked}
+    assert {
+        k: v for k, v in native.forced("memory.get").items() if k == per_item_scope.FIELD
+    } == carried
+    assert per_item_scope.FIELD not in native.forced("help.search")
+    for descriptor in native.descriptors(frozenset({"memory.get", "help.search"})):
+        assert per_item_scope.FIELD not in json.dumps(descriptor)
 
 
 async def test_an_answer_asks_what_its_request_was_resolved_from(
@@ -92,11 +94,20 @@ async def test_an_answer_asks_what_its_request_was_resolved_from(
     assert asked == [*ASKED, None]
 
 
+class _KeyedRead(PerItemInput):
+    """`memory.get`'s input as the probe reads it: a key, and the field."""
+
+    org: str = ""
+    namespace: str = ""
+    agent: str = "-"
+    memory_key: str = ""
+
+
 @pytest.fixture
 def served(monkeypatch: pytest.MonkeyPatch) -> list[per_item_scope.PerItemScope]:
-    """The server's own MCP endpoint, as the answer's calls reach it: `memory.get`, a read,
-    and `help.search`, an op with no census class that takes no `include_per_item`, each
-    keeping the per-item scope its call ran under."""
+    """The server's own MCP endpoint, as the answer's calls reach it: `memory.get`, a read
+    that takes `include_per_item`, and `help.search`, an op with no census class that takes
+    none, each keeping the per-item scope its call ran under."""
     probe = serve_probe(monkeypatch)
     answer_token = replace(
         probe["tokens"]["alice"], consumer="loom-assistant", token_id="assistant-answer-scope"
@@ -107,13 +118,14 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[per_item_scope.PerItemScope]
         seen.append(per_item_scope.current())
         return _Out()
 
-    def op(name: str) -> Operation:
+    def op(name: str, **changed: Any) -> Operation:
         return replace(
             mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
             name=name,
             handler=handler,
             idempotent=True,
             required_role=Role.VIEWER,
+            **changed,
         )
 
     async def readable(*_a: Any) -> tuple[bool, bool]:
@@ -122,7 +134,9 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[per_item_scope.PerItemScope]
     async def unscreened(*_a: Any, **_k: Any) -> None:
         return None
 
-    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_memory_get", op("memory.get"))
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, "loom_memory_get", op("memory.get", input_model=_KeyedRead)
+    )
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_help_search", op("help.search"))
     monkeypatch.setattr(settings, "mcp_auth_mode", "required")
     monkeypatch.setattr("server.auth.jwt.authenticate_token", AsyncMock(return_value=answer_token))
@@ -175,14 +189,18 @@ def test_a_call_of_an_op_that_takes_no_field_reads_as_one_that_asked_nothing(
     ] * len(ASKED)
 
 
-def test_a_call_on_another_connection_keeps_its_own_field(
-    served: list[per_item_scope.PerItemScope],
+@pytest.mark.parametrize("toolset", ["core", "assistant"])
+def test_a_tool_call_keeps_its_own_field_whatever_the_url_names(
+    toolset: str, served: list[per_item_scope.PerItemScope]
 ) -> None:
+    """The URL's value is the primer's alone: a call that sends no field reads as one that
+    asked nothing, on the assistant's connection too."""
+
     async def call() -> dict[str, Any]:
         transport = httpx.ASGITransport(app=tools._app)
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             response = await client.post(
-                "/mcp?toolset=core&include_per_item=false",
+                f"/mcp?toolset={toolset}&include_per_item=false",
                 headers={"Authorization": "Bearer alice", "Accept": "application/json"},
                 json={
                     "jsonrpc": "2.0",

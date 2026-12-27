@@ -279,10 +279,6 @@ def _refused_under_audience(op: Operation) -> bool:
     return op.returns_content and not keeps_audience(op.name)
 
 
-# The in-process MCP connection the answer's tool calls are sent on.
-_ASSISTANT_PATH: Final = "/mcp?toolset=assistant"
-
-
 class Tools:
     def __init__(
         self,
@@ -308,13 +304,10 @@ class Tools:
         self.members = members or (namespace,)
         self.destination = destination
         self.narrowed = destination.kind != "self"
-        # The answer's `include_per_item`, None when its request sent none. Each read the
-        # host makes for itself sends it (`read_op`), and every tool call reads it from the
-        # URL of the connection the calls are sent on, in place of its own.
+        # The answer's `include_per_item`, None when its request sent none: every call of an
+        # op that takes the field carries it (`forced`), and so does each read the host
+        # makes for itself (`read_op`).
         self.include_per_item = include_per_item
-        self.mcp_path = _ASSISTANT_PATH + (
-            "" if include_per_item is None else f"&include_per_item={str(include_per_item).lower()}"
-        )
         # Whether a repeat carries the result it repeats: where the provider may clear old
         # tool results from its context, the model may no longer see it.
         self.repeat_results = repeat_results
@@ -339,6 +332,13 @@ class Tools:
             and not (self.narrowed and _refused_under_audience(op))
         }
         self._tool_names = {op.name: op.mcp_tool_name for op in ops}
+        # The ops whose calls carry the answer's `include_per_item` (`forced`): those that
+        # take the field, when its request sent one.
+        self._per_item_ops = (
+            frozenset(op.name for op in ops if per_item_scope.FIELD in op.input_model.model_fields)
+            if include_per_item is not None
+            else frozenset()
+        )
         # Every call in the order it ran, a turn's chart declarations after its op calls,
         # and the receipts of those that answered.
         self.calls: list[CallRecord] = []
@@ -394,13 +394,17 @@ class Tools:
         """The arguments a call of `op` carries whatever the model sent: the op's own, and
         on a search of the set the whole set, so that one call reads all of it
         (`search.query` reads only the names it lists; `knowledge.search` reads its home
-        `namespace` once, listed or not), and on `search.query` the request's `live`
-        option when it is set, which decides whether it reads live sources too."""
+        `namespace` once, listed or not), on `search.query` the request's `live` option
+        when it is set, which decides whether it reads live sources too, and on an op that
+        takes `include_per_item` the answer's when its request sent one, so each call reads
+        per-item content as the answer asked."""
         out = dict(ASSISTANT_FORCED_ARGS.get(op, {}))
         if op in ASSISTANT_SET_SEARCH_OPS and len(self.members) > 1:
             out["namespaces"] = list(self.members)
         if op == "search.query" and self.live is not None:
             out["live"] = self.live
+        if op in self._per_item_ops:
+            out[per_item_scope.FIELD] = self.include_per_item
         return out
 
     def _hidden(self, op: str) -> set[str]:
@@ -929,7 +933,7 @@ class Tools:
         either size bound end the answer: an oversized result never enters its context."""
         async with self._client() as client:
             response = await client.post(
-                self.mcp_path,
+                "/mcp?toolset=assistant",
                 json={
                     "jsonrpc": "2.0",
                     "id": next(self._ids),
