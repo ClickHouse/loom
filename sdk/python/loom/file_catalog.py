@@ -16,6 +16,7 @@ from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
+    _DEFINITION_QUESTION,
     _complete,
     _is_package_reference,
     _locations,
@@ -230,8 +231,12 @@ class FileCatalog:
                 return ()
             owners: list[str] = []
             for part in parts:
-                target, needs_implementation = definition_reference(part.text)
-                if target == part.text:
+                action = part.action
+                target, needs_implementation = definition_reference(action)
+                if target == action:
+                    # A name alone cannot settle a condition on the definition.
+                    if _DEFINITION_QUESTION.match(action):
+                        return ()
                     continue
                 owner = self._definition(target, needs_implementation)
                 if not owner:

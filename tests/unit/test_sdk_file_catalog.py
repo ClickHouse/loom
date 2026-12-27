@@ -265,6 +265,66 @@ def test_independent_definitions_disambiguate_only_the_qualified_name() -> None:
     assert not catalog.shortlist(query.replace("img.axes::", ""), expected_commit=_HEAD)
 
 
+@pytest.mark.parametrize(("opening", "end"), [("Please show", "."), ("Can you show", "?")])
+@pytest.mark.parametrize(
+    ("requests", "expected"),
+    [
+        (
+            ("implementation of Resize", "declaration of PixelFilter"),
+            ("img/layout.py", "img/filters.ts"),
+        ),
+        (("definition of resize_image", "implementation of PixelFilter"), ()),
+        (("definition of resize_image", "definition of flip_axis", "definition of rotate"), ()),
+        (
+            (
+                "definition of resize_image for overlays",
+                "implementation of PixelFilter for overlays",
+            ),
+            (),
+        ),
+    ],
+)
+def test_independent_definitions_keep_each_prefaced_request(
+    opening: str, end: str, requests: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    catalog = _catalog(
+        _file(
+            "img/layout.py",
+            _symbol("Resize", "img.layout::Resize"),
+            _symbol("resize_image", "img.layout::resize_image"),
+        ),
+        _file(
+            "img/axes.py",
+            _symbol("flip_axis", "img.axes::flip_axis"),
+            _symbol("rotate", "img.axes::rotate"),
+        ),
+        _file("img/scene.py", _symbol("rotate", "img.scene::rotate")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    query = " ".join(f"{opening} the {request}{end}" for request in requests)
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is resize_image defined for overlays? Where is PixelFilter implemented for overlays?",
+        "Where is resize_image defined, assuming overlays? Where is PixelFilter implemented, assuming overlays?",
+        "Which file defines resize_image(data)? Which file implements PixelFilter(image)?",
+    ],
+)
+def test_definition_requests_with_extra_conditions_cannot_use_names_alone(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
 @pytest.mark.parametrize(
     "question",
     [
