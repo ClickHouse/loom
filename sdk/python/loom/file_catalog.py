@@ -116,6 +116,7 @@ class FileCatalog:
 
     _locals: tuple[LocalFunction, ...] | None = field(default=(), repr=False)
     _orders: tuple[OrderSite, ...] = field(default=(), repr=False)
+    _links_omitted: bool = field(default=False, repr=False)
 
     def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
@@ -485,4 +486,8 @@ def from_files(
         frozenset(contracts),
         read_scopes(files, _ROWS - count) if include_links else (),
         read_orders(by_name),
+        # Missing everywhere is distinct from empty, mixed or malformed rows.
+        _links_omitted=include_links
+        and not path_prefix
+        and all("links" not in row for row in files),
     )

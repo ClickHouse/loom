@@ -1,0 +1,37 @@
+[
+  {
+    "command": "loom export",
+    "source": "server/cli/okf.py",
+    "reads": {
+      "memory.bulk_get": false,
+      "memory.export_evidence": false,
+      "memory.keys": false,
+      "memory.list": false
+    }
+  },
+  {
+    "command": "loom pr decisions",
+    "source": "sdk/python/loom/cli_pr_decisions.py",
+    "reads": {"decision.pr_block": null}
+  },
+  {
+    "command": "loom-pr-decisions",
+    "source": "integrations/claude-code-plugin/bin/loom-pr-decisions.mjs",
+    "reads": {"decision.pr_block": null}
+  },
+  {
+    "command": "loom-pr-decisions",
+    "source": "integrations/codex-plugin/bin/loom-pr-decisions.mjs",
+    "reads": {"decision.pr_block": null}
+  },
+  {
+    "command": "loom-instructions",
+    "source": "integrations/claude-code-plugin/bin/loom-instructions.mjs",
+    "reads": {"memory.instructions_plan": null}
+  },
+  {
+    "command": "loom-instructions",
+    "source": "integrations/codex-plugin/bin/loom-instructions.mjs",
+    "reads": {"memory.instructions_plan": null}
+  }
+]
