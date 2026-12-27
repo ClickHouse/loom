@@ -8,46 +8,69 @@ from collections import Counter
 from collections.abc import Mapping
 from hashlib import sha256
 
-_SETTING = re.compile(r"\b(?i:with|when|for) +([a-z][a-z_]*) *= *([A-Z][A-Z_]+)\b")
-_ENTRY = r"(?:keys?|values?|items?|entries|entry)"
-_COPY = re.compile(
-    rf"where (?:is|are) (?:(?:an?|the) )?(?:(?:input|original) )?({_ENTRY}|it|they) "
-    r"(?:copied|passed through)(?: unchanged)? (?:in|to|into) (?:the )?(?:result|output)"
-    r"(?: (?:map|mapping|dictionary))?\??",
-    re.I,
+from loom.file_intent import location_request
+
+_SETTING = re.compile(
+    r"(?i:(?:(?:when|if) I (?:load|import|parse|convert|deserialize) )?with|"
+    r"when|if|for|I (?:use|set)) "
+    r"([a-z][a-z_]*) *= *([A-Z][A-Z_]+)"
 )
-
-
+_ENTRY = r"(?:keys?|values?|items?|entries|entry)"
+_INPUT = (
+    r"(?:(?:an?|the|my) )?(?:(?:unknown|unrecognized|unexpected|extra|additional|original) )?"
+    rf"(?:input )?{_ENTRY}(?: in (?:my|the) input)?"
+)
+_OUTPUT = (
+    r"(?:(?:an?|the|my) )?(?:(?:result|output)(?: (?:map|mapping|dictionary))?|"
+    r"(?:returned|resulting|loaded) (?:object|data|map|mapping|dictionary))"
+)
 _OBSERVATION = re.compile(
-    rf"(?:(?:an?|the|my) )?(?:(?:unknown|unrecognized|unexpected|extra|additional|original) )?"
-    rf"(?:input )?{_ENTRY}(?: in (?:my|the) input)? "
-    r"(?:appears?|arrives?|remains?|shows? up|turns? up|comes? through|is|are) unchanged"
+    rf"{_INPUT} (?:appears?|arrives?|remains?|shows? up|turns? up|comes? through|is|are) unchanged"
     r"(?: in (?:my|the|an?) (?:loaded |returned )?(?:mapping|data|object|result|output))?"
 )
+_PASSIVE = re.compile(
+    rf"where (?:is|are|does|do) ({_INPUT}|it|they) (?:get )?(?:copied|passed through)"
+)
+_ACTIVE = re.compile(
+    r"(?:where does (?:the code|it) copy|"
+    r"(?:which|what) (?:function|method|line|code) copies) "
+    rf"({_INPUT}|it|them)"
+)
+_DESTINATION = re.compile(rf" (?:unchanged |verbatim )?(?:in|to|into) {_OUTPUT}$")
 
 
 def _setting(name: str, value: str) -> bytes:
     return sha256((name + "=" + value).encode()).digest()
 
 
+def _condition(report: str, action: str) -> tuple[re.Match[str], str, str] | None:
+    if assignment := _SETTING.match(report):
+        tail = report[assignment.end() :]
+        if not tail:
+            return assignment, "", action
+        if tail.startswith(", ") and _OBSERVATION.fullmatch(tail[2:]):
+            return assignment, tail[2:], action
+    elif not report and (assignment := _SETTING.search(action)):
+        if assignment.end() == len(action) and action[: assignment.start()].endswith(" "):
+            return assignment, "", action[: assignment.start() - 1]
+    return None
+
+
 def copy_setting(query: str) -> bytes | None:
-    """A single assignment and a request about copying the entry to the result."""
-    if len(query) > 256 or query.count("=") != 1 or not query.isascii():
+    """Match one option, the entry to preserve and the direction of the copy."""
+    if len(query) > 256 or query.count("=") != 1 or not (request := location_request(query)):
         return None
-    match = _SETTING.search(query)
-    if not match or (match.start() and query[match.end() :] not in ("", "?")):
+    if not (parts := _condition(*request)):
         return None
-    prose = (query[: match.start()].rstrip(" ,") + query[match.end() :].lstrip(" ,")).strip()
-    parts = prose.split(". ")
-    action = _COPY.fullmatch(parts[-1])
-    if action is None:
+    assignment, observation, action = parts
+    words = action.lower()
+    if not (dest := _DESTINATION.search(words)):
         return None
-    if len(parts) == 1:
-        if action[1].lower() in ("it", "they"):
-            return None
-    elif len(parts) != 2 or match.start() or not _OBSERVATION.fullmatch(parts[0]):
+    src = words[: dest.start()]
+    move = _PASSIVE.fullmatch(src) or _ACTIVE.fullmatch(src)
+    if not move or (not observation and move[1] in ("it", "they", "them")):
         return None
-    return _setting(match[1], match[2])
+    return _setting(assignment[1], assignment[2])
 
 
 def _name(expr: ast.AST) -> str:
