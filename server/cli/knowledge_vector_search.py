@@ -190,7 +190,7 @@ def _replica_line(replica: dict[str, Any]) -> str:
 def copy_line(block: dict[str, Any]) -> str:
     """The line of a class's coded copy, with the status's own progress figure:
     `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since <time>`, or its
-    state alone when it is not being filled: `Vector copy: ready`."""
+    state alone in any other state: `Vector copy: ready`."""
     if block["state"] != "backfilling":
         return f"Vector copy: {block['state']}"
     since = f" since {block['started_at']}" if block.get("started_at") else ""
