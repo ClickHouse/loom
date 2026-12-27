@@ -143,7 +143,7 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
         )
         or (isinstance(n, ast.If) and isinstance(n.test, ast.Constant))
         for n in nodes
-    ) or any(isinstance(stmt, (ast.Return, ast.Raise)) for stmt in fn.body[:-1]):
+    ):
         return []
     uses = Counter(n.id for n in nodes if isinstance(n, ast.Name))
     writes = Counter(
@@ -169,6 +169,11 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
     pending = [fn.body[:-1]]
     while pending:
         block = pending.pop()
+        if any(
+            isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break))
+            for stmt in block[:-1]
+        ):
+            continue
         last = block[-1]
         if isinstance(last, ast.If):
             pair = _guard(last, block, result, args)
@@ -191,17 +196,23 @@ def _file_copies(source: str, names: set[str]) -> list[bytes] | None:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return None
-    keys = []
-    # A nested definition can share its name with the function in the index.
-    definitions = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    # Only module functions and direct methods qualify on their own. Other
+    # indexed definitions can still compete with an otherwise unique site.
+    direct = set(tree.body)
     for cls in tree.body:
         if isinstance(cls, ast.ClassDef):
-            definitions.extend(
-                n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            )
-    for fn in definitions:
-        if fn.name in names:
-            keys.extend(_tail(fn))
+            direct.update(cls.body)
+    keys = []
+    pending: list[ast.AST] = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
+            found = _tail(node)
+            if node not in direct and found:
+                return None
+            keys.extend(found)
+        # Functions cannot be declared inside Python expressions.
+        pending.extend(n for n in ast.iter_child_nodes(node) if not isinstance(n, ast.expr))
     return keys
 
 

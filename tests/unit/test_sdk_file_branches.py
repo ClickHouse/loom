@@ -1,5 +1,7 @@
 """Local source selection for a copy guarded by a named option."""
 
+from textwrap import indent
+
 import pytest
 from loom.file_catalog import from_files
 
@@ -278,3 +280,25 @@ def test_a_checkout_with_no_copy_candidate_does_not_need_a_syntax_tree(monkeypat
 
     monkeypatch.setattr(file_branches.ast, "parse", unexpected)
     _catalog(_IMPL.replace("output[name] = selected", "output.update(selected)"))
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "def build():\n",
+        "class Parser:\n    class Mode:\n",
+        "if optional_backend:\n",
+    ],
+)
+def test_an_indexed_competing_definition_can_be_in_a_nested_scope(scope):
+    other = scope + indent(_IMPL.replace("convert", "configure"), "    " * scope.count("\n"))
+    local, _ = _catalog(other=other)
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+    local, _ = _catalog(source=other.replace("configure", "convert"))
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("jump", ["break", "continue", "raise ValueError", "return output"])
+def test_a_jump_inside_the_loop_can_prevent_the_copy(jump):
+    local, _ = _catalog(_IMPL.replace("        selected =", f"        {jump}\n        selected ="))
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
