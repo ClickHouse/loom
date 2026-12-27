@@ -49,8 +49,8 @@ def test_each_view_reads_through_its_definer(view: str) -> None:
 _SCOPE_CTE = re.compile(
     r"WITH \(SELECT groupUniqArray.*?arrayJoin\(restricted_rows\) AS r\)\)\s*SELECT", re.S
 )
-# Ends with the reserved-name term: no view shows a mirror's, a code store's or a derived
-# shadow's rows, whatever the grant.
+# Ends with the reserved-name term: no view shows a mirror's, a code store's, a derived
+# shadow's or the org layer's rows, whatever the grant.
 _ADMIT = re.compile(
     r"\(\(org, namespace\) IN \(SELECT org, namespace FROM scope\).*?restricted\)"
     + re.escape(f" AND {not_reserved_sql()}"),

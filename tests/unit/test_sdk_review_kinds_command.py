@@ -187,7 +187,7 @@ def test_correct_sends_the_people_fields_its_flags_give(
     monkeypatch.setattr("sys.stdin", _Stdin("", tty=False))
     people = ("--owner", "Ana Diaz", "--due", "2026-12-01", "--clear", "decision-maker")
     stored = DecisionPeopleOut(owner="Ana Diaz", due=date(2026, 12, 1), unlinked=["owner"])
-    server.reviewed = _reviewed(content_sha256="d" * 64, people=stored)
+    server.reviewed = _reviewed(content_sha256="d" * 64, stored_people=stored)
     assert _act("correct", "--sha256", SHA, *people, "--apply") == 0
     sent = server.reviews[-1]
     assert sent["fields"] == {"owner": "Ana Diaz", "due": "2026-12-01", "decision_maker": ""}
@@ -200,14 +200,14 @@ def test_correct_sends_the_people_fields_its_flags_give(
     linked = DecisionPeopleOut(
         owner="ana@acme.com", owner_address="entity:person/ana", decision_maker="ben@acme.com"
     )
-    server.reviewed = _reviewed(content_sha256="d" * 64, people=linked)
+    server.reviewed = _reviewed(content_sha256="d" * 64, stored_people=linked)
     flags = ("--owner", "ana@acme.com", "--decision-maker", "ben@acme.com")
     assert _act("correct", "--sha256", SHA, *flags, "--apply") == 0
     assert capsys.readouterr().out.splitlines()[1:] == [
         "Decision maker: ben@acme.com (linked to a person)",
         "Owner: ana@acme.com (linked to entity:person/ana)",
     ]
-    server.reviewed = _reviewed(people=DecisionPeopleOut())
+    server.reviewed = _reviewed(stored_people=DecisionPeopleOut())
     assert _act("correct", "--sha256", SHA, "--clear", "due", "--clear", "owner", "--apply") == 0
     assert server.reviews[-1]["fields"] == {"due": "", "owner": ""}
     assert capsys.readouterr().out.splitlines()[1:] == ["Owner: (none)", "Due: (none)"]

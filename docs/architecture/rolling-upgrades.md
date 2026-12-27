@@ -445,11 +445,15 @@ in ClickHouse as before.
     entry N-1 drops both without naming them, so send them there once every server is on N.
     N stores them as tags N-1 already reads, so a rollback leaves nothing it cannot serve.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
-    fields `server/operations/applied_fields.py` names for the op: a field the request
-    sent that the answer names in `ignored_args`, or answers without its proof field,
-    raises the SDK's not-applied error. So does an answer with no `audience` echo, for an
-    op whose row names `audience`, when the body or an `X-Loom-Audience` header sent one.
-    A field no row names is the caller's to read in `ignored_args`.
+    fields their generated table names for the op: the rows of
+    `server/operations/applied_fields.py`, `reply_offset` on an op that continues a cut
+    reply and, for an op with a contract, every other input field but the identity and
+    transport keys, the fields marked deprecated and those `UNCHECKED_CONTRACT_FIELDS`
+    names. A field the request sent that the answer names in `ignored_args`, or answers
+    without its proof field, raises the SDK's not-applied error. So does an answer with no
+    `audience` echo, for an op whose row names `audience`, when the body or an
+    `X-Loom-Audience` header sent one. A field the table does not name is the caller's to
+    read in `ignored_args`.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -23177,7 +23181,28 @@ in ClickHouse as before.
      `tests/unit/test_label_scope.py` check N's side; the mixed-version gate does not
      check this rule.
 
-947. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
+947. **The SQL views leave the org layer's `_org` out**
+     (`474_sql_views_leave_out_org_layer.sql`): the migration replaces each `sql_v1_` view
+     with the same columns and sources, its reserved-name filter widened to the term of
+     `naming.not_reserved_sql`, so a view leaves out the namespace `_org` as it leaves out
+     mirrors, code stores and derived shadows. The views store nothing. N-1's server reads
+     them only in the Postgres authority's login check (`sql_surface_pg.view_counts`),
+     which counts each view's rows to prove that a SQL user can read it; that check and
+     every SQL user read N's views from the moment the migration applies, whichever build
+     serves. N-1 carries migration 470 and writes no row under `_org` to a table a view
+     reads: its gate refuses the name to every caller (rule 943), its event queue drops a
+     reserved namespace's event, and its org ops write only `loom.namespace_ontology`,
+     which no view reads. So the views lose only rows a build without the org layer wrote
+     under a namespace of that name, which `loom doctor` warns on before the upgrade. Under
+     the Postgres authority N's runner then puts N's variant of `sql_v1_conversations` in
+     place (`mode_views`). N-1's variant is the same text, since both build the filter from
+     `naming.not_reserved_sql`, and an N-1 runner that finds a file it does not know in the
+     ledger leaves the view as N made it. A rollback keeps N's views.
+     `tests/unit/test_sql_surface.py` checks that every view and the variant carry the
+     term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
+     not show; the mixed-version gate does not check this rule.
+
+948. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
      (Postgres migration `183_memory_deliveries_vectors_follow.sql` adds a column; no wire
      change). N commits the row of a write that `set_after_answer` takes owing its search
      document, with no vectors staged, marks its delivery `vectors_follow`, and answers

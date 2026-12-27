@@ -1470,7 +1470,9 @@ pairs it names; every scope binds one of them. Under both, a row of a decision r
 is kept only when `lineage:decision` asserted it, so a row another writer stored under one
 of their names, such as an earlier build's, is never served. The term is one of two fixed
 SQL texts with every value bound, and it filters in the statement, before the rows are
-joined, so a strong link read with `strong` lists no lead asserter.
+joined, so a strong link read with `strong` lists no lead asserter. A read that keeps
+every row and selects no served authority, such as a decision sample's draw of linked
+documents, takes `every_row_terms`, the rows `all` keeps, and so reads no scope.
 
 ### The end read
 
@@ -3022,8 +3024,8 @@ build writes is erased by this one.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,
-  `with_keys`, `resolve`, `visible`, `node_links`, `read_links`, `read_item_links`,
-  `answer_graph`, `expand`.
+  `every_row_terms`, `with_keys`, `resolve`, `visible`, `node_links`, `read_links`,
+  `read_item_links`, `answer_graph`, `expand`.
 - `server/knowledge/domain/link_audits.py`: `wilson`, `Verdict`, `verdict`,
   `labels_to_promote`, `Serving`, `serving_of`.
 - `server/knowledge/store/link_audits.py`: `candidates`, `live_samples`, `sample_row`,
@@ -3068,7 +3070,8 @@ build writes is erased by this one.
   where search and listing show it to the reader.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
-- Every link read takes its authority from `authority_terms`, in the statement.
+- Every link read takes its authority from `authority_terms`, or `every_row_terms` for a
+  read that selects no served authority, in the statement.
 - An unresolved-reference report counts a target resolved only where the admin reads a
   namespace that holds it, and names nothing of the holding item.
 

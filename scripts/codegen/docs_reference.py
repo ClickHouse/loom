@@ -962,16 +962,18 @@ def render_deprecations() -> str:
 
 
 def render_stable_routes() -> str:
-    """Each route with a contract number, by key, and the sides its contract pins."""
+    """Each route with a contract number, by key, and the sides its contract pins, a
+    response that only some requests answer named with them."""
     from server.operations.route_contracts import ROUTE_CONTRACTS
 
     rows = []
     for route in sorted(ROUTE_CONTRACTS, key=lambda r: r.key):
+        response = f"response ({route.response_of})" if route.response_of else "response"
         sides = [
             side
             for side, model in (
                 ("request", route.request),
-                ("response", route.response),
+                (response, route.response),
                 ("error", route.error),
             )
             if model is not None

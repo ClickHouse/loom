@@ -2,7 +2,8 @@
 besides the namespace itself, when the request names none (docs/architecture/answer-sets.md,
 "The default set"). An admin's choice, stored as written and never checked against the
 writer's reach: each answer reads only the members its asker may read, and a reader of the
-setting sees only those too. Pure."""
+setting who does not administer the namespace, or an admin under an audience that narrows
+the request, sees only those too. Pure."""
 
 from __future__ import annotations
 
