@@ -1,28 +1,23 @@
 """Observed access's pure rules (server/knowledge/domain/observed.py) and the access word
-(server/knowledge/domain/sources.py): a presenter set's id, which presenter admits
-anything now, and who reads an observed source's copies.
+(server/knowledge/domain/sources.py): which presenter rows count toward a source's
+presenters, and who reads an observed source's copies.
 
-A defect these fail on: the same people naming two sets, a presenter who stopped, waits,
-never listed or whose listing failed or aged past the bound still admitting, a renumbered
-migration the add's fleet gate would wait on, an access word the contract does not name,
-and an observed source read by the whole namespace or served with mirrored sources off.
+A defect these fail on: a stopped row or a state this build does not know counted toward
+the cap, a renumbered migration the add's fleet gate would wait on, an access word the
+contract does not name, and an observed source read by the whole namespace or served with
+mirrored sources off.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-import pytest
 
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_contract import ACCESS_WORDS
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
-NOW = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
-BOUND = timedelta(hours=6)
 
 
 def test_the_gate_constant_names_the_presenter_migration() -> None:
@@ -38,45 +33,11 @@ def test_the_access_word_is_one_the_contract_names() -> None:
     assert domain.MIRROR_ACCESS == {domain.MIRRORED_ACCESS, domain.OBSERVED_ACCESS}
 
 
-def test_the_same_people_name_the_same_set() -> None:
-    one = observed.presenter_set_id(["bea@example.com", "al@example.com"])
-    assert one == observed.presenter_set_id(["al@example.com", "bea@example.com", "al@example.com"])
-    assert len(one) == observed.SET_ID_HEX
-    assert one != observed.presenter_set_id(["al@example.com"])
-    # One per line: two people never name the set of one whose name holds both.
-    assert observed.presenter_set_id(["a", "b"]) != observed.presenter_set_id(["a\nb", ""])
-
-
-@pytest.mark.parametrize(
-    ("presenter", "admits"),
-    [
-        (observed.Presenter("presenting", NOW - timedelta(hours=1)), True),
-        (observed.Presenter("presenting", NOW - BOUND), True),
-        (observed.Presenter("presenting", NOW - BOUND - timedelta(seconds=1)), False),
-        (observed.Presenter("presenting", None), False),
-        (observed.Presenter("waiting", NOW - timedelta(hours=1)), False),
-        (observed.Presenter("stopped", NOW - timedelta(hours=1)), False),
-        (observed.Presenter("unknown-state", NOW - timedelta(hours=1)), False),
-        (
-            observed.Presenter("presenting", NOW - timedelta(hours=2), NOW - timedelta(hours=1)),
-            False,
-        ),
-        (
-            observed.Presenter("presenting", NOW - timedelta(hours=1), NOW - timedelta(hours=2)),
-            True,
-        ),
-    ],
-)
-def test_a_presenter_admits_only_while_presenting_with_a_fresh_complete_listing(
-    presenter: observed.Presenter, admits: bool
-) -> None:
-    assert observed.fresh(presenter, BOUND, NOW) is admits
-
-
 def test_only_a_presenting_or_waiting_row_counts_toward_the_presenters() -> None:
     assert observed.joined("presenting") and observed.joined("waiting")
     assert not observed.joined("stopped") and not observed.joined("")
     assert not observed.joined("a-later-state")
+    assert observed.JOINED_STATES == {"presenting", "waiting"}
 
 
 def test_the_notice_says_whose_account_reads_and_who_reads_what_is_stored() -> None:

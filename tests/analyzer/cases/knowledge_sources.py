@@ -358,7 +358,8 @@ async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
 
 async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
     """A person's present to an observed source: the org's observed sources the list
-    reads, the person's own row, the count against the cap, and the row written."""
+    reads, the person's own row, the count against the cap, the row written, and the
+    delete of the source's rows when it is removed."""
     await sources.active_with_access(ORG, "observed", ch=ch)
     await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
     await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
@@ -373,6 +374,7 @@ async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
         version=1,
     )
     await presenters.write([row], ch=ch)
+    await presenters.delete_of_source(ORG, _SOURCE, ch=ch)
 
 
 def cases() -> list[Case]:

@@ -25718,10 +25718,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1025. **An observed source and its presenters** (`507_observed_presenters.sql`, which
-      creates `loom.knowledge_source_presenters`; `observed.OBSERVED_MIGRATION`). N-1
-      takes no `access: observed`: its add model refuses the value 422, and a row N
-      stores with it is a source whose `access` N-1 does not know, which N-1's `home`
-      refuses. So N stores no observed source until every live process reports the
+      creates `loom.knowledge_source_presenters`; `observed.OBSERVED_MIGRATION`, which
+      `source_gates.access_gate` names for `access: observed`). N-1 serves no observed
+      source. An N-1 whose add takes `access` refuses the value 422. One that takes no
+      `access` names the field in `ignored_args` and stores a source holding its own
+      credential for every reader of the namespace, as in rule 998: a newer CLI's
+      `add --access observed` against it prints that the field was not applied, with the
+      `remove` that takes the source away with its documents, and exits 1. A row N stores
+      with `access: observed` is a source whose `access` N-1 does not know, which N-1's
+      `home` refuses. So N stores no observed source until every live process reports the
       migration (`machines.fleet_at`): before then an add with `access: observed` answers
       503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s, after the
       capability check and before the readiness check, and stores nothing; its `dry_run`,
@@ -25732,7 +25737,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       presentable source, never as the namespace's sources. Presenter rows are written
       only by N, under an observed source that exists only once the mark holds, so N-1
       never reads one. A rollback below N first removes each observed source with its
-      documents while N serves; the presenter table stays, and N-1 ignores it.
+      documents while N serves, which deletes its presenter rows; the presenter table
+      stays, and N-1 ignores it.
       `tests/unit/test_observed_domain.py` checks that the constant names the migration,
       and `tests/unit/test_observed_add.py` that the fleet gate falls between the
       capability and the readiness checks and that a dry run does not wait; the

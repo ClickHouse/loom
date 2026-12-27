@@ -5,16 +5,11 @@ read only by the people whose own complete listing held it
 A presenter is a person who reads the source's collection, connected their own account
 for the kind and presented it to the source by their own act, from a primary sign-in
 session after the notice (`NOTICE`, `NOTICE_VERSION`). An item's reader list is the set of
-presenters whose last complete listing within the source's bound held it
-(`presenter_set_id` names that set, `fresh` judges one presenter). Pure: no I/O.
+presenters whose last complete listing within the source's bound held it. Pure: no I/O.
 """
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Iterable
-from dataclasses import dataclass
-from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Final
 
@@ -37,9 +32,6 @@ NOTICE: Final = (
     "Connected accounts."
 )
 
-# How many hex characters of the SHA-256 of a sorted member list name a presenter set.
-SET_ID_HEX: Final = 32
-
 
 class PresenterState(StrEnum):
     """A presenter row's `state`. `waiting`: presented, while the source's budget cannot
@@ -59,52 +51,22 @@ class FirstListingState(StrEnum):
     FAILED = "failed"
 
 
-@dataclass(frozen=True, slots=True)
-class Presenter:
-    """What a freshness judgement reads of a presenter row."""
-
-    state: str
-    last_complete_listing_at: datetime | None
-    listing_failed_at: datetime | None = None
+# The states whose rows count toward a source's presenters: presenting or waiting. A
+# stopped row, or one in a state this build does not know, counts toward none.
+JOINED_STATES: Final = frozenset({PresenterState.PRESENTING, PresenterState.WAITING})
 
 
 def joined(state: str) -> bool:
-    """Whether a row in `state` counts toward the source's presenters: one presenting or
-    waiting; a stopped row, or one this build does not know, counts toward none."""
-    return state in (PresenterState.PRESENTING, PresenterState.WAITING)
-
-
-def presenter_set_id(members: Iterable[str]) -> str:
-    """The id of the set of person subjects `members`: the first `SET_ID_HEX` hex
-    characters of the SHA-256 of the sorted list without repeats, one per line, so the
-    same people always name the same set."""
-    text = "\n".join(sorted(set(members)))
-    return hashlib.sha256(text.encode()).hexdigest()[:SET_ID_HEX]
-
-
-def fresh(presenter: Presenter, bound: timedelta, now: datetime) -> bool:
-    """Whether `presenter` admits anything now: presenting, with a complete listing no
-    older than `bound` and no failed listing since. A presenter waiting, stopped, never
-    listed, or whose last listing failed admits nothing until their next complete
-    listing."""
-    if presenter.state != PresenterState.PRESENTING:
-        return False
-    done = presenter.last_complete_listing_at
-    if done is None or now - done > bound:
-        return False
-    failed = presenter.listing_failed_at
-    return failed is None or failed < done
+    """Whether a row in `state` counts toward the source's presenters (`JOINED_STATES`)."""
+    return state in JOINED_STATES
 
 
 __all__ = [
+    "JOINED_STATES",
     "NOTICE",
     "NOTICE_VERSION",
     "OBSERVED_MIGRATION",
-    "SET_ID_HEX",
     "FirstListingState",
-    "Presenter",
     "PresenterState",
-    "fresh",
     "joined",
-    "presenter_set_id",
 ]

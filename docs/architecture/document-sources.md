@@ -4933,7 +4933,9 @@ so it always lands; a stopped presenter admits nothing at once, before any pass 
 handle, the connection that presented, the notice version and opt-ins, the state
 (`presenting`, `waiting`, `stopped`) and the listing columns a pass writes. The row sits
 under the source's collection, which a namespace erasure deletes, and a user erasure
-deletes every row of the user (`knowledge_source_presenters.delete`). A present, under
+deletes every row of the user (`knowledge_source_presenters.delete`). Removing the source
+deletes its rows (`presenters.delete_of_source`): a source added again gets a new id, so
+no row of the removed one would ever match it. A present, under
 the namespace's sources lease, counts the source's presenters against
 `knowledge_observed_presenters_max`, so a source's reader set has a known ceiling. A
 present through a new connection starts with no listing: the reader set never carries a

@@ -171,11 +171,20 @@ def test_a_present_records_the_person_under_the_current_notice(world: World) -> 
     assert world.leases == [(ORG, "support")]
 
 
-def test_only_a_person_s_own_sign_in_session_presents_or_stops(world: World) -> None:
+def test_only_a_person_s_own_sign_in_session_presents_or_stops(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     world.person_session = False
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     for call in (_set(), _set(present=False)):
         refused = _refusal(call)
         assert (refused["status"], refused["reason"]) == (403, "sign_in_session_required")
+        assert "own sign-in session" in refused["message"]
+    # With sign-in off nobody holds a session: the refusal names the setting to turn on.
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    refused = _refusal(_set())
+    assert (refused["status"], refused["reason"]) == (403, "sign_in_session_required")
+    assert "LOOM_AUTH_REQUIRED" in refused["message"]
     assert world.written == [] and world.role_reads == 0
 
 
@@ -191,6 +200,8 @@ def test_a_present_needs_the_notice_and_its_current_version(world: World) -> Non
     stale = _refusal(_set(notice_version=observed.NOTICE_VERSION + 1))
     assert (stale["status"], stale["reason"]) == (409, "preview_changed")
     assert stale["notice_version"] == observed.NOTICE_VERSION
+    # The step a client shows is the present's own, not the dry run's of the catalog row.
+    assert "presentable" in stale["next_step"] and "dry run" not in stale["next_step"]
     assert world.written == []
 
 
@@ -334,9 +345,31 @@ def test_the_list_shows_the_observed_sources_the_caller_reads_with_their_state(
     assert out.sources == []
 
 
+def test_the_list_orders_the_sources_by_namespace_then_name(world: World) -> None:
+    """Fails when the list keeps the registry's order, or orders by name alone."""
+    world.readable = {"support", "design"}
+    world.sources = [
+        dataclasses.replace(WIKI, name="zeta-notes", source_id="z-id"),
+        dataclasses.replace(WIKI, namespace="design", name="specs", source_id="s-id"),
+        WIKI,
+        dataclasses.replace(WIKI, namespace="design", name="briefs", source_id="b-id"),
+    ]
+    assert [(p.namespace, p.name) for p in _list().presentable] == [
+        ("design", "briefs"),
+        ("design", "specs"),
+        ("support", "team-wiki"),
+        ("support", "zeta-notes"),
+    ]
+
+
 def test_the_list_reads_no_state_for_a_caller_who_is_not_a_person_s_session(
     world: World,
 ) -> None:
     world.rows[SID] = _row(state="presenting")
     world.person_session = False
     assert [p.presenter_state for p in _list().presentable] == [""]
+
+
+def test_a_state_this_build_does_not_know_reads_as_none() -> None:
+    assert app._state_name("presenting") == "presenting"
+    assert app._state_name("a-later-state") == ""

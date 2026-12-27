@@ -2122,7 +2122,10 @@ So change either setting (`loom settings set`) only once every replica runs this
 
 Migration 507 adds `loom.knowledge_source_presenters`, which an
 [observed source](../features/knowledge.md#observed-sources) reads its presenters from. An
-older replica takes no `access: observed`. So `knowledge.source.add` with
+older replica serves no observed source: one whose add takes `access` refuses the value,
+and one that takes no `access` names it in `ignored_args` and stores the source for every
+reader of the namespace, which `loom knowledge source add --access observed` reports with
+the command that removes it, exiting 1. So `knowledge.source.add` with
 `access: observed` answers 503 `OVERLOADED`, reason `rollout_incomplete`,
 `retry_after_s` 30, until every live replica runs migration 507; its dry run, which stores
 nothing, does not wait ([rolling upgrades](../architecture/rolling-upgrades.md), rule

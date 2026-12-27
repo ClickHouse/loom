@@ -219,7 +219,6 @@ from server.knowledge.domain import (
     mining,
     mining_defaults,
     modes,
-    observed,
     rate_budget,
     recording_scope,
     reference_rules,
@@ -280,6 +279,7 @@ from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items as held_store
 from server.knowledge.store import link_audits as audit_store
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
@@ -1124,22 +1124,29 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
 MEMBERS_NEED_AUTH = "members_need_auth"
 
 
-def mirror_refusal(what: str, *, without_sign_in: str = "") -> BadConfigError | None:
+def mirror_refusal(
+    what: str,
+    *,
+    without_sign_in: str = "",
+    error: type[BadConfigError | PreconditionFailedError] = BadConfigError,
+    switch_only: bool = False,
+) -> BadConfigError | PreconditionFailedError | None:
     """Why this deployment refuses `what`, a source or an assignment whose copies live in
     its namespace's mirror, or None where it takes it: with mirrored sources off it is
     refused (`mirrored_sources_off`), and without sign-in too where `without_sign_in` names
     the reason, since a mirror's copies are read only by a reader who signed in. Mirrored
     sources are off while the switch is off or mirror readiness is not green
-    (`mirror_readiness.serving_now`). A kept source's copies are read while sign-in is on,
-    whatever the setting says. Each add, update and assignment that needs a mirror reads
-    it, and so do the list's `linear_private_team_members` and
-    `slack_private_channel_members`."""
+    (`mirror_readiness.serving_now`); with `switch_only`, while the switch is off, the
+    caller refusing a readiness that is not green itself. `error` is the refusal's class.
+    A kept source's copies are read while sign-in is on, whatever the setting says. Each
+    add, update and assignment that needs a mirror reads it, and so do the list's
+    `linear_private_team_members` and `slack_private_channel_members`."""
     if without_sign_in and not settings.auth_actually_required():
-        return BadConfigError(
+        return error(
             f"{what} needs sign-in; this deployment runs without auth", reason=without_sign_in
         )
-    if not mirror_readiness.serving_now():
-        return BadConfigError(
+    if not (mirror_readiness.asked() if switch_only else mirror_readiness.serving_now()):
+        return error(
             f"{what} needs the namespace's mirror, and mirrored sources are off on this "
             f"deployment ({mirror_readiness.why_off()})",
             reason=domain.REASON_MIRRORED_SOURCES_OFF,
@@ -1544,9 +1551,10 @@ def _shown_exclusions(
     src: KnowledgeSource, excluded: tuple[exclusions.Exclusion, ...] | None
 ) -> tuple[exclusions.Exclusion, ...]:
     """The entries list counts and inspect shows to every reader of the namespace: none of
-    a mirrored source's, whose entries name copies only the readers each copy's access
-    admits may know of, and none of a list that cannot be read."""
-    return () if src.access == domain.MIRRORED_ACCESS else excluded or ()
+    a source whose copies live in the mirror (`MIRROR_ACCESS`), whose entries name copies
+    only the readers each copy's access admits may know of, and none of a list that cannot
+    be read."""
+    return () if src.access in domain.MIRROR_ACCESS else excluded or ()
 
 
 def _shown_sync(
@@ -1621,7 +1629,7 @@ async def _fill_revocations(
         admin = await viewer.admin(s)
         if not (admin or shown or domain.is_assigned(s)):
             continue
-        counted = admin or s.access != domain.MIRRORED_ACCESS
+        counted = admin or s.access not in domain.MIRROR_ACCESS
         sync.revocation = _revocation_shown(item, admin=admin, counted=counted)
 
 
@@ -3273,19 +3281,19 @@ async def _fill_retirements(
 ) -> None:
     """How the source's documents were retired and removed over the last
     RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
-    check); for a mirrored source, whose counts would tell of copies the caller may not
-    read, for a platform admin alone. Anyone else, a read narrowed to an audience and a
-    failed read leave None."""
+    check); for a mirrored or observed source, whose counts would tell of copies the
+    caller may not read, for a platform admin alone. Anyone else, a read narrowed to an
+    audience and a failed read leave None."""
     from server.knowledge.app import mirrors  # it imports this module
 
-    if src.access == domain.MIRRORED_ACCESS:
+    if src.access in domain.MIRROR_ACCESS:
         if not mirror_figures_shown():
             return
     elif not await viewer.admin(src):
         return
     name, days = src.name, RETIREMENT_WINDOW_DAYS
     try:
-        if src.access == domain.MIRRORED_ACCESS and not src.mirror:
+        if src.access in domain.MIRROR_ACCESS and not src.mirror:
             # The registry row names no mirror: the namespace's live one holds the copies.
             src = dataclasses.replace(src, mirror=await mirrors.live_mirror(src.org, src.namespace))
             if not src.mirror:  # none made yet: nothing synced, so nothing retired
@@ -3666,9 +3674,10 @@ async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
     this order: refused 422 `capability_missing` for a kind whose release does not prove
     `person_listing` (`conformance.kind_person_listing`), naming the word and the failed
     probe, else the verdict's reason; then, unless a dry run, 503 `rollout_incomplete`
-    until every live process runs `observed.OBSERVED_MIGRATION`, since an older build
-    serves no such source; then 409 while this replica serves no per-item path
-    (`_require_observed_mirror`)."""
+    until every live process runs the migration `source_gates.access_gate` names for it,
+    since an older build serves no such source; then 409 while this replica serves no
+    per-item path (`_require_observed_mirror`). The fleet check runs here rather than in
+    the add's own gate, which runs after the readiness check and the probe."""
     if input.access != domain.OBSERVED_ACCESS:
         return False
     proof = conformance.kind_person_listing(kind)
@@ -3681,7 +3690,7 @@ async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
             probe=proof.probe or proof.reason,
         )
     if not input.dry_run:
-        await machines.require_fleet(ch.get_client(), observed.OBSERVED_MIGRATION)
+        await source_gates.require_fleet(source_gates.access_gate(domain.OBSERVED_ACCESS))
     await _require_observed_mirror()
     return True
 
@@ -3689,36 +3698,26 @@ async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
 async def _require_observed_mirror() -> None:
     """409 `PRECONDITION_FAILED` while this replica serves no per-item path: an observed
     source keeps every copy in the namespace's mirror, each read by a signed-in person.
-    `mirrored_sources_off` without sign-in or with the switch off, else
+    `mirrored_sources_off` without sign-in or with the switch off (`mirror_refusal`), else
     `mirror_readiness_red` naming each prerequisite that is not green."""
-    switch = mirror_readiness.SWITCH
-    if not settings.auth_actually_required():
-        raise PreconditionFailedError(
-            "access: observed needs sign-in, since each person presents their own account; "
-            "this deployment runs without auth",
-            reason=domain.REASON_MIRRORED_SOURCES_OFF,
-            setting=switch,
-        )
-    if not mirror_readiness.asked():
-        raise PreconditionFailedError(
-            "access: observed keeps each copy in the namespace's mirror, and mirrored "
-            f"sources are off on this deployment ({mirror_readiness.why_off()})",
-            reason=domain.REASON_MIRRORED_SOURCES_OFF,
-            setting=switch,
-        )
+    if refused := mirror_refusal(
+        "access: observed",
+        without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF,
+        error=PreconditionFailedError,
+        switch_only=True,
+    ):
+        raise refused
     if await mirror_readiness.serving():
         return
     readiness = await mirror_readiness.state()
-    red = [p for p in readiness.prerequisites if p.state is not mirror_readiness.State.GREEN]
-    if not red:
+    if not readiness.not_green:
         return  # turned green since this replica last asked
-    named = "; ".join(f"{p.name} ({p.means})" for p in red)
     raise PreconditionFailedError(
-        f"access: observed waits for mirror readiness, which is {readiness.state}: "
-        f"not green: {named}",
+        f"access: observed waits for mirror readiness, which is {readiness.state} "
+        f"({', '.join(readiness.not_green)})",
         reason="mirror_readiness_red",
-        setting=switch,
-        red=[p.name for p in red],
+        setting=mirror_readiness.SWITCH,
+        red=list(readiness.not_green),
         next_step="Add the source once mirror readiness is green; `loom doctor` names what "
         "each prerequisite needs.",
     )
@@ -6426,10 +6425,10 @@ async def handle_knowledge_source_remove(
             # and the change, which binds them: the worker reads a change at any other
             # time as an earlier request's that never retired the source.
             stamp = as_aware_utc(naive_utc_now_ms())
-            if assigned or src.access == domain.MIRRORED_ACCESS:
-                # A mirrored source's copies, an owner's worker copies among them, always
-                # go, and so do an assigned source's: every reader of the namespace reads
-                # those until they are tombstoned.
+            if assigned or src.access in domain.MIRROR_ACCESS:
+                # A mirrored or observed source's copies, an owner's worker copies among
+                # them, always go, and so do an assigned source's: every reader of the
+                # namespace reads those until they are tombstoned.
                 queued = await _queue_removal(src, queued_at=stamp.isoformat())
                 pending_delete = queued is not None
             change, at = None, None
@@ -6444,6 +6443,10 @@ async def handle_knowledge_source_remove(
             await retire(src)
             await _write_removed(retired, queued)
             await _mark_removed(src, stamp)
+            if src.access == domain.OBSERVED_ACCESS:
+                # Who presented to it: a source added again gets a new id, so no row of
+                # this one would match it.
+                await presenter_store.delete_of_source(src.org, src.source_id)
             await _drop_exclusions(src)
             await _drop_audits(src.org, src.namespace, [src])
             await catalog_admin.blank_card(src)
@@ -6454,7 +6457,7 @@ async def handle_knowledge_source_remove(
     # After the lease: candidates are paged, and a failure leaves them to governance.
     await _cancel_candidates(src, unsettled.get(src.name, []))
     catalog_admin.start_index(src)
-    withheld = src.access == domain.MIRRORED_ACCESS
+    withheld = src.access in domain.MIRROR_ACCESS
     if change is not None:
         # Outside the sources lease: the change is written and the row inactive, so the
         # worker removes whatever this request's bound leaves.
@@ -6644,7 +6647,7 @@ async def _finish_for_good(
         documents=change.documents,
         held=held,
         pending=pending,
-        withheld=src.access == domain.MIRRORED_ACCESS,
+        withheld=src.access in domain.MIRROR_ACCESS,
         reason=change.reason,
     )
     return pending
@@ -7374,16 +7377,16 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     removed, the namespace deleted or erased): an inactive row with the credential
     cleared, so nothing reads or opens it again. A worker source goes inactive with its
     config and items unchanged and its credentials cleared (and a crawl row's selected
-    addresses, approval and registrant); a mirrored one, worker sources included, and one
-    assigned to a worker subject have their copies queued for retirement, and a source's
-    exclusion list and extractor audits go with it. The caller holds `sources_lease`. The
-    names retired."""
+    addresses, approval and registrant); a mirrored or observed one, worker sources
+    included, and one assigned to a worker subject have their copies queued for
+    retirement, and a source's exclusion list and extractor audits go with it. The caller
+    holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
 
     for src in found:
-        owns_copies = src.access == domain.MIRRORED_ACCESS or domain.is_assigned(src)
+        owns_copies = src.access in domain.MIRROR_ACCESS or domain.is_assigned(src)
         queued = await _queue_removal(src) if owns_copies else None
         await retire(src)
         await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)

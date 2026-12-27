@@ -6,7 +6,7 @@ account to an observed source (docs/architecture/document-sources.md, Observed a
 read takes a person's own rows (`own_rows`), or counts the people who present to one
 source (`joined_count`); both decide what a person may do, so they run as decision reads
 with sequential consistency, which finds a row a write committed a moment ago on another
-replica."""
+replica. A source's rows leave with it (`delete_of_source`)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from typing import Any, Final
 from server.core.ch import decision_reads, own_write_reads, query_tag
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.observed import FirstListingState, PresenterState
+from server.knowledge.domain.observed import JOINED_STATES, FirstListingState, PresenterState
 
 TABLE: Final = "loom.knowledge_source_presenters"
 # What `last_complete_listing_at` holds before a presenter's first complete listing.
@@ -27,8 +27,9 @@ NEVER: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
 @dataclass(frozen=True, slots=True)
 class PresenterRow:
-    """Every column of a presenter row. `namespace` is the source's, `user_id` the person,
-    `person` the person's login handle."""
+    """Every column of a presenter row but the identity tuple's agent, user and session,
+    which `_columns` fills. `namespace` is the source's, `person` the person's login
+    handle."""
 
     org: str
     namespace: str
@@ -151,8 +152,8 @@ async def own_rows(
 async def joined_count(
     org: str, source_id: str, *, besides: str, ch: _CHClient | None = None
 ) -> int:
-    """How many people other than `besides` present to the source: rows presenting or
-    waiting, read on the sort key's prefix."""
+    """How many people other than `besides` present to the source: rows in one of
+    `JOINED_STATES`, read on the sort key's prefix."""
     with query_tag("knowledge.presenters.count"), decision_reads(), own_write_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}} "
@@ -162,16 +163,28 @@ async def joined_count(
                 "org": org,
                 "id": source_id,
                 "besides": besides,
-                "joined": [PresenterState.PRESENTING.value, PresenterState.WAITING.value],
+                "joined": sorted(str(s) for s in JOINED_STATES),
             },
         )
     return int(row["n"]) if row else 0
+
+
+async def delete_of_source(org: str, source_id: str, *, ch: _CHClient | None = None) -> None:
+    """Delete every version of the source's presenter rows: who presented to it, their
+    connection ids and listing times leave with the source. A lightweight delete on the
+    sort key's prefix, applied on every replica before this returns."""
+    await (ch or _default_client()).execute(
+        f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND source_id = {{id:String}}",
+        params={"org": org, "id": source_id},
+        settings={"lightweight_deletes_sync": 2},
+    )
 
 
 __all__ = [
     "NEVER",
     "TABLE",
     "PresenterRow",
+    "delete_of_source",
     "joined_count",
     "own_rows",
     "presenter_row",

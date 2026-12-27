@@ -19,11 +19,13 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import LoomServerError
-from server.knowledge.app import conformance, mirror_readiness
+from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
+from server.knowledge.app import conformance, mirror_readiness, source_gates
 from server.knowledge.app import sources as app
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_contract import PERSON_LISTING, person_listing_from
+from server.knowledge.store import presenters as presenter_store
 from server.settings import settings
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -88,7 +90,12 @@ def test_an_observed_add_is_stored_observed_and_read_by_its_presenters(
     assert src.access == domain.OBSERVED_ACCESS and domain.observed_synced(src)
     assert out.access_rule is not None
     assert out.access_rule.reader_policy == domain.POLICY_PRESENTERS_LISTED
-    assert [a[0] for a in world["asked"][:3]] == ["proof", "fleet", "readiness"]
+    assert world["asked"][:3] == [
+        ("proof", "gdrive"),
+        ("fleet", observed.OBSERVED_MIGRATION),
+        ("readiness",),
+    ]
+    assert source_gates.access_gate(domain.OBSERVED_ACCESS) == observed.OBSERVED_MIGRATION
 
 
 def test_a_kind_whose_listing_is_not_proven_is_refused_first(
@@ -164,3 +171,22 @@ def test_a_connected_add_takes_no_observed_access(fake: _Store, world: dict[str,
     )
     assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "access")
     assert world["asked"] == []
+
+
+def test_removing_an_observed_source_deletes_who_presented_to_it(
+    fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a removed source keeps its presenters' login handles and connection ids,
+    or when removing another source deletes presenter rows."""
+    deleted: list[tuple[str, str]] = []
+
+    async def _delete(org: str, source_id: str, **_: Any) -> None:
+        deleted.append((org, source_id))
+
+    monkeypatch.setattr(presenter_store, "delete_of_source", _delete)
+    asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
+    asyncio.run(app.handle_knowledge_source_add(_add(name="plain")))
+    for name in ("plain", "design-decks"):
+        body = KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=name, confirm=name)
+        asyncio.run(app.handle_knowledge_source_remove(body))
+    assert deleted == [(ORG, fake.rows[KEY].source_id)]

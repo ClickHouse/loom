@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import time
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.auth import authz, reach, sharing
 from server.auth.context import current_auth
@@ -24,7 +24,6 @@ from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
-    AuthInsufficientError,
     BackendUnavailableError,
     NotFoundError,
     PreconditionFailedError,
@@ -34,6 +33,7 @@ from server.knowledge.api.models_presenters import (
     KnowledgeSourcePresentable,
     KnowledgeSourcePresenterSetInput,
     KnowledgeSourcePresenterSetOutput,
+    PresenterStateName,
 )
 from server.knowledge.api.models_sources import KnowledgeSourceListInput, KnowledgeSourceListOutput
 from server.knowledge.app import connected_accounts
@@ -69,11 +69,10 @@ def _missing() -> NotFoundError:
 
 
 def _person_session() -> None:
-    """403 unless the caller is a person's own primary sign-in session."""
+    """403 unless the caller is a person's own primary sign-in session; with sign-in off
+    the refusal names the setting, since nobody holds a session."""
     if not is_primary_session(current_auth()):
-        raise AuthInsufficientError(
-            _NOT_A_PERSON, reason=connected_accounts.SIGN_IN_SESSION_REQUIRED
-        )
+        raise connected_accounts.session_refusal(_NOT_A_PERSON)
 
 
 async def _observed_source(org: str, source_id: str) -> KnowledgeSource:
@@ -89,7 +88,7 @@ async def _reads_collection(org: str, person: str, namespace: str) -> bool:
     the listing pass repeats; 503 when the grants could not be read."""
     try:
         role = await sharing.person_role(org, person, namespace)
-    except Exception as e:
+    except Exception as e:  # an unread role records nothing: 503
         log.warning("presenter_set: the person's role did not read: %s", error_summary(e))
         raise BackendUnavailableError(
             "your access to the source's collection could not be read; nothing was recorded, "
@@ -134,6 +133,8 @@ async def handle_knowledge_source_presenter_set(
             "again; nothing was recorded",
             reason="preview_changed",
             notice_version=observed.NOTICE_VERSION,
+            next_step="Read the current notice with knowledge.source.list presentable=true "
+            "and present again with its notice_version.",
         )
     org, person = await connected_accounts.own_subject(current_auth())
     if org != input.org:
@@ -211,11 +212,10 @@ async def _stop(org: str, source_id: str) -> KnowledgeSourcePresenterSetOutput:
 
 
 def _answer(row: store.PresenterRow, *, changed: bool) -> KnowledgeSourcePresenterSetOutput:
-    state = row.state if row.state in observed.PresenterState else ""
     return KnowledgeSourcePresenterSetOutput(
         source_id=row.source_id,
         namespace=row.namespace,
-        presenter_state=state,  # type: ignore[arg-type]
+        presenter_state=_state_name(row.state),
         notice_version=row.notice_version,
         consented_at=row.consented_at,
         changed=changed,
@@ -288,9 +288,9 @@ async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceLi
     )
 
 
-def _state_name(state: str) -> Any:
+def _state_name(state: str) -> PresenterStateName:
     """A stored state as the wire names it: one this build does not know reads as ''."""
-    return state if state in observed.PresenterState else ""
+    return cast(PresenterStateName, state if state in observed.PresenterState else "")
 
 
 __all__ = [

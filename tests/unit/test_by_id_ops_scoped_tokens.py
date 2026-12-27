@@ -75,6 +75,7 @@ _ROW_SCOPED = [
     "erasure.list",
     "erasure.status",
     "extraction_policy.get",
+    "knowledge.source.presenter_set",
     "knowledge.source.worker.claim",
     "live.query",
     "memory.apply_everywhere",
@@ -271,6 +272,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # decline names a request by id and closes only one `named_requests` lists: an open
     # request naming the caller, kept while `still_holds` passes, which asks
     # `row_in_scope` for writer on the request's target (`disclosure.writes_target`).
+    # A present to an observed source authorizes the person's own grants on the source's
+    # collection (`sharing.person_role`), and a stop touches only the caller's own row.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -285,6 +288,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "bot_view.view_for",
         "row_reach",
         "named_requests",
+        "person_role",
     )
     # audit.reads authorizes where it builds the scope its pages read,
     # memory.apply_everywhere where it resolves the head it revises,
@@ -295,13 +299,14 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # delegation.revoke in the function that tells who the caller revokes as,
     # memory.get_by_id in the handler its op calls for the code state,
     # memory.instructions_plan in the function its handler runs under the per-item ceiling,
-    # assistant.feedback.submit in the function that reads the run's answer row, and
-    # memory.publish_request in the function that reads the row as the caller does.
+    # assistant.feedback.submit in the function that reads the run's answer row,
+    # memory.publish_request in the function that reads the row as the caller does, and
+    # knowledge.source.presenter_set in the function that reads the person's role.
     from server.assistant.app import feedback
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
-    from server.knowledge.app import source_worker_turns
+    from server.knowledge.app import presenters, source_worker_turns
     from server.live.app import query as live_query
     from server.memory.app import (
         apply_everywhere,
@@ -318,6 +323,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "decision.review": decision_review._reviewed_row,
         "erasure.list": erasure_handlers._erasure_list,
         "erasure.status": erasure_handlers._erasure_status,
+        "knowledge.source.presenter_set": presenters._reads_collection,
         "knowledge.source.worker.claim": source_worker_turns._claim,
         "live.query": live_query.resolve,
         "credentials.list": credentials._Views.of,

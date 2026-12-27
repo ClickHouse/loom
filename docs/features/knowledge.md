@@ -4128,6 +4128,7 @@ collection, can always stop; it answers 404 only when the caller never presented
 takes effect at once: a stopped presenter reads none of the source's copies through
 their presence, and no listing uses their account. The audit log records each call with
 the source, whether it presented or stopped, and a present's notice version and opt-ins.
+Removing the source deletes who presented to it.
 
 ### Items a shared source already gives you
 
