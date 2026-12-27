@@ -62,8 +62,8 @@ const missing = (e: unknown) => e instanceof ApiError && e.code === "NOT_FOUND";
  *  deep. Null when the key holds no served decision row the caller can read, or no record. */
 export async function readDecision(id: Caller, memoryKey: string): Promise<DecisionRow | null> {
   const read = () => readChain(id, memoryKey, { direction: "why", depth: 1 });
-  // Sent again, a read a replica that serves no memory.chain refused may reach one that
-  // serves it. A key the caller cannot read answers as a missing one.
+  // A replica that serves no memory.chain refuses the read (`isOpAbsent`); sent again, it
+  // may reach one that serves the op. A key the caller cannot read answers as a missing one.
   const out = await read()
     .catch((e: unknown) => (isOpAbsent(e) ? read() : Promise.reject(e)))
     .catch((e: unknown) => (missing(e) ? null : Promise.reject(e)));

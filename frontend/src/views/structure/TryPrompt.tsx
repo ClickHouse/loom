@@ -214,8 +214,8 @@ interface Tried {
  * readable ref File path is off. A polite live region says each answer's summary line, and
  * only that, so every Try is heard; a refusal of the file's repository shows on its field,
  * which takes the focus so its words are read, and any other failure on the panel's line. A
- * server without the try op (`isOpAbsent`: `UNKNOWN_OP`, or a 404 or 405 with no code,
- * during an upgrade) hides the panel, and `onGone` takes the focus.
+ * server without the try op (`isOpAbsent`, during an upgrade) hides the panel, and `onGone`
+ * takes the focus.
  */
 export function TryPrompt({
   scope,

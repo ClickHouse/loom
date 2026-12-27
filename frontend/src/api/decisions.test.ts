@@ -79,8 +79,8 @@ describe("readDecision", () => {
     expect(sent()).toHaveLength(2);
   });
 
-  // Only the answer of a replica that does not serve the op is sent again: any other coded
-  // refusal is the server's.
+  // The read is sent again only after the answer of a replica that does not serve the op:
+  // any other coded refusal is the server's.
   it("a 404 with another code is an error, sent once", async () => {
     const sent = wire(() => Response.json({ detail: { code: "ORG_NOT_FOUND", message: "no org" } }, { status: 404 }));
     await expect(readDecision(SCOPE, "decision:redis")).rejects.toBeInstanceOf(ApiError);

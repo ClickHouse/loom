@@ -829,7 +829,7 @@ offers **Retry**, and its other controls stay available.
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which holds the default answer set;
 **Governance**, which holds the attribution opt-out, the labelling of people's writes, the
-labels and the decision categories; and **Vector search**, which holds the **Document
+decision categories and the labels; and **Vector search**, which holds the **Document
 vector search** block (a repository's namespace has the same tabs, with nothing to set
 under Governance or Vector search). Anyone else reads one pane with no tab bar: General
 with every field locked and the reason, then the vector search method and its state. A

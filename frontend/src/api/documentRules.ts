@@ -48,8 +48,8 @@ export interface CollectionRulesResult {
   rules: DocumentRulesOut;
   /** The collections inside it, at any depth, that lack a rule the call set. */
   children_without: string[];
-  /** A server a release behind answers the op as `isOpAbsent` reads (`UNKNOWN_OP`, or a
-   *  404 or 405 with no code); this names a field it did not know. */
+  /** A server a release behind answers the op as `isOpAbsent` reads; this names a field
+   *  it did not know. */
   ignored_args?: string[];
 }
 
