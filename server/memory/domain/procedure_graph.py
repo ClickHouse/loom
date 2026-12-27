@@ -28,6 +28,8 @@ MAX_EDGES = 1024
 MAX_PATH = 128
 MAX_RUNS_KEPT = 50  # bounded trace log; aggregate run_stats survives truncation
 MAX_ATTR = 512  # per edge attribute (condition / guidance / pitfalls)
+# not a setting: the largest count a client's 64-bit integer reads
+COUNT_MAX = 2**63 - 1
 
 # Outcome-contrast thresholds for evolve(). A node or transition is flagged
 # fail-prone when it has enough evidence AND its failure share exceeds the
@@ -170,7 +172,8 @@ def normalize_graph(raw: dict[str, object] | ProcedureGraph | None) -> Procedure
     """Validate and canonicalise a caller-supplied graph.
 
     Enforces: node-id uniqueness, every edge endpoint resolves to a node, kind
-    enums, size caps, and that every node has a directed path to a terminal
+    enums, size caps, counts and weights an answer serves (`check_counts`),
+    and that every node has a directed path to a terminal
     node (out-degree 0). Cycles are permitted — a retry/loop edge is a real
     execution structure — as long as the loop has an exit; a cycle no path
     leaves is a procedure that cannot finish and is rejected. Downstream code
@@ -186,6 +189,7 @@ def normalize_graph(raw: dict[str, object] | ProcedureGraph | None) -> Procedure
         raise GraphValidationError(f"too many nodes ({len(graph.nodes)} > {MAX_NODES})")
     if len(graph.edges) > MAX_EDGES:
         raise GraphValidationError(f"too many edges ({len(graph.edges)} > {MAX_EDGES})")
+    check_counts(graph)
 
     ids: set[str] = set()
     for n in graph.nodes:
@@ -205,6 +209,19 @@ def normalize_graph(raw: dict[str, object] | ProcedureGraph | None) -> Procedure
     if stranded:
         raise GraphValidationError(f"no path to a terminal node from {sorted(stranded)[:5]!r}")
     return graph
+
+
+def check_counts(graph: ProcedureGraph) -> None:
+    """Refuse a graph that holds a number no answer serves: a node's run count or an
+    edge's weight that no 64-bit integer holds (`COUNT_MAX`, either side of 0) or that is
+    no finite number. A write refuses such a graph of a caller's as a read refuses a
+    stored one, so a graph a caller sends is one the reads serve."""
+    counts: list[float] = [c for n in graph.nodes for c in (n.stats.runs, n.stats.ok, n.stats.fail)]
+    counts += [w for e in graph.edges for w in (e.weight, e.ok_weight, e.fail_weight)]
+    if not all(abs(c) <= COUNT_MAX for c in counts):
+        raise GraphValidationError(
+            "a node's run count or an edge's weight is no finite number a 64-bit integer holds"
+        )
 
 
 def _nodes_without_terminal_path(graph: ProcedureGraph) -> set[str]:
@@ -924,6 +941,7 @@ __all__ = [
     "localize",
     "render_local_context",
     "normalize_graph",
+    "check_counts",
     "steps_to_graph",
     "merge_run",
     "dominant_path",
@@ -934,6 +952,7 @@ __all__ = [
     "MAX_EDGES",
     "MAX_RUNS_KEPT",
     "MAX_ATTR",
+    "COUNT_MAX",
     "MIN_CONTRAST_RUNS",
     "CONTRAST_MARGIN",
     "GateVerdict",

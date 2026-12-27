@@ -1,0 +1,376 @@
+"""A procedure row whose value holds `revision`, `steps`, `tags`, `metadata`, `graph` or a
+run count in another shape than Loom writes fails no procedure op with an internal error
+for that field. A read (`procedure.match`, `procedure.list`, `procedure.locate`) serves
+the field by its default: revision 1, the strings of a list of steps or tags and none for
+anything that is no list, no metadata, and no graph on a match or an empty one on a
+locate. `procedure.record_run` records its run against revision 1. A write over the row
+(`procedure.evolve`, `procedure.revise`, `procedure.fork` of it) answers 422 with
+`reason` `procedure_unreadable` and the `fields` at fault, each named once, and writes
+nothing: it would store the default over what the row holds. A graph that holds a count
+no 64-bit integer holds, or a weight that is no finite number, is read as one the graph's
+model refuses, and `procedure.add` and `procedure.revise` refuse one a caller sends. A
+run count that is no integer from 0 to the largest a 64-bit integer holds is read as 0 on
+every op, and a write goes on. A never-run row stays a candidate where its `tags` name
+`mined` in a string or an object. An unmatched `procedure.locate` lists no more entry ids
+than a graph Loom accepts holds nodes."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from server.core.errors import ValidationError
+from server.memory.api.models_procedure import (
+    ProcedureAddInput,
+    ProcedureEvolveInput,
+    ProcedureForkInput,
+    ProcedureListInput,
+    ProcedureLocateInput,
+    ProcedureMatchInput,
+    ProcedureRecordRunInput,
+    ProcedureReviseInput,
+)
+from server.memory.app import procedure_ledger
+from server.memory.app.procedure import (
+    handle_procedure_add,
+    handle_procedure_list,
+    handle_procedure_locate,
+    handle_procedure_match,
+    handle_procedure_record_run,
+)
+from server.memory.app.procedure_evolve import (
+    handle_procedure_evolve,
+    handle_procedure_fork,
+    handle_procedure_revise,
+)
+from server.memory.domain.procedure_graph import MAX_NODES
+from tests.unit.test_procedure_fork import _auth, _wire
+from tests.unit.test_procedure_reads_name_their_class import (
+    _REVISED,
+    KEY,
+    SAID,
+    _listed,
+    _no_unfolded_runs,
+    _stub_row,
+    _stub_rows,
+)
+
+# A count no 64-bit integer holds, which no float holds either.
+_PAST = 10**400
+# A transition whose weight is no finite number, as a stored `1e999` is read.
+_NOT_FINITE = {"src": "t", "dst": "t", "weight": float("inf")}
+# Each field a row can hold in another shape than Loom writes: the field, what the row
+# holds there, and what a match serves in its place.
+_SHAPES = pytest.mark.parametrize(
+    ("field", "held", "default"),
+    [
+        ("revision", "three", 1),
+        ("revision", 0, 1),
+        ("steps", "one step", []),
+        ("steps", {"first": "one step"}, []),
+        ("steps", [7, "one step"], ["one step"]),
+        ("tags", 7, []),
+        ("tags", [SAID, 7], [SAID]),
+        ("metadata", ["owner"], {}),
+        ("graph", {"nodes": [{"text": SAID}]}, None),
+        ("graph", "start, then done", None),
+        ("graph", {"nodes": [{"id": "t", "stats": {"runs": _PAST}}]}, None),
+        ("graph", {"nodes": [{"id": "t"}], "edges": [_NOT_FINITE]}, None),
+    ],
+    ids=[
+        "revision_string",
+        "revision_zero",
+        "steps_string",
+        "steps_mapping",
+        "steps_hold_a_number",
+        "tags_number",
+        "tags_hold_a_number",
+        "metadata_list",
+        "graph_refused",
+        "graph_string",
+        "graph_count_past_64_bits",
+        "graph_weight_not_finite",
+    ],
+)
+_WRITES = pytest.mark.parametrize("write", ["evolve", "revise", "fork"])
+_NO_RUNS = {"total": 0, "ok": 0}
+
+
+def _locate(**asked: Any) -> Any:
+    at = {"org": "o", "namespace": "ns", "memory_key": KEY, "include_notes": False}
+    return asyncio.run(handle_procedure_locate(ProcedureLocateInput(**at, **asked)))
+
+
+@_SHAPES
+def test_a_match_serves_the_default_of_a_field_its_row_holds_in_another_shape(
+    monkeypatch: pytest.MonkeyPatch, field: str, held: Any, default: Any
+) -> None:
+    """The match of such a row is served, with the field's default and the rest of the
+    row as it is: the call that hits the row does not fail."""
+    _stub_rows(monkeypatch, "asserted", **{field: held})
+    asked = ProcedureMatchInput(org="o", namespace="ns", situation="x")
+    (match,) = asyncio.run(handle_procedure_match(asked)).matches
+    assert getattr(match, field) == default
+    assert (match.name, match.status, match.run_stats) == (
+        "ship",
+        "exercised",
+        {"total": 8, "ok": 4},
+    )
+
+
+@pytest.mark.parametrize(
+    ("held", "read"),
+    [(_PAST, 0), (2**63, 0), (-1, 0), (2**63 - 1, 2**63 - 1)],
+    ids=["past_float_range", "past_64_bits", "negative", "largest"],
+)
+def test_a_match_reads_a_run_count_no_64_bit_integer_holds_as_0(
+    monkeypatch: pytest.MonkeyPatch, held: int, read: int
+) -> None:
+    """A count past the largest a 64-bit integer holds, or below 0, is read as 0 in
+    `run_stats` and in the calling agent's counts, and the utility and the status of the
+    match follow the counts it serves; the largest such integer is served as it is."""
+    counts = {"total": held, "ok": held}
+    _stub_rows(monkeypatch, "asserted", run_stats=counts, run_stats_by_agent={"coder": counts})
+    asked = ProcedureMatchInput(
+        org="o", namespace="ns", agent="coder", situation="x", utility_weight=1.0
+    )
+    (match,) = asyncio.run(handle_procedure_match(asked)).matches
+    assert match.run_stats == {"total": read, "ok": read} == match.for_agent
+    assert match.status == ("exercised" if read else "authored")
+    assert (match.utility == 0.0) is (read == 0)
+
+
+@pytest.mark.parametrize(
+    ("tags", "status"),
+    [
+        ("mined", "candidate"),
+        ({"mined": True}, "candidate"),
+        (["mined", 7], "candidate"),
+        (7, "authored"),
+        (None, "authored"),
+    ],
+    ids=["string", "object", "list", "number", "null"],
+)
+def test_a_never_run_row_whose_tags_name_mined_stays_a_candidate(
+    monkeypatch: pytest.MonkeyPatch, tags: Any, status: str
+) -> None:
+    """The status reads `mined` from the `tags` a row holds as a list, a string or an
+    object, as the use guidance reads them, so a never-run row that names it stays a
+    candidate on a match and a locate, left out of a match that asks for none, where the
+    match serves the strings of a list alone. `tags` of another type name none."""
+    held = {"tags": tags, "run_stats": _NO_RUNS}
+    _stub_rows(monkeypatch, "asserted", **held)
+    asked = {"org": "o", "namespace": "ns", "situation": "x"}
+    (match,) = asyncio.run(handle_procedure_match(ProcedureMatchInput(**asked))).matches
+    assert (match.status, match.tags) == (status, ["mined"] if isinstance(tags, list) else [])
+    proven = ProcedureMatchInput(include_candidates=False, **asked)
+    assert len(asyncio.run(handle_procedure_match(proven)).matches) == (status != "candidate")
+    _stub_row(monkeypatch, "asserted", **held)
+    assert _locate(at="run_tests").status == status
+
+
+@_SHAPES
+def test_a_list_serves_a_row_that_holds_a_field_in_another_shape(
+    monkeypatch: pytest.MonkeyPatch, field: str, held: Any, default: Any
+) -> None:
+    """The row is listed, with the strings of the list of tags its body holds and none
+    where it holds no list."""
+    _stub_rows(monkeypatch, "asserted", **{field: held})
+    _listed(monkeypatch, "asserted")
+    listed = asyncio.run(handle_procedure_list(ProcedureListInput(org="o", namespace="ns")))
+    (row,) = listed.procedures
+    assert (row.memory_key, row.name) == (KEY, "ship")
+    assert row.tags == (default if field == "tags" else [SAID])
+
+
+@_SHAPES
+def test_a_locate_serves_a_row_that_holds_a_field_in_another_shape(
+    monkeypatch: pytest.MonkeyPatch, field: str, held: Any, default: Any
+) -> None:
+    """`procedure.locate` answers the row: a graph its model refuses, one that is neither
+    an object nor null included, is read as an empty one, which matches no node and lists
+    no entry, and a row that holds another field in another shape is located in its graph
+    as any other."""
+    _stub_row(monkeypatch, "asserted", **{field: held})
+    out = _locate(at="run_tests")
+    assert (out.name, out.status, out.run_stats) == ("ship", "exercised", {"total": 8, "ok": 4})
+    if field == "graph":
+        assert (out.matched, out.active, out.entry_nodes, out.hops) == (False, None, [], [])
+    else:
+        assert out.matched and out.active["id"] == "t"
+
+
+@pytest.mark.parametrize(
+    ("steps", "entry"),
+    [(["start", "done"], ["n1"]), (["x" * 3000, "done"], [])],
+    ids=["ok", "long"],
+)
+def test_a_locate_of_a_row_with_no_graph_walks_its_steps_where_the_model_takes_them(
+    monkeypatch: pytest.MonkeyPatch, steps: list[str], entry: list[str]
+) -> None:
+    """A row that holds no graph is located in the linear graph of its steps; steps the
+    graph's model refuses (one longer than a node's text) are read as an empty graph."""
+    _stub_row(monkeypatch, "asserted", graph=None, steps=steps)
+    out = _locate(at="nowhere")
+    assert (out.matched, out.entry_nodes) == (False, entry)
+
+
+def test_a_locate_reads_a_run_count_no_64_bit_integer_holds_as_0(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts = {"total": _PAST, "ok": _PAST}
+    _stub_row(monkeypatch, "asserted", run_stats=counts, run_stats_by_agent={"coder": counts})
+    out = _locate(agent="coder")
+    assert out.run_stats == _NO_RUNS == out.for_agent
+    assert out.status == "authored"
+
+
+def test_an_unmatched_locate_lists_no_more_entry_ids_than_a_graph_loom_accepts_holds_nodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored graph of more nodes than a write through Loom accepts, none of them with
+    an incoming edge: an `at` that names no node is answered the first `MAX_NODES` entry
+    ids, in `entry_nodes` and in the `rendered` text alike."""
+    nodes = [{"id": f"e{i}"} for i in range(MAX_NODES + 5)]
+    _stub_row(monkeypatch, "imported", graph={"nodes": nodes})
+    out = _locate(at="nowhere")
+    assert out.matched is False
+    assert out.entry_nodes == [f"e{i}" for i in range(MAX_NODES)]
+    assert out.rendered.count("[") == MAX_NODES and "[e0], [e1]" in out.rendered
+
+
+@pytest.mark.parametrize(
+    ("held", "recorded"),
+    [("three", 1), (2**32, 1), (True, 1), (0, 1), (7, 7)],
+    ids=["string", "past_the_ledger_column", "boolean", "zero", "integer"],
+)
+def test_a_run_of_a_row_whose_revision_is_no_number_is_recorded_against_revision_1(
+    monkeypatch: pytest.MonkeyPatch, held: Any, recorded: int
+) -> None:
+    """`procedure.record_run` reads the row's revision as every read does: the integer
+    the row holds, from 1 to the largest the ledger's column stores, and 1 for anything
+    else."""
+    _stub_row(monkeypatch, "asserted", revision=held)
+    revisions: list[Any] = []
+
+    async def _record(**run: Any) -> None:
+        revisions.append(run["revision"])
+
+    async def _no_runs(**_k: Any) -> tuple[int, int]:
+        return 0, 0
+
+    monkeypatch.setattr(procedure_ledger, "record", _record)
+    monkeypatch.setattr(procedure_ledger, "count_since", _no_runs)
+    asked = ProcedureRecordRunInput(org="o", namespace="ns", memory_key=KEY)
+    out = asyncio.run(handle_procedure_record_run(asked))
+    assert revisions == [recorded]
+    assert out.run_stats == {"total": 8, "ok": 4, "unfolded": 0}
+
+
+def _a_write(
+    monkeypatch: pytest.MonkeyPatch, write: str, held: dict[str, Any]
+) -> tuple[Callable[[], Any], list[Any]]:
+    """The call of `write` over a row that holds `held` beside its procedure, written in
+    Loom, and the list the versions it writes are recorded in. A fork copies the row from
+    another namespace."""
+    if write == "fork":
+        rec = _wire(monkeypatch, auth=_auth(namespaces=("team", "library")), source_holds=held)
+        fork = ProcedureForkInput(
+            org="o", namespace="team", from_namespace="library", memory_key="procedure_ship_it"
+        )
+        return (lambda: asyncio.run(handle_procedure_fork(fork))), rec["sets"]
+    sets = _stub_row(monkeypatch, "asserted", **held)
+    _no_unfolded_runs(monkeypatch)
+    at = {"org": "o", "namespace": "ns", "memory_key": KEY}
+    if write == "evolve":
+        return (lambda: asyncio.run(handle_procedure_evolve(ProcedureEvolveInput(**at)))), sets
+    revise = ProcedureReviseInput(graph=_REVISED, **at)
+    return (lambda: asyncio.run(handle_procedure_revise(revise))), sets
+
+
+@_WRITES
+@_SHAPES
+def test_a_write_over_a_row_that_holds_a_field_in_another_shape_is_refused(
+    monkeypatch: pytest.MonkeyPatch, write: str, field: str, held: Any, default: Any
+) -> None:
+    """`procedure.evolve`, `procedure.revise` and a `procedure.fork` of the row answer
+    422 `procedure_unreadable` with the field at fault, in words that repeat none of the
+    row's text, and write no version."""
+    run, sets = _a_write(monkeypatch, write, {field: held})
+    with pytest.raises(ValidationError) as refused:
+        run()
+    assert refused.value.status_code == 422
+    assert refused.value.extra == {"reason": "procedure_unreadable", "fields": [field]}
+    said = str(refused.value)
+    assert "cannot be read" in said and f"`{field}`" in said and SAID not in said
+    assert sets == []
+
+
+@_WRITES
+@pytest.mark.parametrize(
+    "steps", [["x" * 3000, "done"], [7, "x" * 3000]], ids=["long", "long_beside_a_number"]
+)
+def test_a_write_over_a_row_with_no_graph_whose_steps_make_none_names_the_steps(
+    monkeypatch: pytest.MonkeyPatch, write: str, steps: list[Any]
+) -> None:
+    """A row that holds no graph is walked in the linear graph of its steps: where the
+    graph's model refuses a step (one longer than a node's text) the refusal names
+    `steps`, and nothing is written. It names `steps` once where the list holds a
+    non-string too, which the read of the steps leaves out."""
+    run, sets = _a_write(monkeypatch, write, {"graph": None, "steps": steps})
+    with pytest.raises(ValidationError) as refused:
+        run()
+    assert refused.value.extra == {"reason": "procedure_unreadable", "fields": ["steps"]}
+    assert str(refused.value).count("`steps`") == 1
+    assert sets == []
+
+
+@pytest.mark.parametrize("write", ["add", "revise"])
+@pytest.mark.parametrize(
+    "held",
+    [{"stats": {"runs": 2**64 - 1}}, {"weight": float("inf")}],
+    ids=["count_past_64_bits", "weight_not_finite"],
+)
+def test_a_write_refuses_a_caller_s_graph_that_no_read_would_serve(
+    monkeypatch: pytest.MonkeyPatch, write: str, held: dict[str, Any]
+) -> None:
+    """`procedure.add` and `procedure.revise` answer 422 for a graph of the caller's
+    that holds a count no 64-bit integer holds or a weight that is no finite number, as
+    a read refuses a stored one, and write nothing: the graph a write stores of a
+    caller's is one the reads serve."""
+    node = {"id": "s", **{k: v for k, v in held.items() if k == "stats"}}
+    edge = {"src": "s", "dst": "d", **{k: v for k, v in held.items() if k != "stats"}}
+    graph = {"nodes": [node, {"id": "d"}], "edges": [edge]}
+    sets = _stub_row(monkeypatch, "asserted")
+    at = {"org": "o", "namespace": "ns"}
+    call = (
+        handle_procedure_add(
+            ProcedureAddInput(name="ship", situation="x", steps=["s", "d"], graph=graph, **at)
+        )
+        if write == "add"
+        else handle_procedure_revise(ProcedureReviseInput(memory_key=KEY, graph=graph, **at))
+    )
+    with pytest.raises(ValidationError, match="invalid procedure graph") as refused:
+        asyncio.run(call)
+    assert refused.value.status_code == 422
+    assert "no finite number a 64-bit integer holds" in str(refused.value)
+    assert sets == []
+
+
+@_WRITES
+def test_a_write_reads_a_run_count_no_64_bit_integer_holds_as_0_and_goes_on(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """A row's run counts are evidence, read as 0 where they are no count: the write
+    stores its version, an evolve answers the counts it read and a fork's lineage keeps
+    them."""
+    run, sets = _a_write(monkeypatch, write, {"run_stats": {"total": _PAST, "ok": _PAST}})
+    out = run()
+    (written,) = sets
+    if write == "evolve":
+        assert out.run_stats == _NO_RUNS
+    if write == "fork":
+        assert out.forked_from["run_stats"] == _NO_RUNS == written.value["forked_from"]["run_stats"]

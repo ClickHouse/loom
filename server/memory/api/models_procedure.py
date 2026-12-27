@@ -496,7 +496,8 @@ class ProcedureLocateOutput(AudienceEcho):
     active: Annotated[dict[str, Any] | None, CONTENT] = None
     # hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted).
     hops: Annotated[list[list[dict[str, Any]]], CONTENT] = Field(default_factory=list)
-    # When not matched: node ids with no incoming edge, where the procedure starts.
+    # When not matched: node ids with no incoming edge, where the procedure starts; at
+    # most 256, the first of a stored graph that holds more.
     entry_nodes: list[str] = Field(default_factory=list)
     # Next node ids along the proven path from the active node.
     dominant_next: list[str] = Field(default_factory=list)

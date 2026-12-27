@@ -447,7 +447,12 @@ class ValidationError(LoomServerError):
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
-    be written alone for their labels, which another call writes."""
+    be written alone for their labels, which another call writes.
+    `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
+    `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
+    its `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom
+    writes; nothing was written, and `procedure.add` in the row's namespace with a name
+    whose key is its `memory_key` writes it again."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

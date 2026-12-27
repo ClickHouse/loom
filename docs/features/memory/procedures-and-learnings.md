@@ -66,8 +66,9 @@ Field lists: [operations reference](../../reference/operations.md#procedure).
 - Node kinds: `step`, `action` (a tool call; `tool` names it), `memory`,
   `consolidation`, `decision`, `template_ref`.
 - Edge kinds: `dep`, `dataflow`, `branch`, `converge`.
-- `procedure.add` rejects duplicate node ids, edges to unknown nodes, self-loops and
-  cycles with no exit.
+- `procedure.add` and `procedure.revise` reject duplicate node ids, edges to unknown
+  nodes, self-loops, cycles with no exit, and a node's run count or an edge's weight
+  that no 64-bit integer holds or that is no finite number.
 - Caps: 256 nodes, 1,024 edges, 512 characters per edge attribute.
 - A procedure registered with `steps` only gets a linear graph with ids `n1`, `n2`, ….
 
@@ -133,7 +134,7 @@ condition, guidance, pitfalls and how often earlier runs took it and succeeded, 
 prompt-ready `rendered` text. With `recent_path` it marks visited transitions, sets
 `looping` with the untaken `exits` on a revisit, and attaches other runs'
 `failure_notes`. When `at` matches nothing, `matched=false` and `entry_nodes` say where
-to start.
+to start: at most 256 ids, the first of a stored graph that holds more.
 
 ### Learning from runs
 
@@ -178,6 +179,31 @@ The gate:
 The sequential test decides as soon as the evidence is strong enough. A reverted revision
 goes into `rejected_revisions`, and `procedure.revise` refuses to re-propose it unless
 `force=true`.
+
+### A stored procedure in another shape
+
+A procedure is a memory row, so the row under a procedure's key can hold `revision`,
+`steps`, `tags`, `metadata`, `graph` or a run count in another shape than `procedure.add`
+writes. `procedure.match`, `procedure.list` and `procedure.locate` serve such a field by
+its default and the rest of the row as it is:
+
+- a `revision` that is no integer from 1 to 4294967295 reads as 1, and
+  `procedure.record_run` records its run against revision 1;
+- `steps` and `tags` read as the strings of the list the row holds, and as none where it
+  holds no list; the `status` still reads `mined` from `tags` held as a string or an
+  object, so a never-run row that names it there stays a `candidate`;
+- `metadata` that is no object reads as empty;
+- a run count (`total`, `ok`) that is no integer from 0 to 9223372036854775807 reads as 0;
+- a `graph` its model refuses, or one that holds a node's run count or an edge's weight
+  no 64-bit integer holds or that is no finite number, is not served on a match, and
+  `procedure.locate` matches no node of it and lists no entry.
+
+`procedure.evolve`, `procedure.revise` and `procedure.fork` would store those defaults
+over what the row holds, so each is refused with 422 `VALIDATION_FAILED`, reason
+`procedure_unreadable`, names the `fields` at fault (`revision`, `steps`, `tags`,
+`metadata`, `graph`) and writes nothing. A run count read as 0 refuses no write.
+`procedure.add` in the row's namespace, with a name whose key is the row's `memory_key`,
+writes the row again in Loom's shape.
 
 ### Whose procedures a pack carries
 
@@ -315,6 +341,10 @@ candidate does. Field lists:
 - **A path must name real node ids** of the stored graph.
 - **The graph keeps the last 50 traces**; aggregate run statistics survive truncation.
 - **Forked procedures start without evidence.**
+- **A fork into another namespace is read as copied text.** Its row stores `imported`, or
+  `external` for a source read as `external`, whatever class the source's row stores; a
+  fork inside one namespace keeps a `derived`, `imported` or `external` class its source
+  is read by ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - **A labelled namespace forks no procedure out.** With sign-in on, `procedure.fork` from a
   namespace with a [default label](../../architecture/labels.md#default-label) into another
   namespace is refused with 422 `VALIDATION_FAILED`, reason `source_labelled`: the fork

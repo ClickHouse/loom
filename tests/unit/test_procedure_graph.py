@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from server.memory.domain.procedure_graph import (
+    COUNT_MAX,
     GraphEdge,
     GraphNode,
     GraphValidationError,
@@ -65,6 +66,45 @@ def test_normalize_rejects_self_loop():
 def test_normalize_rejects_edges_without_nodes():
     with pytest.raises(GraphValidationError, match="no nodes"):
         normalize_graph({"nodes": [], "edges": [{"src": "a", "dst": "b"}]})
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"stats": {"runs": COUNT_MAX + 1}},
+        {"stats": {"ok": 10**400}},
+        {"stats": {"fail": -COUNT_MAX - 1}},
+        {"weight": float("inf")},
+        {"ok_weight": float("-inf")},
+        {"fail_weight": float("nan")},
+        {"weight": 2.0**63},
+    ],
+    ids=[
+        "runs_past_64_bits",
+        "ok_past_float_range",
+        "fail_below_64_bits",
+        "weight_infinite",
+        "ok_weight_infinite_below_0",
+        "fail_weight_not_a_number",
+        "weight_past_64_bits",
+    ],
+)
+def test_normalize_rejects_a_count_or_weight_no_64_bit_integer_holds(held: dict[str, object]):
+    """A caller's graph that holds a node's run count or an edge's weight past the
+    largest a 64-bit integer holds, either side of 0, or one that is no finite number,
+    is refused: a read would not serve the graph a write stored of it."""
+    node = {"id": "a", **{k: v for k, v in held.items() if k == "stats"}}
+    edge = {"src": "a", "dst": "b", **{k: v for k, v in held.items() if k != "stats"}}
+    with pytest.raises(GraphValidationError, match="no finite number a 64-bit integer holds"):
+        normalize_graph({"nodes": [node, {"id": "b"}], "edges": [edge]})
+
+
+def test_normalize_accepts_the_largest_count_a_64_bit_integer_holds():
+    stats = {"runs": COUNT_MAX, "ok": COUNT_MAX, "fail": -COUNT_MAX}
+    edge = {"src": "a", "dst": "b", "weight": 2.0**62, "fail_weight": -(2.0**62)}
+    g = normalize_graph({"nodes": [{"id": "a", "stats": stats}, {"id": "b"}], "edges": [edge]})
+    assert g.nodes[0].stats.model_dump() == stats
+    assert (g.edges[0].weight, g.edges[0].fail_weight) == (2.0**62, -(2.0**62))
 
 
 # --- steps <-> graph -------------------------------------------------------

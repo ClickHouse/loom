@@ -1,6 +1,8 @@
 """procedure.fork: read-authorised on the source the way
 memory.cross_promote is, evidence reset on the copy, lineage kept, and refused out of a
-namespace with a default label."""
+namespace with a default label. A copy into another namespace than its source's stores a
+copy's class (`imported`, or `external` for a source read by it), and one inside a
+namespace the class its source's row is read by where a request may declare it."""
 
 from __future__ import annotations
 
@@ -83,9 +85,10 @@ def _wire(
     stored: str = "asserted",
     source_holds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The caller, its grant, the source row in `library`, which stores the class
-    `stored` and holds `source_holds` over the procedure, and the rows the target holds,
-    written in Loom; the writes are recorded and returned."""
+    """The caller, its grant, the source row at `procedure_ship_it` in org `o`'s
+    `library`, which stores the class `stored` and holds `source_holds` over the
+    procedure, and the rows the target holds, written in Loom; the writes are recorded
+    and returned."""
     import server.auth.authz as authz
     import server.auth.context as ctx
 
@@ -100,7 +103,7 @@ def _wire(
 
     async def _get(inp: Any) -> Any:
         held = {"agent": inp.agent, "user_id": inp.user_id, "session_id": inp.session_id}
-        if inp.namespace == "library":
+        if (inp.org, inp.namespace, inp.memory_key) == ("o", "library", "procedure_ship_it"):
             value = _source() | (source_holds or {})
             return NS(value=value, content_sha256="h", source_class=stored, **held)
         existing = (target_has or {}).get(inp.memory_key)
@@ -249,35 +252,54 @@ def test_a_fork_names_the_class_its_source_row_is_read_by(
 
 
 @pytest.mark.parametrize(
-    ("stored", "declared"),
+    ("stored", "across", "inside"),
     [
-        ("imported", "imported"),
-        ("external", "external"),
-        ("derived", "derived"),
-        ("", "imported"),
-        ("asserted", None),
-        ("extracted", None),
+        ("imported", "imported", "imported"),
+        ("external", "external", "external"),
+        ("derived", "imported", "derived"),
+        ("", "imported", "imported"),
+        ("asserted", "imported", None),
+        ("extracted", "imported", None),
     ],
     ids=["imported", "external", "derived", "unclassed", "asserted", "extracted"],
 )
-def test_a_fork_writes_its_copy_under_the_class_its_source_row_is_read_by(
-    monkeypatch: pytest.MonkeyPatch, stored: str, declared: str | None
+def test_a_fork_writes_its_copy_under_a_copy_s_class_across_namespaces(
+    monkeypatch: pytest.MonkeyPatch, stored: str, across: str, inside: str | None
 ) -> None:
-    """The row a fork creates holds its source's name, situation, steps and graph: its
-    write declares the class the source row is read by where a request may declare it
-    (`imported`, `external`, `derived`, and `imported` for a source that stores none), so
-    a copy of a copied procedure is read as copied, and declares none for any other
-    source, whose copy stores the class of the write itself: `asserted` unless its trace
-    implies another."""
+    """The row a fork creates holds its source's name, situation, steps and graph. Into
+    another namespace than its source's, the same name in another org included, its write
+    declares `imported`, as `memory.copy_to` stores a copy, and `external` for a source
+    read as `external`. Inside one namespace it declares the class the source row is read
+    by where a request may declare it (`imported`, `external`, `derived`, and `imported`
+    for a source that stores none), and none for any other source, whose copy stores the
+    class of the write itself: `asserted` unless its trace implies another. Each declared
+    class is one `memory.set` stores as declared (`provenance.source_class_for`, which
+    refuses a class a request may not declare)."""
     from server.memory.api.models_procedure import ProcedureForkInput
     from server.memory.app.procedure_evolve import handle_procedure_fork
+    from server.memory.domain.provenance import source_class_for
 
     rec = _wire(monkeypatch, auth=_auth(namespaces=("team", "library")), stored=stored)
-    asked = ProcedureForkInput(
-        org="o", namespace="team", from_namespace="library", memory_key="procedure_ship_it"
-    )
-    asyncio.run(handle_procedure_fork(asked))
-    assert [write.source_class for write in rec["sets"]] == [declared]
+    source = {"from_org": "o", "from_namespace": "library", "memory_key": "procedure_ship_it"}
+    for target in (
+        {"org": "o", "namespace": "team"},
+        {"org": "acme", "namespace": "library"},
+        {"org": "o", "namespace": "library", "new_name": "ship it again"},
+    ):
+        asyncio.run(handle_procedure_fork(ProcedureForkInput(**source, **target)))
+    assert [write.source_class for write in rec["sets"]] == [across, across, inside]
+    stored_as = [
+        source_class_for(
+            default="asserted", requested=write.source_class, source_trace=write.source_trace
+        )
+        for write in rec["sets"]
+    ]
+    assert stored_as == [across, across, inside or "asserted"]
+    assert [(write.org, write.namespace) for write in rec["sets"]] == [
+        ("o", "team"),
+        ("acme", "library"),
+        ("o", "library"),
+    ]
 
 
 def test_a_fork_s_lineage_keeps_its_source_s_two_run_counts_alone(
