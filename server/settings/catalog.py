@@ -4357,10 +4357,19 @@ class KnowledgeSettings(BaseModel):
     # mining sources' documents, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
     # Seconds a chat, issue or email thread waits after its last message before it is
-    # mined; 0 mines at once. A thread already waiting keeps its time.
+    # mined; 0 mines at once. A source's mining options may set its own (`quiet_period_s`).
+    # A thread already waiting keeps its time.
     knowledge_mining_quiet_period_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=0, le=604_800
     )
+    # USD a source's decision mining may spend in a UTC day, unless the source sets its own;
+    # a spent budget queues its documents for the next day, and 0 pauses mining.
+    knowledge_source_mining_daily_budget_usd: Annotated[float, LIVE] = Field(
+        default=25.0, ge=0.0, le=100_000.0
+    )
+    # Days a source's oldest document queued for its spent mining budget may wait before
+    # LoomDecisionMiningBudgetSpent fires.
+    knowledge_mining_queue_alert_days: Annotated[int, LIVE] = Field(default=3, ge=1, le=30)
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)

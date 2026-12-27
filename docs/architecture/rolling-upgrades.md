@@ -24237,6 +24237,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      rollback needs no step. `tests/unit/test_alias_erasure.py` checks N; the
      mixed-version gate does not check this rule.
 
+981. **A source's mining options are written only once every live build mines within
+     them** (`490_decision_mining_spend.sql`, additive: the table
+     `decision_mining_spend`). N's worker records each mined document's spend there and
+     checks the source's daily budget before each document; a spent budget turns the
+     source's ripe pending rows `queued`, reason `budget` (`paused` at a budget of 0),
+     and its options skip the documents they leave out (`skipped`, reason `not_selected`
+     or `excluded`), and leave one whose facets are not derived at its revision waiting
+     for them (`waiting`, reason `facets_pending`) while the source has exclusion rules.
+     N-1's worker chooses `queued` and `waiting` rows with the pending ones and mines
+     them with no budget, writing no spend row, so the day's spend N reads leaves out
+     what N-1 mined while it served; no document is lost. N-1 waits the deployment's
+     quiet period for every thread, a source's `quiet_period_s` notwithstanding. N's
+     `knowledge.source.add` and `knowledge.source.update` write `mining` only once every
+     live replica runs migration 490 (`MINING_SPEND_MIGRATION`), answering 503
+     `OVERLOADED`, reason `rollout_incomplete`, before, since N-1 mines with none of the
+     options; N-1 names `mining` in `ignored_args`, on which the Python SDK raises
+     `NotAppliedError`. N serves `sync.mining_queued` in `knowledge.source.list` and
+     `mining_queued` on a read's coverage sources, which N-1 does not; the list reads it
+     from the counts the worker keeps, which an N-1 pass keeps without it, so it reads 0
+     until an N pass counts the source's org again. **Rollback**: N-1 reads neither the
+     table nor the options beyond the switch: it mines the queued rows with no budget
+     and every thread after the deployment's quiet period, and the rows N skipped for
+     the options stay skipped until their document changes. An N-1 write of the source's
+     controls carries `mining_json` as stored, and its switch write keeps the other
+     options. `tests/unit/test_mining_budget.py` and
+     `tests/unit/test_mining_selection.py` check N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
