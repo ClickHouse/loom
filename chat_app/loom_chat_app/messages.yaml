@@ -85,7 +85,7 @@
     - context: "[{n}] {line}"
   example:
     n: "1"
-    line: 'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34 in recording 2); decided by Ana Diaz; owner Bo Chen'
+    line: 'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34 in recording 2); decided by Ana Diaz; owner Bo Chen'
 - id: source_memory
   trigger: "Part of an answer: a cited memory, with its version when the citation names one"
   visibility: thread
@@ -141,7 +141,7 @@
     - context: "[{n}] {line}"
   example:
     n: "2"
-    line: 'Version 1, superseded: Decision, meeting: Kickoff, said by "Ana Diaz" on 2 Mar 2026 (at 1:00); owner "Ana Diaz" (unconfirmed)'
+    line: 'Version 1, superseded: Decision, meeting: "Kickoff", said by "Ana Diaz" on 2 Mar 2026 (at 1:00); owner "Ana Diaz" (unconfirmed)'
 - id: statement_set
   trigger: "Part of an answer: a statement the answer ran over document sets, in place of its text unless ui.show_statements"
   visibility: thread
