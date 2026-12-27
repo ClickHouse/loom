@@ -319,11 +319,12 @@ once, under the key a left-out document is counted by (`per_item_scope.left_out_
 a document counts once whether its copy or a memory that carries it was left out. The
 count follows the sets, never the rows a read finds, so the answer is the same whether or
 not a row matched. A profile render and a snapshot check the items of the rows they read
-apart (below). A set the loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX` in its
-shadow, past the request's `LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow whose
-sets one read could not load whole), a failed check and a failed read of a set's items
-leave rows out that no count holds, so the answer names no count. A request that counts
-nothing and serves no such row checks no item.
+apart (below), and the request's count takes what such a check verified of an item instead
+of reading its list again. A set the loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX`
+in its shadow, past the request's `LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow
+whose sets one read could not load whole), a failed check and a failed read of a set's
+items leave rows out that no count holds, so the answer names no count. A request that
+counts nothing and serves no such row checks no item.
 
 A label scope counts toward the answer of a read that counts the rows it leaves out,
 `memory.get`, `memory.search`, `memory.list`, `memory.keys`, `memory.bulk_get`,

@@ -754,16 +754,17 @@ its parent key's row at the chunk's writer `(agent, user_id)`, in a session the 
 not always name, so it is left out when the caller reads no row of that key, or does not
 read one of its writer's rows of it (`reads.withheld_writer_keys`). Both reads take every
 row of those keys in the namespace and its shadow under the plain filter, a deleted one
-included, one per label set and, in the shadow, per writer, and judge a key, or a writer's
-key, by its live rows, else by its newest deleted one (`label_scope.judged_rows`), each
-tested with `admits` on the memory table under the rows the request serves: `own` admits a
-row the caller wrote. The chunk statement takes the request's label condition. The chunk
-table names no writer, and `own` rendered there reads none of the caller's chunks of a set
-that carries items, so under `own` the statement reads every set the caller's per-item
-check admits, and of a set that carries items only the chunks cut from a live row of the
-set the caller wrote (`reads.own_chunks_sql`): no other writer's chunk is read only to be
-left out. Under `none` it reads no chunk of such a set. An export counts the documents of
-the rows its label scopes leave out in its `include_per_item` entry
+included, one per label set and, in the shadow, for the caller's rows and for every other
+writer's, and judge a key, or a writer's key, by its live rows, else by its newest deleted
+one (`label_scope.judged_rows`), each tested with `admits` on the memory table under the
+rows the request serves: `own` admits a row the caller wrote. The chunk statement takes
+the request's label condition. The chunk table names no writer, and `own` rendered there
+reads none of the caller's chunks of a set that carries items, so under `own` the
+statement reads every set the caller's per-item check admits, and of a set that carries
+items only the chunks cut from a live row of the set the caller wrote
+(`reads.own_chunks_sql`): no other writer's chunk is read only to be left out. Under
+`none` it reads no chunk of such a set. An export counts the documents of the rows its
+label scopes leave out in its `include_per_item` entry
 ([access lists](access-lists.md#which-reads-serve-per-item-content)), and takes the scope
 before it reads a page, so the entry is the same whether or not a link or a chunk matched.
 A tombstone carries the label of the row it replaced, so a link or a chunk that names a
@@ -1985,8 +1986,8 @@ label columns records what any row of its namespace could carry: on a shadow, ev
 the request may read there; on a target or shadow, every removal of the target's summary.
 On a capped shadow, whose statements judge its sets in SQL, a set the loader did not read
 records every entry the request held there, which that set is made of; a bot's form of the
-person the request reads as, held by its prefix, is recorded as the person's plain entry. A
-reply whose handler noted no row records, for each shadow the request's label scopes
+person the request reads as, held by its prefix, is recorded as the person's plain entry.
+A reply whose handler noted no row records, for each shadow the request's label scopes
 admitted, every set the request reads there, which over-records and never under-records. A
 reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
 that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
@@ -1996,19 +1997,19 @@ each entry `found: false`), an empty `memory.export_evidence` page, an empty
 a `memory.for_file` with no hit or document, a `session.brief_get` that found no brief, a
 `context.pack` or `profile.render` with no section, a `memory.backlinks` that lists
 nothing, and an empty page of `session.brief_list`, `memory.proposals`, `conflicts.list`
-or `memory.suggestions`, whose counts and keys serve no row. A `memory.get` miss that names the user who holds the key records that row as
-served, since its hint is read from it. An evidence export notes each chunk it serves with
-the label columns of its row, and a digest or a typed link as a row of its namespace, a
-link with the rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn
-its explanation from them. `session.brief_get` notes the head of the brief it finds, whose
-fields every answer of it carries, a deleted brief's and a missing revision's too, and the
-revision it serves, and `profile.render` each section it serves, with their label columns:
-a profile reads every section the caller's check admits under a wider scope than the
-request's rows, whose sets the record would otherwise take.
-Each such fallback is counted once per namespace and reply
-(`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
-not select the columns shows there ([monitoring](../operations/monitoring.md#watch)). A
-set or summary that cannot be read refuses the record, which fails closed as any record
+or `memory.suggestions`, whose counts and keys serve no row. A `memory.get` miss that
+names the user who holds the key records that row as served, since its hint is read from
+it. An evidence export notes each chunk it serves with the label columns of its row, and a
+digest or a typed link as a row of its namespace, a link with the rows read at its ends
+(`link_ends.judged_ends`), whose writer may have drawn its explanation from them.
+`session.brief_get` notes the head of the brief it finds, whose fields every answer of it
+carries, a deleted brief's and a missing revision's too, and the revision it serves, and
+`profile.render` each section it serves, with their label columns: a profile reads every
+section the caller's check admits under a wider scope than the request's rows, whose sets
+the record would otherwise take. Each such fallback is counted once per namespace and
+reply (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that
+does not select the columns shows there ([monitoring](../operations/monitoring.md#watch)).
+A set or summary that cannot be read refuses the record, which fails closed as any record
 does.
 
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,

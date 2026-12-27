@@ -724,11 +724,15 @@ def _state_of(settings_rows: Sequence[Mapping[str, Any]]) -> _OrgState:
 
 # --- The read condition of a labelled table ---------------------------------------------
 
-# The scopes the current request built, by (org, targets, the mode a read renders under,
-# which decides which rows the scope counts (`label_scope.request_mode`), whether the
-# loader checks items, which the mode, the block's ceiling and whether the request counts
-# decide (`_checks_items`), the per-item scope its item checks run under (`item_view`)),
-# beside the principal they were built for: its reads of one set of targets share one.
+# The scopes the current request built, beside the principal they were built for: its
+# reads of one set of targets share one. A scope is keyed by
+# - its org;
+# - its targets;
+# - the mode its reads render under, which decides the rows it counts
+#   (`label_scope.request_mode`);
+# - whether the loader checks items, from the mode, the block's ceiling and whether the
+#   request counts (`_checks_items`);
+# - the per-item scope its item checks run under (`item_view`).
 # Binding a principal binds a new, empty one (`context.set_current_auth`), which every
 # task the request spawns shares; a principal bound another way starts its own on first
 # use.
@@ -1553,14 +1557,17 @@ class ItemMemo:
     items, by org, the per-item scope the check ran under (`item_view`) and whether it
     read the lists as a count (`_checked`'s `as_count`): whether each item's list admits
     it, and the items a collection limit refuses it though their lists admit it, each with
-    the limit's name (`clamped`). `loaded` counts the item rows the request charged to
-    `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held across one scope's bound, load and check,
-    so tasks of the request that build scopes at once load and check each item once,
-    within one bound."""
+    the limit's name (`clamped`). `listed` holds, by org, whether each item's list admits
+    the request, a limit aside, as a check of a scope that serves items verified it, which
+    a check that reads the lists as a count takes instead of reading them again. `loaded`
+    counts the item rows the request charged to `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is
+    held across one scope's bound, load and check, so tasks of the request that build
+    scopes at once load and check each item once, within one bound."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
     items: dict[tuple[str, Hashable], dict[ItemRef, bool]] = field(default_factory=dict)
     clamped: dict[tuple[str, Hashable], dict[ItemRef, str]] = field(default_factory=dict)
+    listed: dict[str, dict[ItemRef, bool]] = field(default_factory=dict)
     loaded: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Other answers that depend on the principal, by name (`principal_memo`).
@@ -1788,14 +1795,21 @@ async def _checked(
     `of_label_sets` for the check of a label set's items: under a request that serves no
     item it reads the lists as a count does (`as_count`), so the request's rows mode
     decides which of those rows it serves and counts, and its answer is kept apart from
-    the request's other checks, which admit none there."""
+    the request's other checks, which admit none there. Such a check takes the answer a
+    check of a scope that serves items (a read under `per_item_scope.checking_rows`)
+    verified of an item this request (`ItemMemo.listed`): that check read the same list,
+    and admitted a copy past its source's recheck age only on a live recheck."""
     from server.auth.fail_closed import note_answered_unverified
 
     wanted = set(items)
-    as_count = of_label_sets and per_item_scope.current().items is Items.NONE
+    serves = per_item_scope.current().items is Items.ADMITTED
+    as_count = of_label_sets and not serves
     memo, view = _memo(), (org, (item_view(), as_count))
     known = memo.items.setdefault(view, {})
     clamped = memo.clamped.setdefault(view, {})
+    listed = memo.listed.setdefault(org, {})
+    if as_count:
+        known.update((i, listed[i]) for i in wanted - known.keys() if i in listed)
     if new := sorted(wanted - known.keys()):
         found = None
         if (check := label_scope.item_check()) is not None:
@@ -1817,10 +1831,13 @@ async def _checked(
             note_answered_unverified()
             per_item_scope.note_uncounted()
             metrics.count_label_per_item_checks("unverified", len(new))
-        elif read:
-            admitted = sum(i in checked.admitted for i in new)
-            metrics.count_label_per_item_checks("admitted", admitted)
-            metrics.count_label_per_item_checks("refused", len(new) - admitted)
+        else:
+            if serves:
+                listed.update((i, i in checked.admitted or i in checked.clamped) for i in new)
+            if read:
+                admitted = sum(i in checked.admitted for i in new)
+                metrics.count_label_per_item_checks("admitted", admitted)
+                metrics.count_label_per_item_checks("refused", len(new) - admitted)
     return frozenset(i for i in wanted if known.get(i)), _clamped_of(clamped, wanted)
 
 

@@ -565,6 +565,24 @@ async def test_a_scope_serving_no_item_checks_its_label_sets_items_apart(world: 
     assert world.check.as_count == [True, False, False]
 
 
+@pytest.mark.parametrize("verified", [True, False], ids=["verified", "unverified"])
+async def test_a_count_of_label_sets_items_takes_what_a_served_check_verified(
+    world: Any, verified: bool
+) -> None:
+    """Fails when a request that serves no item reads a label set's items again after a
+    read under `checking_rows` (a pack's profile section) verified their lists, or takes
+    an answer that read could not verify, which would serve none of the caller's rows."""
+    world.check.admits = {A, B} if verified else None
+    with per_item_scope.bound(OWN):
+        with per_item_scope.checking_rows():
+            await _read()
+        world.check.admits = {A, B}
+        scope = await _read()
+    # C's list refuses the request either way: 22 is no per-item set.
+    assert scope.per_item == {SHADOW: frozenset({21})}
+    assert world.check.as_count == ([False] if verified else [False, True])
+
+
 async def test_the_item_sets_load_once_per_request(world: Any) -> None:
     assert await namespace_labels.item_sets(ORG, [102, 101, 0]) == {101: (A, B), 102: (B, C)}
     assert await namespace_labels.item_sets(ORG, [101, 103]) == {101: (A, B), 103: (D,)}

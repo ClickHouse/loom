@@ -3,7 +3,8 @@ clickhouse-local over the production `loom.memory`: `hidden_keys` hides a key on
 row it is judged by is read (its live rows, else its newest deleted one), and names the keys
 a live row holds, and `withheld_writer_keys` withholds a writer's key when any row it is
 judged by is not read. A row stored with '' for no user answers as '-', and the writer read
-groups both spellings as one writer."""
+groups both spellings as one writer. Both answer a shadow key's rows of every writer but the
+caller as one row, which `own` judges as another writer's."""
 
 from __future__ import annotations
 
@@ -13,8 +14,9 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, per_item_scope
 from server.core.naming import shadow_of
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.store import WriterKey, reads
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -169,3 +171,55 @@ async def test_a_writers_key_is_withheld_when_any_of_its_rows_is_not_read(
     (answer,) = local.answers[-1:]
     found = [(r["uid"], r["memory_key"]) for r in answer]
     assert found.count(("-", "draft")) == 1 and found.count(("u1", "plan")) == 1
+
+
+_ME = "sa:me"
+
+
+async def test_a_shadow_keys_other_writers_answer_as_one_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the two reads answer a row per writer of a shadow key, so a key many
+    writers hold in a shared shadow fills a slice past `_KEY_LABELS_MAX` and the read
+    raises, or when the caller's own row folds into the others', so `own` hides it."""
+    held = label_scope.LabelScope(
+        targets=("team",),
+        shadows={_SHADOW: (9,)},
+        per_item={_SHADOW: frozenset({9})},
+        own_actor=_ME,
+    )
+
+    async def scope_of(_org: str, targets: Any) -> label_scope.LabelScope:
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    # Forty writers of `common` beside the caller, one user's rows in as many sessions.
+    crowd = [
+        _stored("u", f"s{n}", "common", namespace=_SHADOW, label_set_id=9, actor=f"sa:w{n}")
+        for n in range(40)
+    ]
+    ch = _Answers(tmp_path, ddl("memory"))
+    ch.answers = []
+    await ch.insert(
+        "loom.memory",
+        [
+            *crowd,
+            _stored("u", "mine", "common", namespace=_SHADOW, label_set_id=9, actor=_ME),
+            _stored("u", "s1", "theirs", namespace=_SHADOW, label_set_id=9, actor="sa:w1"),
+        ],
+    )
+    # Two rows of `common`, one of `theirs`: under the ceiling the slice holds.
+    monkeypatch.setattr(reads, "_KEY_LABELS_MAX", 3)
+    with per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, own_actor=_ME, counts=True)):
+        found = await reads.hidden_keys("acme", "team", ["common", "theirs"], ch=ch)  # type: ignore[arg-type]
+        withheld = await _withheld(ch, WriterKey("a", "u", "common"))
+    # `own` reads the caller's row of `common` and no other writer's.
+    assert found.hidden == {"theirs"} and withheld == {WriterKey("a", "u", "common")}
+    # `_judged` names each answer's `row_actor` `actor`.
+    keys, writers = ch.answers
+    assert sorted((r["memory_key"], r["actor"]) for r in keys) == [
+        ("common", ""),
+        ("common", _ME),
+        ("theirs", ""),
+    ]
+    assert sorted(r["actor"] for r in writers) == ["", _ME]

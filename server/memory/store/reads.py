@@ -2447,18 +2447,20 @@ async def evidence_marks(
 
 
 # The rows of some keys under the plain filter of a namespace and its derived shadow, one per
-# key, set of the label columns `label_scope.admits` tests, shadow writer and state, live or
-# deleted: a key answers as many rows as it has label sets, and in the shadow writers,
-# however many users and sessions hold it. `admits` reads the writer of a shadow row alone
-# (its name ends with `{suffix}`, `naming.SHADOW_SUFFIX`), so a row of the namespace
-# answers none, and its writers fold into one row. The writer is `row_actor`, which
+# key, set of the label columns `label_scope.admits` tests, state and whether the request's
+# writer wrote it, live or deleted: a key answers at most two rows per set of label columns
+# and state, however many users, sessions and writers hold it. `admits` tests the writer of
+# a shadow row alone (its name ends with `{suffix}`, `naming.SHADOW_SUFFIX`), against the
+# scope's (`{own_actor}`, `LabelScope.own_actor`), so a row of the namespace and every
+# other writer's row answer '' and fold into one row. The writer is `row_actor`, which
 # `_judged` names `actor`: an alias named `actor` would hide the column from the label
 # condition. Each carries its newest version (`newest`: an aggregate aliased to its own
 # column is refused) and, when deleted, its newest deletion (`deleted_at`, NULL for the
 # live rows).
 _KEY_LABELS_SQL = """
         SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
-               if(endsWith(namespace, {suffix:String}), actor, '') AS row_actor,
+               if(endsWith(namespace, {suffix:String}) AND actor = {own_actor:String}, actor, '')
+                   AS row_actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
@@ -2468,13 +2470,14 @@ _KEY_LABELS_SQL = """
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
-# The same per writer of a key, for the `(agent, user_id, memory_key)` bound: one row per
-# writer, key, label set, shadow writer and state, however many sessions hold it, no user
+# The same per writer of a key, for the `(agent, user_id, memory_key)` bound: at most two
+# rows per writer, key, label set and state, however many sessions hold it, no user
 # answered as '-' (`uid`).
 _WRITER_LABELS_SQL = """
         SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
                label_set_id, reach_removed, input_namespaces,
-               if(endsWith(namespace, {suffix:String}), actor, '') AS row_actor,
+               if(endsWith(namespace, {suffix:String}) AND actor = {own_actor:String}, actor, '')
+                   AS row_actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
@@ -2484,7 +2487,7 @@ _WRITER_LABELS_SQL = """
                  input_namespaces, row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
-# The rows read for one slice of keys, one per label set and shadow writer of each. More
+# The rows read for one slice of keys, at most two per label set and state of each. More
 # than these raise, since a row left out could hide a key the caller reads, or show one it
 # does not.
 _KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
@@ -2638,7 +2641,9 @@ async def _judged[K](
     namespace, as the transports do first. Each row is judged under the rows the request
     serves (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's
     own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
-    params["suffix"] = SHADOW_SUFFIX
+    label = await label_scope.scope(org, [namespace])
+    # `admits` compares a shadow row's writer with the scope's alone.
+    params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)
     every = label_scope.every_row(namespace, shadow_of(namespace))
     sql = label_scope.fill(sql, every, params)
     with query_step_tag(step), decision_reads():
@@ -2651,7 +2656,6 @@ async def _judged[K](
     for r in sorted(rows, key=lambda r: is_shadow(str(r["namespace"]))):
         r["actor"] = r.pop("row_actor")
         held.setdefault(group(r), []).append(r)
-    label = await label_scope.scope(org, [namespace])
     out: dict[K, _Judged] = {}
     for k, of in held.items():
         judged = label_scope.judged_rows(of, deleted_column="deleted_at", version_column="newest")
