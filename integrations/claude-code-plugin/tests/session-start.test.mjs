@@ -2461,7 +2461,7 @@ test("flusher cache does not hide notices: an entry with the switch alone is ask
   writeRecording(loom.url, "o", "code-x", false, { tmp: home });
   const out = JSON.parse(await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) }));
   assert.match(out.systemMessage, TOKEN_NOTICE);
-  assert.deepEqual(loom.bodies["namespace.get"], { org: "o", namespace: "code-x" });
+  assert.deepEqual(loom.bodies["namespace.get"], { org: "o", namespace: "code-x", include_per_item: "own" });
   // The hook's own entry holds the ownership: the next start asks no more.
   await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
   assert.equal(loom.ops.filter((op) => op === "namespace.get").length, 1);
@@ -2656,7 +2656,12 @@ test("conflicts: the slot-5 line weekly unless the count rose, and the review no
     ),
     first.hookSpecificOutput.additionalContext,
   );
-  assert.deepEqual(loom.bodies["conflicts.list"], { org: "o", namespace: "code-x", count_only: true });
+  assert.deepEqual(loom.bodies["conflicts.list"], {
+    org: "o",
+    namespace: "code-x",
+    count_only: true,
+    include_per_item: "own",
+  });
   assert.doesNotMatch(await start(), /systemMessage|needs attention/, "the same count is not told again");
   total = 0;
   assert.doesNotMatch(await start(), /systemMessage|needs attention/);
@@ -2732,7 +2737,12 @@ test("user corrections: the counting notice once, the offer's line and trailer i
   const { home, dir } = checkout(t);
   const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
   const first = JSON.parse(await start());
-  assert.deepEqual(loom.bodies["memory.user_corrections.list"], { org: "o", namespace: "code-x", offers_only: true });
+  assert.deepEqual(loom.bodies["memory.user_corrections.list"], {
+    org: "o",
+    namespace: "code-x",
+    offers_only: true,
+    include_per_item: "own",
+  });
   assert.match(first.systemMessage, /^Loom counts user corrections in code-x: /);
   assert.ok(
     first.hookSpecificOutput.additionalContext.endsWith(
@@ -3035,6 +3045,7 @@ test("with capture review on, a session start in an own namespace counts what wa
     count_only: true,
     mine: true,
     consumer: "capture-review-start",
+    include_per_item: "own",
   });
   const entries = JSON.parse(fs.readFileSync(path.join(home, ".loom", "capture-review.json"), "utf8"));
   assert.equal(entries[`${loom.url}|o|code-x`].own, true);
@@ -4092,6 +4103,11 @@ test("a new session on a branch with exactly one workstream gets the pointer", a
     }),
   });
   assert.equal(prefixed.items[0]?.person, POINTER);
+  // And an answer from a server that reads the filters but not the automatic read's field.
+  const fieldOnly = await pointer(dir, home, {
+    answer: (now) => ({ briefs: [workItem("ledger-move", 2 * DAY, now)], ignored_args: ["include_per_item"] }),
+  });
+  assert.equal(fieldOnly.items[0]?.person, POINTER);
 
   // The hook as the host runs it: the agent's line in the attention section, the person's notice.
   let saved = "ledger-move";
@@ -4124,6 +4140,10 @@ test("no pointer when the branch brief is newer, when two match, on the default 
     ["none matches", () => ({ briefs: [] })],
     ["no branch filter applied", (now) => ({ briefs: [{ ...one(now), branch_saved_at: null }] })],
     ["an older server", (now) => ({ briefs: [one(now)], ignored_args: ["branch", "state"] })],
+    [
+      "a server that ignores one filter",
+      (now) => ({ briefs: [one(now)], ignored_args: ["include_per_item", "saved_within_days"] }),
+    ],
     ["a failed request", null],
   ]) {
     const { items, sent } = await pointer(dir, home, { answer });

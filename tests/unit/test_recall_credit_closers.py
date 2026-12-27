@@ -541,10 +541,10 @@ def test_ask_credits_skip_measurement_labels(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_sdk_result_carries_the_disclosure() -> None:
-    from loom.memory import _search_result
+    from loom.memory import search_result
 
-    assert _search_result({"results": [], "reinforcement": "credited"}).reinforcement == "credited"
-    assert _search_result({"results": []}).reinforcement == ""
+    assert search_result({"results": [], "reinforcement": "credited"}).reinforcement == "credited"
+    assert search_result({"results": []}).reinforcement == ""
 
 
 def test_settings_defaults() -> None:

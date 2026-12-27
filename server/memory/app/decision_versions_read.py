@@ -1,6 +1,6 @@
 """The version reader: every stored version of a decision key with its lineage edges, its
-texts, its people fields and the memory versions that hold its text, over the shipped
-reads (docs/architecture/decision-lineage.md, Versions and their sources).
+texts and statement, its people fields and the memory versions that hold its text, over
+the shipped reads (docs/architecture/decision-lineage.md, Versions and their sources).
 
 A decision is one writer's at a key, and its versions are that writer's active and
 superseded records: each writer whose record of a key is active is answered on its own,
@@ -19,10 +19,12 @@ from typing import Any, Final
 
 from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc
+from server.core.hashing import sha256_value
 from server.memory.app.decisions import has_outcome, parse_record_json
 from server.memory.domain import decision_versions
 from server.memory.domain.decision_people import read_people
 from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
 from server.memory.domain.lineage import LineageEdge, MemoryKey
 from server.memory.domain.redaction_lineage import RecordStamp, Version, versions_of_records
@@ -56,17 +58,31 @@ def record_texts(record: Mapping[str, Any]) -> dict[str, str]:
     return {f: str(record.get(f) or "") for f in TEXT_FIELDS}
 
 
+def stated_value(record: Mapping[str, Any], held: Sequence[str], *, proposed: bool) -> str:
+    """A version's text as its memory row states it: `memory_value` of its whole record,
+    decided or proposed as the newest of the content hashes of its memory versions (`held`,
+    ascending) has it, since the stage rides the row's tag and not the record. A version no
+    row states takes the stage of the decision's live row (`proposed`)."""
+    decided, as_proposed = memory_value(dict(record)), memory_value(dict(record), proposed=True)
+    forms = {sha256_value(decided): decided, sha256_value(as_proposed): as_proposed}
+    live = as_proposed if proposed else decided
+    return next((forms[h] for h in reversed(held) if h in forms), live)
+
+
 def key_versions(
     writer_agent: str,
     held: Sequence[KindRecord],
     edges: Sequence[LineageEdge],
     history: Sequence[Version],
     first: Mapping[str, int],
+    *,
+    proposed: bool = False,
 ) -> list[VersionRead]:
     """One key's versions, oldest first: its writer's `held` records (active and
     superseded, as `records.kind_record_history` reads them), the `edges` of the key, the
-    key's memory `history` of that writer and each record's first version (`first`; its
-    stored one when the history holds none)."""
+    key's memory `history` of that writer, with each version's actor and content hash, and
+    each record's first version (`first`; its stored one when the history holds none).
+    `proposed`: the writer's live row is a proposed decision."""
     stamps = [
         decision_versions.VersionStamp(
             r.record_id, as_aware_utc(r.valid_at), as_aware_utc(r.created_at)
@@ -83,10 +99,12 @@ def key_versions(
         ],
     )
     by_id = {r.record_id: r for r in held}
+    by_version = {v.version: v for v in history}
     out = []
     for stamp in decision_versions.oldest_first(stamps):
         r = by_id[stamp.record_id]
         record = parse_record_json(r.record_json)
+        stated = held_versions.get(r.record_id, ())
         out.append(
             VersionRead(
                 version_id=r.record_id,
@@ -101,7 +119,11 @@ def key_versions(
                     for e in edges
                     if decision_versions.supports(e, r.record_id, active_id=active)
                 ),
-                memory_versions=held_versions.get(r.record_id, ()),
+                memory_versions=stated,
+                changed_by=by_version[stated[0]].actor if stated else "",
+                statement=stated_value(
+                    record, [by_version[v].content_sha256 for v in stated], proposed=proposed
+                ),
                 source_gone=bool(record.get("source_gone")),
                 scrubbed=bool(record.get("scrubbed")),
                 outcome_recorded=has_outcome(record),
@@ -173,6 +195,7 @@ async def _page(
     named: list[MemoryKey] = sorted({(namespace, *r.identity, r.memory_key) for r in active})
     if not named:
         return {}
+    proposed_live = {(namespace, *r.identity, r.memory_key) for r in active if r.proposed}
     held_keys = sorted({k[4] for k in named})
     held, edges, histories, first, proposals = await asyncio.gather(
         records.kind_record_history(org, namespace, SCHEMA_NAME, [(k[4], *k[1:4]) for k in named]),
@@ -197,6 +220,7 @@ async def _page(
             edges.get(k, []),
             histories.get((agent, user_id, session_id, memory_key), []),
             first,
+            proposed=k in proposed_live,
         )
         out[k] += [proposal_version(p, agent) for p in proposed.get(k, [])]
     return out

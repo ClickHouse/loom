@@ -206,6 +206,7 @@ from server.knowledge.app.source_reads_as import (
 )
 from server.knowledge.domain import (
     catalog_card,
+    contract_choice,
     failures,
     kinds,
     modes,
@@ -744,10 +745,12 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
     )
 
 
-def _mode_check(src: KnowledgeSource) -> KnowledgeSourceCheck:
+def _mode_check(src: KnowledgeSource, card: CardContract) -> KnowledgeSourceCheck:
     """The last line of a github check: the mode the source reads at as its kind's proven
-    words and its terms allow (`modes.mode`), before any choice of an admin's."""
-    standing = contract_view.standing(src, {}, CardContract())
+    words, its terms and its `card`'s contract allow (`modes.mode`): the terms an admin set
+    on the card and the rung an admin chose, as the card shows them; an add, whose card is
+    written after it answers, passes an empty one."""
+    standing = contract_view.standing(src, {}, card)
     rung = min((m.computed for _, _, m in standing.data_sets), key=modes.rung_key)
     if rung.name == "index":
         detail = "Index: every issue is copied and kept current"
@@ -804,7 +807,7 @@ def _require_attested(
         "readers are their intended audience: " + ", ".join(names),
         reason="private_not_attested",
         repositories=names,
-        checks=[c.model_dump() for c in (*reached, refused)] if checks else [],
+        checks=[c.model_dump() for c in (*reached, refused)],
     )
 
 
@@ -3357,7 +3360,8 @@ async def _add_shared(
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
     if kind == "github":
-        probe = probe.model_copy(update={"checks": [*probe.checks, _mode_check(src)]})
+        mode = _mode_check(src, CardContract())
+        probe = probe.model_copy(update={"checks": [*probe.checks, mode]})
     shown = {"notice": notice} | await slack_sources.add_answer(
         input, src, probe, initial, backfill, retention_days=_retention_days(controls)
     )
@@ -3926,6 +3930,10 @@ async def _check_by_mode(
     transcription, unread = await _transcription(src, credential, found)
     plus = "+" if found.more else ""
     answer = _sample_answer(found, checked, src.kind, src.items)
+    checks = answer.checks
+    if src.kind == "github":
+        card = contract_choice.card_contract(await catalog_admin.stored_card(src))
+        checks = [*checks, _mode_check(src, card)]
     if src.kind == "slack":
         from server.knowledge.app.slack_sources import check_summary
 
@@ -3959,7 +3967,7 @@ async def _check_by_mode(
         users=answer.users,
         users_estimated=answer.users_estimated,
         repositories=answer.repositories,
-        checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
+        checks=checks,
         transcription=transcription,
         transcription_unread=unread,
     )
@@ -5801,6 +5809,22 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
             )
 
 
+async def _retract_board_links(src: KnowledgeSource) -> None:
+    """Once the registry row is retired: the links of a github source's board listings
+    that a sync turn still running wrote after the first retraction, tombstoned
+    (`app.github_boards.retract_removed`). A board listing keeps no derivation record, so
+    the late retraction, which reads the records, does not reach them. A failure is
+    logged: the source is removed."""
+    from server.knowledge.app import github_boards as board_step  # it imports this module
+
+    try:
+        await board_step.retract_removed(src)
+    except Exception as e:  # noqa: BLE001 — the source is retired; the links a racing board listing wrote stay until their items are deleted
+        log.warning(
+            "board links of a removed source in %s not retracted: %s", src.org, type(e).__name__
+        )
+
+
 # The share of what is left of the sources lease's block the removal's late retraction
 # takes: it is the block's last step, so only the block's exit needs the rest.
 LATE_RETRACT_SHARE = 0.9  # not a setting: a bound inside one write
@@ -5809,7 +5833,8 @@ LATE_RETRACT_SHARE = 0.9  # not a setting: a bound inside one write
 async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
     """Once the registry row is retired: the removal's mark in the source's sync state
     (`domain.REMOVAL_MARK`, its id and `at`), the only cause the governance pass's link
-    repair reads, and a github source's board state emptied (`source_boards.forget`).
+    repair reads, and a github source's board state emptied (`source_boards.forget`)
+    once the links of each board it names are retracted (`_retract_board_links`).
     Under the sources lease, as every sync-state write: a turn writes no state for a
     source no longer registered, and an add of the name starts a new one. A failure is
     logged: the source is removed, the repair leaves it alone, and a source added again
@@ -5818,6 +5843,7 @@ async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
     try:
         await _update_state(src, await _read_state(src), {domain.REMOVAL_MARK: mark})
         if src.kind == "github":
+            await _retract_board_links(src)
             await source_boards.forget(src.org, src.namespace, src.name)
     except Exception as e:  # noqa: BLE001 — the source is retired; unmarked, the repair leaves what a late wave wrote
         log.warning("a removed source in %s not marked: %s", src.org, type(e).__name__)

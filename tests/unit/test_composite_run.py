@@ -37,7 +37,13 @@ from server.identity.domain.policy_rules import PolicyDecision
 from server.knowledge.app import composite_run
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
-from server.live.api.models import LiveCallIn, LiveCallResult, LiveQueryInput, LiveQueryOutput
+from server.live.api.models import (
+    LiveCallIn,
+    LiveCallResult,
+    LiveCallStats,
+    LiveQueryInput,
+    LiveQueryOutput,
+)
 from server.live.app import broker, handles, query, registrations
 from server.live.app.engines.clickhouse import statement_id
 from server.live.domain import jsonrows
@@ -645,6 +651,24 @@ async def test_a_refused_call_runs_no_part(world: World) -> None:
     assert world.seen == {}
 
 
+async def test_a_default_the_card_leaves_out_binds_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A default a refusing finding holds now is left off the card, so the call neither
+    sends it to a part nor answers it in `params`; one sent in the call still binds."""
+    raw = composite_decl()
+    raw["params"].append({"name": "board", "type": "string", "default": "triage"})
+    raw["parts"][0]["bindings"].append({"path": "facets.board", "param": "board"})
+    world.rows = [_row(raw)]
+    monkeypatch.setattr(settings, "catalog_lint_agent_phrases", "triage")
+    run = await _run()
+    assert run.status == "ok" and run.params == {"topic": "crash"}
+    assert world.inputs("search.query")[0].facets == {"status": "blocker"}
+    run = await _run(call=_call(topic="crash", board="intake"))
+    assert run.params == {"topic": "crash", "board": "intake"}
+    assert world.inputs("search.query")[1].facets == {"status": "blocker", "board": "intake"}
+
+
 def test_parameters_bind_as_a_live_operations_do() -> None:
     raw = composite_decl()
     raw["params"] += [
@@ -766,6 +790,25 @@ async def test_an_entry_over_its_share_with_every_result_left_out_is_refused(
     assert (served.id, served.status) == ("c0", "ok") and served.parts is not None
     assert all(p.result is None and p.truncated for p in served.parts)
     assert served.stats is not None and served.stats.elapsed_ms == 99_999
+
+
+async def test_a_refused_entry_keeps_the_stats_of_the_parts_that_ran(
+    world: World, live: ScriptedReach
+) -> None:
+    """The parts ran before the entry was measured, so the refusal still counts what
+    they sent upstream, which the request's ledger row reads."""
+    world.rows = [_row(composite_decl(live=True))]
+
+    def sent(model: Any) -> LiveQueryOutput:
+        call = _live(model).calls[0]
+        stats = LiveCallStats(elapsed_ms=3, upstream_calls=2)
+        return LiveQueryOutput(request_id="r", calls=[call.model_copy(update={"stats": stats})])
+
+    world.answers["live.query"] = sent
+    with read_envelope.bind_budget(ReplyBudget(chars=900)):
+        (entry,) = (await query.handle_live_query(_request(_call()))).calls
+    assert (entry.status, entry.reason) == ("refused", "reply_budget_too_small")
+    assert entry.stats is not None and entry.stats.upstream_calls == 2
 
 
 async def test_an_entry_that_fits_is_answered_as_it_ran(world: World) -> None:

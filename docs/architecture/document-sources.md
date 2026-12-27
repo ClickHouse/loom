@@ -1436,64 +1436,63 @@ source is removed is retired by the queue, which waits out a turn's bound
 ([removing an assigned source](#removing-an-assigned-source)).
 
 **A batch of uploads.** `knowledge.source.worker.put_batch` (experimental) carries 1 to
-500 documents of a turn, each with a put's fields, and every claim lists `put_batch`
-in `server_features`. While an upgrade rolls, a replica of the build before answers the
-op 404 as one it does not serve, and a worker uploads those documents with `put`, which
-both builds serve. A text type carries its text as a
-`put` does. A document type the deployment's extractor converts, such as
-`application/pdf`, carries base64 of the file's bytes with `payload_encoding: base64`
-and the bytes' SHA-256 as `text_sha256`, at most four of them a call. Its payload has
-a `put`'s bound of 8,000,000 characters, so a file holds at most 6,000,000 bytes, and a
-longer payload refuses the call with 422. When the file bound a source's sync reads
-(`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`) is lower, a file past it answers
-`too_large`. Its copy stores the extractor's Markdown and the bytes' hash as
-`source_bytes_sha256`, and an
-entry whose copy holds the same bytes, revision, title and list answers `unchanged`
-without an extraction, so a batch sent again costs the extractor nothing. A document id
-appears once a call, and the call is refused with 422 otherwise.
+500 documents of a turn, each with a put's fields, and every claim lists `put_batch` in
+`server_features`. While an upgrade rolls, a replica of the build before answers the op
+404 as one it does not serve, and a worker uploads those documents with `put`, which
+both builds serve. A text type carries its text as a `put` does. A document type the
+deployment's extractor converts, such as `application/pdf`, carries base64 of the file's
+bytes with `payload_encoding: base64` and the bytes' SHA-256 as `text_sha256`, at most
+four of them a call. Its payload has a `put`'s bound of 8,000,000 characters, so a file
+holds at most 6,000,000 bytes, and a longer payload refuses the call with 422. When the
+file bound a source's sync reads (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`) is lower,
+a file past it answers `too_large`. Its copy stores the extractor's Markdown and the
+bytes' hash as `source_bytes_sha256`, and an entry whose copy holds the same bytes,
+revision, title and list answers `unchanged` without an extraction, so a batch sent
+again costs the extractor nothing. A document id appears once a call, and the call is
+refused with 422 otherwise.
 
 Each entry answers one of `put`'s statuses, `stored`, `unchanged`, `too_large`,
 `over_cap`, `over_budget` or `access_missing`, and for a document type `no_extractor`
 (no extractor of the deployment converts it, or the one it goes to refuses the server's
-credential) or `extraction_failed` (the extractor's code is the `reason`). It is
-decided as a `put` of it alone would be, with one difference: a batch never rewrites a
-copy's row alone. A new revision of a copy's text,
-or a list due a refresh at the same revision, is written whole and answers `stored`,
-where `put` rewrites the row and answers `unchanged`; its vectors are reused from the
-copy's chunks, so it costs no embedding call. The entries are taken in order and the
-call stops at the first that fails: that entry answers `failed` with the `error_code`,
-`reason` and `retry_after_s` a `put` of it would have been refused with
-(`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason
-`secret_refused`, and so on), and every later entry answers `not_attempted` and is not
-written. The failed entry's `category` and `retryable` are the class the HTTP body of a
-`put_batch` call refused with that error carries
-([the error envelope](../reference/errors.md#the-error-envelope-over-http)), except that
-a dependency that cannot answer now is `dependency` and retryable whatever its code, and
-that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no class. An entry is
-written whole or not at all. On a mirrored source whose namespace has no mirror yet, the
-first entry whose list the call accepts makes the mirror, as a `put` of it would; a
-batch with no such entry, or one that ends before it, makes none.
+credential) or `extraction_failed` (the extractor's code is the `reason`). It is decided
+as a `put` of it alone would be, with one difference: a batch never rewrites a copy's
+row alone. A new revision of a copy's text, or a list due a refresh at the same
+revision, is written whole and answers `stored`, where `put` rewrites the row and
+answers `unchanged`; its vectors are reused from the copy's chunks, so it costs no
+embedding call. The entries are taken in order and the call stops at the first that
+fails: that entry answers `failed` with the `error_code`, `reason` and `retry_after_s` a
+`put` of it would have been refused with (`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`,
+`VALIDATION_FAILED` with the reason `secret_refused`, and so on), and every later entry
+answers `not_attempted` and is not written. The failed entry's `category` and
+`retryable` are the class the HTTP body of a `put_batch` call refused with that error
+carries ([the error envelope](../reference/errors.md#the-error-envelope-over-http)),
+except that a dependency that cannot answer now is `dependency` and retryable whatever
+its code, and that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no
+class. An entry is written whole or not at all. On a mirrored source whose namespace has
+no mirror yet, the first entry whose list the call accepts makes the mirror, as a `put`
+of it would; a batch with no such entry, or one that ends before it, makes none.
 
 The call decides the whole batch before it writes: one keyed read of the copies at the
 entries' addresses, the exclusion list and the card's tags once, each entry's access
-list, fields and payload, one read of the person erasures' keep-out entries, one screen
-of every text, and then, entry by entry, the address another writer holds, the
-source's cap (each new copy of the call counted, the turn's access probe never, as for
-`put`), the `unchanged` rule and the entry's label. A copy a person erasure's keep-out
-holds is retired when the keep-out entries are read, as a `put` retires it before its
-screen, and stays retired when an earlier entry
-then ends the batch: its entry answers `not_attempted`, and `unchanged` when the worker
-sends it again. The call holds its texts until its write, and inflating a text costs
-it the same whether or not it is written, so the texts of its entries, inflated or
-extracted, an entry's answered without a write (such as `unchanged` or `too_large`)
-included, hold at most 32,000,000 bytes: the entry past that answers `failed` with
-`BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The
-entries left are written on the bulk write path: one embedding pass, one chunks insert
-and one documents commit under the turn's proof, as `put` writes its copy. A failure of
-that write as a whole (the turn ended, a store, the provider) writes none of them and
-ends the batch at its first. When the provider refuses a window of several entries as
-too long without naming it, the first answers `failed` with `BATCH_SPLIT`, and the
-worker sends them again in smaller batches. When the model gateway refuses the
+list, payload and fields, a document type extracted only when no other writer holds its
+address and a new copy finds the source under its cap, as for a `put` of the original,
+one read of the person erasures' keep-out entries, one screen of every text, and then,
+entry by entry, the address another writer holds, the source's cap (each new copy of the
+call counted, the turn's access probe never, as for `put`), the `unchanged` rule and the
+entry's label. A copy a person erasure's keep-out holds is retired when the keep-out
+entries are read, as a `put` retires it before its screen, and stays retired when an
+earlier entry then ends the batch: its entry answers `not_attempted`, and `unchanged`
+when the worker sends it again. The call holds its texts until its write, and inflating
+a text costs it the same whether or not it is written, so the texts of its entries,
+inflated or extracted, an entry's answered without a write (such as `unchanged` or
+`too_large`) included, hold at most 32,000,000 bytes: the entry past that answers
+`failed` with `BATCH_SPLIT`, and the worker sends it and the rest in smaller batches.
+The entries left are written on the bulk write path: one embedding pass, one chunks
+insert and one documents commit under the turn's proof, as `put` writes its copy. A
+failure of that write as a whole (the turn ended, a store, the provider) writes none of
+them and ends the batch at its first. When the provider refuses a window of several
+entries as too long without naming it, the first answers `failed` with `BATCH_SPLIT`,
+and the worker sends them again in smaller batches. When the model gateway refuses the
 embedding call, nothing is written and each entry to write answers `over_budget`, as its
 `put` would, up to an entry the write's own checks refused, such as one a required suite
 holds, which answers its own `failed` code and ends the batch. An embedding call not
@@ -1501,14 +1500,14 @@ sent for its endpoint writes nothing and ends the batch at its first entry to wr
 which answers `failed` with `MODEL_ENDPOINT_INSECURE`. A dependency that cannot answer
 now, the extractor, the embedding provider or a store, answers its code, such as
 `EXTRACTOR_UNAVAILABLE` or `PROVIDER_UNAVAILABLE`, with the wait it asked for in
-`retry_after_s`, or 30 seconds. A claim that does not hold before any entry is
-answered refuses the call (409 `CLAIM_LOST`); after that it is the `failed` code of the
-entry it stopped at. The worker sends each call with an
-[idempotency key](../reference/http-api.md#idempotency) that names one batch of one
-turn, so a batch sent again answers what the first answered and writes nothing. One
-audit row records the call: the source, the number of copies stored, the writer rule,
-and by the hash of its address the label of each of the first 200 copies whose label is
-not computed from the writer's reads alone.
+`retry_after_s`, or 30 seconds. A claim that does not hold before any entry is answered
+refuses the call (409 `CLAIM_LOST`); after that it is the `failed` code of the entry it
+stopped at. The worker sends each call with an [idempotency
+key](../reference/http-api.md#idempotency) that names one batch of one turn, so a batch
+sent again answers what the first answered and writes nothing. One audit row records the
+call: the source, the number of copies stored, the writer rule, and by the hash of its
+address the label of each of the first 200 copies whose label is not computed from the
+writer's reads alone.
 
 **How the worker batches.** The sync engine of the source worker, run as the
 `loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's
@@ -1523,11 +1522,13 @@ partway through a turn can still cost up to a batch of fetches more. When the qu
 uploads reach the turn's upload bound, the queue is sent and the bound read again, so a
 mirrored refresh spends none of it, as by `put`. A turn that sends batches stops
 listing and fetching sooner than a turn of puts, by the 180 s a batch may take or by
-half its reading time when that is less, so the batch its deadline cuts lands before the
-last commit's 30 s when it is answered at its first try; the absence check after a
-completed listing reads until those 30 s. A reader failure that ends the turn sends the
-queue too, except `reconnect_required` and `access_revoked`, whose last commit retires
-every copy of the source. A call's key is the first 32 hex digits of the claim's SHA-256
+half its reading time when that is less, the time the batch its deadline cuts has to
+answer before the last commit's 30 s: a claim of 390 s or more keeps the whole 180 s,
+so an answer at its first try lands before them, and a shorter one half its reading
+time, which a slower answer can outlast. The absence check after a completed listing
+reads until those 30 s. A reader failure that ends the turn sends the queue too, except
+`reconnect_required` and `access_revoked`, whose last commit retires every copy of the
+source. A call's key is the first 32 hex digits of the claim's SHA-256
 and the call's number in the turn, so a key names no claim. The service waits
 180 s for a batch's answer, the op's own bound. A call whose connection failed goes
 again once under its key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy
@@ -5720,17 +5721,17 @@ deployment's operator creates and installs:
   nothing: no later rule is tried, and the stored `field:backports` link is kept as
   stored, as an extractor's links are when this build does not run it. A read of the
   pull request's own links takes at most 64 of the addresses it is aliased by
-  (`store.item_links.ALIASES_READ_MAX`),
-  its own lookup alias among them, in key order, so with the commit bound raised past
-  63 a link toward one of its commits, the merge and head commits included, may show
-  on the linking item alone. While the fleet the kind's gate reads cannot be read
-  (`source_profile.kind_gate`), a derive of a github item writes nothing and its record
-  reads `pending`, since a derive under either answer would retract the links and
-  aliases the other asserts. An issue's facts, and so the links of its own, are read
-  again only when its listing names it again, once its `updated_at` moves, as its
-  closing does; a mark taken back that does not move it leaves its link until the
-  issue's next change. A revalidation of an open pull request reads its commits past
-  the detail's own page only when its text changed and it is written again.
+  (`store.item_links.ALIASES_READ_MAX`), its own lookup alias among them, in key order,
+  so with the commit bound raised past 63 a link toward one of its commits, the merge
+  and head commits included, may show on the linking item alone. While the fleet the
+  kind's gate reads cannot be read (`source_profile.kind_gate`), a derive of a github
+  item writes nothing and its record reads `pending`, since a derive under either answer
+  would retract the links and aliases the other asserts. An issue's facts, and so the
+  links of its own, are read again only when its listing names it again, once its
+  `updated_at` moves, as its closing does; a mark taken back that does not move it
+  leaves its link until the issue's next change. A revalidation of an open pull request
+  reads its commits past the detail's own page only when its text changed and it is
+  written again.
 - **Turning pull requests on and off.** The first turn that reads a repository's pull
   requests, after `pulls` is set or the installation gains the permission, lists the
   repository whole from its first issue (`phase: list`), since its listing of changes
@@ -6010,17 +6011,19 @@ deployment's operator creates and installs:
   and the revalidation of the open ones read it again. A present issue
   answers its state, `#<number> <title>`, its link and its revision as the turn stamps
   the copy, ignore lists' digest included, so an unchanged issue reads unchanged; its
-  text (body and comments composed as a turn composes them) is read only when asked for
-  and when the issue's revision differs from the copy's. A 404 or 410 reads `gone` and a transfer
-  `moved`, which ask the source's sync to run; only the sync's own lookup retires a
-  copy. A 403 that is no rate limit reads `no_access`. A rate limit answers
-  `fresh_unavailable: rate_limited`; a refused credential, an installation that holds
-  more than reads and any other failure answer `unavailable`, and the copy is served as
-  stored. A read costs the lookup, and the comment query when the text is read; the
-  installation's token is minted at most once every 30 minutes for each org and
-  credential in a process and kept only in its memory, and a refused credential drops
-  it, so the next read mints the token again and checks the permissions again. Nothing
-  is written. A build with no `github` reader answers `no_binding`.
+  text (body and comments composed as a turn composes them, the comments read up to
+  200 KB where a turn reads up to the document's bound) is read only when it is asked
+  for, which a fresh read does only for a copy written without a revision. A 404 or 410
+  reads `gone` and a transfer `moved`, which ask the source's sync to run; only the
+  sync's own lookup retires a copy. A 403 that is no rate limit reads `no_access`. A
+  rate limit answers `fresh_unavailable: rate_limited`; a refused credential, an
+  installation that holds more than reads and any other failure answer `unavailable`,
+  and the copy is served as stored. A read costs the lookup, and the comment query when
+  the text is read; the installation's token is minted at most once every 30 minutes for
+  each org and credential in a process, concurrent reads that find none joining one
+  mint, and kept only in its memory, and a refused credential drops the token it
+  refused, so the next read mints the token again and checks the permissions again.
+  Nothing is written. A build with no `github` reader answers `no_binding`.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An

@@ -457,7 +457,7 @@ def test_a_taken_draft_keeps_the_origin_its_drafter_stored(
     tables: _Tables, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class _Gate:  # the maintainer reads `team` and not `private`
-        def __init__(self, auth: Any, org: str) -> None:
+        def __init__(self, auth: Any, org: str, **_: Any) -> None:
             pass
 
         async def admits(self, namespace: str, role: Any) -> bool:

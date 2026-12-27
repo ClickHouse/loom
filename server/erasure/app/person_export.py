@@ -264,8 +264,8 @@ async def page(p: Person, section: str, after: Mapping[str, Any] | None, limit: 
         return await _walk(read, partial(_items, p), position, limit)
     # A request whose `include_per_item` admits no per-item row (false, or "own": the
     # export reads no row's writer) reads every other section under a `none` ceiling.
-    per_item = per_item_scope.current().rows is Rows.ADMITTED
-    with nullcontext() if per_item else label_scope.per_item_ceiling(Rows.NONE):
+    admits_per_item = per_item_scope.current().rows is Rows.ADMITTED
+    with nullcontext() if admits_per_item else label_scope.per_item_ceiling(Rows.NONE):
         if section == "added_rows":
             read = partial(speaker_added.recorded_page, p.org, p.preview_id)
             return await _walk(read, partial(_added, p), position, limit)

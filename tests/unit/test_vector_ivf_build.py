@@ -38,7 +38,7 @@ import pytest
 
 from server.core import ch_params, governance_journal, instances, org_registry
 from server.core.governance_journal import GovernanceBypass
-from server.core.vectors.index import budget, build, ivf, methods
+from server.core.vectors.index import budget, build, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
@@ -47,7 +47,6 @@ from server.erasure.store import steps_memory
 from server.knowledge.app import vector_ivf_build as ivf_build
 from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain import vector_copy
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
 from server.settings import settings
 from server.workers import pass_context

@@ -619,17 +619,22 @@ _BELOW = """
       AND revision < transform(source_uri, {uris:Array(String)}, {below:Array(UInt64)},
                                toUInt64(0))
 """
+# The same revisions' numbers alone.
+_REVISION_NUMBERS_BELOW = "SELECT DISTINCT source_uri, revision" + _BELOW
 # Each named document's revisions below its bound, by address and then oldest first, a
-# page at a time from `after`.
+# page at a time from `after`. The page's revisions are picked from their numbers first,
+# so a statement reads the titles and texts of its own page alone, not of every revision
+# left past `after`.
 _REVISIONS_BELOW = (
     "SELECT source_uri, revision, argMax(title, version) AS title,"
     " argMax(content, version) AS content"
     + _BELOW
+    + " AND (source_uri, revision) IN ("
+    + _REVISION_NUMBERS_BELOW
     + " AND (source_uri, revision) > {after:Tuple(String, UInt64)}"
-    " GROUP BY source_uri, revision ORDER BY source_uri, revision LIMIT {lim:UInt32}"
+    " ORDER BY source_uri, revision LIMIT {lim:UInt32})"
+    " GROUP BY source_uri, revision ORDER BY source_uri, revision"
 )
-# The same revisions' numbers alone.
-_REVISION_NUMBERS_BELOW = "SELECT DISTINCT source_uri, revision" + _BELOW
 
 
 async def revisions_below(

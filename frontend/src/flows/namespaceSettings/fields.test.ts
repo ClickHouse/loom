@@ -17,6 +17,7 @@ import {
   saveFields,
   SETTING_FIELDS,
   sentValue,
+  shownFor,
   storedText,
   valueUnread,
 } from "./fields";
@@ -229,6 +230,27 @@ describe("text rows", () => {
       decision_categories: ["billing", "data platform"],
     });
     expect(sentValue(words, "")).toEqual({ decision_categories: [] });
+  });
+
+  // Fails when a limit shows on a namespace's settings, whose save would name it ignored,
+  // reads the deployment's default as a limit of its own, or sends that default as anything
+  // but "", which is how collection.settings_set clears a limit.
+  it("read a per-item limit as stored, the deployment's default for none, and send that default as empty", () => {
+    const held = { ...STORED, active: true, consolidation_enabled: false, conflict_threshold: null };
+    const info = { ...held, created_at: "", updated_at: "" };
+    for (const name of ["recall_per_item", "bulk_per_item"] as const) {
+      const limit = SETTING_FIELDS.find((f) => f.name === name)!;
+      expect(limit).toMatchObject({ tab: "governance", governance: true, control: "choice" });
+      expect(limit.options?.map((o) => o.value)).toEqual(["default", "any", "people", "off"]);
+      expect(shownFor(limit, COLLECTION)).toBe(true);
+      expect(shownFor(limit, NAMESPACE)).toBe(false);
+      expect(storedText(limit, { ...info, [name]: "" })).toBe("default");
+      expect(storedText(limit, info)).toBe("default");
+      expect(storedText(limit, { ...info, [name]: "people" })).toBe("people");
+      expect(sentValue(limit, "default")).toEqual({ [name]: "" });
+      expect(sentValue(limit, "off")).toEqual({ [name]: "off" });
+    }
+    expect(SETTING_FIELDS.filter((f) => !f.subjects).every((f) => shownFor(f, NAMESPACE))).toBe(true);
   });
 });
 

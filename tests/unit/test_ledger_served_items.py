@@ -536,6 +536,36 @@ async def test_an_http_memory_search_counts_the_hits_of_the_namespaces_taken_up(
     assert row.args["out_served_n"] == "3"
 
 
+def test_a_decision_history_counts_the_versions_it_carried_beside_its_rows(
+    emitter: _Emitter,
+) -> None:
+    """A `memory.history` row counts a decision's versions with its rows, and of a reply
+    cut to its budget the versions and rows it kept."""
+    rows = [{"version_text": str(100 - i), "value": "v"} for i in range(3)]
+    answer = {"rows": rows, "decision_versions": [{"version_id": "a"}, {"version_id": "b"}]}
+    arguments = {"org": "acme", "namespace": "team", "agent": "a", "memory_key": "decision:k"}
+
+    def emit() -> str:
+        ledger.emit_agent_event(
+            op_name="memory.history",
+            identity=IDENTITY,
+            request_id=f"r{len(emitter.events)}",
+            latency_ms=3,
+            success=True,
+            error_code="",
+            raw_args=arguments,
+            result=answer,
+        )
+        return emitter.events[-1].args["out_served_n"]
+
+    with request_work.bind(request_work.RequestWork()):
+        assert emit() == "5"
+    with request_work.bind(request_work.RequestWork()):
+        kept = {"decision_versions": (0, 1, 2), "rows": (0, 0, 3)}
+        request_work.note_reply_carried("memory.history", kept)
+        assert emit() == "1"
+
+
 def _unwrapped(hint: Any) -> list[Any]:
     """The types `hint` allows, without `Annotated` and `None`."""
     while get_origin(hint) is Annotated:

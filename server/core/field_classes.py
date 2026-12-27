@@ -166,9 +166,12 @@ class OrgClasses:
 @dataclass(frozen=True, slots=True)
 class Masking:
     """One read's hidden names: per storage namespace, each name the caller may not see,
-    with the first class (sorted) it lacks."""
+    with the first class (sorted) it lacks. `unverified` holds the storage namespaces among
+    them whose classes were read while a role they rest on could not be: a name may be
+    hidden there that the request reads, never the reverse."""
 
     hidden: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    unverified: frozenset[str] = frozenset()
 
     def empty(self) -> bool:
         return not any(self.hidden.values())

@@ -61,6 +61,10 @@ _UPKEEP = (
     "upkeep that serves no caller: index fills, reconciles, purges, garbage collection and "
     "the decision cascade read every row"
 )
+_PROPOSES = (
+    "a clustered read of a coded copy, which proposes keys and serves no row: the fact "
+    "statement ranks those keys' heads under the label condition"
+)
 _SOURCE = (
     "a source's sync, retirement, governance or status: it reads the copies the source "
     "wrote, which it keeps or deletes whatever a reader may see"
@@ -465,6 +469,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
+            "server.memory.store.review_queue:_other_ctes",
+            "server.memory.store.review_queue:_unconfirmed_ctes",
             "server.memory.store.review_queue:queue_keys_sql",
             "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:_listing_sql",
@@ -644,12 +650,24 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
             "server.memory.store.term_freq:rebuild",
+            "server.memory.store.vector_copy:_cursor",
+            "server.memory.store.vector_copy:batch_end",
+            "server.memory.store.vector_copy:candidate_key",
+            "server.memory.store.vector_copy:dead_keys",
+            "server.memory.store.vector_copy:delete_dead",
+            "server.memory.store.vector_copy:exact_neighbours",
+            "server.memory.store.vector_copy:key_of",
+            "server.memory.store.vector_copy:moved_row",
+            "server.memory.store.vector_copy:recall_sample",
             "server.memory.store.vector_index:_missing_rows",
             "server.memory.store.vector_index:batch_end",
             "server.memory.store.webhooks:keys_with_history",
         ),
         _UPKEEP,
     ),
+    # Its statements are the memory copy's alone; the module's other statements read the
+    # base table for the build.
+    "server.memory.store.vector_copy:candidates": _PROPOSES,
     **dict.fromkeys(
         (
             "server.knowledge.store.catalog:copies_marks",

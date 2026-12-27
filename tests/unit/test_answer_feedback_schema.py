@@ -184,14 +184,27 @@ def test_every_read_keeps_a_row_within_both_retention_bounds() -> None:
 
 
 def test_a_prewhere_names_only_sort_key_columns() -> None:
-    """Fails when a statement's PREWHERE holds a column outside the sort key. PREWHERE is
-    read before FINAL merges, so a condition on a column the versions of a row differ in,
-    such as a close's `closed_at`, would let through the version a newer one replaces."""
+    """Fails when any statement of the store holds a column outside the sort key in its
+    PREWHERE, whatever compares it. PREWHERE is read before FINAL merges, so a condition on
+    a column the versions of a row differ in, such as a close's `closed_at`, would let
+    through the version a newer one replaces."""
     [key] = re.findall(r"^ORDER BY \(([^)]*)\)", DDL, re.M)
     sort_key = {c.strip() for c in key.split(",")}
-    for sql in (feedback_store._OPEN_REPORTS_FROM, feedback_store._PAGE_SELECT):
-        [prewhere] = re.findall(r"^PREWHERE (.*)$", sql, re.M)
-        columns = set(re.findall(r"\b(\w+) (?:=|IN) ", prewhere))
+    statements = [v for v in vars(feedback_store).values() if isinstance(v, str)]
+    prewheres = {
+        clause
+        for sql in statements
+        for clause in re.findall(
+            r"\bPREWHERE\s+(.*?)(?=\s+(?:WHERE|GROUP BY|ORDER BY|LIMIT|SETTINGS)\b|\Z)",
+            sql,
+            re.S,
+        )
+    }
+    assert prewheres
+    for prewhere in prewheres:
+        bare = re.sub(r"'[^']*'", "", re.sub(r"\{\w+:[^}]*\}", "", prewhere))
+        names = set(re.findall(r"\b([A-Za-z_]\w*)\b(?!\s*\()", bare))
+        columns = {n for n in names if n.upper() not in {"AND", "OR", "NOT", "IN", "IS", "NULL"}}
         assert columns and columns <= sort_key, prewhere
 
 

@@ -34,29 +34,9 @@ def kind_of(fmt: str) -> ObjectKind:
     return "document"
 
 
-# Every status a put may answer. A worker that does not know one fails its turn on it, so
-# a worker sends an original only once the claim lists ORIGINALS, and only a put that
-# sent one is answered the last six.
-PUT_STATUSES: Final = (
-    "stored",
-    "unchanged",
-    "too_large",
-    "over_cap",
-    "over_budget",
-    "access_missing",
-    "queued",
-    "upload_required",
-    "object_mismatch",
-    "no_extractor",
-    "extraction_failed",
-    "extractor_unavailable",
-)
-
-
 __all__ = [
     "CLAIM_HEADER",
     "ORIGINALS",
-    "PUT_STATUSES",
     "WORKER_ORIGINALS_MIGRATION",
     "ObjectKind",
     "PayloadKind",
