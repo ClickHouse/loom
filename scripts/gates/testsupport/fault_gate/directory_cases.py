@@ -39,6 +39,10 @@ def _org(label: str) -> str:
     return f"fg-dir-{label}-{_RUN}"
 
 
+# Case -> (the invariant it judges, its run on the shards `register_shards` returns).
+type ShardCases = Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]]
+
+
 async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
     """Each shard container's shard id: one warehouse each, registered once, its shard
     pooled but for the container named `dedicated`, with the content migrations applied."""
@@ -229,8 +233,7 @@ async def rewound_sequence(shards: Mapping[str, int]) -> list[str]:
     return problems
 
 
-# Case -> (the invariant it judges, its run).
-CASES: Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]] = {
+CASES: ShardCases = {
     "stale-directory-after-flip": ("I1", stale_directory_after_flip),
     "directory-read-fails": ("I1", directory_read_fails),
     "two-cells-one-shard": ("I3", two_cells_one_shard),

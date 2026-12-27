@@ -32,13 +32,16 @@ import sys
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import clickhouse_connect
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
+
+if TYPE_CHECKING:
+    from scripts.gates.testsupport.fault_gate.directory_cases import ShardCases
 
 # A row's time column, for a find written after an erasure completed.
 _TIME_COLUMNS = ("committed_at", "created_at", "updated_at", "written_at")
@@ -947,7 +950,7 @@ async def plant(payload: Mapping[str, Any]) -> None:
         client.close()
 
 
-async def _shard_case(payload: Mapping[str, Any], cases: Mapping[str, Any]) -> dict[str, Any]:
+async def _shard_case(payload: Mapping[str, Any], cases: ShardCases) -> dict[str, Any]:
     """The case `payload["case"]` of `cases` (case -> its invariant and its run) on the
     shards `payload["shards"]` names (container name -> port), registered once, with the
     cell's ClickHouse connected for the rows a case writes there."""

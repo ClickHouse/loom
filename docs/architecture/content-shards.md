@@ -195,9 +195,13 @@ directory ties a list's owner to a person only by an ASCII-case match of the per
 or of one of their addresses, so a non-ASCII entry needs no bucket key (main's `access_keys`
 carry such buckets because ClickHouse, not Python, spells those keys). A list's domain and
 `anyone` rows are `fetch_only` when the list is shared org-wide or by link, whatever its
-source sets, so the rows are a function of the list alone: a fetch by address counts them,
-and search and listing only for a source that sets `discover_org_wide` when they read
-(`access_sql`'s `shown`). An unread list's group has no members.
+source's `discover_org_wide`: a fetch by address counts them, and search and listing only
+for a source that sets the option when they read (`access_sql`'s `shown`). The class of a
+list stored with none also depends on whether the source's writer classes its lists
+(`source_access.classifies`: a worker source's `anyone` is a link, any other source's is
+public), but a source's credential mode is fixed when it is created and the source id is
+part of the group id, so each group still has one set of member rows. An unread list's group
+has no members.
 
 In an ordinary namespace, direct writes and uploads are group 0 (16 zero bytes, the nil
 source) and each connector source has a namespace-wide group (`namespace_wide = 1`) with no

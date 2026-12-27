@@ -265,7 +265,9 @@ def test_an_org_wide_or_link_list_row_no_entry_names_is_fetch_only(
     access: AccessList, classified: bool, fetch_only: set[str]
 ) -> None:
     # Whatever the source's `discover_org_wide`, which the read applies (`access_sql`'s
-    # `shown`): the rows are the list's alone.
+    # `shown`). `classified` still changes the rows of a list stored with no class, but a
+    # source's credential mode is fixed when it is created and its id is part of the group
+    # id, so each group has one set of rows.
     found = groups.members(access, SRC, classified=classified)
     assert {m.principal for m in found if m.fetch_only} == _keys(*fetch_only)
     # The owner, emails and groups name a reader: never fetch only.

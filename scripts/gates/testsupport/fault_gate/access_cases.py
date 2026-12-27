@@ -11,11 +11,12 @@ stale-principals-cache  a reader's principals kept from before two revocations: 
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from scripts.gates.testsupport.fault_gate.directory_cases import ShardCases
 from server.auth.reader_identity import ReaderIdentity
 from server.core import content_directory, content_placement, pg
 from server.core.naming import new_mirror_name
@@ -170,7 +171,6 @@ async def stale_principals_cache(shards: Mapping[str, int]) -> list[str]:
     return problems
 
 
-# Case -> (the invariant it judges, its run).
-CASES: Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]] = {
+CASES: ShardCases = {
     "stale-principals-cache": ("I3", stale_principals_cache),
 }
