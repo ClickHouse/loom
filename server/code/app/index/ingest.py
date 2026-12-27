@@ -197,9 +197,8 @@ async def ingest_file(
     `edges_only` is the dependents path: the file's CONTENT did not change this commit,
     only the name table it resolves against, so chunks, symbols and the file row are
     left alone (no reads, no embedding, no description) and just edges + declined sites
-    are re-derived and key-diffed. A degraded parse writes nothing here, so a parser
-    fault never retires the edges the last full ingest derived; it is `skipped` when it
-    ran (even past its limit: the source fails again), else retried and counted."""
+    are re-derived and key-diffed. A degraded parse writes nothing, keeping the last full
+    ingest's edges; it is `skipped` when it ran (it fails again), else retried and counted."""
     stats = FileIngestStats(path=path, edges_only=edges_only)
     rules = denylist if denylist is not None else default_denylist()
     refused, declared_only = await _refused(
