@@ -592,11 +592,11 @@ def _probes(w: World, ns: str) -> list[Probe]:
 
     return [
         by_id("memory.get_by_id"),
+        # The row's version before update_by_id writes a new head: an admitted caller is
+        # refused the live head, and told nothing was redacted for a made-up id.
+        by_id("memory.redact", version=w.versions[ns]),
         by_id("memory.update_by_id", value="changed"),
         by_id("memory.verify"),
-        # The row's own version: an admitted caller is refused the live head, and told
-        # nothing was redacted for a made-up id.
-        by_id("memory.redact", version=w.versions[ns]),
         Probe(
             "decision.review",
             "decision.review",
@@ -1018,11 +1018,15 @@ def test_only_a_platform_admin_or_its_own_org_admin_deletes_an_org_and_then_no_o
     # The reach the deletion must close: D's org admin gives the platform admin (1) viewer
     # on D's namespace, and 1 reads it and its row by id.
     grant = {"org": d, "namespace": ns, "subject": f"platform:{w.handle}", "role": "viewer"}
-    grant |= {"expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()}
-    _ok(w.http, admin, "grants.create", {**grant, "reason": "support ticket for D"})
+    ends = datetime.now(UTC) + timedelta(days=1)
+    grant |= {"expires_at": ends.isoformat(), "reason": "support ticket for D"}
+    _ok(w.http, admin, "grants.create", grant)
     acl_change_adopted()
-    one = [op for op, body in reads if _gives(_call(w.http, w.tokens[1], op, body), value, op)]
-    assert one == ["memory.get", "memory.get_by_id"], one
+    read_by_1 = []
+    for op, body in reads:
+        if _gives(_call(w.http, w.tokens[1], op, body), value, f"{_named(1)} {op}"):
+            read_by_1.append(op)
+    assert read_by_1 == ["memory.get", "memory.get_by_id"], read_by_1
 
     # 1, 5 and 19 wield platform_admin; every principal of the world is of another org. The
     # gate refuses 13's scoped token before the op (400 IDENTITY_INCOMPLETE): the call names
