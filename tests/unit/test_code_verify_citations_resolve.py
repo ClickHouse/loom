@@ -148,6 +148,20 @@ def test_operator_does_not_absorb_markdown_or_closing_punctuation() -> None:
     ]
 
 
+def test_operator_keeps_horizontal_spacing_out_of_the_name_and_stops_at_newlines() -> None:
+    ex = cit.extract(
+        "io-core::operator\n- src.io-core::Reader.read\n"
+        "io-core::operator\r\n* /.stream::Read\n"
+        "Type::operator \t<< and Type::operator <<"
+    )
+    assert [(c.text, c.occurrences) for c in ex.citations] == [
+        ("io-core::operator", 2),
+        ("src.io-core::Reader.read", 1),
+        ("/.stream::Read", 1),
+        ("Type::operator<<", 2),
+    ]
+
+
 def test_a_package_cannot_start_in_a_path_or_replace_a_test_selector() -> None:
     ex = cit.extract(
         "dir/.stream::Reader::Read, src/io-core::Job.run, /tmp/.stream::Read, "
@@ -157,6 +171,19 @@ def test_a_package_cannot_start_in_a_path_or_replace_a_test_selector() -> None:
     assert [(c.kind, c.text) for c in ex.citations] == [
         ("path", "test_reader-lite.py"),
         ("path", "tests/test_io-core.py"),
+    ]
+
+
+def test_dotted_test_paths_keep_the_selector_and_call_distinction() -> None:
+    ex = cit.extract(
+        "test_api.auth-lite.py::TestJob::test_run, test_case-v2.integration.py::test_run[1], "
+        "test_api.auth-lite.py::helper() and company.auth-lite.py::test_run."
+    )
+    assert [(c.kind, c.text) for c in ex.citations] == [
+        ("path", "test_api.auth-lite.py"),
+        ("path", "test_case-v2.integration.py"),
+        ("name", "test_api.auth-lite.py::helper"),
+        ("name", "company.auth-lite.py::test_run"),
     ]
 
 

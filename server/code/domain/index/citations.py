@@ -75,7 +75,9 @@ _IDENTIFIER = r"(?:[^\W\d]|\$)[\w$]*+"
 _NAME_SCOPE = rf"(?:/\.)?{_IDENTIFIER}(?:\.{_IDENTIFIER}|-[\w$]++)*+"
 _NAME_PART = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})*+"
 # An ordinary method named operator can end a sentence or an inline code span.
-_OPERATOR = r"operator\s*(?:\[\]|\(\)|->\*?|<=>|<<=?|>>=?|\+\+|--|&&|\|\||[+\-*/%&|^<>=!]=?|[~,])"
+_OPERATOR = (
+    r"operator[ \t]*+(?:\[\]|\(\)|->\*?|<=>|<<=?|>>=?|\+\+|--|&&|\|\||[+\-*/%&|^<>=!]=?|[~,])"
+)
 # A leading diff marker can precede a name. A sign inside a path cannot.
 _NAME_START = r"(?<![\w$:>./\\@])(?<!\S[+-])"
 _NAME_END = r"(?![\w$:]|\.[\w$])"
@@ -99,7 +101,7 @@ _BARE_LOC_RE = re.compile(
 )
 _BASENAME_RE = re.compile(
     rf"`(?P<path>[A-Za-z_][\w.+\-]{{2,}}\.(?:{_BARE_EXTS}))`"
-    rf"|{_NAME_START}(?P<test>[^\W\d]\w*+(?:-\w++)*+\.py)(?:::[^\W\d]\w*+)++{_NAME_END}(?!\()"
+    rf"|{_NAME_START}(?P<test>[^\W\d]\w*+(?:[.-]\w++)*\.py)(?:::[^\W\d]\w*+)++{_NAME_END}(?!\()"
 )
 # A function by the repository's naming rules: lower-camel with at least one
 # capital (`getClientExitCode`, `sumMap`, `arrayAUCPR`) inside backticks, with
@@ -501,7 +503,7 @@ def _names(
             or (text.startswith(".", m.end()) and _name_mark(text, m.end() + 1))
         ):
             continue
-        name = m.group("name").replace(" ", "")
+        name = m.group("name").replace(" ", "").replace("\t", "")
         head = name.split("::", 1)[0]
         if head in EXTERNAL_SCOPES:
             if name not in seen_external:
