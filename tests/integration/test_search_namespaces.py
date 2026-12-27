@@ -142,7 +142,7 @@ async def test_a_named_set_names_the_namespaces_its_vector_search_ended_before(
     before."""
     org, tag = unique_org("named-tier"), uuid.uuid4().hex[:6]
     first, later = f"first-{tag}", f"later-{tag}"
-    token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="named-tier")
+    token = mint_test_token(org=org, namespaces=["*"], roles=["viewer"], subject="named-tier")
     # The question is the row's own text, so the first name's best match is past the stop.
     question = "The cache warm-up takes nine minutes"
     for ns in (first, later):
@@ -156,7 +156,10 @@ async def test_a_named_set_names_the_namespaces_its_vector_search_ended_before(
             # content comes from.
             "labels": [],
         }
-        _post(control_plane_url, token, "memory.set", body)
+        # Each row under a token of its own: a write is a read of its namespace, and
+        # `labels: []` after a read of another namespace is refused.
+        seeder = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"seed-{ns}")
+        _post(control_plane_url, seeder, "memory.set", body)
 
     def memory_leg(out: dict[str, Any]) -> dict[str, Any]:
         return next(leg for leg in out["coverage"]["legs"] if leg["leg"] == "memory")
