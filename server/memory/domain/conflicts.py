@@ -309,19 +309,30 @@ _NUMERIC_PERIOD = (
     r"\d{1,2}(?::\d\d(?:\s*[ap]m)?|\s*[ap]m)|"
     r"(?:\d+(?:\.\d+)?\s*(?:ms|s|secs?|m|mins?|h|hrs?|d|w|wks?|yrs?)){1,4})"
 )
+_PERIOD_END = rf"(?:{_MONTH}|{_WEEKDAY}|{_NUMERIC_PERIOD})"
 _HISTORY_PERIOD = re.compile(
-    rf"(?<!\S)(?:{_MONTH}|{_WEEKDAY}|{_NUMERIC_PERIOD}|"
+    rf"(?<!\S)(?:(?:(?:early|mid|late)-)?{_PERIOD_END}(?:-{_PERIOD_END})?|"
     r"today|yesterday|tomorrow|tonight|noon|midnight|now|q[1-4]|"
     r"spring|summer|autumn|fall|winter|"
-    r"(?:morning|afternoon|evening|night|millisecond|second|minute|hour|day|"
-    r"weekend|week|fortnight|month|quarter|year)s?)(?!\S)",
+    r"(?:(?:\d+(?:\.\d+)?|[a-z]+)-)?(?:morning|afternoon|evening|night|"
+    r"millisecond|second|minute|hour|day|weekend|week|fortnight|month|quarter|year)s?"
+    r"(?:-long)?)(?!\S)",
     re.I,
 )
 _ON_DAY = re.compile(rf"\bon\s+{_CALENDAR_DAY}\b", re.I)
 # Identifying a service does not require knowing which day “3/12” denotes.
-_DATE_PART = rf"(?:{_MONTH}|{_WEEKDAY}|(?:the\s+)?(?:{_ORDINAL}|\d{{1,2}})|\d{{4}})"
+# A following count belongs to the next statement. Only a month
+# abbreviation can take a full stop before its day.
+_DAY_NUMBER = rf"(?:the\s+)?(?:{_ORDINAL}|\d{{1,2}})"
+_DATE_MONTH = rf"(?:{_MONTH}|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.)"
+_WRITTEN_DAY = (
+    rf"(?:{_DATE_MONTH}\s+{_DAY_NUMBER}|{_DAY_NUMBER}\s+(?:of\s+)?{_MONTH})"
+    r"(?:,?\s+\d{4})?"
+)
+_NUMERIC_DAY = r"(?:\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)"
 _SERVICE_DAY = re.compile(
-    rf"\s+on\s+{_DATE_PART}\b(?:(?:\s+(?:of\s+)?|,\s*|\.\s+|[./-]){_DATE_PART}\b){{0,3}}",
+    rf"\s+on\s+(?:(?:{_WEEKDAY},?\s+)?(?:{_WRITTEN_DAY}|{_NUMERIC_DAY}|(?:the\s+)?{_ORDINAL})"
+    rf"|{_WEEKDAY}|{_MONTH}(?:\s+\d{{4}})?|\d{{4}})\b",
     re.I,
 )
 _CHANGE_PREFIX = (
@@ -819,7 +830,7 @@ def _qualified_history(text: str) -> bool:
     # A period on the first amount in “was …, now …” or “from … to …”
     # belongs to that amount just as it does in a trailing “It was …”.
     if _FOR_WORD.search(text):
-        for amount in _VALUE_SERVICE.finditer(text):
+        for amount in _VALUE_PERIOD.finditer(text):
             # In “node 1 for billing changed from 4ms”, 1 names the
             # node and 4ms is the earlier delay.
             if _SERVICE_BEFORE_VALUE.match(text, amount.start("service")):
@@ -1569,10 +1580,11 @@ _CONTEXT = re.compile(
 # A separator inside an identifier belongs to the service. A final
 # period still ends a sentence.
 _SERVICE_WORD = r"[\w-]+(?:[./:][\w-]+)*"
-_FOR_SERVICE = (
-    rf"\s+for\s+(?P<scope>(?=[^\W\d_]){_SERVICE_WORD}"
-    rf"(?:\s+(?!(?:to|is|are|was|were|for|instead\s+of|used\s+to\s+be)\b){_SERVICE_WORD}){{0,7}})"
+_SCOPE_WORDS = (
+    rf"{_SERVICE_WORD}"
+    rf"(?:\s+(?!(?:to|is|are|was|were|for|instead\s+of|used\s+to\s+be)\b){_SERVICE_WORD}){{0,7}}"
 )
+_FOR_SERVICE = rf"\s+for\s+(?P<scope>(?=[^\W\d_]){_SCOPE_WORDS})"
 _FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
 _FOR_WORD = re.compile(r"\bfor\b", re.I)
 # Compare the service and its site together in either order.
@@ -1596,6 +1608,11 @@ _LEADING_SITE = re.compile(
 _VALUE_SERVICE = re.compile(
     rf"(?P<value>{_SERVICE_VALUE.pattern}){_SERVICE_SITE}?(?P<service>{_FOR_SERVICE})"
     r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
+    re.I,
+)
+# A duration such as “for 2 weeks” can start with a number.
+_VALUE_PERIOD = re.compile(
+    rf"{_SERVICE_VALUE.pattern}{_SERVICE_SITE}?(?P<service>\s+for\s+(?P<scope>{_SCOPE_WORDS}))",
     re.I,
 )
 _SERVICE_BEFORE_VALUE = re.compile(
