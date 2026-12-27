@@ -280,13 +280,14 @@ def test_pending_extract_is_zero_when_off(fake: _Store) -> None:
     assert _listed()["design-decks"].sync.pending_extract == 3
 
 
-def test_once_every_process_mines_apart_the_counts_come_from_the_mining_rows(
+def test_once_every_process_mines_apart_the_counts_are_those_the_mining_pass_kept(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a list served after every live process runs the mining table's migration
-    shows the counts an older build's sync pass left, or reads the rows once per source.
+    shows the counts an older build's sync pass left, or reads them once per source.
     Before then an older build mines in its sync pass, and its counts stand
     (`test_pending_extract_is_zero_when_off`)."""
+    from server.knowledge.app import decision_mining
     from server.knowledge.store.decision_mining import Counts
 
     detail = {"status": "ok", "pending_extract": 3, "extracted": 2, "flagged_pinned": 4}
@@ -298,14 +299,54 @@ def test_once_every_process_mines_apart_the_counts_come_from_the_mining_rows(
     async def fleet(migration: int) -> bool:
         return migration == mining.DECISION_MINING_MIGRATION
 
-    async def counts(org: str, ids: Any, **_: Any) -> dict[str, Counts]:
-        reads.append(list(ids))
+    async def kept(org: str, sources: Any) -> dict[str, Counts]:
+        reads.append([s.source_id for s in sources])
         return {"id-design-decks": Counts(1, 5, 2, at, "not_searchable")}
 
     monkeypatch.setattr(app.instances, "fleet_at_cached", fleet)
-    monkeypatch.setattr(app.mining_store, "counts", counts)
+    monkeypatch.setattr(decision_mining, "kept_counts", kept)
     sync = _listed()["design-decks"].sync
     assert sync is not None and reads == [["id-design-decks"]]
     assert (sync.pending_extract, sync.extracted, sync.unextracted) == (1, 5, 2)
     assert (sync.extract_error, sync.last_extracted_at) == ("not_searchable", at.isoformat())
     assert sync.flagged_pinned == 0
+
+
+@pytest.mark.parametrize("op", ["knowledge.source.list", "knowledge.source.inspect"])
+def test_counts_that_cannot_be_read_leave_the_sync_counts_and_are_noted(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when a failed read of the counts the mining pass kept fails the source list or
+    inspect, or is served with nothing in `degraded`."""
+    from server.knowledge.app import decision_mining
+    from server.observability import degradations
+
+    detail = {"status": "ok", "pending_extract": 3, "extracted": 2}
+    fake.rows[(ORG, NS, "design-decks")] = _stored_native()
+    fake.states["design-decks"] = {"state_value": "", "detail": json.dumps(detail)}
+
+    async def fleet(migration: int) -> bool:
+        return True
+
+    async def down(*_: Any) -> Any:
+        raise RuntimeError("replica unavailable")
+
+    monkeypatch.setattr(app.instances, "fleet_at_cached", fleet)
+    monkeypatch.setattr(decision_mining, "kept_counts", down)
+
+    async def served() -> tuple[Any, list[str]]:
+        degradations.begin()
+        if op == "knowledge.source.list":
+            listed = await app.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=NS)
+            )
+            [entry] = [e for e in listed.sources if e.name == "design-decks"]
+        else:
+            entry = await app.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+            )
+        return entry.sync, degradations.current()
+
+    sync, noted = asyncio.run(served())
+    assert (sync.pending_extract, sync.extracted) == (3, 2)
+    assert any(n.startswith(f"{op}: mining_counts_unread") for n in noted)

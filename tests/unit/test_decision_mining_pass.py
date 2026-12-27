@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.core import leases
+from server.core.ch import sequential_reads_active
 from server.core.errors import ModelCallRefused
 from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining
@@ -89,9 +90,6 @@ class _Table:
         self.ripe_reads = 0
         self.held_reads = 0
 
-    async def rows_of(self, org: str, keys: Any, **_: Any) -> dict[Any, MiningRow]:
-        return {k: r for k in keys if (r := self.rows.get((org, *k))) is not None}
-
     async def write(self, org: str, rows: Any, **_: Any) -> None:
         for r in rows:
             held = self.rows.get((org, *r.key))
@@ -125,6 +123,26 @@ class _Table:
         for key in [k for k in self.rows if k[0] == org and k[2] == ns and k[3] in uris]:
             del self.rows[key]
 
+    async def counts(self, org: str, ids: Any, **_: Any) -> dict[str, mining_store.Counts]:
+        """`store.counts` over the table: a held chat document is not pending, and the
+        reason is the newest of a row that waits or failed."""
+        out = {}
+        for sid in set(ids):
+            rows = [r for (o, s, *_k), r in self.rows.items() if (o, s) == (org, sid)]
+            if not rows:
+                continue
+            opened = [r for r in rows if r.state in mining_store.OPEN_STATES]
+            held = [r for r in opened if r.reason in ("pending_notice", "no_entry")]
+            told = [r for r in rows if r.reason and (r in opened or r.state == "failed")]
+            out[sid] = mining_store.Counts(
+                pending=len(opened) - len(held),
+                mined=sum(r.state == "mined" for r in rows),
+                failed=sum(r.state == "failed" for r in rows),
+                last_mined_at=max((r.mined_at for r in rows if r.mined_at), default=None),
+                reason=max(told, key=lambda r: r.version).reason if told else "",
+            )
+        return out
+
     async def held_counts(self, keys: Any, **_: Any) -> tuple[int, int]:
         self.held_reads += 1
         wanted = set(keys)
@@ -151,6 +169,10 @@ class _World:
         self.cursor: dict[str, Any] = {}
         # loom.code_index_state rows of the sources' own namespaces: (org, ns, key) -> value.
         self.state: dict[tuple[str, str, str], str] = {}
+        self.state_writes = 0
+        # What a replica behind on the writes answers a read outside `sequential_reads()`
+        # (`lag`): "state", "rows" or "cursor" -> that store as it was.
+        self.behind: dict[str, dict[Any, Any]] = {}
         # Each write's version, as the store's: nanoseconds of the wall clock.
         self.clock = 0
         self.fleet = True
@@ -211,6 +233,19 @@ class _World:
             src, controls, "", actor="human:ana@acme.com", version=1
         )
 
+    def lag(self, *stores: str) -> None:
+        """From now on, a read of `stores` ("state", "rows", "cursor") outside
+        `sequential_reads()` answers them as they are now: a replica that sees none of the
+        later writes."""
+        live = {"state": self.state, "rows": self.table.rows, "cursor": self.cursor}
+        self.behind = {name: dict(live[name]) for name in stores}
+
+    def seen(self, name: str, live: dict[Any, Any]) -> dict[Any, Any]:
+        """`live`, the store `name`, as the read in progress sees it (`lag`)."""
+        if name in self.behind and not sequential_reads_active():
+            return self.behind[name]
+        return live
+
     def run(self, deadline_s: float = 600.0) -> dm.MiningPassResult:
         return asyncio.run(dm.run_pass(deadline_s=deadline_s))
 
@@ -269,7 +304,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
             self.name = name
 
         async def read(self) -> dict[str, Any]:
-            return json.loads(json.dumps(w.cursor.get(self.name) or {}))
+            return json.loads(json.dumps(w.seen("cursor", w.cursor).get(self.name) or {}))
 
         async def write(self, value: dict[str, Any]) -> None:
             w.cursor[self.name] = json.loads(json.dumps(value))
@@ -285,10 +320,22 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     class _State:
         async def get_state(self, org: str, ns: str, key: str) -> str:
-            return w.state.get((org, ns, key), "")
+            return w.seen("state", w.state).get((org, ns, key), "")
+
+        async def get_states(self, org: str, ns: str, keys: Any) -> dict[str, str]:
+            seen = w.seen("state", w.state)
+            return {k: seen[(org, ns, k)] for k in keys if (org, ns, k) in seen}
 
         async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
             w.state[(org, ns, key)] = value
+
+        async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+            w.state_writes += 1
+            w.state.update({(org, ns, k): v for k, v in values.items()})
+
+    async def rows_of(org: str, keys: Any, **_: Any) -> dict[Any, MiningRow]:
+        rows = w.seen("rows", w.table.rows)
+        return {k: r for k in keys if (r := rows.get((org, *k))) is not None}
 
     async def written_since(org: str, version: int, *, limit: int, namespaces: Any) -> Any:
         w.scans.append({"org": org, "version": version, "limit": limit, "namespaces": namespaces})
@@ -389,7 +436,8 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (dm.documents, "written_since", written_since),
         (dm.documents, "mining_heads", heads),
         (dm.discussion_turns, "last_said", last_said),
-        (mining_store, "rows_of", w.table.rows_of),
+        (mining_store, "rows_of", rows_of),
+        (mining_store, "counts", w.table.counts),
         (mining_store, "write", w.table.write),
         (mining_store, "ripe_batch", w.table.ripe_batch),
         (mining_store, "forget", w.table.forget),
@@ -546,12 +594,14 @@ def test_a_native_source_s_mined_map_is_taken_once_and_its_keys_cleared(
     failed tries beside it stay in the sync state."""
     world.write("u1")
     world.write("u2", revision="r2")
-    detail = {"status": "ok", "mined": {"u1": "r1", "u2": "r1"}, "extract_waits": {"u2": 1}}
+    world.write("u3", revision="")
+    mined = {"u1": "r1", "u2": "r1", "u3": ""}
+    detail = {"status": "ok", "mined": mined, "extract_waits": {"u2": 1}}
     world.states["decks"] = {"state_value": "v", "detail": json.dumps(detail)}
     world.run()
-    # u1 at its mined revision; u2 changed since its sync mined it.
+    # u1 and u3 at their mined revisions, u3's none; u2 changed since its sync mined it.
     assert world.uris_mined() == ["u2"]
-    assert world.table.of("u1").state == "mined"
+    assert world.table.of("u1").state == world.table.of("u3").state == "mined"
     after = json.loads(world.states["decks"]["detail"])
     assert after == {"status": "ok"} and world.states["decks"]["state_value"] == "v"
 
@@ -562,19 +612,33 @@ def test_a_native_source_s_imported_rows_are_read_where_they_were_written(
     """Fails when the pass that records a native source's mined revisions reads those rows
     back from a replica that has not seen them yet: its documents are made pending over
     them and mined again."""
-    from server.core.ch import sequential_reads_active
-
     world.write("u1")
     world.states["decks"] = {"state_value": "v", "detail": json.dumps({"mined": {"u1": "r1"}})}
-    rows_of = world.table.rows_of
-
-    async def lagging(org: str, keys: Any, **kw: Any) -> dict[Any, MiningRow]:
-        # A replica that missed every write of the pass answers no row.
-        return await rows_of(org, keys, **kw) if sequential_reads_active() else {}
-
-    monkeypatch.setattr(mining_store, "rows_of", lagging)
+    world.lag("rows")
     world.run()
     assert world.mined == [] and world.table.of("u1").state == "mined"
+
+
+def test_a_later_pass_carrying_a_native_source_s_backfill_on_mines_no_imported_document(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that carries on the backfill of a native source whose mined
+    revisions an earlier pass, maybe another process's, recorded reads those rows from a
+    replica behind on that write: each document its sync mined is mined a second time."""
+    world.write("u1")
+    world.write("u2")
+    detail = {"mined": {"u1": "r1", "u2": "r1"}}
+    world.states["decks"] = {"state_value": "v", "detail": json.dumps(detail)}
+    world.lag("rows")
+    # The pass that records them runs out of its discovery share before the first page.
+    checks = iter([True])
+    with monkeypatch.context() as m:
+        m.setattr(dm.PassClock, "time_to_scan", lambda self: next(checks, False))
+        world.run()
+    assert world.cursor[f"discovery/{ORG}"]["backfill"] == [DECKS]
+    world.run()
+    assert world.mined == [] and world.cursor[f"discovery/{ORG}"]["backfill"] == []
+    assert {world.table.of(u).state for u in ("u1", "u2")} == {"mined"}
 
 
 # --- Mining ---
@@ -594,6 +658,20 @@ def test_a_document_is_mined_as_the_source_s_work(world: _World) -> None:
     assert (row.state, row.mined_revision, row.tries) == ("mined", "r1", 0)
     assert row.mined_at is not None and row.spent_usd >= 0
     assert (result.mined, result.failed) == (1, 0)
+
+
+def test_a_document_with_no_revision_is_mined_once(world: _World) -> None:
+    """Fails when a document whose copy records no revision is taken for one mined at it
+    (a new row's mined revision is '' too) and settled with no run, or is mined again at
+    each rewrite of it."""
+    _known(world)
+    world.write("u1", revision="")
+    world.run()
+    row = world.table.of("u1")
+    assert world.uris_mined() == ["u1"] and (row.state, row.mined_revision) == ("mined", "")
+    world.write("u1", revision="")
+    world.run()
+    assert world.uris_mined() == ["u1"]
 
 
 def test_a_document_not_searchable_yet_waits_with_no_try_and_backs_off(world: _World) -> None:
@@ -832,6 +910,20 @@ def test_a_document_mined_while_another_write_touched_its_row_is_not_mined_again
     assert world.uris_mined() == ["u1"]
 
 
+def test_a_mined_outcome_is_recorded_whatever_replica_its_row_s_read_reaches(
+    world: _World,
+) -> None:
+    """Fails when a run's outcome is settled on a read of its row from a replica behind on
+    the pass's write of it: the row reads as gone, the outcome is dropped, and the
+    document is mined and paid for again."""
+    _known(world)
+    world.write("u1")
+    world.lag("rows")
+    world.run()
+    world.run()
+    assert world.uris_mined() == ["u1"] and world.table.of("u1").state == "mined"
+
+
 def test_a_backfill_keeps_where_it_stands_in_the_source_s_namespace_never_in_the_org_cursor(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -955,18 +1047,39 @@ def test_a_source_mining_again_backfills_from_its_first_address(
     world.run()
     world.write("u0", revision="r2")
     world.run()  # the scan reads the write, which no mining source holds
-    lagging = dict(world.state)
-
-    class _Lagging:
-        async def get_state(self, org: str, ns: str, key: str) -> str:
-            return lagging.get((org, ns, key), "")
-
-        async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
-            world.state[(org, ns, key)] = value
-
-    monkeypatch.setattr(dm, "code_index", _Lagging)
+    world.lag("state")
     world.sources[0] = _drive()
     world.pages.clear()
+    world.run()
+    assert world.pages[0] == ("source:decks", "") and world.uris_mined() == ["u0"]
+
+
+def test_a_later_pass_carries_a_backfill_on_from_where_it_stands_whatever_replica_it_reads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that carries on a backfill an earlier pass, maybe another
+    process's, started again reads where it stands, or the org's discovery state, from a
+    replica behind on those writes: it resumes where the source's last backfill ended, or
+    takes the source for one whose backlog is known, and a document changed while the
+    source did not mine is never mined."""
+    monkeypatch.setattr(dm, "BACKFILL_PAGE", 2)
+    world.sources.append(_drive("notes", NOTES))  # it keeps the org's scan going
+    for i in range(5):
+        world.write(f"u{i}")
+    _known(world)
+    world.lag("state", "cursor")
+    world.sources[0] = _drive(mine_decisions=False)
+    world.run()
+    world.write("u0", revision="r2")
+    world.run()  # the scan reads the write, which no mining source holds
+    world.sources[0] = _drive()
+    # The pass that finds it mining again resets where its backfill stands, and runs out
+    # of its discovery share before the first page.
+    checks = iter([True])
+    with monkeypatch.context() as m:
+        m.setattr(dm.PassClock, "time_to_scan", lambda self: next(checks, False))
+        world.run()
+    assert world.cursor[f"discovery/{ORG}"]["backfill"] == [DECKS] and world.pages == []
     world.run()
     assert world.pages[0] == ("source:decks", "") and world.uris_mined() == ["u0"]
 
@@ -1091,6 +1204,49 @@ def test_a_stop_in_one_source_ends_every_other_source_s_mining_inside_the_pass(
         assert world.uris_mined() == ["d1"] and world.running == 0
 
     asyncio.run(run())
+
+
+# --- Counts ---
+
+
+def test_the_process_that_scanned_an_org_keeps_its_counts_once_it_has_mined(
+    world: _World,
+) -> None:
+    """Fails when the counts the list reads are not kept after the mining that changed
+    them, leave out a source with no row, are kept by a process that did not scan the
+    org, or are written again with no count changed."""
+    world.sources.append(_drive("notes", NOTES))
+    _known(world)
+    world.write("u1")
+    world.write("u2", searchable=False)
+    world.run()
+    kept = asyncio.run(dm.kept_counts(ORG, world.sources))
+    assert kept[NOTES] == mining_store.Counts()
+    decks = kept[DECKS]
+    assert (decks.pending, decks.mined, decks.reason) == (1, 1, "not_searchable")
+    assert decks.last_mined_at == world.table.of("u1").mined_at
+    writes = world.state_writes
+    world.run()  # u2 waits: no count changed
+    assert world.state_writes == writes
+    world.docs[(NS, "u2")]["live"] = True
+    row = world.table.of("u2")
+    world.table.rows[(ORG, DECKS, NS, "u2")] = dataclasses.replace(row, ripe_at=NOW)
+    world.busy.add(f"decision_mining:discovery:{ORG}")  # another process scans the org
+    world.run()
+    assert world.uris_mined() == ["u1", "u2"] and world.state_writes == writes
+
+
+def test_counts_that_cannot_be_kept_are_noted_and_the_pass_still_mines(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("replica unavailable")
+
+    _known(world)
+    world.write("u1")
+    monkeypatch.setattr(mining_store, "counts", down)
+    result = world.run()
+    assert world.uris_mined() == ["u1"] and result.errors == [f"{ORG}: counts RuntimeError"]
 
 
 def test_only_the_process_that_runs_the_deployment_part_exports_the_held_counts(

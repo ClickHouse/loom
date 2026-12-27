@@ -204,7 +204,8 @@ async def send(
 
 async def mine(org: str, *, only: str = "", deadline_s: float = 600.0) -> Any:
     """One mining pass over the org's active sources, or over its source named `only` in
-    an org other tests share: its discovery, then its ripe rows."""
+    an org other tests share: its discovery, its ripe rows, then the counts the list
+    reads."""
     from server.knowledge.app import decision_mining
     from server.knowledge.domain import mining
     from server.knowledge.store import sources as source_store
@@ -219,6 +220,7 @@ async def mine(org: str, *, only: str = "", deadline_s: float = 600.0) -> Any:
     clock = decision_mining.PassClock.starting(deadline_s)
     ready = await decision_mining.discover(org, sources, clock, result)
     await decision_mining.mine_batch(org, ready, clock, result)
+    await decision_mining.keep_counts(org, sources, result)
     return result
 
 

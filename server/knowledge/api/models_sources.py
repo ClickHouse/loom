@@ -3840,12 +3840,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
     mine_decisions: bool | None = Field(
         None,
-        description="Whether decisions are mined from the source's documents: a source "
-        "shown to every reader of its namespace, native or assigned to a worker (mapped, "
-        "table and push sources included). A connected or crawl source is mirrored and never "
-        "mined. Default unchanged; false stops mining from the next document and leaves the "
-        "decisions already mined; true is refused (BAD_CONFIG) for a mirrored source and a "
-        "rolling gdrive source. For a source assigned to a worker it is sent with no other "
+        description="Turn decision mining of the source's documents on or off; default "
+        "unchanged. A source shown to every reader of its namespace mines, native or assigned "
+        "to a worker (mapped, table and push sources included); a connected or crawl source "
+        "is mirrored and never mined. false stops mining from the next document and leaves "
+        "the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source and "
+        "a rolling gdrive source. For a source assigned to a worker it is sent with no other "
         "change, by a namespace admin, and answers 503 rollout_incomplete until every Loom "
         "process mines with the decision mining worker.",
     )

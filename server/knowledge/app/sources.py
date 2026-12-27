@@ -2121,7 +2121,7 @@ async def handle_knowledge_source_list(
         mirror_figures_shown=mirror_figures_shown(),
         sync_block_shown=synced,
     )
-    await _fill_mining(input.org, found, entries, synced)
+    await _fill_mining(input.org, found, entries, synced, op="knowledge.source.list")
     applied = await _fill_unresolved(input, found, entries)
     # The sources whose sync counts the caller is shown.
     counted = {s.name for s, d in zip(found, shown_details, strict=True) if d and domain.served(s)}
@@ -2718,7 +2718,7 @@ async def handle_knowledge_source_inspect(
         )
         await _fill_mailboxes([src], [output], states, viewer, op="knowledge.source.inspect")
         if _sync_block_shown(src, details):
-            await _fill_mining(src.org, [src], [output], {src.name})
+            await _fill_mining(src.org, [src], [output], {src.name}, op="knowledge.source.inspect")
         await _fill_access_counts(
             src.org,
             src.namespace,
@@ -5474,12 +5474,20 @@ def _mines(src: KnowledgeSource, view: GovernanceView | None) -> bool:
 
 
 async def _fill_mining(
-    org: str, found: Sequence[KnowledgeSource], entries: Sequence[Any], shown: Collection[str]
+    org: str,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[Any],
+    shown: Collection[str],
+    *,
+    op: str,
 ) -> None:
     """The mining counts of each entry that mines and whose sync block the caller is shown
-    (`shown`, by name): from the mining worker's rows, one statement for the page, once
-    every live process runs DECISION_MINING_MIGRATION. Before then an older process mines
-    in its sync pass, and the counts its sync state holds stand."""
+    (`shown`, by name): as the mining worker's last pass over the org kept them, one point
+    read for the page, once every live process runs DECISION_MINING_MIGRATION. Before then
+    an older process mines in its sync pass, and the counts its sync state holds stand, as
+    they do when the read fails."""
+    from server.knowledge.app import decision_mining  # it imports the sync
+
     mined = [
         (s, e)
         for s, e in zip(found, entries, strict=True)
@@ -5487,7 +5495,11 @@ async def _fill_mining(
     ]
     if not mined or not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return
-    counts = await mining_store.counts(org, [s.source_id for s, _ in mined])
+    try:
+        counts = await decision_mining.kept_counts(org, [s for s, _ in mined])
+    except Exception as exc:  # noqa: BLE001 — the counts must not fail the source read
+        degradations.partial(op, "mining_counts_unread", exc)
+        return
     for s, e in mined:
         c = counts.get(s.source_id) or mining_store.Counts()
         e.sync.pending_extract = c.pending

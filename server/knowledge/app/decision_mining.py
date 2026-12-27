@@ -28,14 +28,18 @@ model calls and the namespace's share of its daily cost cap
 the revision and given up after `failures.GIVE_UP_PASSES`; a document that ran out of a
 whole pass's read time is given up at once. Nothing runs before every live process runs
 `DECISION_MINING_MIGRATION`.
+
+Counts. Once it has mined, the process that scanned an org counts each of its mining
+sources' rows by state and keeps them in a state row of the source's namespace
+(`keep_counts`), which `knowledge.source.list` and `inspect` read (`kept_counts`).
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import itertools
+import json
 import logging
 import time
 from collections import defaultdict
@@ -49,6 +53,7 @@ from server.code.app.reads import code_index
 from server.core import instances, leases, org_registry, source_context
 from server.core.background import TaskSet, gather_or_cancel
 from server.core.ch import sequential_reads
+from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import LLMDisabledError
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
@@ -151,6 +156,8 @@ class MiningPassResult:
     # What stops every org's mining: a hold on every org's calls, no model, or a stop.
     stop: str = ""
     tally: SourceTally = field(default_factory=SourceTally)
+    # The orgs this process scanned (`discover`), whose counts it keeps once it has mined.
+    scanned: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -224,6 +231,12 @@ def _position_key(source_id: str) -> str:
     return f"{CURSOR_NS}/backfill/{source_id}"
 
 
+def _counts_key(source_id: str) -> str:
+    """The `loom.code_index_state` key of a source's counts (`keep_counts`), beside where
+    its backfill stands."""
+    return f"{CURSOR_NS}/counts/{source_id}"
+
+
 def _version(row: MiningRow | None) -> int:
     return max(row.version + 1 if row is not None else 0, time.time_ns())
 
@@ -242,6 +255,7 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
     # The orgs whose discovery state stays: those with a source that mines, and those
     # whose sources this pass does not read.
     kept: set[str] = set()
+    mining_of: dict[str, list[Mining]] = {}
     for s in await source_store.all_active_sources():
         if not org_registry.takes_work(s.org, refused):
             kept.add(s.org)
@@ -257,6 +271,7 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
             if not (sources := await mining_sources(org, by_org[org])):
                 continue
             kept.add(org)
+            mining_of[org] = sources
             if clock.time_to_scan():
                 ready = await discover(org, sources, clock, result)
             else:
@@ -271,6 +286,8 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
     await _forget_stopped(kept, result)
     result.orgs = len(work)
     await _mine_orgs(work, clock, result)
+    for org in result.scanned:
+        await keep_counts(org, mining_of[org], result)
     result.tally.note("mining", {org for org, _ in work}, unit="documents", least=_LEAST_TRIES)
     if not leader.runs_deployment_part():
         # The counts are every pod's: one process exports them, and they stand for none here.
@@ -336,16 +353,24 @@ async def discover(
 async def last_ready(org: str, sources: list[Mining]) -> list[Mining]:
     """The sources of `sources` the org's last scan left ready: mining then, and with
     their backfill ended."""
-    state = await _cursor(org).read()
+    state = await _state(org)
     known, backfill = set(state.get("mining") or []), set(state.get("backfill") or [])
     return [m for m in sources if m.sid in known and m.sid not in backfill]
+
+
+async def _state(org: str) -> dict[str, Any]:
+    """An org's discovery state as its last writer left it, which may be another process's
+    pass a moment ago: a replica behind on that write would take a source in backfill for
+    one whose backlog is known."""
+    with sequential_reads():
+        return await _cursor(org).read()
 
 
 async def _discover(
     org: str, sources: list[Mining], clock: PassClock, result: MiningPassResult
 ) -> list[Mining]:
     cursor = _cursor(org)
-    state = await cursor.read()
+    state = await _state(org)
     now_version = time.time_ns() - DIRTY_GRACE_S * 10**9
     ids = {m.sid for m in sources}
     known = set(state.get("mining") or [])
@@ -356,14 +381,12 @@ async def _discover(
     # With no source mining before, the scan starts at now: the backfill covers the rest.
     version = int(state["version"]) if known & ids and state.get("version") else now_version
     homes = _Homes(sources)
-    # Whether this pass recorded mined rows, which its reads of the rows must see.
-    imported = False
     for m in sources:
         if m.sid in starting:
             # A native source's first backfill takes what its sync mined before the scan
             # makes any of its documents pending.
             if served(m.src):
-                imported = await _import_mined(m) or imported
+                await _import_mined(m)
             await code_index().set_state(org, m.src.namespace, _position_key(m.sid), "")
     if starting:
         # Named before any page is read: a pass cut short leaves each backfill where it
@@ -375,7 +398,7 @@ async def _discover(
         found = await documents.written_since(
             org, version, limit=DISCOVERY_PAGE, namespaces=homes.namespaces
         )
-        await _pend(org, homes, [(ns, uri) for ns, uri, _ in found], result, fresh=imported)
+        await _pend(org, homes, [(ns, uri) for ns, uri, _ in found], result)
         if len(found) < DISCOVERY_PAGE:
             # Every write older than the clock's grace is read; a later one has a later
             # version.
@@ -387,12 +410,10 @@ async def _discover(
             continue
         if not clock.time_to_scan():
             break  # the rest stay in backfill for a later pass
-        # A starting source's position was just reset: a replica may still hold the one
-        # its last backfill left, so it is not read back.
-        after = "" if m.sid in starting else None
-        if await _backfill(m, homes, clock, result, after=after, fresh=imported):
+        if await _backfill(m, homes, clock, result):
             backfill.discard(m.sid)
     await cursor.write({"version": version, "mining": sorted(ids), "backfill": sorted(backfill)})
+    result.scanned.append(org)
     return [m for m in sources if m.sid not in backfill]
 
 
@@ -441,28 +462,21 @@ class _Homes:
         )
 
 
-async def _backfill(
-    m: Mining,
-    homes: _Homes,
-    clock: PassClock,
-    result: MiningPassResult,
-    *,
-    after: str | None,
-    fresh: bool,
-) -> bool:
-    """Page `m`'s stored documents into pending rows from the address `after`, or from
-    where its backfill stands (None), up to BACKFILL_PAGES pages while `clock`'s discovery
-    share lasts, keeping where it stands after each full page; whether the source has no
-    more. `fresh` as `_pend` takes it."""
+async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPassResult) -> bool:
+    """Page `m`'s stored documents into pending rows from where its backfill stands, up to
+    BACKFILL_PAGES pages while `clock`'s discovery share lasts, keeping where it stands
+    after each full page; whether the source has no more."""
     src = m.src
     key = _position_key(m.sid)
-    if after is None:
+    # Its last writer, a reset at the start or a page, may be another process's pass a
+    # moment ago: a replica behind on a reset answers where an earlier backfill ended.
+    with sequential_reads():
         after = await code_index().get_state(src.org, src.namespace, key)
     for _ in range(BACKFILL_PAGES):
         uris = await source_store.page_addresses(
             src.org, src.namespace, copy_tag(src), after, BACKFILL_PAGE
         )
-        await _pend(src.org, homes, [(src.namespace, u) for u in uris], result, fresh=fresh)
+        await _pend(src.org, homes, [(src.namespace, u) for u in uris], result)
         if len(uris) < BACKFILL_PAGE:
             return True
         after = uris[-1]
@@ -472,10 +486,10 @@ async def _backfill(
     return False
 
 
-async def _import_mined(m: Mining) -> bool:
+async def _import_mined(m: Mining) -> None:
     """Record as mined each revision a native source's sync state records as mined
-    (`mined`, address -> revision), for each document with no row yet, then clear that
-    map and the failed tries beside it (`_clear_mined`); whether it recorded a row."""
+    (`mined`, address -> revision, '' for a document with none), for each document with no
+    row yet, then clear that map and the failed tries beside it (`_clear_mined`)."""
     src = m.src
     with sequential_reads():
         states = await source_store.read_states(
@@ -483,11 +497,12 @@ async def _import_mined(m: Mining) -> bool:
         )
     detail = json_object((states.get(src.name) or {}).get("detail", ""))
     stored = detail.get("mined")
-    found = {u: r for u, r in (stored if isinstance(stored, dict) else {}).items() if r}
-    recorded: list[MiningRow] = []
+    found = {
+        u: r for u, r in (stored if isinstance(stored, dict) else {}).items() if isinstance(r, str)
+    }
     if found:
         keys = [(src.source_id, src.namespace, u) for u in found]
-        rows = await store.rows_of(src.org, keys)
+        rows = await _rows(src.org, keys)
         at = datetime.fromtimestamp(0, UTC)  # unknown: a mined row is never chosen
         recorded = [
             MiningRow(
@@ -509,7 +524,6 @@ async def _import_mined(m: Mining) -> bool:
         await store.write(src.org, recorded)
     if "mined" in detail or "extract_waits" in detail:
         await _clear_mined(src)
-    return bool(recorded)
 
 
 async def _clear_mined(src: KnowledgeSource) -> None:
@@ -539,18 +553,11 @@ async def _clear_mined(src: KnowledgeSource) -> None:
 
 
 async def _pend(
-    org: str,
-    homes: _Homes,
-    keys: Sequence[tuple[str, str]],
-    result: MiningPassResult,
-    *,
-    fresh: bool,
+    org: str, homes: _Homes, keys: Sequence[tuple[str, str]], result: MiningPassResult
 ) -> None:
     """Bring the rows of the documents `keys` (namespace, address) up to their heads: a
     removed document's row is deleted, a live one whose revision is neither the row's nor
-    the one last mined becomes pending. A document no mining source wrote is left out.
-    `fresh`: the pass recorded rows (`_import_mined`), so they are read with sequential
-    consistency, where a replica that has not seen them would make them pending again."""
+    the one last mined becomes pending. A document no mining source wrote is left out."""
     by_ns: dict[str, set[str]] = defaultdict(set)
     for ns, uri in keys:
         if ns in homes.by_namespace:
@@ -563,8 +570,7 @@ async def _pend(
         wanted = [(m.sid, ns, h["source_uri"]) for m, h in live] + [
             (m.sid, ns, uri) for uri in gone for m in homes.by_namespace[ns]
         ]
-        with sequential_reads() if fresh else contextlib.nullcontext():
-            rows = await store.rows_of(org, wanted)
+        rows = await _rows(org, wanted)
         forgotten = sorted({uri for _sid, _ns, uri in rows} & set(gone))
         await store.forget(org, ns, forgotten)
         result.forgotten += len(forgotten)
@@ -587,6 +593,17 @@ async def _pend(
         ]
         await store.write(org, writes)
         result.discovered += len(writes)
+
+
+async def _rows(
+    org: str, keys: Sequence[tuple[str, str, str]]
+) -> dict[tuple[str, str, str], MiningRow]:
+    """The mining rows of `keys` as their last writer left them. Each read decides a write
+    of the rows, and that writer may be another process's pass a moment ago (an import, a
+    page of a backfill, a settle) or this one's: a replica behind on it would make a
+    document mined before pending again, or drop the outcome of a paid run."""
+    with sequential_reads():
+        return await store.rows_of(org, keys)
 
 
 def pending_row(
@@ -614,6 +631,74 @@ def pending_row(
         mined_revision=row.mined_revision if row is not None else "",
         mined_at=row.mined_at if row is not None else None,
         version=_version(row),
+    )
+
+
+# --- Counts ---
+
+
+async def keep_counts(org: str, sources: Sequence[Mining], result: MiningPassResult) -> None:
+    """Keep the counts of the rows of `sources` (`store.counts`) where
+    `knowledge.source.list` and `inspect` read them (`kept_counts`): one statement over
+    every row of the org's sources a pass, rather than one at every read, and a state row
+    written only where a count changed."""
+    try:
+        counted = await store.counts(org, [m.sid for m in sources])
+        by_ns: dict[str, dict[str, str]] = defaultdict(dict)
+        for m in sources:
+            c = counted.get(m.sid) or store.Counts()
+            by_ns[m.src.namespace][_counts_key(m.sid)] = _counts_json(c)
+        for ns, values in sorted(by_ns.items()):
+            # Another process's pass may have written them a moment ago.
+            with sequential_reads():
+                stored = await _states(org, ns, sorted(values))
+            if changed := {k: v for k, v in values.items() if stored.get(k) != v}:
+                await code_index().set_states(org, ns, changed)
+    except Exception as e:  # noqa: BLE001 — the counts must not fail the mined pass
+        log.warning("%s: counts of %s not kept: %s", WORKER, org, e)
+        result.errors.append(f"{org}: counts {type(e).__name__}")
+
+
+async def kept_counts(org: str, sources: Sequence[KnowledgeSource]) -> dict[str, store.Counts]:
+    """source id -> the counts the last pass that scanned its org kept (`keep_counts`), for
+    each of `sources` with some: one point read for each namespace."""
+    by_ns: dict[str, list[str]] = defaultdict(list)
+    for s in sources:
+        by_ns[s.namespace].append(s.source_id)
+    found: dict[str, store.Counts] = {}
+    for ns, ids in sorted(by_ns.items()):
+        stored = await _states(org, ns, [_counts_key(i) for i in ids])
+        for i in ids:
+            if raw := stored.get(_counts_key(i)):
+                found[i] = _counts_of(raw)
+    return found
+
+
+async def _states(org: str, ns: str, keys: list[str]) -> dict[str, str]:
+    """The values of the namespace's state rows `keys`, a form field's worth of keys a
+    read."""
+    found: dict[str, str] = {}
+    for part in chunks(keys):
+        found.update(await code_index().get_states(org, ns, part))
+    return found
+
+
+def _counts_json(c: store.Counts) -> str:
+    """`c` as its state row holds it."""
+    at = c.last_mined_at.isoformat() if c.last_mined_at is not None else ""
+    return json.dumps({**dataclasses.asdict(c), "last_mined_at": at}, sort_keys=True)
+
+
+def _counts_of(raw: str) -> store.Counts:
+    """The counts a state row holds (`_counts_json`); a field it lacks reads 0 or ''."""
+    kept = json.loads(raw)
+    at = str(kept.get("last_mined_at") or "")
+    return store.Counts(
+        pending=int(kept.get("pending", 0)),
+        mined=int(kept.get("mined", 0)),
+        failed=int(kept.get("failed", 0)),
+        last_mined_at=datetime.fromisoformat(at) if at else None,
+        reason=str(kept.get("reason", "")),
     )
 
 
@@ -803,7 +888,9 @@ async def _mine_row(
         result.forgotten += 1
         return None
     revision = mining.mined_revision(head)
-    if revision == row.mined_revision:
+    # A row never mined has '' too: a document with no revision is mined, and once mined
+    # `pending_row` keeps it from being pending again at ''.
+    if revision and revision == row.mined_revision:
         await _settle(org, row, _at(row, revision, state="mined", reason=""))
         return None
     if mining.machine_authored(head):
@@ -1037,7 +1124,7 @@ async def _wait_all(
     reached the row since it was chosen: each stays ripe and is chosen again."""
     result.waiting += len(rows)
     changed = [r for r in rows if (r.state, r.reason) != ("waiting", why)]
-    current = await store.rows_of(org, [r.key for r in changed])
+    current = await _rows(org, [r.key for r in changed])
     await store.write(
         org,
         [
@@ -1054,7 +1141,7 @@ async def _settle(org: str, chosen: MiningRow, after: MiningRow) -> None:
     meanwhile keeps no row, one the scan made pending again at a newer revision stays
     pending, recording what was mined, and one still at the mined revision is mined, so
     it is not mined again. Any other outcome is left to the newer write."""
-    current = (await store.rows_of(org, [chosen.key])).get(chosen.key)
+    current = (await _rows(org, [chosen.key])).get(chosen.key)
     if current is None:
         return
     if current.version != chosen.version:
@@ -1081,6 +1168,8 @@ __all__ = [
     "MiningPassResult",
     "counts_as_try",
     "discover",
+    "keep_counts",
+    "kept_counts",
     "last_ready",
     "lease_name",
     "mine_batch",

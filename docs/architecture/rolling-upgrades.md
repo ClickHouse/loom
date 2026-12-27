@@ -24000,14 +24000,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), so a source that only N
      replicas sync waits for its mining, a delay that loses nothing. At its first pass
      over a native source the worker records as mined each revision the source's `mined`
-     key names, then removes both keys, and that pass reads the rows back with sequential
-     consistency, so no document N-1 mined is mined again. Where a source's backfill
-     stands is a `loom.code_index_state` row of its namespace under the
-     `decision_mining/` prefix, which N's `CodeRepo.state_generation` leaves out; N-1
-     writes none, and after a rollback it counts the rows N left, which no longer move.
+     key names, then removes both keys. Every read of the rows is sequentially
+     consistent, whichever process's pass carries the backfill on, so no document N-1
+     mined is mined again. Where a source's backfill stands, and the counts of its rows,
+     are `loom.code_index_state` rows of its namespace under the `decision_mining/`
+     prefix, which N's `CodeRepo.state_generation` leaves out; N-1 writes none, and after
+     a rollback it counts the rows N left, which no longer move.
      `knowledge.source.list` and `knowledge.source.inspect` serve `pending_extract`,
      `extract_error`, `extracted`, `unextracted` and `last_extracted_at` from the sync
-     state until then and from the worker's rows after, with `flagged_pinned` 0. A
+     state until then and from the counts the worker keeps after, with `flagged_pinned`
+     0. A
      `knowledge.source.update` that sets `mine_decisions` on a source assigned to a
      worker answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then; N-1 refuses
      `mine_decisions: true` on such a source with 422, as a source it never mines. The

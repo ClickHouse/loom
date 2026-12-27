@@ -346,8 +346,9 @@ class CodeRepoBase:
         group of keys one bound parameter carries (`chunks`), at a version past every
         key's newest row in the group, on ClickHouse's clock. The floor is the newest
         version among the group's keys, which `set_state` avoids for keys a previous
-        build writes on its own clock; this is for the stale marks, which no other build
-        writes, so a full tree of them costs a few reads instead of one a key."""
+        build writes on its own clock; this is for keys no other build writes (the stale
+        marks, a mining source's counts), so a full tree of them costs a few reads instead
+        of one a key."""
         for keys in chunks(sorted(values)):
             with own_write_reads():  # the newest row may have landed a moment ago elsewhere
                 row = await self._ch.query_one(
