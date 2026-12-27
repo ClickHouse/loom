@@ -13659,7 +13659,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 610. **Rolling Drive sources** (`328_gdrive_rolling_gate.sql`, no statement;
      `sources.GDRIVE_ROLLING_MIGRATION`). N keeps every Drive source's copies under a
      rolling window ([rolling sources](source-governance.md#rolling-sources)). From N's
-     deploy, with no gate, N mines no Drive source (`sources.mines`),
+     deploy, with no gate, N mines no Drive source (`mining.mines`),
      `loom decisions extract` refuses a copy of one, N's writes of a Drive copy stamp
      `source_terms: rolling` and `derived_at` and reuse no stored vector, a
      `memory.ask` over a Drive passage skips the LLM response cache and stores no
@@ -23990,7 +23990,100 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_email_thread_put.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-973. **The ledger digest of `knowledge.move` and `governance.declassify` covers no
+973. **Decisions are mined by the decision mining worker only once every live build
+     leaves mining to it** (`488_decision_mining.sql`, additive: the table
+     `decision_mining` and one string column `knowledge_source_controls.mining_json` with
+     an empty default). N's sync pass mines nothing; N-1's mines the sources it syncs, as
+     it did, and records them in the sync state's `mined` and `extract_waits` keys, which
+     N's writes of the state keep. N's worker (`decision_mining`) runs no pass until
+     every live replica runs migration 488
+     (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), so a source that only N
+     replicas sync waits for its mining, a delay that loses nothing. At its first pass
+     over a native source the worker records as mined each revision the source's `mined`
+     key names, then removes both keys. Every read of the rows that a write of them
+     follows (the import, a page of the backfill or the scan, the settle of a run) is
+     sequentially consistent, whichever process's pass carries the backfill on, and so is
+     the read again of a source's chosen rows once its lease is held, so no document N-1
+     mined is mined again. The choice of ripe rows and the counts are not. Where a
+     source's backfill stands, and the counts of its rows, are `loom.code_index_state`
+     rows of its namespace under the `decision_mining/` prefix, which N's
+     `CodeRepo.state_generation` leaves out; N-1 writes none, and after a rollback it
+     counts the rows N left, which no longer move.
+     `knowledge.source.list` and `knowledge.source.inspect` serve `pending_extract`,
+     `extract_error`, `extracted`, `unextracted` and `last_extracted_at` from the sync
+     state until then and from the counts the worker keeps after, with `flagged_pinned` 0. A
+     `knowledge.source.update` that sets `mine_decisions` on a source assigned to a
+     worker answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then; N-1 refuses
+     `mine_decisions: true` on such a source with 422, as a source it never mines. The
+     worker books its calls as `worker.decision_mining`, which its share of the daily cap
+     (`knowledge_source_sync_cap_share`) reads, so on the day the last N-1 replica stops
+     the calls its sync booked as `worker.knowledge_source_sync` count only in the whole
+     cap.
+     **Rollback**: N-1 reads neither the table nor `mining_json`, so it mines no assigned
+     source, and its sync pass mines again each document of a native source whose
+     `mined` key N removed, a model call a document within each pass's read time. An N-1
+     write of a source's controls stores the row without `mining_json`, so an assigned
+     source's switch reads off again when N is back.
+     `tests/unit/test_decision_mining_pass.py`,
+     `tests/unit/test_source_mining_switch.py` and
+     `tests/integration/test_source_sync_mining_moved.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+974. **`memory.ask` reads the turns of a count question and of waiting batches inside
+     its caller's session reach, and stores no answer that read a raw turn** (no
+     migration; a stored answer's key changes; no wire field added or removed). N reads
+     the turns that state a value a count question names, and the turns of a batch still
+     waiting for extraction, inside the caller's session reach and the request's read
+     scope, as `memory.recall` reads the dated turns: where the caller reads only its
+     own sessions, the turns its writer list wrote. A waiting batch's writer is whom its
+     replay stamps its turns with: the `session_owner` its stored request carries, else
+     its enqueuer, and a batch that names neither is nobody's; a batch queued before the
+     retention window's start is not read. N's first read also binds the user the ask
+     names, and its second the session of a token bounded to one. N-1 reads the first by
+     the request's read scope alone and the second by the agent and user the ask names.
+     So while both builds serve, the same ask can read more turns on N-1 than on N. N
+     answers from the turns it reads and refuses nothing, and a namespace directory it
+     cannot read gives it none of those turns, which `degraded` names. Where stored
+     answers are on, by `LOOM_MEMORY_ASK_PRECEDENTS` or by a request's
+     `precedents: true`, which overrides the setting, N stores no answer of an ask that
+     read a raw turn: a waiting batch's, a literal turn, a dated turn of the order
+     window or of the second reading, or a turn of the deep pass, whose answers alone
+     N-1 leaves unstored. The two builds hash different shapes for a stored answer: N
+     adds a mark to the shape a stored answer is keyed by (`ask_shape_sha256`), since a
+     stored answer names no caller's reach and N-1 may have written one from a turn a
+     later caller does not read. So N serves no answer N-1 stored and N-1 none N stored.
+     Each build stores and serves its own while both serve, so N-1 can still serve an
+     answer it wrote from such turns. A question whose answer N-1 stored misses once on
+     N, which stores its own answer unless the ask read a raw turn, and the rows N-1
+     stored expire by the table's TTL, at a merge once 30 days have passed since each
+     was written. No operator step is needed. After a rollback N-1 serves none of the
+     answers N stored. A rollback needs no step.
+     `tests/unit/test_ask_literal_evidence.py`, `tests/unit/test_pending_evidence.py`,
+     `tests/unit/test_extraction_jobs.py` and
+     `tests/unit/test_ask_holds_out_external_turns.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+975. **A search's memory leg names the namespaces the vector search of its question
+     ended before** (no migration; no field added). On `search.query` and
+     `memory.search`, N answers the memory coverage leg `partial` with reason
+     `tier_stop` when the vector search of the question ended at a tier of a scoped
+     token's order, names the readable namespaces it ended before in the leg's
+     `namespaces`, and answers `complete: false`; MCP `loom_search` prints the names on
+     a line of their own. N-1 answers the same request with the leg `searched`, so
+     during a rollout one search reads either way by the replica that serves it, with
+     the same hits. `reason` is a string on the wire. No dashboard or chat app build
+     gives the leg a line of its own, with or without words for `tier_stop`: each lists
+     the legs that served no read, and a `partial` leg served its read. The reason's
+     words are in the answer's `summary`, which N words, so a view that shows that
+     sentence reads them whatever its build. N counts each such answer in
+     `loom.search.coverage_incomplete` under `reason` `leg_partial`, so that series
+     rises as replicas run N. A paged `memory.search` of N parks the names with its
+     page under `tier_stopped`, a key N-1 ignores: N-1 serves that page without them,
+     as N serves a page N-1 parked, which holds no such key. Nothing else is stored, so
+     a rollback needs no step. `tests/unit/test_memory_leg_tier_stop.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+976. **The ledger digest of `knowledge.move` and `governance.declassify` covers no
      namespace the row leaves out, the export blanks a copy row's digest beside a blank
      source, and a user's export matches the subject its caller is answered** (no
      migration; the `args` of a `knowledge.move` and a `governance.declassify` ledger

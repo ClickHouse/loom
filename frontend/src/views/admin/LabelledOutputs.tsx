@@ -20,6 +20,7 @@ import { PageLink } from "../../components/PageLink";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toastError } from "../../components/Toast";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { DeclassifyDialog, type DeclassifySelection } from "../../flows/DeclassifyDialog";
@@ -253,6 +254,7 @@ function SegmentList({
   const [declared, setDeclared] = useState<DeclaredRow[]>([]);
   const [external, setExternal] = useState<ExternalCount[]>([]);
   const [disclosures, setDisclosures] = useState<DisclosureRow[]>([]);
+  const [degraded, setDegraded] = useState<string[]>([]);
   const [counts, setCounts] = useState<LabelledCount | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -282,6 +284,7 @@ function SegmentList({
           setDeclared(a.declared);
           setExternal(a.external);
           setDisclosures(a.disclosures);
+          setDegraded(a.degraded);
           setCursor(a.next_cursor);
           setLoaded(true);
         },
@@ -309,6 +312,7 @@ function SegmentList({
       setRows((held) => [...held, ...a.rows]);
       setDeclared((held) => [...held, ...a.declared]);
       setDisclosures((held) => [...held, ...a.disclosures]);
+      setDegraded((held) => [...held, ...a.degraded]);
       setCursor(a.next_cursor);
     } catch (e) {
       if (mounted.current) toastError("Couldn't load more rows", e, { read: true });
@@ -396,6 +400,7 @@ function SegmentList({
   if (view === "disclosures")
     return (
       <div className="space-y-2">
+        <DegradedNotes notes={degraded} />
         {disclosures.length === 0 ? (
           <p className="m-0 text-sm text-text-muted">
             No disclosure published to {namespace} in the last {LISTS_DAYS} days.

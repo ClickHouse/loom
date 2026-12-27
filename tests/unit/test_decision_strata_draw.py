@@ -5,6 +5,7 @@ items a reply names, and erasure's reach into loom.decision_strata."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -226,23 +227,72 @@ def _source(name: str, kind: str = "notion", **fields: Any) -> KnowledgeSource:
 
 def test_a_draw_takes_the_mined_and_the_mirrored_sources_that_are_not_rolling() -> None:
     """Fails when a draw takes a source the miner skips that is not mirrored, or a rolling
-    one, or leaves out a mined or a mirrored source that keeps its copies."""
+    one, or leaves out a mined or a mirrored source that keeps its copies, an assigned one
+    whose controls turn mining on included."""
     mirrored = {"access": "mirrored"}
     assigned = {"credential_mode": "worker", "worker_subject": "sa:scout"}
-    assert app.drawn_from(_source("wiki"))
-    assert app.drawn_from(_source("pages", credential_mode="connected", **mirrored))
-    assert app.drawn_from(_source("notes", "mcp", **assigned, **mirrored))
-    assert not app.drawn_from(_source("wiki", mine_decisions=False))
-    assert not app.drawn_from(_source("notes", "mcp", **assigned))  # written by a worker
+    on = '{"mine_decisions": true}'
+    assert app.drawn_from(_source("wiki"), "")
+    assert app.drawn_from(_source("pages", credential_mode="connected", **mirrored), "")
+    assert app.drawn_from(_source("notes", "mcp", **assigned, **mirrored), "")
+    assert not app.drawn_from(_source("wiki", mine_decisions=False), on)
+    # An assigned source's switch is its controls', never its row's.
+    assert not app.drawn_from(_source("notes", "mcp", **assigned), "")
+    assert app.drawn_from(_source("notes", "mcp", **assigned), on)
     # Its kind's terms keep a copy for a window, the mirrored one's too.
-    assert not app.drawn_from(_source("drive", "gdrive"))
-    assert not app.drawn_from(_source("drive", "gdrive", **mirrored))
+    assert not app.drawn_from(_source("drive", "gdrive"), "")
+    assert not app.drawn_from(_source("drive", "gdrive", **mirrored), "")
     # Attested and setting no window, it keeps its copies as any source, and is mined.
     attested = {"terms_attestation": {"at": "2027-01-01T00:00:00+00:00", "sha256": "0" * 64}}
-    assert app.drawn_from(_source("drive", "gdrive", kind_options=attested))
+    assert app.drawn_from(_source("drive", "gdrive", kind_options=attested), "")
     assert not app.drawn_from(
-        _source("drive", "gdrive", kind_options={**attested, "rolling_days": 30})
+        _source("drive", "gdrive", kind_options={**attested, "rolling_days": 30}), ""
     )
+
+
+async def test_a_draw_reads_the_switch_of_an_assigned_source_from_its_controls(
+    held: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a draw leaves out an assigned source whose controls turn mining on, or
+    reads controls for a source whose switch is its row's."""
+    from server.knowledge.domain import source_controls as controls_domain
+    from server.knowledge.store import source_controls as controls_store
+
+    worker = {"credential_mode": "worker", "worker_subject": "sa:scout"}
+    on, off = _source("notes", "mcp", **worker), _source("tickets", "mcp", **worker)
+    asked: list[list[str]] = []
+    drawn: list[list[str]] = []
+
+    def row(src: KnowledgeSource, mining_json: str) -> dict[str, Any]:
+        controls = controls_domain.defaults(src.kind, src.source_id)
+        controls = dataclasses.replace(controls, mining_json=mining_json)
+        return controls_store.controls_row(src, controls, "", actor="human:ana@acme.com", version=1)
+
+    async def latest_task(org: str, namespace: str) -> None:
+        return None
+
+    async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
+        return [_source("wiki"), on, off]
+
+    async def read_controls(org: str, namespace: str, names: list[str]) -> dict[str, Any]:
+        asked.append(sorted(names))
+        return {"notes": row(on, '{"mine_decisions": true}'), "tickets": row(off, "")}
+
+    async def mirrors_of(org: str, namespaces: list[str], *, live_only: bool) -> dict[str, str]:
+        return {}
+
+    async def drawn_rows(org: str, namespace: str, rule: Any, mining: list[str], *_: Any) -> Any:
+        drawn.append(mining)
+        raise LookupError
+
+    monkeypatch.setattr(app.store, "latest_task", latest_task)
+    monkeypatch.setattr(app, "list_sources", list_sources)
+    monkeypatch.setattr(app, "read_controls", read_controls)
+    monkeypatch.setattr(app, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(app, "_drawn_rows", drawn_rows)
+    with pytest.raises(LookupError):
+        await app.draw(_input("draw"))
+    assert drawn == [["wiki", "notes"]] and asked == [["notes", "tickets"]]
 
 
 # --- the fleet gate -------------------------------------------------------------------------

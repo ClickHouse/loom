@@ -4063,10 +4063,9 @@ turn finished, and `sync_now` answers the earliest time the turn starts as
 is finished once `sync.requested_at` is empty again. The turns started this way handle
 `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` documents per sync interval between
 them, one sync turn's budget, and a source they leave part-way is finished by the sync
-worker's pass. They mine nothing: a document such a
-turn writes is [mined](#mining-decisions) by the source's next turn in the sync worker's
-pass, which also updates `sync.pending_extract`. A workers pod does not count a prompt
-turn as a recent turn, so the next pass to reach the source runs that turn.
+worker's pass. A document such a turn writes is [mined](#mining-decisions) by the
+decision mining worker as any other. A workers pod does not count a prompt turn as a
+recent turn, so the next pass to reach the source runs that turn.
 
 `loom knowledge source sync-now` records the request from the command line (`--full`
 asks for every document, and `--accept-absent` for the full turn that retires what
@@ -4872,24 +4871,59 @@ namespace.
 
 ### Mining decisions
 
-After every source's turn, the same pass mines for decisions each of the source's
-documents whose stored revision is not the one last mined for it, oldest first, with
-the extraction `loom decisions extract --apply` runs
+The `decision_mining` worker mines decisions from the documents of every source that
+mines, with the extraction `loom decisions extract --apply` runs
 ([extract decisions from a document](tasks-and-decisions.md#extract-decisions-from-a-document)).
-The revision a document was mined at is recorded only once its extraction is done, so a
-document written by a turn that failed or was stopped is mined on a later pass, as is
-one synced while no extraction ran. The rows go to the source's namespace, each citing
-its document in `source_resource_id`, written through `decision.record` as agent
-`loom-decisions` with the actor `worker:knowledge-source-sync` and the audit row the
-transport would write. A decision carries the removals its document's label passes on,
-and a document whose label names a namespace is not mined
-([labels](tasks-and-decisions.md#extract-decisions-from-a-document)): it waits as a
-document whose extraction fails. One whose label cannot be stored yet (a live build that
-does not keep a decision's removals) or read is tried again on a later pass, with no
-failed try counted. When the document carries no label of its own, every document of the
-namespace waits with it, so the source's turn stops there; otherwise the turn goes on.
-A document written again while the run read it waits the same way, alone: a later pass
-mines the new revision under its own label.
+A source mines when its documents are stored in its namespace and shown to every reader
+of it, native or assigned to a worker subject (a mapped, table or push source included),
+and its switch is on. A mirrored source never mines, nor does a rolling Drive source,
+whose copies are derived again within its window while a decision would outlive them.
+The rows go to the source's namespace, each citing its document in
+`source_resource_id`, written through `decision.record` as agent `loom-decisions` with
+the actor `worker:knowledge-source-sync` and the audit row the transport would write.
+
+Each pass finds the documents written since its last one with one scan of the
+namespaces that hold a mining source's documents, and records each one's mining state
+in `loom.decision_mining`: a document whose revision is not the one last mined becomes
+pending. A source that starts mining is first backfilled: its stored documents are paged
+into pending rows over as many passes as they take, and it is mined only once its whole
+backlog is known. A native source's first backfill takes the revisions its sync state
+records as mined, so nothing is mined twice. The pass then mines each source's ripe
+documents newest said first: a document was said at its last message (from its turn
+map), else at its item time. A thread (a chat, an issue thread or an email thread) is
+ripe once the quiet period has passed since its last message, so a
+conversation still going is mined once it settles, and a later message makes it pending
+again with a later time. The quiet period is `knowledge_mining_quiet_period_seconds`,
+six hours by default. A change of it applies to threads found after it; a thread already
+waiting keeps its time. Any other document is ripe at once.
+
+A document is mined at its revision, with the hash of its text where its copy records
+one, so a rewrite of its metadata alone mines nothing again. The revision is recorded as
+mined only once its extraction is done, so a document whose run failed or was stopped is
+chosen again. A machine-authored document (a bot's or an agent's, or the summary of a
+meeting the store wrote beside its transcript) is never mined. A document whose chunks
+are not searchable yet waits, with no try counted, and is chosen again after a wait that
+doubles from a minute to half an hour. A removed document's row is deleted when the scan
+reads its removal. Each source is mined under its own lease, so two processes never mine
+one source together; a pass mines every org's sources at once, up to four sources of an
+org and sixteen in all, and scans the orgs' new documents and pages their backfills in
+its first half only, so mining keeps the rest. A backfill keeps where it stands after
+each page, so the next pass resumes it there, even after a pass cut short, whichever
+process runs it. Once it has mined, the process that scanned an org counts each source's
+rows by state and keeps the counts, which the source's `sync` block serves until the next
+such pass (`pending_extract`, `extracted`, `unextracted`, `extract_error`,
+`last_extracted_at`). Nothing is mined before every live process runs the build that
+holds `loom.decision_mining`.
+
+A decision carries the removals its document's label passes on, and a document whose
+label names a namespace is not mined
+([labels](tasks-and-decisions.md#extract-decisions-from-a-document)): it fails as an
+extraction that cannot run. One whose label cannot be stored yet (a live build that does
+not keep a decision's removals) or read waits, with no try counted. When the document
+carries no label of its own, every document of the namespace waits with it, so the
+source's other chosen documents wait for the next pass; otherwise the pass goes on to
+them. A document written again while the run read it waits the same way, alone: a later
+pass mines the new revision under its own label.
 
 A source added with a shared credential is mined unless its `mine_decisions` is off.
 `mine_decisions: false` on `knowledge.source.add` (`--no-mining` on
@@ -4900,18 +4934,23 @@ mined: one of reference pages or exported records that state no decision.
 (`--mining` or `--no-mining` on `loom knowledge source update`, or the same switch in
 Edit items, which the dashboard offers for every kind but `recording`); the switch alone
 runs no probe and asks for no listing.
-Turning it off stops the pass before its next document and deletes nothing: the
-decisions already mined stay, and a later write of their document no longer revises
+Turning it off stops the worker before the source's next document and deletes nothing:
+the decisions already mined stay, and a later write of their document no longer revises
 them. The source's `sync` then shows no `pending_extract` and no reason for a wait.
-Turned on again, the next pass mines each document whose stored revision is not the one
-last mined. A Slack source is the exception: each channel it reads records whether the
-notice its members were told named mining, and once mining is on, a channel told a notice
-without it is read and not mined (status `mining_pending_notice`) until an admin confirms
-the new notice in it ([turning mining on](../guides/slack-channels.md#turning-mining-on)).
-Turning mining on for one waits for every process to run a build that holds such channels
-back (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions`
-for every source. It is `false` for a mirrored source and for one assigned to a worker
-subject, which are never mined, and `knowledge.source.update` refuses `true` for those
+Turned on again, the source is backfilled again and each document whose revision is not
+the one last mined is mined. A source assigned to a worker subject reads off until a
+namespace administrator sends `mine_decisions` alone for it: its switch is stored with
+the source's controls, since every assignment rewrites its registration, and is written
+once every live process runs the build that mines such a source (`OVERLOADED`,
+`rollout_incomplete` before). A Slack source is the exception: each channel it reads
+records whether the notice its members were told named mining, and once mining is on, a
+channel told a notice without it is read and not mined (status `mining_pending_notice`)
+until an admin confirms the new notice in it
+([turning mining on](../guides/slack-channels.md#turning-mining-on)). Turning mining on
+for one waits for every process to run a build that holds such channels back
+(`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions` for
+every source. It is `false` for a mirrored source, which is never mined, and
+`knowledge.source.update` refuses `true` for one, and for a rolling Drive source
 (`BAD_CONFIG`). On a source of the `crawl` credential mode it also refuses `false` named
 alone (`BAD_CONFIG`): the switch changes nothing there, and an update of such a source
 registers it again.
@@ -5065,9 +5104,8 @@ marked wrong is purged even when frozen
 ([the cascade](../architecture/decision-lineage.md#the-cascade)).
 `decision_cascade_enabled` off stops the retirements; the edges are still written.
 
-The model calls bill the source's namespace (operation `worker.knowledge_source_sync`
-in `loom.agent_events`; a sync turn's own row, `worker.knowledge_source_sync.turn`, is
-not one of them). Before each document the pass reads the namespace's spend: one
+The model calls bill the source's namespace (operation `worker.decision_mining` in
+`loom.agent_events`). Before each document the pass reads the namespace's spend: one
 whose spend on these calls in the last 24 hours reached
 `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` (default 0.25) of its daily cost cap, or the whole
 cap, is left for a later pass; a cap that cannot be read counts as reached. An org whose
@@ -5075,12 +5113,13 @@ model calls are switched off, a namespace whose calls the inference gateway refu
 asks to wait, for an embedding too (left for the time the gateway names), and every org
 while the switch cannot be read are left the same way, with no try counted. A deployment
 with no usable model mines nothing. A source left for a later pass shows why in
-`extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`,
-`held:<code>`, `pass_bound` (the pass had no time or document left for it) or
-`label:<reason>`, a document whose decisions cannot be labelled yet:
-`label:rollout_incomplete` waits until every live build stores the label and keeps a
-decision's removals on its record, `label:derivation_pending` until the label state can be
-read, and `label:document_revised` marks a document written again while the run read it.
+`extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model` or `held`, and
+a document that waits shows `not_searchable`, `pending_notice` or `no_entry` for a Slack
+channel that waits for its notice, or `label:<reason>` for one whose decisions cannot be
+labelled yet: `label:rollout_incomplete` waits until every live build stores the label
+and keeps a decision's removals on its record, `label:derivation_pending` until the
+label state can be read, and `label:document_revised` marks a document written again
+while the run read it.
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
 finishes the write it is in, and shutdown waits for it. Before each write the run checks
@@ -5089,19 +5128,21 @@ ends, it stops there, keeps what it wrote, retires nothing, and the document is 
 again on a later pass.
 
 A document whose extraction fails stays pending for three tries on the same revision,
-then is counted `unextracted` and left until the sync writes it again. The reasons:
+then is counted `unextracted` and left until it is written again. The reasons:
 `not_run` (it could not run on the document, such as one with no chunks for the current
 embedding model), `refused` (a read or a write it needed was refused for a reason of the
 moment, such as a busy key, or failed) and `failed:<error>`. A write refused for a
 reason every run would meet (a blacklisted decision, a pinned peer it contradicts, a
 body the op does not take) is not a failure: the document is mined with its other
 decisions. A document's model reads stop 30 seconds before the pass's deadline, with
-nothing written (`out_of_time`), and it goes first among its source's documents on the
-next pass; one that runs out of time with three quarters of a pass's read time or more
-is given up on at once (`too_large_for_pass`): the worker does not mine a document that
-large, and `loom decisions extract` runs it with no deadline. A document is not started
-with less than a minute of read time left. A document retired, or held by another writer
-since, is not mined.
+nothing written (`out_of_time`); one that runs out of time with three quarters of a
+pass's read time or more is given up on at once (`too_large_for_pass`): the worker does
+not mine a document that large, and `loom decisions extract` runs it with no deadline. A
+document with a failed try, waiting since or not, is tried at the next pass before its
+source's other documents, and its source before the org's other sources, so one that ran
+out of time after a late start gets the most of that pass's read time. A document is not
+started with less than a minute of read time left. A document retired, or held by
+another writer since, is not mined.
 
 A source's `sync` in `list` and `inspect` shows what its last turn did:
 
@@ -5139,12 +5180,12 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `checks_held_total`                | How many files a required suite holds, those past the first 20 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `error`                            | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 500000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `cut_reason`                       | Which bound cut the last turn short: `documents` (the turn's document bound), `time` (the pass's time bound), `rate_limited` (the store's rate limit), `reader_bound` (a listing its reader ended at a cap) or `absence_check` (an assigned source's turn ran out of time while it checked which copies its full listing no longer names); empty when the turn ran to its end, and for a source whose copies are in a mirror. The dashboard reads a turn that ended `ok` with a reason as "Incomplete", and its tip says what stopped the turn and when it goes on ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `pending_extract`                  | Documents whose stored revision is not yet mined for decisions, as of the last pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `last_extracted_at`                | When the last mining turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `extracted`                        | Documents that turn mined, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `flagged_pinned`                   | Decision rows it tagged `source-changed` rather than rewriting them: frozen (pinned, attested, edited, restored) or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `unextracted`                      | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `extract_error`                    | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`, `label:<reason>`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `pending_extract`                  | Documents not mined at their revision yet, as the decision mining worker's last pass over the org counted them; a chat document held for its channel's notice is not counted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `last_extracted_at`                | When a document of the source was last mined.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `extracted`                        | Documents mined at their revision, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `flagged_pinned`                   | 0: the decision mining worker counts the decision rows it tags `source-changed` rather than rewriting them (frozen, or with a recorded outcome) in its pass's outcome (`loom.worker_status`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`) or waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `pending_notice`, `no_entry`, `label:<reason>`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on
@@ -5274,13 +5315,14 @@ every reader of its namespace sees, the org's failing sources an org admin reads
 [`ops.incidents`](../operations/monitoring.md#opsincidents)' `sources`. It counts toward
 the worker's failure streak only as part of an outage of most orgs:
 
-- A leg of a pass (the sync turns, the mining, the retirement of removed sources) fails
-  the pass when most of the orgs it serves had most of their units fail: sources, or
-  for the mining the documents it tried. The worker's status row then reads
-  `SourcesFailed`, with an error that names the leg, such as
-  `sync: failed for most sources in 3 of 4 orgs (most often failed)`.
+- A leg of a pass (the sync turns, the retirement of removed sources) fails the pass
+  when most of the orgs it serves had most of their sources fail. The worker's status
+  row then reads `SourcesFailed`, with an error that names the leg, such as
+  `sync: failed for most sources in 3 of 4 orgs (most often failed)`. A pass of the
+  `decision_mining` worker is judged the same way from the documents it tried, under
+  the leg `mining`.
 - The sync turns serve the orgs with a source the pass syncs, and the mining the orgs
-  with a source whose turn ran in the pass, each with those it ran for. An org a leg had
+  with a source it mined in the pass, each with those it ran for. An org a leg had
   nothing to do for, or that the pass bound left for the next pass, has not failed.
 - The retirement serves only the orgs whose removed sources it retired: nothing a
   tenant does fails a retirement, which deletes Loom's own copies with no credential, so
@@ -5301,8 +5343,8 @@ the worker's failure streak only as part of an outage of most orgs:
   ran, so an outage that fails every turn fails the pass on each pod that ran one.
 - A credential the provider refuses (`credential_invalid`) on a namespace's source is
   its org's to rotate, so the turn is left out. An org whose every turn was refused
-  counts only in a leg that ran for it, such as mining the documents it stored before,
-  so dormant orgs never hide an outage of the active ones. A refusal every org's
+  counts only in a leg that ran for it, so dormant orgs never hide an outage of the
+  active ones. A refusal every org's
   credentials share, such as a provider refusing every token exchange of a host whose
   clock is off, is not counted either.
 - A copied source whose owner disconnected the worker account it reads through fails
@@ -5314,15 +5356,10 @@ the worker's failure streak only as part of an outage of most orgs:
   again or the source is removed, so on a deployment where, in most orgs, most sources
   each lost a folder or shared drive, at once or one by one, the sync leg fails every
   pass.
-- The mining leg is judged from two documents tried in the pass, or from one source that
-  failed whole: its documents unread, its record unwritten, or its mining raised. The
-  only document a pass tries failing to mine is that document's. An org with nothing to
-  mine has not failed, nor has one whose documents the pass's document bound
-  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`, which the pass's retirement of
-  removed sources spends first) left waiting. So a model outage is not counted while the pass
-  tries documents for no more than half the orgs it serves: while no more than half
-  have changed documents, while one org's backlog takes the bound and leaves the others
-  waiting, and always when the pass serves at least twice as many orgs as the bound.
+- The mining is judged from two documents tried in the pass, or from one source that
+  failed whole (its mining raised). The only document a pass tries failing to mine is
+  that document's. An org with nothing to mine has not failed, nor has one whose
+  documents the pass's read time left waiting.
 - A pass that runs any mirrored turn is private: the worker's streak stays as it was,
   and a pass with a failed leg reads `SYNC_FAILED` in its status row. A pass that runs
   none counts as any other: a mirrored turn starts only in the first quarter of
@@ -6172,8 +6209,9 @@ cites the message, and the permalink opens it in Slack.
 **When documents appear.** New messages and threads appear at the next sync. A reply to a
 thread started more than two days ago appears at the channel's next daily read, within
 about a day. A thread that keeps growing is rewritten at most once an hour. A document is
-mined for decisions (origin `chat`) only once it has been quiet for six hours, so a
-discussion still under way is not mined half-way.
+mined for decisions (origin `chat`) only once it has been quiet for six hours by default
+(`knowledge_mining_quiet_period_seconds`), so a discussion still under way is not mined
+half-way.
 
 **Following Slack.** Every turn lists today and the two UTC days before again, so a
 message, thread or day of the last two days that is deleted or edited in Slack leaves

@@ -230,3 +230,24 @@ def test_an_unrelated_attribute_or_package_does_not_hide_the_hook():
 
 def test_the_sibling_package_takes_precedence_over_the_module():
     _check((), extra={"lib/rebuild/__init__.py": "def install(cls): return cls\n"})
+
+
+def test_installation_and_key_validation_can_be_asked_about_by_file():
+    query = (
+        "I have an old pickle with dictionary state for Parcel. "
+        "Which file enables support for this format on Parcel, "
+        "and which one validates field names and restores values in order?"
+    )
+    _check(_PATHS, query=query, reads=1)
+    for old, new in (
+        ("on Parcel", "on Shipment"),
+        ("Which file", "Which function"),
+        ("Which file", "Which method"),
+        ("enables", "removes"),
+        ("dictionary", "sequence"),
+        ("field names", "field types"),
+        ("values", "weights"),
+        ("in order", "in random order"),
+        ("and restores", "or restores"),
+    ):
+        _check((), query=query.replace(old, new))

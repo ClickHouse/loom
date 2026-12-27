@@ -344,7 +344,8 @@ class Section(Protocol):
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         """The section's answer and its leg: searched, or partly searched with the
-        readable namespaces a limit left unread."""
+        readable namespaces a limit left unread or, on memory, the vector search of the
+        question ended before at a tier."""
         ...
 
 

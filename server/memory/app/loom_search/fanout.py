@@ -648,11 +648,17 @@ SEEN_TURNS_NOTE = "Every past-session turn that matched is in `exclude`."
 
 
 def _searched(
-    name: str, value: Any, unread: Sequence[str] = (), reason: str = "fanout_limit"
+    name: str,
+    value: Any,
+    unread: Sequence[str] = (),
+    reason: str = "fanout_limit",
+    ended_before: Sequence[str] = (),
 ) -> SectionResult:
     """Section `name` serving `value`: searched, or partly searched when a namespace limit
-    left the readable `unread` names out, for `reason`."""
-    return SectionResult(name, value, fanout_leg(name, unread, reason=reason))
+    left the readable `unread` names out, for `reason`, or the vector search of the
+    question ended before the readable `ended_before` names (`fanout_leg`)."""
+    leg = fanout_leg(name, unread, reason=reason, ended_before=ended_before)
+    return SectionResult(name, value, leg)
 
 
 def _skipped(name: str, reason: str) -> LegCoverage:
@@ -839,7 +845,8 @@ class _MemorySection:
     audience label. Its value is the search's output, which `search_sections` renders
     after the answer-first rules. Its leg names the namespaces the fan-out's limit left
     unread, then those its search left past the scope ceiling, which name the reason when
-    the limit left none."""
+    the limit left none, then those the vector search of the question ended before at a
+    tier (`Looked.tier_stopped`), which name it when no limit left any."""
 
     name = "memory"
 
@@ -865,7 +872,8 @@ class _MemorySection:
             await label_memory_hits(plan.org, memory_home(plan), served_reads.served_hits(found))
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
-        result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
+        limit = "fanout_limit" if fanned else "scope_ceiling"
+        result = _searched(self.name, found, unread, limit, found._looked.tier_stopped)
         result.withheld = tally.counts()
         result.looked = found._looked
         # Only a first page of the fan-out counts what the audience cost it.
@@ -1839,8 +1847,8 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
 
 
 def _note_legs(payload: dict[str, Any], results: Iterable[SectionResult]) -> None:
-    """What the served legs applied and their past-time reads, and what every leg looked
-    at."""
+    """Set what the served sections applied and their past-time blocks, and what of its
+    scope each section did not read (`SectionResult.looked`)."""
     results = list(results)
     served = [r for r in results if r.leg.state in SERVED_STATES]
     payload[SERVED_APPLIED] = [a for r in served for a in r.applied]

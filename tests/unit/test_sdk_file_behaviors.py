@@ -383,3 +383,24 @@ async def test_unrelated_callback_report_does_not_read_an_ordinary_module():
         "        return log_removed_callback(handlers)\n"
     )
     assert not await _resolve(_fixture(source), query, reads=0)
+
+
+def test_branch_analysis_skips_files_and_methods_without_conditionals(monkeypatch):
+    from loom import file_behaviors
+
+    from tests.unit.test_sdk_file_handoffs import _catalog
+
+    parser = Mock(wraps=file_behaviors._parser(".py"))
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: parser)
+    inspect_branch = Mock(wraps=file_behaviors._branch)
+    monkeypatch.setattr(file_behaviors, "_branch", inspect_branch)
+    sources = {
+        "lib/help.py": _OTHER,
+        "lib/jobs.py": "def ship(): return 7\n" + _SOURCE,
+        "lib/read.py": "def scan(): return 9\n# if required\n",
+    }
+    catalog = _catalog(sources, links=())
+    local = catalog.with_sources(sources, expected_commit=catalog.commit)
+    assert local and len(local._branches.preview) == 1
+    assert _OTHER.encode() not in [call.args[0] for call in parser.parse.call_args_list]
+    assert [call.args[2] for call in inspect_branch.call_args_list] == ["reroute_parcel"]
