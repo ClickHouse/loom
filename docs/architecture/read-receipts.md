@@ -2455,14 +2455,14 @@ and session are read as a receipt reads them. `user_bound` is 1 when the credent
 vouches for the user: the user the token is pinned to (`read_user_id`), the folded person
 who asked the answer, or the folded person who labelled it. A user the request only names
 is stored with `user_bound` 0, so a user erasure still finds the row and the citer count
-leaves the user out: a body `user_id` under a token with no pin, whether its scope is the whole namespace or `own_user`, and a user named to the
-transport. So is the `-` of a call under a narrowed audience, whose scope reads the rows
-of no one user. A count of
-distinct citers, `credit_counts`, counts a person's own credential (a `human:` actor)
-once, whatever user its rows name or bind, so a person who checks an item and labels it
-counts once. It counts a service account (a `process:` actor) once per user its
-credential vouched for (`user_bound` 1), and once for all the users its requests only
-named: one token that names five users counts once.
+leaves the user out: a body `user_id` under a token with no pin, whether its scope is the
+whole namespace or `own_user`, and a user named to the transport. So is the `-` of a call
+under a narrowed audience, whose scope reads the rows of no one user. A count of distinct
+citers, `credit_counts`, counts a person's own credential (a `human:` actor) once,
+whatever user its rows name or bind, so a person who checks an item and labels it counts
+once. It counts a service account (a `process:` actor) once per user its credential
+vouched for (`user_bound` 1), and once for all the users its requests only named: one
+token that names five users counts once.
 
 A label credits a cited item only in a namespace the answer read that the labeler reads
 as a viewer now, and only when a read now still finds the item: a source with a live
