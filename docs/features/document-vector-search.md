@@ -473,8 +473,10 @@ A set that queues a graph is refused (422) while the graph would pass the budget
 `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names the
 setting and the graph's own need, and no other namespace. Graphs grow as a namespace
 does, so the build checks again once it has filled the index: past the budget or the
-share it writes `held` and drops nothing. Writes keep copying into the held index and
-searches scan; a held rebuild of a worn index whose stamp was fresh keeps serving that
+share it writes `held` and drops nothing. Writes keep copying into the held index; a
+document namespace's searches read its fallback
+([above](#what-a-search-reads-while-the-graph-cannot-serve)), and those of any other
+class scan. A held rebuild of a worn index whose stamp was fresh keeps serving that
 index's graph for an hour from the build's start, and its status still says the build is
 held and names the setting. Each pass checks again, so the build
 goes on once there is room and a build slot is free; while its graphs fit and no slot is
@@ -522,11 +524,13 @@ its tables together at four times the budget, the build is held and the set refu
 same way, with a sentence that names the service. While
 `LOOM_VECTOR_INDEX_PARTS_PER_ORG_MAX` is below 1, an org whose partitions hold that
 share of the budget in every table with room is held and refused the same way, under its
-own name. A held namespace's searches scan, each pass checks again, and no write is ever
-refused for the part budget: inserts go on while every table is at it, and copy no index
-row until the build begins, so a held build adds no part to any table. An index that is
-placed keeps its table and keeps serving past the budget. Each table's active parts are
-exported as `loom.vector_index.parts` beside `loom.vector_index.part_budget`, and
+own name. A held namespace's searches read its fallback
+([above](#what-a-search-reads-while-the-graph-cannot-serve)), each pass checks again,
+and no write is ever refused for the part budget: inserts go on while every table is at
+it, and copy no index row until the build begins, so a held build adds no part to any
+table. An index that is placed keeps its table and keeps serving past the budget. Each
+table's active parts are exported as `loom.vector_index.parts` beside
+`loom.vector_index.part_budget`, and
 [`LoomVectorIndexBudget`](../operations/alerts.md#loomvectorindexbudget) fires when one
 holds 80% of the budget or more for 15 minutes; a table that crosses 80% is also logged
 once by the build.

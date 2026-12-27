@@ -1941,10 +1941,11 @@ when they held it (`service_parts`, which the status's sentence names), and no f
 Each pass with time for it reads the counts again, once per pass however many builds it
 places, and counts the partition each placement adds (`placement.Counted`), so the
 placements of one pass spread over the tables with room. A held build holds no
-partition, no write copies a row for it, its namespace's searches scan, and no write
-reads the counts: an insert is never refused for the part budget. A table the build
-counts at 80% of the budget or more is logged once (`budget.note_parts`); the status's
-and the set's reads of the same counts log nothing. `loom.vector_index.parts`, by
+partition, no write copies a row for it, its namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and no write reads the counts: an insert is never refused for the part budget. A table
+the build counts at 80% of the budget or more is logged once (`budget.note_parts`); the
+status's and the set's reads of the same counts log nothing. `loom.vector_index.parts`, by
 table, against `loom.vector_index.part_budget` fires `LoomVectorIndexBudget`
 ([alerts](../operations/alerts.md#loomvectorindexbudget)). A count that cannot be read
 raises, and the build begins nothing.

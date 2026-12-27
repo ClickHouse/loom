@@ -969,6 +969,33 @@ async def test_a_failed_index_with_no_slot_is_judged_by_the_part_budget_as_its_b
     assert _scope(answer).table == "chunk_vectors"
 
 
+@pytest.mark.parametrize(
+    ("build", "detail"),
+    [
+        (vi.HELD, {"reason": vi.REASON_PARTS, "limit": "vector_index_part_budget"}),
+        (vi.FAILED, {"reason": vi.RECALL_CHECK_FAILED}),
+    ],
+)
+async def test_a_fallback_alone_is_not_refused_by_the_part_budget(
+    world: World, monkeypatch: pytest.MonkeyPatch, build: str, detail: dict[str, Any]
+) -> None:
+    """A set of the fallback alone queues no build, so with every index table at the part
+    budget it writes the `fallback` row alone and is refused nothing, on a build held for
+    the budget and on a failed one with no graph slot; the status still refuses `hnsw`
+    with the part budget's sentence."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_500)
+    world.indexed(build, **detail)
+
+    assert (await _set_fallback("exact", dry_run=True)).changed is False
+    answer = await _set_fallback("exact")
+
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+    assert answer.changed and _scope(answer).fallback == "exact"
+    sentence = rules.PART_BUDGET_REFUSAL.format(budget="2,500")
+    assert _scope(await _status()).refused[vi.HNSW] == sentence
+
+
 async def test_every_document_table_at_the_part_budget_refuses_no_memory_graph(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
