@@ -982,7 +982,9 @@ async def _plan(
     if read.file.scope is not None and read.file.scope != (org, ns):
         # The org layer is named as the org, never by its reserved namespace.
         from_org, from_ns = read.file.scope
-        from_scope = f"org {from_org}" if from_ns == ORG_LAYER else f"{from_org}/{from_ns}"
+        from_scope = (
+            onto.scope_words(from_org, from_ns) if from_ns == ORG_LAYER else f"{from_org}/{from_ns}"
+        )
         mismatch = _TEXT["scope_mismatch"].format(scope=from_scope)
     layers = await onto.base_of(org, rows.own, rows.org, layer=_layer(input))
     opts = Options(

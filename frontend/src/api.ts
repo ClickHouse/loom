@@ -593,17 +593,16 @@ const REQUEST_TIMEOUT_MS = 60_000;
 /** The bound for a call that runs a whole erasure, clear or consolidation inside it, or
  *  waits out publishers there: up to the shipped proxy's 600 s read timeout. */
 export const LONG_CALL_MS = 10 * 60_000;
-/** The long bound, which the caller's own signal can still cancel sooner. */
-export function longSignal(signal?: AbortSignal): AbortSignal {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
+/** A call that aborts after `ms`, or sooner when the caller's own signal does. */
+function withBound(ms: number, signal?: AbortSignal): AbortSignal {
+  const bound = AbortSignal.timeout(ms);
   return signal ? AbortSignal.any([signal, bound]) : bound;
 }
+/** The long bound, which the caller's own signal can still cancel sooner. */
+export const longSignal = (signal?: AbortSignal): AbortSignal => withBound(LONG_CALL_MS, signal);
 /** The 60 s bound kept beside the caller's own signal, which `boundedSignal` drops: for a
  *  read the caller cancels sooner, as its view goes, and that must still end on its own. */
-export function requestSignal(signal?: AbortSignal): AbortSignal {
-  const bound = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  return signal ? AbortSignal.any([signal, bound]) : bound;
-}
+export const requestSignal = (signal?: AbortSignal): AbortSignal => withBound(REQUEST_TIMEOUT_MS, signal);
 export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   if (signal) return signal;
   try {

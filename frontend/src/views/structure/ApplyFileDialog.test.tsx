@@ -11,7 +11,8 @@
  * another format refused or dropped when the file changes format, a term refused only when
  * applied shown to be skipped, the sentence for a file that changes nothing, a viewer's
  * preview, and the status line's sentence. Prune asked again when a re-plan retires more,
- * or when it is ticked again after a failed plan without it, an earlier version removed,
+ * or when it is ticked again after a failed plan without it, and closed once the dialog
+ * has gone, an earlier version removed,
  * Cancel, Close and the controls that change what Apply sends disabled and Escape waiting
  * through a running apply, a plan that lost its connection said as a read, and at the org
  * scope the reach above the table, a confirm before the apply with the reach of what it
@@ -645,6 +646,28 @@ describe("ApplyFileDialog", () => {
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(4));
     await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
     expect(confirm.mock.calls[1][0].title).toBe("Retire 1 term not in the file?");
+  });
+
+  // Fails when the prune confirm stays open over the page that replaced the dialog, or the
+  // dialog plans again once it has gone.
+  it("closes the prune confirm once the dialog has gone", async () => {
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(plan([ADD, row("deal", "retire")]));
+    const dialog = (open: boolean) => (
+      <>
+        {open && <ApplyFileDialog scope={scope} applyReason={null} onApplied={vi.fn()} onClose={vi.fn()} />}
+        <ConfirmDialog.ConfirmViewport />
+      </>
+    );
+    const { rerender } = render(dialog(true));
+    await upload();
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Also retire terms not in the file" }));
+    await screen.findByRole("dialog", { name: "Retire 1 term not in the file?" });
+    rerender(dialog(false));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(planOntology).toHaveBeenCalledTimes(2);
   });
 
   // Fails when a picked earlier version cannot be dropped, or when Remove leaves it in the

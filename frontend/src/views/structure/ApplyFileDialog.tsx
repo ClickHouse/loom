@@ -128,7 +128,7 @@ export function ApplyFileDialog({
   const summary = useRef<HTMLParagraphElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
   const mounted = useMounted();
-  // Aborted as the dialog goes, so a reach confirm never opens over another page.
+  // Aborted as the dialog goes, so no reach or prune confirm opens or stays over another page.
   const gone = useUnmountSignal();
   const helpId = useId();
   const request = (over: Partial<PlanRequest> = {}): PlanRequest | null =>
@@ -233,6 +233,7 @@ export function ApplyFileDialog({
       message: docsText(r.base === undefined ? "ui.structure.review.prune_no_base" : "ui.structure.review.prune_base"),
       confirmLabel: docsText("ui.structure.review.prune_confirm"),
       danger: true,
+      signal: gone.current,
     });
   };
 
