@@ -1882,12 +1882,6 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     assert _held(monkeypatch, lambda: unlowered("n", Role.WRITER)) == {}
 
 
-# Why the org vocabulary module's callers of its own `org_reach` are listed below.
-_OWN_ORG_REACH = (
-    "calls the module's own `org_reach`, the namespaces a change of the org's terms "
-    "reaches, which shares only its name with `authz.org_reach` and judges no caller"
-)
-
 # Each function `_unnoted_callers` finds, with why a stored answer records no check of
 # it, or which function notes its verdict.
 _UNNOTED_CALLERS = {
@@ -2161,11 +2155,6 @@ _UNNOTED_CALLERS = {
     ("server/tracker/app/sources.py", "_creator_grants"): (
         "words the roles of `tracker.source.list`, a read-only listing, which stores no answer"
     ),
-    ("server/identity/app/org_ontology.py", "handle_org_register_ontology"): _OWN_ORG_REACH,
-    ("server/identity/app/org_ontology.py", "handle_org_set_inherited_ontology"): _OWN_ORG_REACH,
-    ("server/identity/app/org_ontology.py", "_list_reach"): _OWN_ORG_REACH,
-    ("server/identity/app/org_ontology.py", "read"): _OWN_ORG_REACH,
-    ("server/identity/app/org_ontology.py", "_plan_reach"): _OWN_ORG_REACH,
 }
 
 
