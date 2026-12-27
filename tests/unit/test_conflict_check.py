@@ -1812,6 +1812,26 @@ async def test_a_measurement_cannot_hide_a_dispute(
     assert result.verdict == "conflict" and result.review
 
 
+@pytest.mark.parametrize(
+    ("follow_up", "separate"),
+    [
+        ("The new limit is 40 attempts.", False),
+        ("The current limit is 40.0 attempts per batch.", False),
+        ("The new limit is 41 attempts.", True),
+        ("The new limit is 40 seconds.", True),
+        ("The new limit is 40 attempts per user.", True),
+        ("The new limit is 40 attempts for shipping.", True),
+        ("The delay is 40 seconds.", True),
+        ("The threshold is 40 attempts.", True),
+    ],
+)
+def test_a_repeated_limit_adds_no_second_change(follow_up: str, separate: bool) -> None:
+    old = "The maximum retry count is 12 attempts per batch."
+    new = f"The maximum retry count changed from 12 to 40 attempts per batch. {follow_up}"
+    assert conflict_rules.several_changes(old, new) is separate
+    assert conflict_rules.several_changes(new, old) is separate
+
+
 @pytest.mark.parametrize("station", ["5", "−5"])
 def test_the_station_number_is_not_the_old_temperature(station: str) -> None:
     from server.memory.domain.conflicts import current_claims, quotes_old_value

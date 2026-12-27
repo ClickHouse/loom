@@ -1031,9 +1031,21 @@ _CLAUSE_GAP = re.compile(
 )
 
 
+def _repeats_limit(limit: str, reading: tuple[Decimal | str, str]) -> bool:
+    """After “40 attempts per batch”, “the new limit is 40 attempts”
+    can repeat the amount. A different unit or denominator adds a claim."""
+    amount = re.split(DENOMINATOR, limit, maxsplit=1, flags=re.I)[0]
+    return reading[0] == _amount_number(limit) and reading[1] in {
+        _unit(limit),
+        _unit(amount),
+    }
+
+
 def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]]:
     claims: dict[str, set[tuple[Decimal | str, str]]] = {}
+    limit = ""
     for clause in _CLAUSE_GAP.split(text):
+        previous, limit = limit, ""
         field = _READING_FIELD.search(clause)
         if not field or not (match := _SERVICE_VALUE.match(clause, field.end())):
             continue
@@ -1047,7 +1059,17 @@ def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]]:
         if _STATE.fullmatch(value):
             claims.setdefault(subject, set()).add((value.casefold(), ""))
         else:
-            claims.setdefault(subject, set()).add((_amount_number(value), _unit(value)))
+            reading = _amount_number(value), _unit(value)
+            if (
+                previous
+                and subject in {"new limit", "current limit"}
+                and not clause[match.end() :].strip(" .!?")
+                and _repeats_limit(previous, reading)
+            ):
+                continue
+            if _BOUND_WORD.search(subject) or subject.split()[-1] in {"limit", "cap"}:
+                limit = value
+            claims.setdefault(subject, set()).add(reading)
     return claims
 
 
