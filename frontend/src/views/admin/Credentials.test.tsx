@@ -34,7 +34,7 @@ const row = (id: string): CredentialEntry => ({
   sealed_at: "2026-01-01T00:00:00Z",
   age_days: 2,
   overdue: false,
-  root: "jwt",
+  root: "sealing",
   uses: [],
   uses_total: 0,
 });

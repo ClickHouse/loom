@@ -31,7 +31,7 @@ const entry = (over: Partial<CredentialEntry> = {}): CredentialEntry => ({
   sealed_at: "2025-11-01T00:00:00Z",
   age_days: 40,
   overdue: true,
-  root: "jwt",
+  root: "sealing",
   uses: [{ kind: "source", namespace: "team", name: "wiki", role: "" }],
   uses_total: 1,
   ...over,
@@ -56,7 +56,7 @@ describe("a credential table", () => {
   it("shows the age with its overdue badge and the root in words", () => {
     render(
       <CredentialTable
-        rows={[entry(), entry({ credential_id: "c2", root: "jwt_previous", overdue: false, age_days: 3 })]}
+        rows={[entry(), entry({ credential_id: "c2", root: "sealing_previous", overdue: false, age_days: 3 })]}
         usesNote={NOTE}
         label="Stored credentials"
       />,
@@ -64,9 +64,9 @@ describe("a credential table", () => {
     const table = screen.getByRole("table", { name: "Stored credentials" });
     expect(within(table).getByText("40 days")).toBeInTheDocument();
     expect(within(table).getAllByText("Overdue")).toHaveLength(1);
-    expect(within(table).getByText("Signing secret")).toBeInTheDocument();
-    expect(within(table).getByText("Previous signing secret (reseal needed)")).toBeInTheDocument();
-    expect(table).not.toHaveTextContent(/\bjwt\b|sealing/);
+    expect(within(table).getByText("Sealing secret")).toBeInTheDocument();
+    expect(within(table).getByText("Sealing secret (previous; reseal needed)")).toBeInTheDocument();
+    expect(table).not.toHaveTextContent(/sealing/);
     expect(screen.getByText(NOTE)).toBeInTheDocument();
   });
 
