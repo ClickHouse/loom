@@ -16018,6 +16018,7 @@ class CodeSearchInput(TypedDict, total=False):
     cursor: NotRequired[str]
     exclude_unit_ids: NotRequired[list[str]]
     rerank: NotRequired[str]
+    allow_source_pick: NotRequired[bool]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none", "preview", "paths"]]]
@@ -16077,6 +16078,7 @@ class CodeSearchBody(TypedDict, total=False):
     cursor: NotRequired[str]
     exclude_unit_ids: NotRequired[list[str]]
     rerank: NotRequired[str]
+    allow_source_pick: NotRequired[bool]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none", "preview", "paths"]]]
@@ -24185,7 +24187,7 @@ class PushedSet(TypedDict, total=False):
 
 
 class KnowledgeCitationsCheckInput(TypedDict, total=False):
-    "Check, without a model, whether each quote is in the document revision it cites."
+    "Check, without a model, each quote against its cited revision, or every citation of a draft."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -24194,7 +24196,10 @@ class KnowledgeCitationsCheckInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
-    citations: Required[list["Citation"]]
+    citations: NotRequired[list["Citation"]]
+    text: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
     include_turns: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -24218,7 +24223,7 @@ class CitationRef(TypedDict, total=False):
 
 
 class KnowledgeCitationsCheckBody(TypedDict, total=False):
-    "Check, without a model, whether each quote is in the document revision it cites."
+    "Check, without a model, each quote against its cited revision, or every citation of a draft."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -24227,7 +24232,10 @@ class KnowledgeCitationsCheckBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
-    citations: Required[list["Citation"]]
+    citations: NotRequired[list["Citation"]]
+    text: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
     include_turns: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -24238,6 +24246,9 @@ class KnowledgeCitationsCheckOutput(TypedDict, total=False):
     verdict_counts: Required[dict[str, int]]
     reason_counts: NotRequired[dict[str, int]]
     note: Required[str]
+    state_counts: NotRequired[dict[str, int]]
+    text_citations: NotRequired[list["TextCitation"]]
+    text_citations_over_limit: NotRequired[int]
 
 
 class CitationAnswer(TypedDict, total=False):
@@ -24246,6 +24257,19 @@ class CitationAnswer(TypedDict, total=False):
     recheck: NotRequired[str]
     text_sha256: NotRequired[str]
     discussion: NotRequired[Optional["DiscussionHit"]]
+    state: NotRequired[Optional[Literal["resolved", "unresolved", "stale", "quote_not_found"]]]
+
+
+class TextCitation(TypedDict, total=False):
+    "One citation a draft holds and what its check found."
+
+    kind: Required[Literal["doc", "memory", "live", "link", "help", "code", "sql"]]
+    start: Required[int]
+    end: Required[int]
+    ref: Required[str]
+    quoted: NotRequired[bool]
+    state: Required[Literal["resolved", "unresolved", "stale", "quote_not_found"]]
+    reason: NotRequired[str]
 
 
 class KnowledgeCompositeApproveInput(TypedDict, total=False):

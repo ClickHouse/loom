@@ -2220,6 +2220,12 @@ in.
   pick that said `high` are the only other model calls. The hook has only the prompt's text to search with, and no
   rule it can apply tells a list that names the code a task changes from one
   that does not: the pointers are candidates.
+  A long question about one location can qualify on length alone. The hook
+  sets `allow_source_pick` on single-line location requests that ask for the
+  pick. When the server confirms the leading file with two distinct
+  definitions, the hook checks only those results under the ordinary confidence
+  rules. The model calls for the pick and cause are skipped. Servers that
+  ignore the option keep the usual pick behavior.
   Under `LOOM_PROMPT_PLAN=compact` the hook sends at most one pointer:
   `LOOM_PROMPT_PACK_TOP_K` has no effect, no pick is asked for and no test
   line is sent (**What a prompt gets, compact code pointers**, above). With

@@ -238,6 +238,17 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
   if (lookup.op === "code.search") {
     const request = searchBody(repo, lookup.prompt, { topK, token });
     if (lookup.compact) request.rerank = "none";
+    // Length alone can qualify a location question for a bug diagnosis.
+    // The server still checks the intent and the competing definitions.
+    if (
+      request.rerank === PICK &&
+      topK >= 2 &&
+      !request.report &&
+      !/[\r\n]/.test(lookup.prompt) &&
+      /^(?:where|which|find|locate|show)\s/i.test(request.query)
+    ) {
+      request.allow_source_pick = true;
+    }
     return request;
   }
   const name = String(lookup.name || "");
@@ -954,6 +965,20 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   const cap = picked ? Math.min(topK, onWord ? 1 : PICK_CAP) : topK;
   if (overlap && topK === 1 && accept(res, minConfidence, picked)) {
     res = { ...res, results: [compactChoice(body, res, prompt, overlap)] };
+  }
+  // A source pick carries no model confidence. Apply the usual checks
+  // only to the supported definitions, leaving the rest of the page out.
+  const n = res?.retrieval_work?.source_picks;
+  if (!word && body?.allow_source_pick === true && n === 2) {
+    const head = res.results?.slice(0, n);
+    // Keep the rest of the page if the hook hides both definitions.
+    if (
+      head?.length &&
+      head.every((unit) => unit.path === head[0].path) &&
+      head.some((unit) => isPlace(unit, { tests: false, docs: false }, prompt, false))
+    ) {
+      res = { ...res, results: head };
+    }
   }
   const pointers =
     accept(res, minConfidence, picked) && word !== "low"

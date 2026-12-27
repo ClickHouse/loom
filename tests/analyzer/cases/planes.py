@@ -1535,6 +1535,14 @@ async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_documents.head_revisions = real  # type: ignore[assignment]
 
 
+async def _live_uris_by_link(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A draft citation check's lookup of documents by source link: a scan of the
+    namespace with no FINAL, then a FINAL read keyed by the addresses it matched."""
+    from server.knowledge.store import documents as D
+
+    await D.live_uris_by_link(ORG, NS, ["https://example.com/a", "https://example.com/b"], ch=ch)
+
+
 async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Stewardship's read of a document target's head, then the read that returns a
     deleted head too. Under the Postgres authority both read deleted rows and then ask
@@ -5432,6 +5440,12 @@ def cases() -> list[Case]:
             "server.knowledge.store.documents",
             _revision_heads,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "knowledge_live_uris_by_link",
+            "server.knowledge.store.documents",
+            _live_uris_by_link,
+            {},
         ),
         Case(
             "knowledge_document_heads",

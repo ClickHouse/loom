@@ -1336,6 +1336,22 @@ async def marked_reads(
 _ITEM_KINDS: Final = frozenset({ITEM, ITEM_INCOMPLETE})
 
 
+def _append_level_items(
+    level: Sequence[Mapping[str, Any]], items: list[ItemEntry], items_lost: set[str]
+) -> bool:
+    """Count item markers against the same limit as item reads at this level."""
+    rows = [r for r in level if r["kind"] in _ITEM_KINDS]
+    truncated = len(rows) > READS_MAX
+    if truncated:
+        rows = rows[:READS_MAX]
+    for row in rows:
+        if row["kind"] == ITEM:
+            items.append(_item_entry(row))
+        else:
+            items_lost.add(str(row["run_key"]))
+    return truncated
+
+
 async def label_reads(
     org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
 ) -> RunReads:
@@ -1368,16 +1384,10 @@ async def label_reads(
     truncated = items_truncated = False
     while True:
         rows = [r for r in level if r["kind"] not in _ITEM_KINDS]
-        item_rows = [r for r in level if r["kind"] in _ITEM_KINDS]
         if len(rows) > READS_MAX:
             truncated, rows = True, rows[:READS_MAX]
-        if len(item_rows) > READS_MAX:
-            items_truncated, item_rows = True, item_rows[:READS_MAX]
-        for r in item_rows:
-            if r["kind"] == ITEM:
-                items.append(_item_entry(r))
-            else:
-                items_lost.add(str(r["run_key"]))
+        if _append_level_items(level, items, items_lost):
+            items_truncated = True
         parents: list[str] = []
         for r in rows:
             kind = str(r["kind"])
