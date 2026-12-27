@@ -163,3 +163,19 @@ async def test_a_strict_read_still_reads_an_absent_or_oversized_file(
     with ingest_resolve.git_text_source("mirror", "b" * 40):
         assert await ingest_resolve._git_text("o", "n", "gone.py", 8, strict=True) is None
         assert await ingest_resolve._git_text("o", "n", "big.py", 8, strict=True) == ""
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["ingest", "edges-only"])
+async def test_a_failed_blob_listing_fails_only_an_edges_only_file(
+    monkeypatch: pytest.MonkeyPatch, strict: bool
+) -> None:
+    async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
+        raise gitrepo.GitTimedOut("git cat-file timed out")
+
+    monkeypatch.setattr(gitrepo, "blob_paths_at", blob_paths_at)
+    with ingest_resolve.git_text_source("mirror", "c" * 40):
+        if strict:
+            with pytest.raises(gitrepo.GitTimedOut):
+                await ingest_resolve._git_blob_paths({"a.py"}, strict=True)
+        else:
+            assert await ingest_resolve._git_blob_paths({"a.py"}) == set()

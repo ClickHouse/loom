@@ -460,7 +460,9 @@ def _source_key(org: str, ns: str) -> tuple[str, ...]:
     return (org, ns, *(_GIT_TEXT_SOURCE.get() or ()))
 
 
-async def _git_blob_paths(paths: set[str]) -> set[str]:
+async def _git_blob_paths(paths: set[str], *, strict: bool = False) -> set[str]:
+    """The `paths` the mirror holds at the pass's commit. `strict` (an edges-only pass): a
+    failed read raises instead of reading as none."""
     source = _GIT_TEXT_SOURCE.get()
     if source is None or not paths:
         return set()
@@ -468,7 +470,9 @@ async def _git_blob_paths(paths: set[str]) -> set[str]:
 
     try:
         return await gitrepo.blob_paths_at(*source, paths)
-    except gitrepo.GitError:
+    except gitrepo.GitError:  # fewer edges on a full ingest; fails an edges-only file
+        if strict:
+            raise
         return set()
 
 
@@ -565,7 +569,7 @@ async def _java_methods(
     async def read() -> dict[tuple[str, int], str]:
         # The live path cache can predate a sibling's addition or removal. Check
         # the exact candidate names in one Git batch before reading the indexed owner.
-        present = await _git_blob_paths(set(candidates))
+        present = await _git_blob_paths(set(candidates), strict=strict)
         if path not in present:
             return {}
         if len(present) > 1:

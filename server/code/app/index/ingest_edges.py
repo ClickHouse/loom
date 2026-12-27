@@ -255,7 +255,7 @@ async def _python_read_edges(
         modules,
         context or {},
     )
-    if known := await _git_blob_paths(unindexed):
+    if known := await _git_blob_paths(unindexed, strict=edges_only):
         context = {
             **(context or {}),
             "py_present": (context or {}).get("py_present", set()) | known,
