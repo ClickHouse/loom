@@ -2,9 +2,10 @@
 run on clickhouse-local over the production `documents` and `chunks` tables: every group
 of the live copies, in the mirrors named, of the sources named, whose chunks the count
 set's terms keep, the largest first, each under the hash the admission term
-(`document_facets.admission_sql`) compares. A defect these fail on: a bound on the groups
-in the statement, a group for a deleted copy, for a copy of a source not named or for a
-copy whose chunks the terms leave out, and a hash the admission term does not match."""
+(`document_facets.admission_sql`) compares. A defect these fail on: groups of one size
+read in another order than that of their hashes, a group for a deleted copy, for a copy
+of a source not named or for a copy whose chunks the terms leave out, and a hash the
+admission term does not match."""
 
 from __future__ import annotations
 
@@ -70,13 +71,14 @@ SETUP = [
     EMBEDDINGS[0],
     ddl("documents"),
     ddl("chunks"),
-    # Three lists of `plans`, over three, two and one live copies.
+    # Three lists of `plans`, over three, two and two live copies.
     *_copy("one", U1),
     *_copy("two", U1),
     *_copy("three", U1),
     *_copy("four", U2),
     *_copy("five", U2),
     *_copy("six", BOTH),
+    *_copy("ten", BOTH),
     # A deleted copy, a copy of another source, and a copy whose passage the terms leave
     # out, each under a list of its own.
     *_copy("seven", EVERYONE),
@@ -111,10 +113,12 @@ async def test_every_group_of_the_live_copies_is_read_the_largest_first(stored: 
     groups = await _groups(stored)
     assert [(g.namespace, g.source_id, g.representative, g.items, g.lists) for g in groups] == [
         (MIRROR, PLANS, _uri("one"), 3, 1),
+        (MIRROR, PLANS, _uri("six"), 2, 1),
         (MIRROR, PLANS, _uri("five"), 2, 1),
-        (MIRROR, PLANS, _uri("six"), 1, 1),
     ]
-    assert [g.access_json for g in groups] == [to_json(U1), to_json(U2), to_json(BOTH)]
+    assert [g.access_json for g in groups] == [to_json(U1), to_json(BOTH), to_json(U2)]
+    # The two groups of one size stand in the order of their hashes.
+    assert groups[1].list_hash < groups[2].list_hash
 
 
 async def test_each_group_carries_the_hash_the_admission_term_compares(stored: KeptCH) -> None:
@@ -134,5 +138,5 @@ async def test_each_group_carries_the_hash_the_admission_term_compares(stored: K
 
     assert await counted(groups[:1]) == sorted(_uri(n) for n in ("one", "two", "three"))
     assert await counted(groups) == sorted(
-        _uri(n) for n in ("one", "two", "three", "four", "five", "six")
+        _uri(n) for n in ("one", "two", "three", "four", "five", "six", "ten")
     )

@@ -1291,7 +1291,7 @@ async def _erasable_pages(client: _SettingsRecorder) -> None:
 async def _facet_mirror_lists(client: _SettingsRecorder) -> None:
     """The access-list groups a search's facet counts admit a mirror's copies by, drained
     off their stream: sent read-only, so ClickHouse stops the statement when the stream
-    is closed, with the timeout its caller gives."""
+    is closed, with the timeout its caller gives, whole seconds as an int."""
     groups = document_facets.mirror_groups(
         ["org = {org:String}", "namespace IN {nss:Array(String)}"],
         {"org": "acme", "nss": ["acl-mirror"]},
@@ -1303,8 +1303,8 @@ async def _facet_mirror_lists(client: _SettingsRecorder) -> None:
     )
     assert [group async for group in groups] == []
     ((_, sent),) = client.sent
-    assert sent["use_query_condition_cache"] == 0
-    assert (sent["readonly"], sent["max_execution_time"]) == (2, 30)
+    assert sent["use_query_condition_cache"] == 0 and sent["readonly"] == 2
+    assert sent["max_execution_time"] == 30 and type(sent["max_execution_time"]) is int
 
 
 async def _held_originals(client: _SettingsRecorder) -> None:

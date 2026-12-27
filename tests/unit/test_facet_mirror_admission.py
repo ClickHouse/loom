@@ -9,9 +9,10 @@ the bound or a reason, a plan that failed while it judged still admitting groups
 group counted under a list its committed head no longer carries, the hits' failed or
 unread mirror checks not carried into the counts, a copy read for an unmarked request,
 every list judged in one plan check that holds the ranked legs' copy checks back, lists
-judged once the search nears its cut or the lists read its timeout, a lists statement
-sent outside private work, a count set built from a part of a failed lists read, and a
-lists read left open."""
+judged once the search nears its cut or the lists read its timeout, a read that was cut
+answered with another reason, a lists statement sent outside private work or with a
+bound on its groups, a count set built from a part of a failed lists read, and a lists
+read left open."""
 
 from __future__ import annotations
 
@@ -397,17 +398,24 @@ async def test_a_copy_check_of_the_ranked_legs_runs_between_two_batches(
     assert len(got.params["admitted"]) == 3 and got.partial is None
 
 
+@pytest.mark.parametrize(("lists", "admitted"), [(1, [(MIRROR, "s1", 0)]), (2, [])])
 async def test_lists_left_as_the_search_nears_its_cut_are_not_judged_and_said(
-    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+    mirror: _Mirror,
+    monkeypatch: pytest.MonkeyPatch,
+    lists: int,
+    admitted: list[tuple[str, str, int]],
 ) -> None:
+    """The groups after the first batch are left out and the answer says `deadline`. A
+    first group of two lists is left out as well, and of the two reasons that apply the
+    answer says `deadline`."""
     monkeypatch.setattr(facet_reads, "ADMIT_BATCH", 1)
-    mirror.groups += [_group("s1", n) for n in range(3)]
+    mirror.groups += [_group("s1", 0, lists=lists), _group("s1", 1), _group("s1", 2)]
     plan = _Plan(admitted={g.access_json for g in mirror.groups})
     # The search reaches the reserve before its cut once the first batch is judged.
     with cut_deadline.cut_by(lambda: facet_reads.CUT_RESERVE_S if plan.asked else 5.0):
         got = await facet_reads.count_set(_query(), plan)  # type: ignore[arg-type]
     assert len(plan.asked) == 1
-    assert got.params["admitted"] == [(MIRROR, "s1", 0)]
+    assert got.params.get("admitted", []) == admitted
     assert got.partial == "deadline"
 
 
@@ -465,54 +473,103 @@ def _marks() -> tuple[bool, bool, str]:
 
 @dataclass
 class _SeenCH(RecordingCH):
-    """A client that records the marks each streamed read is opened under."""
+    """A client that records the marks each streamed read is opened under and, as each
+    stream is left, whether the task that opened it left it."""
 
     seen: list[tuple[bool, bool, str]] = field(default_factory=list)
+    left: list[bool] = field(default_factory=list)
 
     @asynccontextmanager
     async def raw_stream(
         self, sql: str, params: dict[str, Any] | None = None, **kw: Any
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         self.seen.append(_marks())
-        async with super().raw_stream(sql, params, **kw) as body:
-            yield body
+        opener = asyncio.current_task()
+        try:
+            async with super().raw_stream(sql, params, **kw) as body:
+                yield body
+        finally:
+            self.left.append(asyncio.current_task() is opener)
+
+
+def _row(n: int) -> dict[str, Any]:
+    """The row of the lists statement for the group of `s1` under the hash `n`."""
+    return {
+        "namespace": MIRROR,
+        "sid": "s1",
+        "list_hash": n,
+        "representative": f"doc-{n}#s1",
+        "items": 1,
+        "lists": 1,
+        "list_json": f'{{"emails":["{n}"]}}',
+    }
 
 
 async def test_the_lists_statement_is_sent_as_private_sequential_tagged_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A guard: the stream of the lists is opened and read inside the block that marks
-    the read private, sequential and tagged."""
+    the read private, sequential and tagged, and its statement carries no bound on the
+    groups."""
     client = _SeenCH(strict=False)
-    row = {
-        "namespace": MIRROR,
-        "sid": "s1",
-        "list_hash": 1,
-        "representative": "doc-1#s1",
-        "items": 1,
-        "lists": 1,
-        "list_json": '{"emails":["1"]}',
-    }
-    client.on("uniqExact(access_json)", [row]).install(monkeypatch)
+    client.on("uniqExact(access_json)", [_row(1)]).install(monkeypatch)
     plan = _Plan(admitted={'{"emails":["1"]}'})
     got = await facet_reads.count_set(_query(), plan)  # type: ignore[arg-type]
     assert got.params["admitted"] == [(MIRROR, "s1", 1)]
     assert client.seen == [(False, True, "knowledge.facets.mirror_lists")]
     assert _marks() == (True, False, "")
+    (sent,) = client.statements("uniqExact(access_json)")
+    assert " LIMIT " not in sent.sql and "groups" not in sent.params
+
+
+@pytest.mark.parametrize(("rows", "cancelled"), [(2, True), (65, False)])
+async def test_a_lists_read_left_before_its_stream_ends_closes_the_stream(
+    monkeypatch: pytest.MonkeyPatch, rows: int, cancelled: bool
+) -> None:
+    """A guard, over the real `mirror_groups`: the task that opened the stream of the
+    lists has left it when the count set ends, for a count cancelled while its first
+    batch is judged and for a read that ends at the first admitted group past the
+    bound."""
+    monkeypatch.setattr(settings, "knowledge_facet_count_access_lists_max", 64)
+    monkeypatch.setattr(facet_reads, "ADMIT_BATCH", 1)
+    client = _SeenCH(strict=False)
+    client.on("uniqExact(access_json)", [_row(n) for n in range(rows)]).install(monkeypatch)
+    plan = _Plan(admitted={_row(n)["list_json"] for n in range(rows)})
+    judging, never = asyncio.Event(), asyncio.Event()
+
+    async def admits(sets: list[tuple[str, str, str]]) -> frozenset[tuple[str, str, str]]:
+        judging.set()
+        await never.wait()
+        return frozenset(sets)
+
+    if cancelled:
+        monkeypatch.setattr(plan, "admits", admits)
+    counting = asyncio.create_task(facet_reads.count_set(_query(), plan))  # type: ignore[arg-type]
+    if cancelled:
+        await asyncio.wait_for(judging.wait(), 5)
+        assert client.left == []
+        counting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(counting, 5)
+    else:
+        got = await asyncio.wait_for(counting, 5)
+        assert got.params["admitted"] == [(MIRROR, "s1", n) for n in range(64)]
+        assert got.partial == "access_lists"
+    assert client.left == [True]
 
 
 async def test_a_lists_read_that_fails_serves_no_count_from_a_part(
     mirror: _Mirror, committed: list[tuple[str, list[str]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A guard: a lists read that ends in an error fails the count set, whatever was
-    admitted before it, and is closed."""
+    admitted before it."""
     monkeypatch.setattr(facet_reads, "ADMIT_BATCH", 1)
     mirror.groups += [_group("s1", n) for n in range(3)]
     mirror.fails_after = (1, OverloadedError("every streaming read of this process is busy"))
     plan = _Plan(admitted={g.access_json for g in mirror.groups})
     with pytest.raises(OverloadedError):
         await facet_reads.count_set(_query(), plan)  # type: ignore[arg-type]
-    assert len(plan.asked) == 1 and mirror.pulled == 1 and mirror.closed
+    assert len(plan.asked) == 1 and mirror.pulled == 1
     assert committed == []
 
 
