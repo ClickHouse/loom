@@ -666,6 +666,23 @@ async def test_an_inverted_or_ambiguous_range_still_reaches_review(env: NS, othe
             "Use the backup instead of the primary overnight.",
             "Use the backup instead of the primary today.",
         ),
+        ("The latency is 1ms per MB.", "The latency is 1.0ms per Mb."),
+        ("The latency is 1ms per MB.", "The latency is 1ms per Mb."),
+        (
+            "The timeout is 5ms on Monday.\nThe transfer limit is 1MB.",
+            "The timeout is 5.0ms on Monday.\nThe transfer limit is 1Mb.",
+        ),
+        ("The latency is 1ms per 100 MB.", "The latency is 2ms per 100 Mb."),
+        ("The latency is 1 ms per 100 MB.", "The latency is 2 ms per 100 Mb."),
+        ("The latency is 1ms per 100 MB per box.", "The latency is 2ms per 100 Mb per box."),
+        (
+            "The timeout is 5ms on Monday.\nThe policy is on.",
+            "The timeout is 5.0ms on Monday.\nThe policy is off.",
+        ),
+        (
+            "The timeout is 5 ms on Monday.\nThe policy is on.",
+            "The timeout is 5.0 ms on Monday.\nThe policy is off.",
+        ),
     ],
 )
 async def test_a_qualifier_after_an_old_value_stays_in_the_comparison(

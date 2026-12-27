@@ -391,7 +391,9 @@ def _unit(value: str) -> str:
     # Preserve the case of symbols such as MB and Mb even if the
     # surrounding words differ only in capitalization.
     unit = re.sub(r"[\d.,\s−-]", "", value[:end])
-    return unit + _THOUSANDS.sub("", " ".join(value[end:].casefold().split()))
+    # In “ms per MB”, both symbols are part of the unit.
+    rate = re.sub(DENOMINATOR, lambda m: m[0].lower(), value[end:], flags=re.I)
+    return unit + _THOUSANDS.sub("", " ".join(rate.split()))
 
 
 _APPLIES = re.compile(r"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
@@ -1461,8 +1463,8 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
 _QUALIFIED_MEASURE = re.compile(
     rf"{_MEASURE_VERB}(?P<value>{_RATE})"
     rf"(?:(?:,\s*(?:(?:up|down)\s+from|previously|formerly)|\s+instead\s+of)"
-    rf"\s+{_RATE})?(?P<context>{_QUALIFIER.pattern}.*|$)",
-    re.I,
+    rf"\s+{_RATE})?(?P<context>(?:{_QUALIFIER.pattern}.*)?)\Z",
+    re.I | re.S,
 )
 _FROM = re.compile(_CHANGE_PREFIX, re.I)
 _TO = re.compile(r"\s+to\s+", re.I)
@@ -1546,9 +1548,11 @@ def reading_change(a: str, b: str) -> _Reading | None:
         return None
     left, right = _comparable_claims(a, b)
     reading = _compare_amounts(left, right, require_context=False)
-    if compact or reading in ("same_current_value", "different_values"):
-        return reading
-    return None
+    if compact:
+        return reading or "different_targets"
+    # A different scope rules out retirement even when both units
+    # were separated from their amounts by spaces.
+    return None if reading == "update" else reading
 
 
 def _different_amounts(a: str, b: str) -> bool:
@@ -1556,22 +1560,27 @@ def _different_amounts(a: str, b: str) -> bool:
     return _compare_amounts(a, b, require_context=True) == "update"
 
 
-def _compare_amounts(a: str, b: str, *, require_context: bool) -> _Reading:
+def _compare_amounts(a: str, b: str, *, require_context: bool) -> _Reading | None:
     left, right = (
         _QUALIFIED_MEASURE.search(a.rstrip(".!?")),
         _QUALIFIED_MEASURE.search(b.rstrip(".!?")),
     )
     if not left or not right or not _QUANTITY.search(a[: left.start()]):
-        return "different_targets"
+        return None
     if not require_context and any(m.end("value") != m.start("context") for m in (left, right)):
         # The change parser left a comparison intact. Its history can still matter.
-        return "different_targets"
+        return None
     if require_context and not left["context"] and not re.search(RATE_PER, left["value"], re.I):
-        return "different_targets"
-    if (
-        a[: left.start("value")].casefold() != b[: right.start("value")].casefold()
-        or left["context"].casefold() != right["context"].casefold()
-    ):
+        return None
+
+    def context(text: str) -> str:
+        # A qualifier may continue onto another line with a second measurement.
+        # Treat its unit symbols as carefully as those of the first.
+        return text if re.search(r"\d", text) else text.casefold()
+
+    if context(a[: left.start("value")]) != context(b[: right.start("value")]) or context(
+        left["context"]
+    ) != context(right["context"]):
         return "different_targets"
     if _unit(left["value"]) != _unit(right["value"]):
         return "different_values"
@@ -1716,7 +1725,7 @@ def same_written_values(a: str, b: str) -> bool:
     return (
         tuple(_values(a)) == tuple(_values(b))
         and _compact_values(a) == _compact_values(b)
-        and reading_change(a, b) != "different_values"
+        and reading_change(a, b) not in ("different_values", "different_targets")
     )
 
 

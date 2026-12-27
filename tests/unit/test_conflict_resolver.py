@@ -1473,6 +1473,42 @@ async def test_a_change_of_unit_needs_review_before_replacing_either_measurement
 
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize(
+    "verdict,policy", [("update", "newest_wins"), ("contradiction", "manual_review")]
+)
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        (
+            "The retry limit is 40, up from 12 in Asia.",
+            "The retry limit is 40, up from 12 in Europe.",
+        ),
+        ("The retry limit is 40 in Asia.", "The retry limit is 50 in Europe."),
+        (
+            "The timeout is 5ms on Monday.\nThe policy is on.",
+            "The timeout is 5.0ms on Monday.\nThe policy is off.",
+        ),
+        (
+            "The timeout is 5ms on Monday.\nThe transfer limit is 1MB.",
+            "The timeout is 5.0ms on Monday.\nThe transfer limit is 1Mb.",
+        ),
+    ],
+)
+async def test_a_region_or_another_line_can_disagree_beside_a_matching_measurement(
+    row_env: NS, reverse: bool, first: str, second: str, policy: str, verdict: str
+) -> None:
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve(policy)
+    assert not counts.retired
+    if policy == "manual_review":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
     ("left", "right", "reason"),
     [
         ("The request timeout is 1 ms.", "The request timeout is 1.0ms.", "same_current_value"),
@@ -1485,6 +1521,25 @@ async def test_a_change_of_unit_needs_review_before_replacing_either_measurement
         ("The timeout is 01ms.", "The timeout is 1ms.", "same_current_value"),
         ("The pump rate is 12rpm.", "The pump rate is 14gpm.", "different_values"),
         ("The transfer limit is 12MB.", "The transfer limit is 14Mb.", "different_values"),
+        ("The latency is 1ms per MB.", "The latency is 1.0ms per Mb.", "different_values"),
+        ("The latency is 1ms per MB.", "The latency is 1ms per Mb.", "different_values"),
+        ("The latency is 1ms per 100 MB.", "The latency is 2ms per 100 Mb.", "different_values"),
+        ("The latency is 1 ms per 100 MB.", "The latency is 2 ms per 100 Mb.", "different_values"),
+        (
+            "The latency is 1ms per 100 MB per box.",
+            "The latency is 2ms per 100 Mb per box.",
+            "different_values",
+        ),
+        (
+            "The timeout is 5ms on Monday.\nThe policy is on.",
+            "The timeout is 5.0ms on Monday.\nThe policy is off.",
+            "different_targets",
+        ),
+        (
+            "The timeout is 5 ms on Monday.\nThe policy is on.",
+            "The timeout is 5.0 ms on Monday.\nThe policy is off.",
+            "different_targets",
+        ),
         ("The download speed is 12MB/s.", "The upload speed is 14MB/s.", "different_targets"),
         ("Flight 12A departs from London.", "Flight 12B departs from London.", "different_targets"),
         (
@@ -2699,10 +2754,6 @@ async def test_a_verdict_cannot_replace_the_limit_of_another_service(
         (
             "The alarm is at 10:00 instead of 09:00 tomorrow.",
             "The alarm is at 10:00 instead of 09:00 today.",
-        ),
-        (
-            "The retry limit is 40, up from 12 in Asia.",
-            "The retry limit is 40, up from 12 in Europe.",
         ),
         (
             "The office is now in Rome. It moved from Paris in June.",
