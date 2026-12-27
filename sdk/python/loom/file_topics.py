@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from loom.file_intent import sentences
 from loom.file_selection import (
     _QUESTION_START,
+    _competing_declaration,
     _incidental_file,
     _needs_context,
     _parts,
@@ -237,7 +238,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     pairs = {a + _root(b) for a, b in adjacent}
     directories: set[str] = set()
     competing: set[str] = set()
-    winner = ""
+    winner = None
     pair = re.fullmatch(r"[a-zA-Z]{3,} [a-zA-Z]{3,}", query)
     for module in modules:
         stem = module.stem
@@ -255,7 +256,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             if (
                 key in module.names or (pair and _supports(words, module))
             ) and not _incidental_file(query, stem, module.names):
-                winner = module.path
+                winner = module
     terms = set(_terms(roots))
     phrases = [
         (_root(a), _root(b))
@@ -269,15 +270,22 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         return tuple(named) if len(named) == 1 and competing | alternatives <= named else ()
     competing.update(directories)
     if winner:
-        if competing != {winner}:
+        if competing != {winner.path}:
             return ()
         if pair:
             subject = {(_root(words[0]), _root(words[1]))}
-            if _variants(modules, terms).keys() - {winner} or any(
-                m.path != winner and _rival(m, subject, terms, phrases) for m in modules
+            if _variants(modules, terms).keys() - {winner.path} or any(
+                m is not winner and _rival(m, subject, terms, phrases) for m in modules
             ):
                 return ()
-        return (winner,)
+        elif len(modules) > 1 and _competing_declaration(
+            query,
+            winner.stem,
+            winner.names,
+            (name for m in modules if m is not winner for name in m.compounds),
+        ):
+            return ()
+        return (winner.path,)
     exact = set(words)
     # A pair of operations named on one type is more specific than a
     # compound containing only two words of the question.

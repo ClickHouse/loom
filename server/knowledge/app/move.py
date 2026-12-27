@@ -334,7 +334,9 @@ async def _judge_move(
 
 async def _audit_moved(doc: DocumentRow, to: str) -> None:
     """The move's own row where the document went, naming where it came from: the
-    transport writes its row under the source only for a call that answers."""
+    transport writes its row under the source only for a call that answers. A reader of
+    either row is named the namespace at the move's other end only when it reads it
+    (`audit_naming.NAMING_EVENTS`)."""
     from server.observability import audit
 
     await audit.emit(

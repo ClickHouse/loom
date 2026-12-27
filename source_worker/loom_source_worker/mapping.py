@@ -4,10 +4,11 @@ A mapping pins each tool by the digest of its advertised definition, builds ever
 from an argument template, and says how a result is read. Version 2 adds HTTP calls,
 follow-up calls, listing levels, pagination styles, JSON paths, dates and authors, error
 states, a link pattern, live operations, pacing, the `conformance` block, a field
-profile (`fields`) and the upstream API version the mapping was reviewed against
-(`api_version`): the keys `V2_DEFAULTS` names. A version 1 mapping is a version 2
-mapping without them. `load` checks the complexity budget (`mapping_budget`) before the
-model, and admits nothing the format does not name.
+profile (`fields`), the upstream API version the mapping was reviewed against
+(`api_version`) and an issue thread's paths (`fetch.thread`): the keys `V2_DEFAULTS`
+names. A version 1 mapping is a version 2 mapping without them. `load` checks the
+complexity budget (`mapping_budget`) before the model, and admits nothing the format
+does not name.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from . import jsonpath, link_pattern, mapping_budget
 from ._syntax import canonical, https_origin
 from .conformance.spec import Conformance
 from .field_profile import ELEMENT, FieldsSpec, Step
+from .issue_thread import DEFAULT_EVENT_FIELDS, EVENT_FIELDS_MAX, EventField, Shape
 from .sync_types import ToolDefinition
 
 PLACEHOLDER = "$value"
@@ -499,6 +501,68 @@ class LiveOp(_Model):
         return _read_as_call(self, "call", self.result)
 
 
+class ThreadPerson(_Model):
+    """Who wrote an issue thread's issue, comment or change: the paths of a display name,
+    an email and whether no person writes as them (a boolean), each read where its owner
+    is read."""
+
+    name_path: _JsonPath | None = None
+    email_path: _JsonPath | None = None
+    non_human_path: _JsonPath | None = None
+
+
+class ThreadComments(_Model):
+    """An issue thread's comments: the list `items_path` reaches through its `[*]` in the
+    fetched record, a follow-up's result included (`$.follow_ups.<name>`), and the paths
+    each comment is read through, from the comment."""
+
+    items_path: _JsonPath
+    author: ThreadPerson = Field(default_factory=ThreadPerson)
+    created_path: _JsonPath
+    body_path: _JsonPath
+    url_path: _JsonPath | None = None
+    hidden_path: _JsonPath | None = None
+
+
+class ThreadEvents(_Model):
+    """An issue thread's field changes, as `ThreadComments` reads its comments: each
+    change's field, its value before and after, who changed it, when, its link and its
+    upstream id."""
+
+    items_path: _JsonPath
+    field_path: _JsonPath
+    from_path: _JsonPath | None = None
+    to_path: _JsonPath | None = None
+    actor: ThreadPerson = Field(default_factory=ThreadPerson)
+    at_path: _JsonPath
+    url_path: _JsonPath | None = None
+    id_path: _JsonPath | None = None
+
+
+class Thread(_Model):
+    """A fetch's `thread` block: the document is an issue thread (`shape: issue_thread`),
+    sent as one record the server composes (`issue_thread`), whose paths in the fetched
+    record are these, each a version 2 JSON path. Only `labels_path` and a list's
+    `items_path` read through `[*]`. `event_fields` names the fields whose changes the
+    record carries; the others never leave the worker."""
+
+    shape: Shape
+    title_path: _JsonPath
+    body_path: _JsonPath
+    number_path: _JsonPath | None = None
+    state_path: _JsonPath | None = None
+    labels_path: _JsonPath | None = None
+    container_path: _JsonPath | None = None
+    author: ThreadPerson = Field(default_factory=ThreadPerson)
+    # When the issue was opened; the document's creation time, else its modified time,
+    # without one.
+    opened_path: _JsonPath | None = None
+    url_path: _JsonPath | None = None
+    comments: ThreadComments | None = None
+    events: ThreadEvents | None = None
+    event_fields: tuple[EventField, ...] = Field(DEFAULT_EVENT_FIELDS, max_length=EVENT_FIELDS_MAX)
+
+
 class Fetch(_Bound):
     result: Literal["structured", "json_text", "text"]
     id_path: PathSpec | None = None
@@ -527,9 +591,13 @@ class Fetch(_Bound):
     media_type: MediaType = "text/plain"
     follow_ups: tuple[FollowUp, ...] = Field((), max_length=mapping_budget.MAX_FOLLOW_UPS)
     tombstone: Tombstone | None = None
+    # The document is an issue thread, read through its paths and sent as one record.
+    thread: Thread | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Fetch:
+        if self.thread is not None and self.text_path is not None:
+            raise ValueError("a fetch of an issue thread reads its body through its thread block")
         if self._call_placeholders() - {"scope"} != {"document_id"}:
             raise ValueError("a fetch names its document, and may name the scope")
         paths = (
@@ -545,7 +613,11 @@ class Fetch(_Bound):
             self.author_path,
         )
         if self.result == "text":
-            if any(path is not None for path in paths) or self.tombstone is not None:
+            if (
+                any(path is not None for path in paths)
+                or self.tombstone is not None
+                or self.thread is not None
+            ):
                 raise ValueError("a text result has no paths")
         elif self.id_path is None or self.text_frame or self.title_regex:
             raise ValueError("a JSON result names its id path, and no text frame")
@@ -738,7 +810,11 @@ class Mapping(_Model):
         ):
             # A version 1 call names its `arguments`; version 2 defaults them to none.
             raise ValueError("a version 1 call names its arguments")
-        if self.fields is None:
+        if self.fetch.thread is not None:
+            if self.fields is not None:
+                # The record is the server's to compose, read whole through its paths.
+                raise ValueError("fields: a fetch of an issue thread reads no field profile")
+        elif self.fields is None:
             if self.fetch.result != "text" and self.fetch.text_path is None:
                 raise ValueError("a JSON result without a field profile names its text path")
         else:
@@ -855,6 +931,7 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "fetch.media_type": "text/plain",
         "fetch.follow_ups": [],
         "fetch.tombstone": None,
+        "fetch.thread": None,
         "list.http": None,
         "list.created_path": None,
         "list.author_path": None,

@@ -3591,10 +3591,15 @@ class KnowledgeSettings(BaseModel):
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
-    # Active parts one vector index or coded copy table may take, 10 to 10,000; on a
-    # managed service, whose part limit counts every table, the service's active parts
-    # within 4 times this. A clustered copy gets partitions of its own only within it.
+    # Active parts one vector index or coded copy table may take, 10 to 10,000, and a
+    # managed service's 4 times it; a new documents graph is held while every table is at it.
     vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
+    # How many of a vector class's graph tables, 1 to 4, new graph builds are placed in:
+    # the class's first tables. A namespace placed in a table stays there.
+    vector_index_tables_per_class: Annotated[int, LIVE] = Field(default=4, ge=1, le=4)
+    # Share, 0.01 to 1.0, of vector_index_part_budget one org's graph partitions may hold in
+    # a documents graph table before its new documents builds are held; 1.0 = no share.
+    vector_index_parts_per_org_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
     # Live chunks from which a graph of a namespace's documents pays off: below it a scan
     # is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows
     # the documents default, `hnsw`, has its graph's build queued within an hour of
@@ -3994,9 +3999,10 @@ class KnowledgeSettings(BaseModel):
     document_extractor_max_artifact_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
 
     # ---- document sources ----
-    # The field changes, 10 to 5000, one issue document of a code host or tracker source
-    # keeps as History turns: the first and the latest, one line counting the others. A
-    # change applies at each issue's next write.
+    # The field changes, 10 to 5000, one issue document of a code host or tracker source,
+    # or an issue thread a worker or a push sends, keeps as History turns: the first and
+    # the latest, one line counting the others. A change applies at each issue's next
+    # write.
     knowledge_issue_events_max: Annotated[int, LIVE] = Field(default=500, ge=10, le=5000)
     # OAuth client id for personal Drive connections; empty disables the provider.
     connect_gdrive_client_id: str = ""
@@ -5021,9 +5027,9 @@ class MemorySettings(BaseModel):
     # and their read is not sent.
     memory_set_older_max: Annotated[int, LIVE] = Field(default=5, ge=0, le=5)
     # How many writes of new keys a process may have answered, or be storing, before their
-    # verdict under ClickHouse alone: each counts from before its insert until its check
-    # ends. A write past it waits for its verdict, so a writer faster than the checks is
-    # slowed. 0: every write waits.
+    # verdict: each counts from before its insert until its check ends. A write past it
+    # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
+    # waits.
     memory_set_verdict_steps_max: Annotated[int, LIVE] = Field(default=64, ge=0)
     # The conflict resolver: a leader-only worker that judges each write marked for it
     # (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
@@ -8946,9 +8952,9 @@ class StorageSettings(BaseModel):
     # thread's title, metadata and run_id are deleted too, once unchanged for this long
     # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
-    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and
-    # `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in
-    # use: a table TTL deletes rows a hold keeps.
+    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and the document
+    # index tables) are kept; 0 = forever. Leave it unset while legal holds are in use: a
+    # table TTL deletes rows a hold keeps.
     retention_chunks_days: int = 0
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
     # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
@@ -10637,7 +10643,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # extractions, then one bulk write: one priors read, one vector lookup and one
     # provider batch for up to 500 documents' windows, one chunks insert, one documents
     # commit and the turn's proof again around them. Priced at the extractions and the
-    # embedding call.
+    # embedding call. A batch that writes an issue thread is the shape `issue_thread`.
     "knowledge.source.worker.put_batch": 60_000,
     # One page of an identity turn: the turn's proof, one entity record write and one
     # membership insert, then the state write under the namespace's sources lease. The
@@ -11646,16 +11652,29 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "original": a put of a document original, extracted inside the call: the extractor's
     # timeout (document_extractor_timeout_s, 180 s) and the write after it. "transcript": a
     # put of a transcript, parsed, its turn map built and written as one document.
-    # "unfurl": a put whose source unfurls links also fetches them, side by side under one
-    # deadline of at most 30 s (`knowledge_unfurl_timeout_s`); an original's or a
-    # transcript's put is held to the larger of its two budgets. Not measured.
-    "knowledge.source.worker.put": {"original": 200_000, "transcript": 30_000, "unfurl": 33_000},
+    # "issue_thread": a put of an issue thread's record, parsed, composed with a turn per
+    # comment and per field change, and written as a transcript is. "unfurl": a put whose
+    # source unfurls links also fetches them, side by side under one deadline of at most
+    # 30 s (`knowledge_unfurl_timeout_s`); an original's, a transcript's or a thread's put
+    # is held to the larger of its two budgets. Not measured.
+    "knowledge.source.worker.put": {
+        "original": 200_000,
+        "transcript": 30_000,
+        "issue_thread": 30_000,
+        "unfurl": 33_000,
+    },
     # "unfurl": a batch whose source unfurls links fetches for at most 40 s
     # (`unfurl.BATCH_UNFURL_S`): an entry with a link to fetch starts only while its whole
     # timeout fits before then, so every fetch ends by it; the batch's own 60 s follow,
-    # under the 180 s the worker waits for a batch's answer (`BATCH_TIMEOUT_S`). Not
+    # under the 180 s the worker waits for a batch's answer (`BATCH_TIMEOUT_S`).
+    # "issue_thread": a batch that writes issue threads, up to 20, each alone, as its put
+    # writes it: the composing, the speaker suppression and keep-out reads, a screen, an
+    # embedding call and the turn map's write of each. The texts of the call stay within
+    # its 32,000,000 bytes, so the threads together embed no more than one bulk write
+    # does, in up to 20 calls: 60 s more than the batch's own 60 s and the unfurl's 40 s,
+    # whose deadline the threads' fetches keep too, still under the worker's 180 s. Not
     # measured.
-    "knowledge.source.worker.put_batch": {"unfurl": 100_000},
+    "knowledge.source.worker.put_batch": {"unfurl": 100_000, "issue_thread": 160_000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with

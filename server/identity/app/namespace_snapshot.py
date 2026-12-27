@@ -141,7 +141,11 @@ async def handle_namespace_snapshot(
     # A copy's source is named only to a reader of it, in a row's lineage and in the audit
     # tail alike, with one check per source: for any other caller the row carries no
     # lineage, and a restore stores it as an uncopied row. The same check decides which
-    # namespaces of a changed default label the tail names.
+    # namespaces of a changed default label the tail names, whether it names the other
+    # end of a document move, and which namespaces a declassification dropped. A
+    # restricted namespace the caller reads is recorded as one the op named, as
+    # `audit.list` and `erasure.export` record it: a lineage or any of those rows can
+    # name it.
     named = await named_namespaces(
         input.org,
         [
@@ -149,7 +153,7 @@ async def handle_namespace_snapshot(
             *(name for event, subject in events for name in audit_names(event, subject)),
         ],
         op="namespace.snapshot",
-        transport="copy_lineage",
+        transport="op",
     )
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
@@ -167,7 +171,7 @@ async def handle_namespace_snapshot(
             # caller: the tail leaves the server inside the snapshot, a file read later by
             # people no scope check saw.
             subject_json=caller_audit_subject(
-                event, subject, readable_sources=named, withhold_items=True
+                event, subject, readable_names=named, withhold_items=True
             ),
         )
         for a, (event, subject) in zip(audit_rows, events, strict=True)

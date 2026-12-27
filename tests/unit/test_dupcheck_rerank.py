@@ -56,6 +56,10 @@ def test_parse_tells_an_unreadable_reply_from_one_with_no_picks() -> None:
     assert dr.parse_top('{"top": []}', [1]) == []
     assert dr.parse_top('{"top": [{"n": "x"}]}', [1]) == []
     assert dr.parse_top('{"top": [[1e999, "s", 0.9], [1, "s", 0.9]]}', [1]) == [(1, "same", 0.9)]
+    assert dr.parse_top('{"top": [[1, "r"], {"n": 2, "l": "s", "c": 0.8}]}', [1, 2]) == [
+        (2, "same", 0.8),
+        (1, "related", 0.0),
+    ]
 
 
 @pytest.mark.parametrize("confidence", ["NaN", "Infinity", "-Infinity", "1e999"])
@@ -107,6 +111,9 @@ def test_rerank_fails_open() -> None:
         pytest.param('[[1, "s", 0.9]]', id="a list"),
         pytest.param("{}", id="no top"),
         pytest.param('{"top": 5}', id="top is no list"),
+        pytest.param('{"top": ["1", 2]}', id="top rows are no objects or arrays"),
+        pytest.param('{"top": [[1]]}', id="short compact row"),
+        pytest.param('{"top": [[1, "s", 0.9], null]}', id="mixed top rows"),
     ],
 )
 def test_an_unreadable_reply_is_not_a_rerank_that_found_nothing(text: str) -> None:
