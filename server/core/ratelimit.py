@@ -9,15 +9,13 @@ Configured caps target the deployment-wide rate; each replica's bucket refills a
 `loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT, and keeps the
 configured capacity (`_scale_for_replicas`).
 
-Within one replica the web workers share one table: a
-memory-mapped file in the runtime directory, or at
-LOOM_RATELIMIT_SHARED_PATH, holds the buckets for every process of a
-`uvicorn --workers N` server, so a keep-alive client pinned to one worker
-sees the whole per-replica rate, not 1/N of it. When the table cannot be
-opened, or LOOM_RATELIMIT_SHARED leaves it off (`off`, or `auto` with one
-worker), buckets live in this process and the rate is divided by the
-worker count too;
-`/v1/health` reports which (`ratelimit.backend`).
+Within one replica the web workers share one table: a memory-mapped file in the
+runtime directory, or at LOOM_RATELIMIT_SHARED_PATH, holds the buckets for every process
+of a `uvicorn --workers N` server, so a keep-alive client pinned to one worker sees the
+whole per-replica rate, not 1/N of it. When the table cannot be opened, or
+LOOM_RATELIMIT_SHARED leaves it off (`off`, or `auto` with one worker), buckets live in
+this process and the rate is divided by the worker count too; `/v1/health` reports which
+(`ratelimit.backend`).
 
 Bucket fill is per host on purpose: it refills in seconds, and a ClickHouse
 round trip per request is the wrong trade. The admin overrides are the
