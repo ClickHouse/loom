@@ -259,6 +259,41 @@ def test_a_replaced_input_does_not_prove_a_receiver_error(replacement):
 
 
 @pytest.mark.parametrize(
+    "site,setup,closing",
+    [
+        ("caller", "a, _ = getArchive()", ""),
+        ("caller", "manifest, _ = getManifest()", ""),
+        ("caller", "if a.err == nil {\n        a, _ := newArchive()", "\n    }"),
+        ("caller", "if a.err == nil {\n        var _, a Archive", "\n    }"),
+        ("caller", "return", ""),
+        ("caller", "if (false) {", "\n    }"),
+        ("helper", "if ready {\n        var _, data []byte", "\n    }"),
+        ("helper", "if ready {\n        data, _ := fetch()", "\n    }"),
+        ("helper", "return nil, nil", ""),
+        ("helper", "if (false) {", "\n    }"),
+    ],
+)
+def test_receiver_and_input_bindings_must_survive_until_the_error(site, setup, closing):
+    caller, helper = _CALLER, _HELPER
+    if site == "caller":
+        call = "a.files, a.err = validate(manifest)"
+        caller = caller.replace(call, f"{setup}\n    {call}{closing}")
+    else:
+        helper = helper.replace("    files, err", f"    {setup}\n    files, err")
+        if closing:
+            helper = helper.replace(
+                "    return files, nil", "    return files, nil" + closing + "\n    return nil, nil"
+            )
+    catalog, sources = _catalog(caller, helper)
+    query = _HANDOFF + " " + _CONSEQUENCE
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         _HANDOFF + " " + _CONSEQUENCE,

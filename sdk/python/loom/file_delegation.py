@@ -471,14 +471,40 @@ def _inputs(header: str, name: str, doc: str, call: re.Match[str], earlier: str)
     return inputs
 
 
-def _stores_error(header: str, call: re.Match[str], earlier: str) -> bool:
-    """A consequence on the receiver needs its own field and a single forwarded input."""
+_CONTAINER = r"(?:\[\]|map\[\w+\])\*?(?:\w+\.)?\w+"
+_ALLOCATE = re.compile(rf"(\w+) := make\({_CONTAINER}, (\w+)(?:/[1-9]\d*)?\)")
+_LOOP = re.compile(r"for (\w+) := 0; \1 < (\w+); \1(?:\+\+| \+= [1-9]\d*) \{")
+
+
+def _setup(body: list[str], index: int) -> list[str]:
+    return [code for line in body[1:index] if (code := line.partition("//")[0].strip())]
+
+
+def _stores_error(header: str, call: re.Match[str], prior: list[str]) -> bool:
+    """Keep the receiver and the forwarded input bound across the setup."""
     receiver = re.match(r"func \((\w+) \*\w+\)", header)
+    arg = call[0].partition("(")[2][:-1].removesuffix("...")
+    if not receiver or not arg.isidentifier() or not re.fullmatch(rf"{receiver[1]}\.\w+", call[1]):
+        return False
+    if prior and prior[0] == f"if {call[1]} == nil {{":
+        prior = prior[1:]
+    if not prior:
+        return True
+    if len(prior) != 1:
+        return False
+    value = call[0].partition(",")[0]
+    if decl := re.fullmatch(rf"var (\w+) {_CONTAINER}", prior[0]):
+        return decl[1] == value and value not in (receiver[1], arg)
+    # An unrelated result saved on the receiver cannot rebind either argument.
+    return bool(re.fullmatch(rf"{receiver[1]}\.\w+, _ = \w+\(\w+\)", prior[0]))
+
+
+def _returns_error(lines: list[str], err: str) -> bool:
     return bool(
-        receiver
-        and re.fullmatch(rf"{receiver[1]}\.\w+", call[1])
-        and re.fullmatch(r"\w+(?:\.\.\.)?\)", call[0].partition("(")[2])
-        and not re.search(rf"\bvar\s+(?:\(\s*)?{receiver[1]}\b|\bif false\b", earlier)
+        len(lines) == 3
+        and lines[0] == f"if {err} != nil {{"
+        and lines[1] in (f"return nil, {err}", f'return "", {err}', f"return 0, {err}")
+        and lines[2] == "}"
     )
 
 
@@ -490,11 +516,26 @@ def _reads_input(target: list[str], name: str, index: int, call: re.Match[str]) 
     arg = call[0].partition("(")[2][:-1].strip()
     if param == "_" or not re.fullmatch(rf"{param}(?:\.\.\.|\[\w+(?:\+\d+)?\])?", arg):
         return False
-    earlier = "\n".join(target[1:index])
-    return not re.search(
-        rf"\b(?:var|const)\s+(?:\(\s*)?{param}\b|\bif false\b"
-        rf"|\b{param}\b(?:\[[^\]\n]+\])?(?:,\s*\w+)*\s*:?=(?!=)",
-        earlier,
+    prior = _setup(target, index)
+    if not prior:
+        return True
+    # An element may be read in a counted loop after checking the same input.
+    if len(prior) not in (5, 6) or not (check := _ASSIGN.fullmatch(prior[0])):
+        return False
+    count = prior[0].partition(",")[0]
+    if (
+        not count.isidentifier()
+        or param in (count, check[1])
+        or check[0].partition("(")[2][:-1].removesuffix("...") != param
+        or not _returns_error(prior[1:4], check[1])
+        or not (loop := _LOOP.fullmatch(prior[-1]))
+        or loop[1] in (count, param)
+        or loop[2] != count
+        or not re.fullmatch(rf"{param}\[{loop[1]}(?:\+\d+)?\]", arg)
+    ):
+        return False
+    return len(prior) == 5 or bool(
+        (out := _ALLOCATE.fullmatch(prior[4])) and out[1] not in (count, param) and out[2] == count
     )
 
 
@@ -512,9 +553,9 @@ def _subjects(
         code = line.partition("//")[0].strip()
         if (m := _ASSIGN.fullmatch(code)) and m[1] != "_":
             value = code.partition(",")[0]
-            earlier = " ".join(s.partition("//")[0] for s in caller[1:i])
-            inputs = _inputs(caller[0], row.name, doc, m, earlier)
-            stores = bool(inputs) and _stores_error(caller[0], m, earlier)
+            prior = _setup(caller, i)
+            inputs = _inputs(caller[0], row.name, doc, m, " ".join(prior))
+            stores = bool(inputs) and _stores_error(caller[0], m, prior)
         elif (
             value
             and value.isidentifier()
@@ -566,11 +607,7 @@ def error_operations(
             if not match or not match[1].isidentifier() or match[1] == "_":
                 continue
             err, _, operation = match.groups()
-            if (
-                target[i + 1] == f"if {err} != nil {{"
-                and target[i + 2] in (f"return nil, {err}", f'return "", {err}', f"return 0, {err}")
-                and target[i + 3] == "}"
-            ):
+            if _returns_error(target[i + 1 : i + 4], err):
                 # In a callback name the verb can precede the type suffix.
                 words = _spelling(re.sub(r"Fn$", "Func", operation))
                 if words:
