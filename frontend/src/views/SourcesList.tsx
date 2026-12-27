@@ -777,15 +777,8 @@ function ScopedSourcesList({
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const blocked = busy || reloadingItems || expired;
-  // Each pick sets a new object, so picking the note's source again moves the focus again.
-  const [connection, setConnection] = useState<{ kind: string } | null>(null);
-  const connectionKind = connection?.kind ?? null;
+  const [connectionKind, setConnectionKind] = useState<string | null>(null);
   const connectionNote = useRef<HTMLDivElement>(null);
-  // The note appears at the list's end, away from the menu that opened it: its link takes
-  // focus so a keyboard or screen-reader user lands on what appeared.
-  useEffect(() => {
-    if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
-  }, [connection]);
   // Details is a read: any reader may open it. Where its focus goes: `channels`, opened
   // from "Read a channel again…", on the Channels heading; `waiting`, opened from the
   // mining switch's answer, on the channels waiting for the mining notice.
@@ -809,7 +802,7 @@ function ScopedSourcesList({
   const rows = useRef<HTMLUListElement>(null);
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
-    setConnection(null);
+    setConnectionKind(null);
     setReading(true);
     setNonce((n) => n + 1);
   };
@@ -1022,7 +1015,8 @@ function ScopedSourcesList({
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
         icon: "connect",
-        onSelect: () => setConnection({ kind: s.kind }),
+        onSelect: () => setConnectionKind(s.kind),
+        focusOnClose: () => connectionNote.current?.querySelector("a"),
       });
     // Push notifications serve only a shared-credential source read by the whole namespace,
     // of a kind one of the signing schemes serves.

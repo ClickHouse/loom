@@ -10,6 +10,8 @@ export interface RowMenuItem {
   label: string;
   icon?: IconName;
   onSelect: () => void;
+  /** An inline action can hand focus to the control it reveals when the menu closes. */
+  focusOnClose?: () => HTMLElement | null | undefined;
   /** A destructive action: Click UI's danger item. */
   danger?: boolean;
   disabled?: boolean;
@@ -46,6 +48,7 @@ export function RowMenu({ name, items, tabIndex, onOpen }: RowMenuProps) {
   // Set while Radix gives the focus back (synchronously, in its own close handler, unless
   // the person clicked outside): the trigger's focus then skips the tooltip's open.
   const givingBack = useRef(false);
+  const focusOnClose = useRef<RowMenuItem["focusOnClose"]>();
   const { idOf, lines } = menuReasons(
     items.map((i) => i.reason),
     prefix,
@@ -72,7 +75,14 @@ export function RowMenu({ name, items, tabIndex, onOpen }: RowMenuProps) {
         align="end"
         aria-label={label}
         aria-labelledby={undefined}
-        onCloseAutoFocus={() => {
+        onCloseAutoFocus={(event) => {
+          const target = focusOnClose.current?.();
+          focusOnClose.current = undefined;
+          if (target?.isConnected) {
+            event.preventDefault();
+            target.focus();
+            return;
+          }
           givingBack.current = true;
           queueMicrotask(() => {
             givingBack.current = false;
@@ -86,7 +96,10 @@ export function RowMenu({ name, items, tabIndex, onOpen }: RowMenuProps) {
             disabled={item.disabled}
             reason={item.reason}
             describedBy={item.reason ? idOf(item.reason) : undefined}
-            onSelect={item.onSelect}
+            onSelect={() => {
+              focusOnClose.current = item.focusOnClose;
+              item.onSelect();
+            }}
           >
             {/* Not Dropdown.Item's `icon`: Click UI names that svg after the icon, so the
                 item's spoken name would carry it. */}
