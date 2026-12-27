@@ -71,7 +71,7 @@ def _chunk(uri: str, *, at: int = 0, line: int | None = 1, **over: Any) -> Chunk
 async def _search(
     monkeypatch: pytest.MonkeyPatch,
     rows: list[PageDocument],
-    chunks: list[ChunkHit],
+    chunks: list[ChunkHit] | None,
     *,
     lifecycles: LifecycleMap | None = None,
     reranker: str = "",
@@ -81,7 +81,8 @@ async def _search(
     document_fields: bool = True,
     **fields: Any,
 ) -> KnowledgeSearchOutput:
-    """`knowledge.search` over `chunks` as the legs ranked them, with `rows` as the live
+    """`knowledge.search` over `chunks` as the legs ranked them, or with `chunks` None
+    over the search's own passes, whose legs the test fakes, with `rows` as the live
     documents, `lifecycles` as the lifecycle read and `reranker` as the deployment's;
     `resolved_rewrite` is the rewrite leg an earlier page resolved
     (`SearchRequest.rewrite`), `selected` the sources a source filter selected
@@ -90,8 +91,10 @@ async def _search(
     embedder = SimpleNamespace(model_name="fake", embed=AsyncMock(return_value=[1.0]))
     monkeypatch.setattr(app, "get_embedder", lambda: embedder)
     monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: reranker)
-    monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
-    monkeypatch.setattr(app, "_search_private_first", AsyncMock(return_value=[("team", chunks)]))
+    if chunks is not None:
+        monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
+        ranked = AsyncMock(return_value=[("team", chunks)])
+        monkeypatch.setattr(app, "_search_private_first", ranked)
     monkeypatch.setattr(app, "_missed", lambda *_a, **_k: False)
 
     async def page_documents(org: str, addresses: list[tuple[str, str]]) -> list[PageDocument]:

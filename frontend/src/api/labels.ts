@@ -187,6 +187,8 @@ export interface LabelledListAnswer {
   external: ExternalCount[];
   disclosures: DisclosureRow[];
   next_cursor: string | null;
+  /** What the page left out, in the server's own notes. */
+  degraded: string[];
 }
 
 type Scope = { org: string; namespace: string };
@@ -229,6 +231,7 @@ export async function labelledList(
     external: r.external ?? [],
     disclosures: r.disclosures ?? [],
     next_cursor: r.next_cursor ?? null,
+    degraded: r.degraded ?? [],
   };
 }
 

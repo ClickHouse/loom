@@ -928,8 +928,9 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored,
-   *  assigned or rolling Drive source, which is never mined. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored or
+   *  rolling Drive source, which is never mined. An assigned source reads its controls'
+   *  switch. Absent from an older server. */
   mine_decisions?: boolean;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
@@ -1136,7 +1137,8 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored, assigned or rolling source is never mined. */
+ *  that states the value. A mirrored or rolling source is never mined; an assigned
+ *  source's switch is set by `mine_decisions` sent alone. */
 export function hasMiningSwitch(
   s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
 ): boolean {

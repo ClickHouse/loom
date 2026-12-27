@@ -399,52 +399,6 @@ def test_a_turn_takes_its_source_s_turn_lease_without_waiting(
     assert options.get("wait_s", no_wait) == 0
 
 
-def test_the_mining_leg_reads_only_the_sources_this_process_turned(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world.sources = [_source("aaa"), _source("bbb")]
-    turn_leases = _TurnLeases()
-    turn_leases.held.add(source_sync.turn_lease_name(ORG, NS, "bbb"))  # another pod's turn
-    monkeypatch.setattr(leases, "cluster_lease", turn_leases.lease)
-    ran = _turns(monkeypatch)
-    mined: list[str] = []
-
-    async def _extract_pending(order: list[KnowledgeSource], run: Any, result: Any) -> None:
-        mined.extend(s.name for s in order)
-
-    monkeypatch.setattr(source_sync, "_extract_pending", _extract_pending)
-    result = asyncio.run(source_sync.run_sync())
-    assert ran == mined == ["aaa"] and result.failed == 0
-
-
-def test_the_mining_leg_reads_the_turned_sources_in_the_pass_s_order(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A slow turn of the source the pass started first is mined first all the same."""
-    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 2)
-    world.sources = [_source(name) for name in ("aaa", "bbb", "ccc")]
-    ended: list[str] = []
-    bbb_ended = asyncio.Event()
-
-    async def _turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
-        if src.name == "aaa":
-            await bbb_ended.wait()
-        ended.append(src.name)
-        if src.name == "bbb":
-            bbb_ended.set()
-        return source_sync.TurnResult()
-
-    monkeypatch.setattr(source_sync, "_turn", _turn)
-    mined: list[str] = []
-
-    async def _extract_pending(order: list[KnowledgeSource], run: Any, result: Any) -> None:
-        mined.extend(s.name for s in order)
-
-    monkeypatch.setattr(source_sync, "_extract_pending", _extract_pending)
-    asyncio.run(source_sync.run_sync())
-    assert ended[0] == "bbb" and mined == ["aaa", "bbb", "ccc"]
-
-
 @pytest.mark.parametrize(
     ("sharded", "leads", "deployment_wide"),
     [(True, False, False), (True, True, True), (False, False, True), (False, True, True)],

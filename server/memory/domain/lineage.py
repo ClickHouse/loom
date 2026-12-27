@@ -227,12 +227,14 @@ def item_time_of(md: Mapping[str, Any]) -> datetime | None:
     """A document's item time as a UTC time: a meeting copy's `source_created_at` (its
     start) when that reads, else `source_modified_at`; None when absent, unreadable or out
     of range."""
-    if md.get("source_kind") in CREATED_DATE_KINDS and (at := _time_at(md, "source_created_at")):
+    if md.get("source_kind") in CREATED_DATE_KINDS and (at := time_at(md, "source_created_at")):
         return at
-    return _time_at(md, "source_modified_at")
+    return time_at(md, "source_modified_at")
 
 
-def _time_at(md: Mapping[str, Any], key: str) -> datetime | None:
+def time_at(md: Mapping[str, Any], key: str) -> datetime | None:
+    """The time a document's metadata holds at `key` as a UTC time; None when absent,
+    unreadable or out of range."""
     raw = md.get(key)
     if not isinstance(raw, str):
         return None

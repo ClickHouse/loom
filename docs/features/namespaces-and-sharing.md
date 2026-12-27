@@ -3003,7 +3003,7 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   `skipped` (`extractor.<format>`), as are failed sources whose service declares the
   format now, which are ingested again instead.
 
-Decision extraction (`loom decisions extract` and the source sync's mining) builds its
+Decision extraction (`loom decisions extract` and the decision mining worker) builds its
 prompt from fixed text and takes no instructions from a request, a namespace or an org,
 so no instruction is drafted for it; `skipped` says so when the namespace has documents.
 Stored documents keep their chunks and extraction: cutting or extracting them again is a

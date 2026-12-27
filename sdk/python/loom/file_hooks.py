@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from loom.file_intent import sentences
+from loom.file_intent import paired_locations
 from loom.file_lookups import _body, _function, _params
 from loom.file_validators import _bindings, _name
 
@@ -17,47 +17,57 @@ if TYPE_CHECKING:
 
 _PICKLE = re.compile(r"\b(?:pickles?|unpickling|__setstate__)\b", re.I)
 _CONTEXT = frozenset(
-    "i i'm am loading reading unpickling an a the old older legacy pickle pickles of for".split()
+    (
+        "i i'm am loading reading unpickling an a the old older legacy pickle pickles of for "
+        "have has with dict dictionary mapping state"
+    ).split()
 )
 _INSTALL = re.compile(
-    r"(?:@|it|class) (?:opts? (?:in|into)|appl(?:y|ies)|(?:enable|register|use|install)s?) "
-    r"(?:pickle )?(?:compatibility|decorator|hook|__setstate__)"
+    r"(?:(?:@|it|class) )?(?:opts? (?:in|into)|appl(?:y|ies)|(?:enable|register|use|install)s?) "
+    r"(?:pickle )?(?:compatibility|decorator|hook|__setstate__|"
+    r"support for (?:dict|dictionary|mapping|format))"
+    r"(?: (?:on|for) @)?"
 )
 _RESTORE = re.compile(
-    r"(?:(?:restore|state|pickle|restoration) )?(?:hook|loader|__setstate__) "
-    r"(?:checks?|validates?|verif(?:y|ies)) (?:(?:dict|dictionary|state|mapping) )?keys "
-    r"(?:before|and then) (?:assign(?:ing|s)?|set(?:ting|s)?|restor(?:ing|es?)) fields"
+    r"(?:(?:(?:restore|state|pickle|restoration) )?(?:hook|loader|__setstate__) )?"
+    r"(?:checks?|validates?|verif(?:y|ies)) (?:(?:dict|dictionary|state|mapping) )?"
+    r"(?:keys|field names) "
+    r"(?:before|and(?: then)?) (?:assign(?:ing|s)?|set(?:ting|s)?|restor(?:ing|es?)) "
+    r"(?:fields|values)"
     r"(?: in (?:declaration |field )?order)?"
 )
 
 
 def hook_request(catalog: FileCatalog, query: str) -> str:
     """Bind a single class to two positive location requests."""
-    if len(query) > 256 or not _PICKLE.search(query):
+    if len(query) > 256 or not _PICKLE.search(query) or not (pair := paired_locations(query)):
         return ""
-    parts = sentences(query)
-    if not 1 <= len(parts) <= 2 or (len(parts) > 1 and parts[0].asked):
-        return ""
-    words = {w for part in parts for w in part.words}
-    names = {w for w in words if any(d.kind == "class" for d in catalog._owners.get(w, ()))}
+    names = {
+        w
+        for w in re.findall(r"\w+", query)
+        if any(d.kind == "class" for d in catalog._owners.get(w, ()))
+    }
     if len(names) != 1:
         return ""
     name = names.pop()
     rows = catalog._matches(name)
     if len(rows) != 1 or not rows[0].path.endswith(".py") or "/" not in rows[0].path:
         return ""
-    if len(parts) == 2 and (
-        not re.fullmatch(r"[a-zA-Z0-9_ ']+", parts[0].text)
-        or any(w != name and w.lower() not in _CONTEXT for w in parts[0].words)
+    if pair.report and (
+        not re.fullmatch(r"[a-zA-Z0-9_ ']+", pair.report)
+        or any(w != name and w.lower() not in _CONTEXT for w in pair.report.split())
     ):
         return ""
-    text = re.sub(r"\b" + re.escape(name) + r"\b", "@", parts[-1].action).lower()
-    text = re.sub(r"^(?:find|locate|show|identify) ", "", text)
-    text = re.sub(r"\b(?:does|the|this|its) ", "", text)
-    actions = re.split(r",? and (?=where )", text)
-    if len(actions) != 2 or any(not step.startswith("where ") for step in actions):
+    actions = []
+    for step in pair[1:]:
+        text = re.sub(r"\b" + re.escape(name) + r"\b", "@", step).lower()
+        head = re.match(r"(?:where|which (?:file|module)) ", text)
+        if not head:
+            return ""
+        actions.append(re.sub(r"\b(?:does|the|this|that|its) ", "", text[head.end() :]))
+    left, right = actions
+    if "format" in left and not re.search(r"\b(?:dict|dictionary|mapping)\b", pair.report, re.I):
         return ""
-    left, right = (step.removeprefix("where ") for step in actions)
     return name if _INSTALL.fullmatch(left) and _RESTORE.fullmatch(right) else ""
 
 

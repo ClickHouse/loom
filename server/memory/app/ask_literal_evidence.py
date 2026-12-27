@@ -13,8 +13,10 @@ the user turns containing each from `memory_evidence` with sequential consistenc
 adds them as hits labelled with their minute so the count runs over the whole set. Each
 hit names the class its evidence row is read by, and while the ask's pool holds
 unattested `external` rows out, a turn whose row stores `external` is no hit, no
-statement of the count and none of the rows the read is limited to. Fail-open to no
-extra hits.
+statement of the count and none of the rows the read is limited to. The turns read lie
+inside the caller's session reach (`server.knowledge.domain.session_reach`), as
+`memory.recall`'s do, and inside the request's read scope, and are those of the user the
+ask names. Fail-open to no extra hits.
 """
 
 from __future__ import annotations
@@ -24,8 +26,11 @@ import contextvars
 import logging
 from typing import Any
 
+from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
+from server.knowledge.app.session_reach import session_reach
+from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.domain.probation import UNHELD_TURN_SQL
 from server.memory.domain.provenance import fenced_class
@@ -47,11 +52,21 @@ LAST_LITERAL_STATEMENTS: contextvars.ContextVar[int] = contextvars.ContextVar(
 
 
 async def fetch_turns_with_literal(
-    *, org: str, namespace: str, literal: str, limit: int, held_out: bool, ch: Any | None = None
+    *,
+    org: str,
+    namespace: str,
+    literal: str,
+    limit: int,
+    held_out: bool,
+    reach: Reach,
+    user_id: str | None = None,
+    ch: Any | None = None,
 ) -> list[dict[str, Any]]:
-    """The oldest `limit` live user turns of the namespace that hold `literal`, each with
-    the class its latest version stores; when `held_out` (the ask's pool holds
-    probationary rows out), less the turns probation holds."""
+    """The oldest `limit` live user turns of the namespace that hold `literal` and that
+    the caller may read, each with the class its latest version stores: the turns inside
+    `reach` and the request's read scope, of `user_id` when the ask names a user. When
+    `held_out` (the ask's pool holds probationary rows out), less the turns probation
+    holds."""
     from contextlib import nullcontext
 
     from server.core.ch import get_client, sequential_reads
@@ -60,15 +75,20 @@ async def fetch_turns_with_literal(
     client = ch or get_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "lit": literal, "lim": int(limit)}
     in_scope = scope_and(request_scope(), params)
-    # Versioned, not FINAL. The hold is a predicate of the outer query: outside the version
-    # pick, where it would let an older version of another class stand in for a held turn,
-    # and before the LIMIT, so a held turn takes none of its rows.
+    if user_id is not None:
+        params["uid"] = user_id
+        in_scope += " AND user_id = {uid:String}"
+    # Versioned, not FINAL. The reach and the hold are predicates of the outer query:
+    # outside the version pick, where either would let an older version stand in for a
+    # turn's latest one, and before the LIMIT, so a turn the caller does not read takes
+    # none of its rows.
+    in_reach = reach_sql(reach, params, time_column="said_at")
     unheld = f" AND {UNHELD_TURN_SQL}" if held_out else ""
     sql = f"""
-        SELECT session_id, role, toString(observed_at) AS observed_at, content, source_class
+        SELECT session_id, role, toString(said_at) AS observed_at, content, source_class
         FROM (
-            SELECT session_id, role, observed_at, content, source_class, evidence_id,
-                   tombstoned_at
+            SELECT session_id, role, observed_at AS said_at, content, source_class,
+                   evidence_id, tombstoned_at, namespace, writer
             FROM loom.memory_evidence
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
@@ -77,8 +97,8 @@ async def fetch_turns_with_literal(
             ORDER BY evidence_id, created_at DESC
             LIMIT 1 BY evidence_id
         )
-        WHERE tombstoned_at IS NULL{unheld}
-        ORDER BY observed_at ASC, evidence_id
+        WHERE tombstoned_at IS NULL AND {in_reach}{unheld}
+        ORDER BY said_at ASC, evidence_id
         LIMIT {{lim:UInt32}}
     """
     scope = sequential_reads() if read_your_writes_enabled() else nullcontext()
@@ -134,21 +154,35 @@ async def literal_complete(
     search_input: Any, stem: str, ranked: list[Any], *, max_hits: int, held_out: bool
 ) -> list[Any]:
     """Extra hits for the turns naming the question's literals; [] when the
-    question names none or on any failure. When `held_out` (the ask's pool holds
-    probationary rows out), the read returns no turn whose evidence row stores
-    `external`: such a turn is no statement of the count and no hit, and takes the
-    place of no kept turn of the same words."""
+    question names none or on any failure. The turns are those inside the caller's
+    session reach, of the user `search_input` names; a reach that cannot be read reads
+    no turn. When `held_out` (the ask's pool holds probationary rows out), the read
+    returns no turn whose evidence row stores `external`: such a turn is no statement
+    of the count and no hit, and takes the place of no kept turn of the same words."""
     LAST_LITERAL_STATEMENTS.set(0)
     lits = question_literals(stem)
     if not lits:
         return []
     org = str(getattr(search_input, "org", "") or "")
     ns = str(getattr(search_input, "namespace", "") or "")
+    try:
+        reach = await session_reach(org, [ns])
+    except Exception as e:  # noqa: BLE001 — additive, never fatal: no reach, no turn
+        degradations.partial("memory.ask", "literal_turns_dropped", e)
+        log.warning("literal completion read no turn (fail-open): %s", type(e).__name__)
+        return []
+    user_id = named(getattr(search_input, "user_id", None))
     rows: list[dict[str, Any]] = []
     for lit in lits:
         try:
             rows += await fetch_turns_with_literal(
-                org=org, namespace=ns, literal=lit, limit=max_hits * 2, held_out=held_out
+                org=org,
+                namespace=ns,
+                literal=lit,
+                limit=max_hits * 2,
+                held_out=held_out,
+                reach=reach,
+                user_id=user_id,
             )
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             degradations.partial("memory.ask", "literal_turns_dropped", e)

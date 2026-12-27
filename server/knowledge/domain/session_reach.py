@@ -112,6 +112,12 @@ _RETENTION_SQL = (
 )
 
 
+def _floors(reach: Reach) -> dict[str, int]:
+    """namespace -> the epoch second its retention window starts at, for each namespace
+    that has a window."""
+    return {ns: r.not_before_s for ns, r in reach.by_ns.items() if r.not_before_s > 0}
+
+
 def reach_sql(
     reach: Reach, params: dict[str, Any], *, time_column: str = "", mine: bool = False
 ) -> str:
@@ -124,12 +130,37 @@ def reach_sql(
     params["reach_everyone"] = everyone
     params["reach_mine_ns"] = mine_only
     params["reach_writers"] = list(reach.mine)
-    floors = {ns: r.not_before_s for ns, r in reach.by_ns.items() if r.not_before_s > 0}
+    floors = _floors(reach)
     if not time_column or not floors:
         return _REACH_SQL
     params["reach_floor_ns"] = list(floors)
     params["reach_floor_s"] = list(floors.values())
     return _REACH_SQL + _RETENTION_SQL.replace("{column}", time_column)
+
+
+def pg_reach_sql(
+    reach: Reach, args: list[Any], *, namespace: str, writer: str, time_column: str = ""
+) -> str:
+    """`reach_sql`'s predicate for a Postgres statement: `namespace` and `writer` are the
+    statement's expressions for a row's namespace and for who wrote its session, and the
+    arrays are appended to `args` and named by their numbers. With `time_column`, a row
+    before its namespace's retention window is left out too (the term and its two arrays
+    are dropped when no namespace has a window)."""
+    everyone, mine_only = reach.split()
+    args += [everyone, mine_only, list(reach.mine)]
+    n = len(args)
+    in_reach = (
+        f"({namespace} = ANY(${n - 2}::text[])"
+        f" OR ({namespace} = ANY(${n - 1}::text[])"
+        f" AND {writer} = ANY(${n}::text[]) AND {writer} <> ''))"
+    )
+    floors = _floors(reach)
+    if not time_column or not floors:
+        return in_reach
+    args += [list(floors), list(floors.values())]
+    # The window's start of the row's namespace, the epoch for a namespace with none.
+    floor = f"(${n + 2}::bigint[])[array_position(${n + 1}::text[], {namespace})]"
+    return f"{in_reach} AND {time_column} >= to_timestamp(COALESCE({floor}, 0))"
 
 
 def delete_verdict(

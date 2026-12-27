@@ -81,6 +81,7 @@ from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.memory.domain.search_sql import hard_tag_filter
 from server.memory.domain.search_types import (
+    Looked,
     PageFilters,
     ParkedLabelRow,
     hit_row_key,
@@ -439,6 +440,10 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
     out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
+    # The namespaces the first call's vector search ended before, which this page's memory
+    # leg names again: names of `namespaces_searched`, so `readable` judged each.
+    stopped = tuple(ns for ns in payload.get("tier_stopped") or () if ns in readable)
+    out._looked = Looked(unreached=stopped, token_tiers=True)
     return out
 
 
@@ -1311,6 +1316,7 @@ async def _finish_search_output(
                     type_check=_output._pass_type_check,
                     demote_tags=input.demote_tags,
                     counted_notes=_output._counted_notes,
+                    tier_stopped=ctx.looked.tier_stopped,
                     extra=history,
                 )
                 _blob_key = await _pages.store_page(

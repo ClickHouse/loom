@@ -157,6 +157,72 @@ def test_the_decoder_skips_failures_and_returns_an_accepted_value(query):
 
 
 @pytest.mark.parametrize(
+    "method",
+    ["Board.Scores (in Go)", 'Board.Scores("id") configured', 'Board.Scores("id") (on startup)'],
+)
+def test_qualified_registrations_allow_incidental_prose(method):
+    _check(_REPORT.replace("Board.Scores", method) + _ACTION, answer=("reading.go",))
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "Board.Scores skips the invalid entry in",
+        'Board.Scores("id") ignores malformed values in',
+        "Board.Scores dropped the first bad parameter in",
+        "Board.Scores ignored invalid entries in",
+        "The broken escape is skipped by Board.Scores in",
+        "With Board.Scores the invalid entries are ignored in",
+    ],
+)
+def test_the_method_can_skip_bad_input(report):
+    _check(
+        f"{report} id=%x0&id=17&id=21. Which function returns the first valid entry?",
+        answer=("reading.go",),
+    )
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "I skipped the call to Board.Scores for",
+        "Our board ignores Board.Scores for",
+        'Board.Scores("id") was ignored for',
+        "Board.Scores gets silently skipped for",
+        "I configured Board.Scores but skipped it for",
+        "Board.Scores is skipped on malformed input in",
+        "I skip Board.Scores even though it ignores bad entries in",
+    ],
+)
+def test_skipping_the_method_excludes_its_decoder(report):
+    _check(
+        f"{report} id=%x0&id=17&id=21. Which function returns the first valid entry?", read=False
+    )
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "Board.Scores(id)",
+        "Board.Scores (id)",
+        'Board.Scores("size") configured',
+        'Board.Scores("id") and Board.Names',
+        'Board.Scores("id"',
+        'Board.Scores("id")()',
+    ],
+)
+def test_unverified_or_conflicting_qualified_calls_abstain(method):
+    _check(_REPORT.replace("Board.Scores", method) + _ACTION, read=False)
+
+
+def test_grouped_parameters_require_more_than_one_argument():
+    public = _PUBLIC.replace("Scores(field string)", "Scores(field, extra string)")
+    _check(
+        'I use Scores("id") with ?id=%qx&id=3. Which file skips invalid parameters?', public=public
+    )
+
+
+@pytest.mark.parametrize(
     "change",
     [
         ("%x0", "%20"),
@@ -342,6 +408,102 @@ def test_a_saved_selector_can_be_packed_with_a_second_field():
     _check(public=public, internal=internal, answer=("reading.go",))
     _check(public=public, internal=internal.replace("[0]", "[1]"))
     _check(public=public, internal=internal.replace("initial := field", 'initial := "fixed"'))
+
+
+_EXAMPLE = (
+    'Our board calls Scores("level", "9"). With ?level=%4&level=9&level=3, '
+    "where does the comparer decide which entry to select if the first field has an invalid encoding?"
+)
+_PAIRS = _PUBLIC.replace(
+    "Scores(field string) error {\n    return b.install(field, scoreMode)",
+    """Scores(fields ...string) error {
+    n := len(fields)
+    if n%2 != 0 { return nil }
+    for i := 0; i < n; i += 2 {
+        if err := b.install(fields[i]+"="+fields[i+1], scoreMode); err != nil { return err }
+    }
+    return nil""",
+)
+_PACKED = _INTERNAL.replace(
+    "found, ok := read(req.URL.RawQuery, r.field)",
+    'key := strings.SplitN(r.field, "=", 2)[0]; found, ok := read(req.URL.RawQuery, key)',
+)
+_OTHER = """package stats
+type Chart struct {}
+func (c *Chart) Scores(fields ...string) error { return nil }
+"""
+
+
+def test_concrete_call_must_agree_with_the_parameter_and_registered_mode():
+    _check(_EXAMPLE, public=_PAIRS, internal=_PACKED, extra=_OTHER, answer=("reading.go",))
+    _check(
+        'I use Scores("id") with ?id=%qx&id=3. Which file skips invalid parameters?',
+        answer=("reading.go",),
+    )
+    _check(_EXAMPLE)
+    _check(_EXAMPLE.replace(', "9"', ""), public=_PAIRS, internal=_PACKED)
+    _check(_EXAMPLE, public=_PAIRS.replace("...string", "[]string"), internal=_PACKED)
+    _check(_EXAMPLE, public=_PAIRS.replace("fields[i+1]", "fields[i]"), internal=_PACKED)
+    _check(_EXAMPLE, public=_PAIRS.replace("scoreMode", "nameMode"), internal=_PACKED)
+    _check(_EXAMPLE.replace("comparer", "sorter"), public=_PAIRS, internal=_PACKED)
+    _check(
+        _EXAMPLE.replace("Our board calls", "I call"),
+        public=_PAIRS,
+        internal=_PACKED,
+        extra=_OTHER,
+        read=False,
+    )
+
+
+@pytest.mark.parametrize("verb", ["skips", "ignores", "dropped", "discards"])
+def test_a_qualified_call_cannot_override_the_reported_exclusion(verb):
+    query = _EXAMPLE.replace("calls Scores", f"{verb} Board.Scores")
+    _check(query, public=_PAIRS, internal=_PACKED, extra=_OTHER, read=False)
+
+
+def test_parenthetical_exclusions_are_not_incidental_prose():
+    query = _REPORT.replace("Board.Scores", 'Board.Scores("id") (is skipped)') + _ACTION
+    _check(query, read=False)
+
+
+def test_compare_the_first_decoded_value_to_the_literal_once():
+    query = _REPORT.replace("Board.Scores", 'Board.Scores("id", "17")') + _ACTION
+    for value in ("%31%37", "1%37"):
+        _check(
+            query.replace("id=17", "id=" + value),
+            public=_PAIRS,
+            internal=_PACKED,
+            answer=("reading.go",),
+        )
+    for value in ("%31%38", "%31%3x", "%2531%2537", "%31+%37"):
+        _check(query.replace("id=17", "id=" + value), public=_PAIRS, internal=_PACKED, read=False)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ('"level"', '"size"'),
+        ('"level"', '"Level"'),
+        ('"9"', '"3"'),
+        ('"9"', '"missing"'),
+        ("?level", "?size"),
+        ("%4&", "%41&"),
+        ("board", "chart"),
+        ("calls", "never calls"),
+        ("calls", "skips"),
+        ("calls", "ignores"),
+        ("calls", 'calls Names("level") and'),
+        ("calls", "does not call"),
+        ("Scores", "Unknown"),
+        ("which entry", "which test"),
+        ("select", "log"),
+        ("first", "second"),
+        ("invalid encoding", "invalid checksum"),
+        ("invalid encoding?", "invalid encoding and why?"),
+    ],
+)
+def test_conflicting_examples_and_other_questions_do_not_load_source(change):
+    _check(_EXAMPLE.replace(*change), public=_PAIRS, internal=_PACKED, read=False)
 
 
 def test_decoding_the_key_must_not_replace_the_remaining_value():
