@@ -1981,6 +1981,76 @@ async def test_a_policy_with_the_opposite_state_is_never_a_duplicate(
     assert not same_content_words(old, new)
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize(
+    "left,right,disputed",
+    [
+        (
+            "The retry delay changed from 12 ms to 40 seconds on server 1.",
+            "The retry delay is 40 seconds on server 2.",
+            False,
+        ),
+        (
+            "The retry delay is 40 ms on server 1.",
+            "The retry delay is 40 seconds on server 1.",
+            True,
+        ),
+        (
+            "The retry delay is 40 ms on server 1.",
+            "The retry delay is 40 seconds on server 01.",
+            True,
+        ),
+        (
+            "The retry delay was 12ms, now 40 seconds in production.",
+            "The retry delay changed from 12ms to 50 seconds in staging.",
+            False,
+        ),
+        (
+            "The retry delay is 40 seconds in production.",
+            "The retry delay is 50 seconds in staging.",
+            False,
+        ),
+        ("The retry delay is 40 seconds in production.", "The retry delay is 50 seconds.", True),
+        (
+            "The retry delay is 40 seconds in production. The gate is on.",
+            "The retry delay is 40 seconds in staging. The gate is off.",
+            True,
+        ),
+        ("The upload payload is 12 MB.", "The download payload is 12 Mb.", False),
+        (
+            "The upload payload is 12MB in staging.",
+            "The upload payload is 14Mb in production.",
+            False,
+        ),
+        ("The upload payload is 12MB in staging.", "The upload payload is 14Mb in staging.", True),
+        ("The upload and download limit is 2 MB.", "The download limit is 3 MB.", True),
+        (
+            "The retry count is 12 and the upload payload is 5 MB.",
+            "The retry count is 40 and the download payload is 6 MB.",
+            True,
+        ),
+        (
+            "The gate is off but the retry delay is 5 seconds in staging.",
+            "The gate is on but the retry delay is 5 seconds in production.",
+            True,
+        ),
+    ],
+)
+async def test_only_independent_readings_skip_the_queue(
+    env: NS, reverse: bool, policy: str, left: str, right: str, disputed: bool
+) -> None:
+    prefix = "Check the settings. "
+    before, after = (right, left) if reverse else (left, right)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(prefix + before), 0.001)]
+    result = await _check(
+        json.dumps(prefix + after), memory_key="records/next", resolved_policy=policy
+    )
+    assert result.verdict == ("conflict" if disputed else "clear")
+    assert result.review is disputed
+    assert not result.duplicate_of_id and not result.refined_peers
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
 @pytest.mark.parametrize("measure", ["wait", "delay", "timeout"])
@@ -1994,6 +2064,16 @@ async def test_a_duration_and_count_with_the_same_number_are_not_duplicates(
     result = await _check(new, memory_key="records/next", resolved_policy=policy)
     assert result.verdict == "clear" and not result.review
     assert not result.duplicate_of_id and not result.peers
+
+
+@pytest.mark.asyncio
+async def test_a_channel_name_is_not_a_measurement(env: NS) -> None:
+    before = json.dumps("The default channel is upload.")
+    env.rows[:] = [_row(_P1, "records/first", before, 0.001)]
+    result = await _check(
+        json.dumps("The default channel is download."), resolved_policy="manual_review"
+    )
+    assert result.verdict == "conflict" and result.review
 
 
 @pytest.mark.asyncio

@@ -521,7 +521,6 @@ def _can_flag_clear(row: Any, head: Any, confidence: float) -> bool:
 def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[str, str]:
     """An explicit change can ask for review, never authorize retirement."""
     from server.memory.domain.conflicts import (
-        compares_mixed_units,
         compatible_bounds,
         current_claims,
         different_measured_amounts,
@@ -529,6 +528,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         different_targets,
         explicit_replacement,
         first_statement,
+        mixed_unit_change,
         multiple_targets,
         opposing_decisions,
         opposite_signs,
@@ -555,12 +555,11 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         if action == cr.CLEAR and linked:
             return cr.CLEAR, ""
         return cr.NOTHING, reason
-    reading = reading_change(a, b)
     # A change such as “from 12 to 40ms” lends its last unit to both
-    # amounts. Check explicit changes against the original wording.
-    if (
-        reading == "different_values" and not shares_last_unit(left, right, a, b)
-    ) or compares_mixed_units(left, right):
+    # amounts. Check explicit conversions before comparing just the current readings.
+    mixed = mixed_unit_change(left, right) if (a, b) != (left, right) else None
+    reading = mixed or reading_change(a, b)
+    if reading == "different_values" and (mixed or not shares_last_unit(left, right, a, b)):
         # One amount can be a conversion or an error. Keep both records for review.
         if not linked and (action != cr.CLEAR or _can_flag_clear(row, head, confidence)):
             return cr.FLAG, "different_values"

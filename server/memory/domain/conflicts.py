@@ -948,7 +948,10 @@ def _locations(text: str) -> dict[str, set[Decimal]]:
     return sites
 
 
-_CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
+_CONTEXT = re.compile(
+    rf"\b(?:{_LOCATION}|count|number|quantity|server|node|host|production|staging|development|test|upload|download)\b",
+    re.I,
+)
 
 
 _FOR_SERVICE = (
@@ -1074,6 +1077,44 @@ def compatible_claims(a: str, b: str) -> bool:
     )
 
 
+_DEPLOYMENT = re.compile(
+    r"(?:\s+in\s+(?P<environment>production|staging|development|test)"
+    r"|\s+on\s+(?P<machine>server|node|host)\s+(?P<number>[0-9]{1,18}))$",
+    re.I,
+)
+_DIRECTION = re.compile(r"\b(?:upload|download)\b", re.I)
+
+
+def _reading_targets(text: str) -> dict[str, str]:
+    """Only a single measurement can establish independent targets."""
+    if _SENTENCE_GAP.search(text):
+        return {}
+    body = text.rstrip(".!?")
+    site = _DEPLOYMENT.search(body)
+    if site:
+        body = body[: site.start()]
+    if amount := _MEASURE.search(body):
+        subject = body[: amount.start()]
+    elif (change := _change_amounts(body)) and body.endswith(change[2]):
+        subject = change[0]
+    else:
+        return {}
+    # A qualifier on the final measurement cannot settle a separate
+    # disagreement earlier in the sentence.
+    if _MEASURE_START.search(subject) or _VALUE_RE.search(subject):
+        return {}
+    targets = {}
+    if site:
+        if site["environment"]:
+            targets["environment"] = site["environment"].casefold()
+        else:
+            targets[site["machine"].casefold()] = str(int(site["number"]))
+    directions = set(_DIRECTION.findall(subject.casefold()))
+    if len(directions) == 1:
+        targets["direction"] = directions.pop()
+    return targets
+
+
 def separate_facts_reason(a: str, b: str) -> str:
     """Readings of different properties or at distinct sites can coexist.
     Use the current statements even when one quotes a previous reading."""
@@ -1082,6 +1123,9 @@ def separate_facts_reason(a: str, b: str) -> str:
     left, right = _comparable_claims(a, b)
     if different_measures(left, right):
         return "different_measures"
+    first, second = _reading_targets(left), _reading_targets(right)
+    if any(first[k] != second[k] for k in first.keys() & second.keys()):
+        return "different_targets"
     if _PLACE_NUMBER.search(left) and _PLACE_NUMBER.search(right):
         # An identical note after the reading cannot turn its site into
         # the disputed value. Different second sentences can add a dispute.
@@ -1252,14 +1296,14 @@ def _mixed_units(text: str) -> bool:
 _CHANGE_WORD = re.compile(r"\b(?:from|now|previously|formerly|instead|was)\b", re.I)
 
 
-def compares_mixed_units(a: str, b: str) -> bool:
+def mixed_unit_change(a: str, b: str) -> _Reading | None:
     """A conversion can need review against either endpoint, a third
     reading or a second change. Only compare the same property and service."""
     if not (_CHANGE_WORD.search(a) or _CHANGE_WORD.search(b)):
-        return False
+        return None
     a, b = _after_intro(a, b, for_review=True)
     if different_targets(a, b):
-        return False
+        return None
     left, right = _change_amounts(a), _change_amounts(b)
     for change, other, history in ((left, b, right), (right, a, left)):
         if not change:
@@ -1280,9 +1324,13 @@ def compares_mixed_units(a: str, b: str) -> bool:
             if not (amount := _QUALIFIED_MEASURE.search(claim)):
                 continue
             peer = claim[: amount.start()]
-        if subject.casefold() == peer.casefold():
-            return True
-    return False
+        # A measurement can end with its environment or machine name.
+        # Only remove a service named on both sides of the comparison.
+        x, y = _without_shared_target(a, b)
+        if subject.casefold() != peer.casefold() or _value_context(x) != _value_context(y):
+            return "different_targets"
+        return "different_values"
+    return None
 
 
 def same_content_words(a: str, b: str) -> bool:
@@ -1328,8 +1376,10 @@ def same_content_words(a: str, b: str) -> bool:
     reading = reading_change(a, b)
     if reading == "same_current_value":
         return True
-    if reading == "different_values" or (
-        canonical(a) == canonical(b) and not same_written_values(a, b)
+    if (
+        reading == "different_values"
+        or (reading == "different_targets" and _symbol_change(a, b))
+        or (canonical(a) == canonical(b) and not same_written_values(a, b))
     ):
         return False
     if _value_replaced(a, b):
@@ -1653,18 +1703,23 @@ def shares_last_unit(left: str, right: str, a: str, b: str) -> bool:
     return False
 
 
-def different_unit_symbols(a: str, b: str) -> bool:
-    """Compare symbols in order, even in a list or under a common instruction."""
+def _symbol_change(a: str, b: str) -> _Reading | None:
+    """Different symbols prevent replacement. Only corresponding claims need review."""
 
-    def units(text: str) -> Iterator[str]:
+    def units(text: str) -> Iterator[tuple[re.Match[str], str]]:
         for amount in _MEASURED_VALUE.finditer(text):
             if unit := _unit(amount[0]):
-                yield unit
+                yield amount, unit
 
-    return any(
-        old != new and old.casefold() == new.casefold()
-        for old, new in zip(units(a), units(b), strict=False)
-    )
+    for (left, old), (right, new) in zip(units(a), units(b), strict=False):
+        if old != new and old.casefold() == new.casefold():
+            if a[: left.start()].casefold() != b[: right.start()].casefold() or (
+                a[left.end() :].rstrip(".!?").casefold()
+                != b[right.end() :].rstrip(".!?").casefold()
+            ):
+                return "different_targets"
+            return "different_values"
+    return None
 
 
 _Reading = Literal["update", "different_values", "different_targets", "same_current_value"]
@@ -1679,8 +1734,8 @@ def reading_change(a: str, b: str) -> _Reading | None:
     """
     if a == b or not re.search(r"\d", a) or not re.search(r"\d", b):
         return None
-    if compares_mixed_units(a, b):
-        return "different_values"
+    if change := mixed_unit_change(a, b):
+        return change
     compact = bool(_ATTACHED_UNIT.search(a) or _ATTACHED_UNIT.search(b)) and _compact_values(
         a
     ) != _compact_values(b)
@@ -1688,8 +1743,8 @@ def reading_change(a: str, b: str) -> _Reading | None:
     if compact or (_MEASURE_START.search(a) and _MEASURE_START.search(b)):
         a, b = _comparable_claims(a, b)
         reading = _compare_amounts(a, b, allow_history=False)
-    if not reading and different_unit_symbols(a, b):
-        return "different_values"
+    if not reading and (change := _symbol_change(a, b)):
+        return change
     if compact:
         return reading or "different_targets"
     # A different scope rules out retirement even when both units

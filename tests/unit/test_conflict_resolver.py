@@ -1766,6 +1766,69 @@ async def test_an_update_verdict_needs_a_comparable_compact_measurement(
 
 
 @pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    "left,right,disputed",
+    [
+        (
+            "The retry delay changed from 12 ms to 40 seconds on server 1.",
+            "The retry delay is 40 seconds on server 2.",
+            False,
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 seconds on server 1.",
+            "The retry delay is 40 seconds on server 1.",
+            True,
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 seconds in production.",
+            "The retry delay is 40 seconds in staging.",
+            False,
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 seconds in production.",
+            "The retry delay is 40 seconds in production.",
+            True,
+        ),
+        (
+            "The retry delay was 12ms, now 40 seconds in production.",
+            "The retry delay changed from 12ms to 50 seconds in staging.",
+            False,
+        ),
+        (
+            "The retry delay was 12ms, now 40 seconds in production.",
+            "The retry delay changed from 12ms to 50 seconds in production.",
+            True,
+        ),
+        ("The upload payload is 12 MB.", "The download payload is 12 Mb.", False),
+        ("The upload payload is 12 MB.", "The upload payload is 12 Mb.", True),
+        (
+            "The upload payload is 12MB in staging.",
+            "The upload payload is 14Mb in production.",
+            False,
+        ),
+        ("The upload payload is 12MB in staging.", "The upload payload is 14Mb in staging.", True),
+    ],
+)
+async def test_a_unit_difference_only_flags_the_same_property_and_scope(
+    row_env: NS, reverse: bool, linked: bool, verdict: str, left: str, right: str, disputed: bool
+) -> None:
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    if disputed:
+        assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+    elif linked and verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize(
     "other",
     ["The limit is 40 seconds for shipping.", "The delay is 40 seconds for billing."],
