@@ -15,8 +15,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from server.core.ratelimit_shared import HEADER_SIZE, SLOT_STRIDE
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "redeploy.sh"
 COLOUR = ROOT / "dev" / "docker-compose.colour.yml"
@@ -92,12 +90,8 @@ def test_colour_compose_keeps_the_table_on_a_tmpfs_the_server_owns() -> None:
     assert uid and gid
     assert (options["uid"], options["gid"]) == (uid.group(1), gid.group(1))
     assert options["mode"] == "0700"
-    # Room for the table at the slot count the cell guide suggests: with a larger
-    # table, whichever process first touches a page once the tmpfs is full dies.
-    units = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
-    size = options["size"].lower()
-    size_bytes = int(size[:-1]) * units[size[-1]] if size[-1] in units else int(size)
-    assert size_bytes >= HEADER_SIZE + 1_048_576 * SLOT_STRIDE
+    # The slot count bounds the table; a size cap could only fill and kill a worker.
+    assert "size" not in options
     # The web service sets the path; the workers process opens no table on it.
     assert "loom-ratelimit:/app/var/ratelimit" in config["services"]["loom"]["volumes"]
 

@@ -164,14 +164,14 @@ networks:
 volumes:
   # A tmpfs: it keeps the table while any container of either colour mounts it.
   # Owned by the image's user (uid/gid 999) and 0700, so the server creates its
-  # 0600 table there and no other account can enter. The table takes 32 bytes
-  # per LOOM_RATELIMIT_SHARED_SLOTS slot (32 MiB at 1048576); with a table
-  # larger than the tmpfs, whichever process first touches a page once the
-  # tmpfs is full is killed (SIGBUS). Docker keeps a volume's options once it
-  # exists: a change to `o` needs a new name.
+  # 0600 table there and no other account can enter. No size cap: tmpfs uses
+  # memory only for the pages the table touches, LOOM_RATELIMIT_SHARED_SLOTS
+  # bounds the table (32 bytes a slot), and a full tmpfs would kill whichever
+  # process next touched a page (SIGBUS). Docker keeps a volume's options once
+  # it exists: a change to `o` needs a new name.
   loom-ratelimit:
     name: loom-ratelimit
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: "size=64m,uid=999,gid=999,mode=0700"
+      o: "uid=999,gid=999,mode=0700"
