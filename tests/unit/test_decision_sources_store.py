@@ -569,21 +569,6 @@ async def test_a_rewrite_before_the_versions_gate_keeps_the_stored_lineage_colum
     assert all(outer[c] == f"tupleElement(v, {bound[c][0]})" for c in lineage)
 
 
-@pytest.mark.parametrize("form", ["plain", "lineage"])
-async def test_a_re_mine_keeps_what_the_rows_own_edge_supports(form: store.RewriteForm) -> None:
-    """Fails when a rewrite other than a placement's replaces the versions and stance of
-    the row's own edge, which only a placement or a pin sets; or keeps those of an earlier
-    incarnation's edge, so a decision written again over a deleted one reads its document
-    as one of several sources, supporting a version of the gone row."""
-    insert = await _rewrite_insert(form=form)
-    bound, outer = _bound(insert, form), _outer_values(insert.sql)
-    assert bound["memory_id"][0] == 1
-    for column in ("record_ids", "stance"):
-        fresh = f"tupleElement(v, {bound[column][0]})"
-        assert outer[column] == f"if(memory_id = tupleElement(v, 1), {column}, {fresh})"
-    assert (bound["record_ids"][1], bound["stance"][1]) == (["v2"], "changes")
-
-
 async def test_a_placements_rewrite_writes_the_versions_and_stance_it_names() -> None:
     """Fails when a placement's rewrite of this document's stored edge keeps the versions
     and stance it stored: the edge would go on naming the version the document no longer

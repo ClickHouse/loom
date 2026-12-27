@@ -474,7 +474,8 @@ class DecisionRecord(NamedTuple):
     # When the decision took effect, as its writer stated it (a mined meeting decision:
     # when its outcome was said); None when no time was stated.
     valid_at: datetime | None = None
-    # The class the record stores; '' for a record an older build wrote.
+    # The class the record stores; '' for a record an older build wrote. A decision whose
+    # writer's row is absent is read by it.
     source_class: str = ""
 
     @property

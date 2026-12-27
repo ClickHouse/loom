@@ -290,6 +290,7 @@ from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
+from server.tasks.store import repo as task_repo
 from server.tracker.app import github_feed as tracker_feed
 from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
@@ -1000,7 +1001,7 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.restamp_kept("acme", key, {rid}, person_keys=("pk-1",))
         await speaker_decisions.scrub_versions("acme", key, {rid: (3,)}, redacted_by="erasure")
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
-        await speaker_decisions.clear_people("acme", key, ("pk-1",))
+        await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
@@ -2298,6 +2299,26 @@ async def _content_placement(client: _SettingsRecorder) -> None:
     await content_placement.rows(client, 7, [11])
     await content_directory.held(client, 7, [11])
     await content_placement.admits(client, entry)
+
+
+async def _reader_check(client: _SettingsRecorder) -> None:
+    """A per-item write's check of a target's readers against its items' lists, past the
+    evidence that does not depend on the reader: the batched read of the lists' owners
+    (`reader_identity.resolve_readers`) and the one read of the groups the lists name
+    (`source_access.named_group_members`), which decide whether the write is stored for
+    every reader."""
+    access = AccessList(owner="ada@example.com", groups=("eng@example.com",))
+
+    async def evidence(org: str, items: Any) -> Any:
+        return [(access, (_LABEL_ITEM.mirror, "s1"))], {}
+
+    reader = ReaderIdentity("bo@example.com", frozenset({"bo@example.com"}), frozenset())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(item_check, "_evidence", evidence)
+        got = await item_check.check_for_readers(
+            "acme", [_LABEL_ITEM], ["bo@example.com"], identities={"bo@example.com": reader}
+        )
+    assert got is not None and len(client.sent) == 2, client.sent
 
 
 # Each decision funnel, driven against the recording client.
@@ -3676,6 +3697,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # From those sets to the label sets that carry them and the rows those label: what a
     # person erasure finds as built from its items behind a mirror line.
     "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    # The item set a cited or revised row's label set carries, read by its key when the
+    # loaded sets lack it: what a write settles over.
+    "labels.items_carried": lambda c: label_sets.items_carried("acme", [("docs~derived", 7)]),
+    "per-item reader check": _reader_check,
     "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
         "acme",
         [("docs~derived", 7)],
@@ -3775,6 +3800,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         cap=11,
     ),
     "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
+    # The labelled task lines a count leaves out for a reader whose check refuses them.
+    "labelled task lines of a count": lambda c: task_repo.labelled_counts(
+        "acme",
+        inbox="ops",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The labelled task lines a cursor page drops every event of for a refused reader.
+    "labelled task lines of a cursor page": lambda c: task_repo.task_line_sets(
+        "acme",
+        [("ops", "00000000-0000-4000-8000-000000000001")],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

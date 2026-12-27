@@ -1782,6 +1782,14 @@ exist:
   restricted, and a check that fails withholds the name and marks the request. A preview
   or run refused for the source says the caller cannot read the rule's source and does not
   name it.
+- The namespaces of a default label are named by the same rule in the audit row of a
+  label settings change (`namespace.label_settings`): `audit.list`, `erasure.export` and
+  a snapshot's audit tail name in its `default_label`, before and after, only the ones
+  the caller reads, with each distinct name checked once per answer, and count the
+  others in `default_label_hidden`, as `namespace.get` answers the settings
+  ([default label](labels.md#setting-it)). A row that leaves a name out carries the
+  change's `preview_sha256`, a hash over the names, as its length alone. A check that
+  fails withholds the name and marks the request.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -6101,10 +6109,15 @@ read as people is disabled again first, which revokes any consent its disable le
 none carries over to the principal's name.
 
 A round mints its own tokens, held in memory and revoked when it ends: the probe token,
-with the roles the principal's token endpoint would issue; a setup token, writer on A and
-admin on B, which seeds a memory in B and the probe document in A and registers the
-webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
-mirror name alone, for the mirror probe. No request reads or writes outside A and B.
+with the roles the principal's token endpoint would issue; a setup token, admin on B,
+which seeds a memory in B and registers the webhook probes; a document token, writer on A,
+which writes the probe document; a revoked copy of the probe token; and a token that is
+viewer on a fresh mirror name alone, for the mirror probe. The document token reads
+nothing and declares the document as content from outside Loom (`labels: []`): a bot's
+write carries the label of the namespaces its token read
+([writer rules](labels.md#writer-rules)), and a document labelled B is not served to the
+probe token. The memory's text names the round that seeded it, since an erasure refuses
+the text it erased and `--remove` erases B. No request reads or writes outside A and B.
 
 | Check                        | Request                                                                                                                                                | Holds when                                                 |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |

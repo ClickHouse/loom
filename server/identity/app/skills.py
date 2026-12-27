@@ -882,7 +882,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         if revision.state == DRAFT
         else Publishing()
     )
-    if writer and input.history and input.include_reviews:
+    if writer and input.include_reviews:
         reviews = await reviews_for(input.org, input.namespace, input.name, revision)
         skill["approvals"] = reviews.approvals
         if revision.revision == state.open_draft:

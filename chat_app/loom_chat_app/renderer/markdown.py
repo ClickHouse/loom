@@ -5,14 +5,15 @@ literal text. A link stays a link only when it is http(s), names no user, and it
 one a citation names (`cited`): its query and fragment stay only when a cited URL of the
 same page carries the same ones. Any other link, a bare URL in the text included, shows as
 its label followed by its URL as code, which the platform never makes a link; an image
-shows as such a link too, never as an image. Markdown the operator wrote, the welcome
-text, parses the same way with every web link it writes kept (`parse_operator`).
+shows as such a link too, never as an image. A table cell is plain text, so a link in it,
+kept or not, reads `label (url)`. Markdown the operator wrote, the welcome text, parses
+the same way with every web link it writes kept (`parse_operator`).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 from urllib.parse import SplitResult, urlsplit, urlunsplit
@@ -34,6 +35,8 @@ _PUNCTUATION: Final = re.compile(r"[!-/:-@\[-`{-~]")
 _FLAGS: Final = {"strong_open": "bold", "em_open": "italic", "s_open": "strike"}
 _CLOSES: Final = {"strong_close": "bold", "em_close": "italic", "s_close": "strike"}
 _Host = tuple[str, int | None]
+# What a link the text writes shows as, from its label and URL.
+_Vet = Callable[[str, str], tuple[ir.Inline, ...]]
 
 
 def _split(url: str) -> tuple[SplitResult, _Host] | None:
@@ -75,13 +78,12 @@ class Vetter:
         return (ir.Link(label or url, urlunsplit((u.scheme, u.netloc, u.path, query, fragment))),)
 
 
-class _Kept(Vetter):
-    """Keeps every web link: the operator wrote them."""
-
-    def vet(self, label: str, url: str) -> tuple[ir.Inline, ...]:
-        if _split(url) is None:
-            return as_text(label, url)
-        return (ir.Link(label or url, url),)
+def _kept(label: str, url: str) -> tuple[ir.Inline, ...]:
+    """The link kept when it is a web link, which every link the operator wrote may be,
+    else as text with its URL as code."""
+    if _split(url) is None:
+        return as_text(label, url)
+    return (ir.Link(label or url, url),)
 
 
 def escape(text: str) -> str:
@@ -145,15 +147,15 @@ def _close(tokens: Sequence[Token], start: int, kind: str) -> int:
 
 
 class _Parser:
-    def __init__(self, vetter: Vetter) -> None:
-        self.vetter = vetter
+    def __init__(self, vet: _Vet) -> None:
+        self.vet = vet
 
     def bare(self, text: str, style: _Style) -> Iterator[ir.Inline]:
         """Text with each bare URL in it vetted as a link."""
         last = 0
         for m in _BARE_URL.finditer(text):
             yield style.text(text[last : m.start()])
-            yield from self.vetter.vet(m.group(), m.group())
+            yield from self.vet(m.group(), m.group())
             last = m.end()
         yield style.text(text[last:])
 
@@ -178,10 +180,10 @@ class _Parser:
             elif t.type == "link_open":
                 close = _close(tokens, i, "link_close")
                 href = str(t.attrGet("href") or "")
-                out += self.vetter.vet(_flat(tokens[i + 1 : close]), href)
+                out += self.vet(_flat(tokens[i + 1 : close]), href)
                 i = close
             elif t.type == "image":
-                out += self.vetter.vet(t.content or "image", str(t.attrGet("src") or ""))
+                out += self.vet(t.content or "image", str(t.attrGet("src") or ""))
             i += 1
         return ir.merged(out)
 
@@ -263,11 +265,11 @@ def parse(text: str, cited: Sequence[str]) -> list[ir.Block]:
     """`text`, the answer's Markdown, as blocks; a link it writes stays a link only to a
     host one of `cited` names."""
     tokens = _MD.parse(text)
-    return _Parser(Vetter.of(cited)).blocks(tokens, 0, len(tokens))
+    return _Parser(Vetter.of(cited).vet).blocks(tokens, 0, len(tokens))
 
 
 def parse_operator(text: str) -> list[ir.Block]:
     """`text`, Markdown the operator wrote such as the welcome text, as blocks: parsed as
     an answer is, with every web link it writes kept."""
     tokens = _MD.parse(text)
-    return _Parser(_Kept()).blocks(tokens, 0, len(tokens))
+    return _Parser(_kept).blocks(tokens, 0, len(tokens))

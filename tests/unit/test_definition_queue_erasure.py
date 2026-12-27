@@ -15,10 +15,13 @@ import pytest
 from server.core import leases
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.erasure.store import steps_ledgers
+from server.live.app import proven
+from server.live.store.proven import ShapeCount
 from server.memory.api.models_learnings import LearningsReviewInput
 from server.memory.app import definition_review, learnings
 from server.memory.domain.definitions import LIVE_OPERATION_DRAFT_KIND
 from tests.unit.definition_queue_fake import install
+from tests.unit.test_live_promotion_pass import SHAPE, _row, example
 
 PROPOSED = datetime(2026, 1, 1)
 VALUE = json.dumps({"term": "Revenue", "rests_on": {"sql": "SELECT private_sales"}})
@@ -88,6 +91,18 @@ async def reject() -> Any:
 async def erase(queue: Any) -> int:
     queue.fence.erasures = [{"scope_type": "namespace", "scope_value": "n", "purge": True}]
     return await steps_ledgers.delete_learnings_queue_by_namespace("o", "n")
+
+
+def propose_live_operation(queue: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the candidate a proposed live operation, with the value its writer gives one
+    (`proven.draft_value`). No live source of that name is registered, so a reject has no
+    pending spec to withdraw (`proven.withdraw_draft`)."""
+    value = proven.draft_value(
+        _row(namespace="n"), ShapeCount(SHAPE, runs=12, principals=4), example(), window_days=14
+    )
+    queue.rows[0]["source_kind"] = LIVE_OPERATION_DRAFT_KIND
+    queue.rows[0]["proposed_value"] = json.dumps(value)
+    monkeypatch.setattr(proven.registrations, "row", AsyncMock(return_value=None))
 
 
 @pytest.mark.parametrize("kind", ["query_history", "knowledge_gap"])
@@ -198,19 +213,24 @@ async def test_private_evidence_checks_erasure_reach_conservatively(
     [("query_history", True), ("knowledge_gap", True), (LIVE_OPERATION_DRAFT_KIND, False)],
 )
 async def test_the_ledger_read_counts_the_user_erasures_a_candidate_may_rest_on(
-    queue: Any, kind: str, users: bool
+    queue: Any, monkeypatch: pytest.MonkeyPatch, kind: str, users: bool
 ) -> None:
     """Fails when a definition draft counts fewer users' erasures than every user's, or a
     proposed live operation, which holds nothing of any person, counts one."""
-    queue.rows[0]["source_kind"] = kind
+    if kind == LIVE_OPERATION_DRAFT_KIND:
+        propose_live_operation(queue, monkeypatch)
+    else:
+        queue.rows[0]["source_kind"] = kind
     await reject()
     assert queue.rows[-1]["status"] == "rejected"
     assert queue.fence.reads[-1][2] is None
     assert queue.fence.read_kw[-1]["users"] is users
 
 
-async def test_a_namespace_erasure_still_refuses_a_proposed_live_operation(queue: Any) -> None:
-    queue.rows[0]["source_kind"] = LIVE_OPERATION_DRAFT_KIND
+async def test_a_namespace_erasure_still_refuses_a_proposed_live_operation(
+    queue: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    propose_live_operation(queue, monkeypatch)
     queue.fence.erasures = [{"scope_type": "namespace", "scope_value": "n"}]
     with pytest.raises(ValidationError, match="eras"):
         await reject()

@@ -15,8 +15,9 @@ refused (`ModelCallsDisabled`) before anything is screened, whatever its text ho
 every model call for it is: the screen does not skip the classifier, and the org's own
 switch is no fault of the screen's.
 
-The terms are kept per org (at most `_ORGS_MAX` orgs and `_TERMS_KEPT_MAX` terms across
-them), checked against the store on every screen by one cheap read of the rows' newest
+The terms are kept per org (at most `_ORGS_MAX` orgs, or the count `process_cache_entries`
+sets, and `_TERMS_KEPT_MAX` terms across them, each list for `ENTRY_LIFE_MAX_S` at most),
+checked against the store on every screen by one cheap read of the rows' newest
 version and count (`store.probe`), so a change made through any replica, this one
 included, applies to the next screen. Concurrent screens of one org whose list changed
 share one read of it, a task of its own: a screen that outlasts its timeout leaves the
@@ -32,7 +33,7 @@ import asyncio
 import json
 import logging
 import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -42,6 +43,7 @@ from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 from server.core import request_work
 from server.core.datetimes import utc_now
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.knowledge.domain.screen import (
     ADDRESS_DETECTORS,
     DETECTOR_KINDS,
@@ -71,8 +73,9 @@ Outcome = Literal["pass", "redact", "block", "unavailable"]
 # classifier is set while `LOOM_LLM_PROVIDER=none` runs no server-side LLM, or the text is
 # longer than one screen reads.
 Reason = Literal["", "load", "over_limit", "timeout", "classifier", "llm_disabled", "too_long"]
-# not a setting: the orgs whose term lists one process keeps; a list let go is read again
-# at its org's next screen, and the newest list is always kept
+# not a setting: the orgs whose term lists one process keeps, unless `process_cache_entries`
+# names the cache; a list let go is read again at its org's next screen, and the newest
+# list is always kept
 _ORGS_MAX: Final = 1024
 # not a setting: the terms kept across those lists, two lists at the ceiling of
 # `outbound_screen_terms_max`
@@ -114,8 +117,15 @@ class ScreenOutcome:
 
 
 Stamp = tuple[int, int]  # the store's (newest version, row count) of an org's rows
-# org -> (the stamp its list was read under, the list)
-_terms: OrderedDict[str, tuple[Stamp, TermList]] = OrderedDict()
+# org -> (the stamp its list was read under, the list). Each screen checks the stamp, so an
+# entry stays right as long as the org's rows do and takes the longest TTL.
+_terms: TtlCache[str, tuple[Stamp, TermList]] = TtlCache(
+    ENTRY_LIFE_MAX_S,
+    name="knowledge.screen_terms",
+    maxsize=_ORGS_MAX,
+    weigh=lambda kept: len(kept[1].terms),
+    maxweight=_TERMS_KEPT_MAX,
+)
 # org -> the read of its list under way (`_read`), until it ends.
 _reading: dict[str, asyncio.Task[tuple[Stamp, TermList]]] = {}
 # When this process last could not screen, and why; None when it always could.
@@ -145,19 +155,14 @@ async def current_terms(org: str) -> TermList:
 
 async def _read(org: str, stamp: Stamp) -> tuple[Stamp, TermList]:
     """`org`'s list, read under `stamp` and kept, the least recently screened orgs' lists
-    let go past `_ORGS_MAX` orgs or `_TERMS_KEPT_MAX` terms."""
+    let go past the cache's org count or `_TERMS_KEPT_MAX` terms."""
     try:
         rows = await store.load(org, _LOAD_MAX) if stamp[1] else []
         # Off the loop: indexing a list near the ceiling would stall every request here.
         terms = await asyncio.to_thread(build_terms, rows) if rows else NO_TERMS
     finally:
         _reading.pop(org, None)
-    _terms.pop(org, None)
-    _terms[org] = (stamp, terms)
-    held_terms = sum(len(t.terms) for _, t in _terms.values())
-    while len(_terms) > 1 and (len(_terms) > _ORGS_MAX or held_terms > _TERMS_KEPT_MAX):
-        _, (_, gone) = _terms.popitem(last=False)
-        held_terms -= len(gone.terms)
+    _terms.put(org, (stamp, terms))
     return stamp, terms
 
 
@@ -166,7 +171,6 @@ def _kept(org: str, stamp: Stamp) -> TermList | None:
     kept = _terms.get(org)
     if kept is None or kept[0] != stamp:
         return None
-    _terms.move_to_end(org)
     return kept[1]
 
 

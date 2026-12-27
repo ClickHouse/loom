@@ -418,6 +418,8 @@ async def _hit_trust(
         if i not in denied and (row := hit_trust_row(hit, input.namespace, i))
     }
     quotes = input._serve_quotes and not parked
+    # The people fields always: their records read also finds the active records a mined
+    # decision's edges speak by, beside the edge read rather than after it.
     trust = await trust_fields(
         input.org,
         list(rows.values()),

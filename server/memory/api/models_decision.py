@@ -27,6 +27,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
+from server.memory.api.models_decision_filters import DecisionFilterFields
 from server.memory.api.models_trust import (
     Confirmation,
     DecisionPeopleOut,
@@ -233,7 +234,8 @@ class DecisionRecordOutput(AudienceEcho):
     ignored_args: list[str] = Field(default_factory=list)
     # Reads that failed and what they left out, as "<plane>: <effect>" notes:
     # `decision_evidence: unread` when the evidence could not be read or checked, so no
-    # field was stored as `stated`.
+    # field was stored as `stated`; `decision_people: person_unread` when a person could
+    # not be looked up, so it was stored as a name alone or served with no address.
     degraded: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
     next: str = ""
@@ -244,7 +246,9 @@ class DecisionRow(DecisionTrustOut):
     # The namespace the decision is recorded in.
     namespace: str = ""
     # `imported` or `external` for a decision copied from outside Loom, `imported` too for
-    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
+    # one whose row, or with no row its record, stores no class Loom knows, whose text MCP
+    # fences as data; '' otherwise, and on a row read for `decision.pr_block`
+    # (`decisions_at_keys`), which is not served.
     source_class: str = ""
     # The live row's id, content hash and version: feed memory.get_by_id without another
     # read. '' and 0 when the row was not read.
@@ -290,7 +294,7 @@ class DecisionRow(DecisionTrustOut):
         return [*super()._left_out(), *(() if self.lineage_folded else ("lineage_folded",))]
 
 
-class DecisionPrecedentsInput(ReplyChars, PerItemInput, AudienceInput):
+class DecisionPrecedentsInput(ReplyChars, PerItemInput, AudienceInput, DecisionFilterFields):
     org: str
     namespace: str
     agent: str = "*"
@@ -298,7 +302,8 @@ class DecisionPrecedentsInput(ReplyChars, PerItemInput, AudienceInput):
     query: str = Field(min_length=1, max_length=2000)
     # Only decisions in this category (case-insensitive); "" searches every category.
     category: str = Field(default="", max_length=120)
-    # At most this many precedents, 1-25.
+    # At most this many precedents, 1-25, taken after the decision filters (`owner`,
+    # `decision_maker`, `origin`, `since`, `until`).
     top_k: int = Field(default=5, ge=1, le=25)
     # Only decisions whose realized outcome is known (decision.outcome called).
     with_outcome_only: bool = False

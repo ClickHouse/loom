@@ -100,7 +100,11 @@ which:
 Under the bot rules a write made from what the bot read carries the label of what it read,
 so the bot declares `labels: []` only for content from outside Loom. Under the person rules
 a write carries only what it declares, since the person's own reach stands in for their
-runs ([labels](../architecture/labels.md#computing-a-writes-label)).
+runs ([labels](../architecture/labels.md#computing-a-writes-label)). A write in the run
+that made a per-item read, or within `labels_token_run_window_s` after one by the same
+sign-in session or token, is the exception: it carries the items read, and is kept in the
+person's own scope or labelled with them
+([the migration guide's table of answers](migrate-agent-framework.md#refusals-and-kept-writes)).
 
 ## 2. Check the connection before the first run
 
@@ -786,6 +790,14 @@ bot's writes from them. For a bot:
   same delegating person and audience. Its cost, which `loom bot create` prints: writes
   are attributed only within the delegating person and audience that read, so declare it
   only for a bot whose host keeps those contexts apart.
+- A bot's own write drawn from those reads has no person to keep it for: it is stored
+  for the target's readers that every item's list admits, and its answer's `withheld`
+  says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past
+  `write_label_max_items` items it is stored for the bot alone, `withheld` with `kept_in`
+  ([outcomes](../architecture/labels.md#outcomes)). A delegated write is settled as its
+  person's write: it is kept in that person's own scope unless it asks for `labelled`,
+  the target labels people's writes or every reader of the target is admitted, and past
+  `write_label_max_items` items it is kept whatever it asks.
 - A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
   run) and the runs it continues. When those recorded no read, or the write names no run,
   it labels from what the bot's token read for the same person and audience; when they

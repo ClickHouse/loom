@@ -380,10 +380,12 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # agent — the shown side of a ledger-derived utility.
         "procedure_keys",
         "procedure_keys_withheld",
-        # knowledge.citations.check: how many citations got each verdict and each
-        # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
+        # knowledge.citations.check: how many citations got each verdict, each reason
+        # and each state, as `name=count` pairs, so the verdict mix of a deployment is a
+        # query.
         "verdict_counts",
         "reason_counts",
+        "state_counts",
         # memory.instructions_plan: whether the call only counted rules (the session-start
         # offer's refresh) and when the plugin last printed that offer, so offer → plan
         # conversion is one query.
@@ -568,6 +570,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "count_recomputed",
         "verdict_counts",
         "reason_counts",
+        "state_counts",
     }
 )
 
@@ -1755,7 +1758,7 @@ _KNOWLEDGE_SEARCH_NOTES = {
 # `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "memory.search": _MEMORY_SEARCH_NOTES,
-    "memory.list": {"degraded": _DEGRADED, "private_entries": _PRIVATE},
+    "memory.list": {"applied": _APPLIED, "degraded": _DEGRADED, "private_entries": _PRIVATE},
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",

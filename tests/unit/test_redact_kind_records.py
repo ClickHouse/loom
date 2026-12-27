@@ -28,7 +28,7 @@ from server.memory.app import curation
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.record_kinds import KINDS, row_text
 from server.memory.domain.redaction_lineage import (
-    ERASURE_SCRUB_REASON,
+    STATED_ONLY_REASONS,
     RecordStamp,
     Version,
     records_of_versions,
@@ -570,14 +570,16 @@ async def test_clickhouse_alone_reads_and_purges_no_postgres_record(
     assert [_table(s.sql) for s in ch.statements(kind="execute")] == list(_DECISION_TABLES)
 
 
-@pytest.mark.parametrize("reason", [ERASURE_SCRUB_REASON, "pii", "person erasure 7", ""])
-def test_a_caller_may_not_send_the_person_erasure_scrub_reason(reason: str) -> None:
-    """A redaction a restore replays keeps the records a person erasure kept when its
-    reason is the erasure's, so `memory.redact` refuses that reason from a caller and
-    takes any other. Fails when a caller's redaction can be replayed by the erasure's
-    narrower rule."""
+@pytest.mark.parametrize(
+    "reason", [*STATED_ONLY_REASONS, "pii", "person erasure 7", "source removal 7", ""]
+)
+def test_a_caller_may_not_send_an_erasure_step_scrub_reason(reason: str) -> None:
+    """A redaction a restore replays keeps the records a person erasure or a source
+    removal kept when its reason is theirs, so `memory.redact` refuses those reasons from
+    a caller and takes any other. Fails when a caller's redaction can be replayed by
+    their narrower rule."""
     body = {"org": "acme", "memory_id": _MEMORY, "version": 10, "reason": reason}
-    if reason == ERASURE_SCRUB_REASON:
+    if reason in STATED_ONLY_REASONS:
         with pytest.raises(pydantic.ValidationError, match="may not be"):
             MemoryRedactInput(**body)
     else:
@@ -594,6 +596,8 @@ _PURGED = [("acme", "team", _KEY, [_OLD], ("decision",))]
         ("pii|ops", _SCRUBBED, _PURGED),
         ("person erasure|ops", _SCRUBBED, []),
         ("person erasure|ops", json.dumps(_fields("old")), _PURGED),
+        ("source removal|worker:decision-cascade", _SCRUBBED, []),
+        ("source removal|worker:decision-cascade", json.dumps(_fields("old")), _PURGED),
     ],
 )
 async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
@@ -601,9 +605,10 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
 ) -> None:
     """`loom reconcile` runs a recorded redaction again through `redact_version`, so a
     redaction recorded without the purge deletes the record when it is replayed. A person
-    erasure's scrub of a version of a decision it keeps purges no record it scrubbed when
-    replayed: the erasure emptied the version's record and keeps it in the decision's
-    history; a record still stating the version's text is purged whatever the reason."""
+    erasure's scrub of a version of a decision it keeps, and a source removal's, purge no
+    record that states no redacted text when replayed: the scrub judged each record of the
+    decision by its own texts; a record still stating the version's text is purged
+    whatever the reason."""
     from server.memory.app import restore_reconcile
 
     purged: list[tuple[Any, ...]] = []

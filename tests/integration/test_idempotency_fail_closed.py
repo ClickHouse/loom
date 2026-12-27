@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration._resources import from_outside, unique_org  # noqa: E402
 
 
 def _fail(monkeypatch: pytest.MonkeyPatch, part: str) -> None:
@@ -96,9 +96,8 @@ async def test_a_keyed_update_is_refused_while_the_idempotency_store_cannot_answ
     memory = {"org": org, "namespace": ns, "agent": "t", "memory_key": "k"}
     update = {**memory, "value": "Thursday"}
     async with _app(mint_test_token, monkeypatch, org, ns) as (client, headers):
-        made = await client.post(
-            "/v1/memory.set", json={**memory, "value": "Tuesday"}, headers=headers
-        )
+        seed = from_outside("memory.set", {**memory, "value": "Tuesday"})
+        made = await client.post("/v1/memory.set", json=seed, headers=headers)
         assert made.status_code == 200, made.text
         before = await _versions(client, headers, memory)
         assert len(before) == 1

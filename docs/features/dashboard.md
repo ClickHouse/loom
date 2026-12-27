@@ -388,8 +388,10 @@ the other is not available. See [listing by date](knowledge.md#listing-by-date).
 
 On the Documents page, a document's preview has **Check a quote** (`knowledge.citations.check`):
 it says whether the words you paste stand in the document's text, exactly and on whole
-words, and shows the sentence they stand in. A document that a connected source serves
-is not checked. See [checking a quote](knowledge.md#checking-a-quote).
+words, and shows the sentence they stand in. It answers **Found**, **Quote not found**
+(the words are not in the text, or stand there only inside longer words) or **Not
+checked** (nothing was compared, with the reason in words). A document that a connected
+source serves is not checked. See [checking a quote](knowledge.md#checking-a-quote).
 
 On the Documents page, the add dialog's **Source link** takes the https address a document came
 from; a link that is not https is refused before anything is sent. Its **Document date**
@@ -3835,7 +3837,7 @@ to decide: it is under To decide." when its count is above 0 and "Reports may ha
 something to decide: it is under To decide." when its count is not known or was cut short
 before it found any. A namespace switch opens the first queue of the new namespace where
 something waits. The counts come from `namespace.worklist` calls with `count_only`, each
-naming at most 20 kinds (what one call takes), the counts the rail's badge sums, read
+naming at most 20 kinds (what a replica a release behind takes), the counts the rail's badge sums, read
 again after each decision taken in the Review queue, a draft review or a skill's page
 with `fresh`, so the count holds that decision. Those calls leave out the kinds and links
 Loom suggested: the page counts them in a `namespace.worklist` read of the

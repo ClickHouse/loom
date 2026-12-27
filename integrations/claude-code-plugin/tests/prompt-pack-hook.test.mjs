@@ -216,6 +216,17 @@ for (const client of ["claude-code", "codex"]) {
     assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   });
 
+  test(`auto: standalone Git and pull request instructions skip even a cold repository lookup (${client})`, async (t) => {
+    const { seen, ask } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Please commit and push."), SILENT);
+    assert.deepEqual(await ask(env, "Open a draft pull request."), SILENT);
+    assert.deepEqual(seen, []);
+    const mixed = "Commit and push. Fix the parser code first.";
+    assert.match(sent(await ask(env, mixed)), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  });
+
   test(`auto: bare continuations skip requests and pointers but a recheck runs (${client})`, async (t) => {
     const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
     const env = { LOOM_CLIENT: client };
@@ -827,6 +838,29 @@ test("a bug report's first pick is sent at a medium or high risk label when the 
   assert.deepEqual(await asked("medium", "high", { LOOM_PROMPT_PACK_MIN_CONF: "0.6" }), SILENT);
 });
 
+test("a long location question can use a pair of source definitions without a diagnosis", async (t) => {
+  const query = "Where does the parser combine and validate the nested record prefixes before conversion?";
+  const results = ["combine", "validate", "convert"].map((symbol, i) => ({
+    symbol,
+    kind: "function",
+    path: i < 2 ? "src/parser.py" : "src/other.py",
+    start_line: 20 * i + 1,
+    end_line: 20 * i + 15,
+  }));
+  const reply = { ...REPLIES["code.search"], results };
+  const picked = await contractFixture(t, {
+    "code.search": { ...reply, retrieval_work: { source_picks: 2 } },
+  });
+  const block = context(await picked.ask(query));
+  assert.equal(picked.seen[0].body.allow_source_pick, true);
+  assert.equal(picked.seen[0].body.rerank, "builtin:pick");
+  assert.match(block, /src\/parser\.py:1-15 combine/);
+  assert.match(block, /src\/parser\.py:21-35 validate/);
+  assert.doesNotMatch(block, /other\.py/);
+  const ordinary = await contractFixture(t, { "code.search": reply });
+  assert.match(context(await ordinary.ask(query)), /other\.py/);
+});
+
 test("a bug report asks for the server's pick, with no switch, and is sent by the model's word", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   const question = "How are nested record prefixes combined before validation?";
@@ -1170,6 +1204,25 @@ test("a picked answer carries the test line as any other does, and an unsure one
   }
 });
 
+test("a ranking without a cause keeps the pointers and test line on either server", async (t) => {
+  const report = "parse_record crashes on a nested record prefix that ends with a dot";
+  for (const ignored of [true, false]) {
+    const replies = structuredClone(REPLIES);
+    replies["code.search"].pick_confidence = "high";
+    // A server that ignores the field can still send a diagnosis.
+    if (ignored) replies["code.search"].pick_cause = "The parser trips on the empty last part.";
+    const { ask, seen, dir } = await contractFixture(t, replies, { LOOM_PROMPT_PACK_CAUSE: "off" });
+    parserCheckout(dir);
+    assert.equal(context(await ask(report)), [POINTERS, testLine(dir)].join("\n"));
+    assert.equal(seen[0].body.rerank, "builtin:pick");
+    assert.equal(seen[0].body.omit_pick_cause, true);
+  }
+  const plain = await contractFixture(t, REPLIES, { LOOM_PROMPT_PACK_CAUSE: "off" });
+  await plain.ask("How are nested record prefixes combined before validation?");
+  assert.equal(plain.seen[0].body.rerank, "none");
+  assert.equal("omit_pick_cause" in plain.seen[0].body, false);
+});
+
 test("a sure pick's cause sentence goes under its pointers, above the test line", async (t) => {
   const report = "parse_record crashes on a nested record prefix that ends with a dot";
   const cause = "parse_record joins the prefix parts with an empty last one, so a prefix that ends with a dot crashes.";
@@ -1181,12 +1234,13 @@ test("a sure pick's cause sentence goes under its pointers, above the test line"
     const replies = structuredClone(REPLIES);
     replies["code.search"].pick_cause = cause;
     if (word) replies["code.search"].pick_confidence = word;
-    const { ask, dir } = await contractFixture(t, replies);
+    const { ask, dir, seen } = await contractFixture(t, replies);
     parserCheckout(dir);
     const block = printed
       ? `${POINTERS}\nCause (a candidate a model wrote from the indexed code, not checked): ${cause}`
       : POINTERS;
     assert.equal(context(await ask(report)), `${block}\n${testLine(dir)}`, word);
+    assert.equal("omit_pick_cause" in seen[0].body, false);
   }
 });
 

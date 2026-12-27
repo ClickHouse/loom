@@ -93,6 +93,17 @@ def _world_knowledge_allowed(world_knowledge: str | None, settings: Any) -> bool
     return str(_wk_mode or "forbid").lower() == "allow"
 
 
+def _shows_held_passages(search_input: Any) -> bool:
+    """Whether the ask shows source passages (`bodies: "source"`) while probation holds
+    rows out of its pool. Probation holds a passage by its evidence row, which no stored
+    window names, so such an ask neither serves nor stores a precedent."""
+    from server.settings import settings
+
+    return getattr(search_input, "bodies", "") == "source" and bool(
+        settings.memory_ask_exclude_unverified_external
+    )
+
+
 def _pin_identity(search_input: Any, precedent_key: str) -> tuple[Any, str]:
     """The ask's input with the token's read scope pinned, and the precedent
     key to use. memory.search pins the scope inside its own handler, but the
@@ -533,8 +544,9 @@ async def ask(
             search_input, question or search_input.query, enabled=knowledge
         )
     with prepared_knowledge.scope():
-        # Run notes are no part of a precedent's key or evidence.
-        if prepared_knowledge.plan.marked or scratchpad:
+        # Run notes are no part of a precedent's key or evidence, and neither is the row
+        # probation holds a source passage by.
+        if prepared_knowledge.plan.marked or scratchpad or _shows_held_passages(search_input):
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)

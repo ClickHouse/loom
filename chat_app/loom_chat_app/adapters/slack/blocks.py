@@ -3,7 +3,9 @@ fallback, and no link or media previews.
 
 Every text node is escaped (`&`, `<`, `>`), the platform's documented escaping, so no
 answer, title, label or name can write a broadcast, group or user mention or a link; a
-link is only an `ir.Link`, its URL with `|`, `<` and `>` percent-encoded. Every post sets
+link is only an `ir.Link`, its URL with `|`, `<` and `>` percent-encoded. A table cell is
+the one exception: a `raw_text` cell shows the plain characters it holds, with no
+mention, link or markup, so it is not escaped. Every post sets
 `parse: none` and `link_names: false`, so the platform adds no link or mention of its
 own either. Buttons go in an actions block, each with an action id under the `loom_`
 prefix the event reader maps back to the neutral action, its name in words as its
@@ -213,7 +215,8 @@ class _Blocks:
                     yield {"type": "section", "text": _mrkdwn(text)}
 
     def _cell(self, text: str) -> dict[str, Any]:
-        # The platform refuses an empty cell.
+        # Plain characters, never escaped: the platform reads no markup in a raw_text
+        # cell. It refuses an empty one.
         return {"type": "raw_text", "text": self._kept(text) or " "}
 
     def _kept(self, text: str) -> str:

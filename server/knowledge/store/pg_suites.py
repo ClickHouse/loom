@@ -197,6 +197,8 @@ def _with_counts(row: dict[str, Any], keep: str = "") -> dict[str, Any]:
 # A new namespace can look like a single row to the planner. Group once by case
 # so it cannot scan every revision again for each draft. A dismissal and a case
 # in any published revision both disqualify the id, regardless of write order.
+# Only expand revisions in suites that have drafts. Read the suite names once
+# (at most MAX_SUITES). A join can repeat that read for every revision.
 _PENDING_IN_NAMESPACE = """
     SELECT suite, case_id, min(drafted_at) AS drafted_at
     FROM (
@@ -208,6 +210,10 @@ _PENDING_IN_NAMESPACE = """
         UNION ALL
         SELECT suite, unnest(case_ids) COLLATE "C", NULL, false
         FROM loom.suite_revisions WHERE org = $1 AND namespace = $2
+        AND suite = ANY(ARRAY(
+            SELECT DISTINCT suite FROM loom.suite_drafts
+            WHERE org = $1 AND namespace = $2 AND content <> ''
+        ))
     ) cases
     GROUP BY suite, case_id HAVING bool_and(pending)
 """

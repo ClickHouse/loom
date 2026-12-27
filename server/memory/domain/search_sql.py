@@ -12,6 +12,7 @@ from server.core import bm25, label_scope
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
+from server.memory.domain.decision_filters import DecisionFilter, people_origin_sql
 from server.memory.domain.fact_scope import same_repository_sql
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchQuery, TypeNames
@@ -85,6 +86,16 @@ def entity_type_where(
     term, bound = names.term(f"{alias}.entities" if alias else "entities")
     params |= bound
     return [term]
+
+
+def decision_filter_where(
+    f: DecisionFilter | None, label: LabelScope, params: dict[str, Any], alias: str = "e"
+) -> list[str]:
+    """The predicates of a decision read's people and origin over a leg's rows (`alias.` on
+    each column; "" for none), [] for no filter: the people tags' `hasAny` and the origin's
+    semi-join on the edges of the names `label` reads (`decision_filters.people_origin_sql`). Its
+    window is the search's own `since` and `until`. `params` gains the values it binds."""
+    return people_origin_sql(f, label, params, alias=alias) if f is not None else []
 
 
 def agent_filter(agent: Any) -> str:
@@ -292,6 +303,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     # boost (built in vector_search) rather than an eligibility gate. `exclude_tags` is
     # always a hard gate, tags_soft or not.
     where += hard_tag_where(q, params)
+    where += decision_filter_where(q.decision_filter, label_of(q), params)
     where += read_bounds(q, params)
     where += entity_type_where(q.entity_names, params)
     if q.category and not q.category_soft:
