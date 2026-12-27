@@ -24716,6 +24716,74 @@ def test_a_forked_procedure_names_its_original_s_namespace_only_to_a_reader_of_i
                 assert cut["memory_key"] == key, (op, cut)
 
 
+def test_a_minted_token_s_audit_row_names_only_the_namespaces_its_reader_s_org_read_shows(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A token mint is audited by a `token.minted` row that lists the namespaces the token
+    holds and, for a token scoped to namespaces, its role on each (`ns_roles`). A mint on
+    more than one namespace files the row under `-`, which an org admin reads with the
+    rest of the org. An org admin who holds no grant on a restricted namespace the token
+    holds gets the row with that namespace counted (`namespaces_hidden`,
+    `ns_roles_hidden`) and named nowhere in the answer, and no `row_hash` beside it. The
+    control: the org admin who holds the grant gets the row as stored, with its hash."""
+    event = "token.minted"
+    org, tag = unique_org("mint-audit"), uuid.uuid4().hex[:6]
+    desk, vault = f"desk-{tag}", f"file-{tag}"
+    boss_subject, vera_subject = f"boss-{tag}@example.com", f"vera-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    vera = person(vera_subject, [desk, vault], "org_admin", "admin", "writer")
+    # Before the org's first call: the server reads which namespaces are restricted when
+    # a call first needs it, and keeps that answer for a while.
+    _restricted(org, vault, vera_subject)
+    body = {"org": org, "namespace": desk, "owner_email": vera_subject}
+    r = _post(control_plane_url, vera, "namespace.register", body)
+    assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    held = {desk: "viewer", vault: "viewer"}
+    mint = {"name": f"bot-{tag}", "org": org, "ns_roles": held}
+    minted = _post(control_plane_url, vera, "admin/token.mint", mint)
+    assert minted.status_code == 200, minted.text[:300]
+
+    def listed(token: str, who: str) -> tuple[httpx.Response, dict[str, Any]]:
+        """`token`'s read of the org's mint rows, once it holds the row, which lands after
+        the mint answers; the answer and the row."""
+        got: list[httpx.Response] = []
+        call = {"org": org, "event_type": event, "limit": 10}
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, "audit.list", call))
+            return got[-1].status_code == 200 and len(got[-1].json()["rows"]) == 1
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} lists the mint")
+        return got[-1], got[-1].json()["rows"][0]
+
+    # The positive control: the mint is audited under `-`, with both namespaces.
+    _, whole = listed(vera, "the org admin who holds the grant")
+    stored = json.loads(whole["subject"])
+    assert whole["namespace"] == "-" and whole["row_hash"], whole
+    assert sorted(stored["namespaces"]) == [desk, vault] and stored["ns_roles"] == held, stored
+    answer, row = listed(boss, "the org admin who holds no grant")
+    assert vault not in answer.text, answer.text[:600]
+    assert json.loads(row["subject"]) == {
+        **stored,
+        "namespaces": [desk],
+        "namespaces_hidden": 1,
+        "ns_roles": {desk: "viewer"},
+        "ns_roles_hidden": 1,
+    }
+    assert row["row_hash"] == "", row
+
+
 @pytest.mark.usefixtures("unhurried")
 @pytest.mark.parametrize("read", list(PRIVATE_NOTE_READS))
 async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
