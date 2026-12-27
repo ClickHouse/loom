@@ -617,12 +617,19 @@ def validate_backports(p: SourceProfile, kind: str, *, own: bool = True) -> None
         github.check_backports(p.backports)
 
 
-async def require_backports_open(p: SourceProfile) -> None:
-    """A profile that holds backport rules is stored only once every live replica runs
-    them, the github kind's gate (`KindSpec.links_gate`; 503 `rollout_incomplete`): an
-    earlier build's derive asserts none of their links and retracts those this build's
-    derive writes."""
-    if p.backports:
+def backports_wait(before: SourceProfile, after: SourceProfile) -> bool:
+    """Whether storing `after` over `before` waits for the github kind's gate: it holds
+    backport rules other than those `before` holds. Removing them all asserts no link an
+    earlier build's derive would retract, so it does not wait."""
+    return bool(after.backports) and after.backports != before.backports
+
+
+async def require_backports_open(before: SourceProfile, after: SourceProfile) -> None:
+    """A change of backport rules (`backports_wait`) is stored only once every live
+    replica runs them, the github kind's gate (`KindSpec.links_gate`; 503
+    `rollout_incomplete`): an earlier build's derive asserts none of their links and
+    retracts those this build's derive writes."""
+    if backports_wait(before, after):
         await machines.require_fleet(get_client(), github.SPEC.links_gate)
 
 
@@ -1543,8 +1550,7 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             # build kept through a rollback, does not hold back the source's other edits.
             if p.unresolvable_schemes != before.profile.unresolvable_schemes:
                 await require_schemes_open(p)
-            if p.backports != before.profile.backports:
-                await require_backports_open(p)
+            await require_backports_open(before.profile, p)
             version = before.version + 1
             actor = writer_actor()
             await audit.emit_strict(
@@ -1683,7 +1689,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             raise machines.rollout_refusal()
         # Before the gate a derive leaves backport rules out, so a change of them would
         # preview none of their links: refused, as its apply is (`require_backports_open`).
-        if not links and candidate.backports and candidate.backports != before.profile.backports:
+        if not links and backports_wait(before.profile, candidate):
             raise machines.rollout_refusal()
         # a write keys its chunks under the source's own profile (`key_outputs.key_profile`)
         own = StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets)

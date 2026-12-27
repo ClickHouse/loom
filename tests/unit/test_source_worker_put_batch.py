@@ -988,6 +988,31 @@ def test_an_entry_a_keep_out_holds_is_unchanged_from_one_read_and_its_copy_retir
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-2")]
 
 
+def test_a_copy_the_keep_out_retires_leaves_its_room_to_a_document_type(
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a new document type of a source at its cap is answered `over_cap`
+    though the keep-out read retires a copy of the same batch, as a put of that copy and
+    then of the original stores the original: the worker would fetch no new document for
+    the rest of the turn. Fails too when one is extracted while no erasure holds a copy
+    of the batch."""
+    src = world.assign(max_documents=1)
+    lane.seed(src.source_id, "page-1")
+    _erased_among(monkeypatch, ())
+    claim = ops._claim().claim
+    full = _batch(claim, _entry("page-1", "# page-1\n\nNew."), _document("file-1"))
+    assert _statuses(full) == ["stored", "over_cap"] and extractor.calls == []
+    _erased_among(monkeypatch, (kept._worker_entry(src, "page-1"),))
+    named = "Questions go to ana@acme.com"
+    answer = _batch(claim, _entry("page-1", named, revision="r2"), _document("file-1"))
+    assert _statuses(answer) == ["unchanged", "stored"]
+    assert len(extractor.calls) == 1
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "file-1")]
+
+
 def test_an_unreadable_keep_out_ends_the_turn_before_any_entry(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:

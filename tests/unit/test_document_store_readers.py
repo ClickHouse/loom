@@ -257,6 +257,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "encode_row",
             "failed",
             "follow_clickhouse",
+            "heads_answer",  # probes availability without returning a document
             "hold_for_republish",
             "hold_heads",
             "hold_tombstones",
@@ -350,7 +351,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
@@ -535,7 +536,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # text, to leave out one whose head moved since
     "knowledge.app.item_links_read.head_rows": (
         "inner",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.link_audits._readable",

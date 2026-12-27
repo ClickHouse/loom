@@ -1217,10 +1217,20 @@ def test_a_restore_sends_no_codec_setting_the_server_holds_or_lacks(offline: _Wo
 def test_a_restore_refuses_a_database_that_holds_a_table(
     offline: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The same-server way names the renamed copy's materialized views: ClickHouse keeps the
+    database name of a view's `TO` table and query across the rename. A refreshable view left
+    in the copy refreshes the restored tables past the restore's view stop, one without
+    `APPEND` holds its target against the restore's migrate, and after a restart the target
+    of an incremental one receives each row twice."""
     offline.ch.tables = 3
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
-    assert f"{database()} already holds 3 tables: a restore goes into a fresh database" in (
-        capsys.readouterr().err
+    db = database()
+    assert capsys.readouterr().err == (
+        f"loom backup restore: {db} already holds 3 tables: a restore goes into a fresh "
+        f"database. Restore on another ClickHouse, or RENAME DATABASE {db} TO {db}_damaged, "
+        "drop its KeeperMap tables and materialized views, and keep it until the reconcile "
+        "and the census pass. Only a database that a restore cut short wrote is dropped: "
+        f"DROP DATABASE {db} SYNC, then run it again\n"
     )
     assert offline.ch.sent == []
 

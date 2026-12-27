@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, cast, get_args
 from urllib.parse import SplitResult, urlsplit
@@ -35,8 +35,8 @@ from pydantic_core import PydanticCustomError
 from loom_chat_app import adapters, inventory
 from loom_chat_app.adapters.base import PROMPTS_MAX, Prompt
 from loom_chat_app.limits import MAX_HISTORY
-from loom_chat_app.renderer import ir, markdown
-from loom_chat_app.renderer.split import Limits, size, table_fits
+from loom_chat_app.renderer import ir
+from loom_chat_app.renderer.split import Limits, message_chars, size, table_fits
 
 ConfigCode = Literal[
     "unreadable",
@@ -738,28 +738,33 @@ def load(path: Path) -> ChatAppConfig:
         if name not in cfg.platform.credential_files:
             key = f"platform.credential_files.{name}"
             raise ConfigError("missing_key", key, "the adapter needs this credential file")
-    _welcome_fits(cfg.ui.welcome_text, adapters.limits(cfg.platform.adapter))
+    from loom_chat_app.commands import help_vars  # it builds on this module
+
+    reply = inventory.document("command_help", help_vars(cfg)).nodes
+    _welcome_fits(reply, adapters.limits(cfg.platform.adapter))
     return cfg
 
 
-def _welcome_fits(text: str, limits: Limits) -> None:
-    """Refuse a welcome text one message cannot hold: the help command posts it with one
-    line more and nothing splits it, so each block keeps to the platform's characters a
-    block and the whole to its characters a message, and a message shows one table,
-    within the bounds an answer's table keeps when the platform shows tables."""
-    blocks = markdown.parse_operator(text)
-    tables = [b for b in blocks if isinstance(b, ir.Table)]
-    most = limits.blocks_per_message - 1
-    if len(blocks) > most or len(tables) > 1:
+def _welcome_fits(reply: Sequence[ir.Block], limits: Limits) -> None:
+    """Refuse a welcome text one message cannot hold: the help command posts it as
+    `reply`, with its line of commands after it, and nothing splits it. So each block
+    keeps to the platform's characters a block and the blocks, with the blank line after
+    each that packing counts (`message_chars`), to its characters a message, and a
+    message shows one table, within the bounds an answer's table keeps when the platform
+    shows tables."""
+    tables = [b for b in reply if isinstance(b, ir.Table)]
+    if len(reply) > limits.blocks_per_message or len(tables) > 1:
+        most = limits.blocks_per_message - 1
         detail = f"at most {most} blocks and one table, which one message holds"
         raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
     # A table the platform shows as a table is no block of text.
-    texts = [b for b in blocks if not (limits.tables_per_message and isinstance(b, ir.Table))]
+    texts = [b for b in reply if not (limits.tables_per_message and isinstance(b, ir.Table))]
     longest = max(map(size, texts), default=0)
-    if longest > limits.chars_per_block or sum(map(size, blocks)) > limits.chars_per_message:
+    if longest > limits.chars_per_block or message_chars(reply) > limits.chars_per_message:
         detail = (
             f"at most {limits.chars_per_block} characters a block and "
-            f"{limits.chars_per_message} in all, which one message holds"
+            f"{limits.chars_per_message} in all with the line of commands, which one "
+            "message holds"
         )
         raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
     if limits.tables_per_message and tables and not table_fits(tables[0], limits):

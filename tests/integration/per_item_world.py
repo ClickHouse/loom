@@ -126,7 +126,7 @@ class PerItemWorld:
         await self.store.insert("loom.documents", [self.p.row])
 
 
-async def _people(store: Any, org: str) -> None:
+async def add_people(store: Any, org: str) -> None:
     """x, l and r: each with a verified email and a viewer grant on `eng` and `r1`."""
     now = naive_utc_now()
     account = {"org": org, "password_hash": "", "description": "", "tags": [], "active": True}
@@ -156,7 +156,7 @@ async def per_item(
 ) -> PerItemWorld:
     store, http = served
     org = unique_org("per-item")
-    await _people(store, org)
+    await add_people(store, org)
     p = await _mirrored_copy.install(
         org, ENG, "# Pricing\n\nThe price list.\n", AccessList(emails=(email("x"), email("l")))
     )

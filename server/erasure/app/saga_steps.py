@@ -26,7 +26,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from server.auth import alias_rows, namespace_labels, namespace_rows
+from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
@@ -90,6 +90,7 @@ from server.erasure.store.mutations import (
     current_saga,
     doc_filter_scope,
     find_pending_mutation,
+    mutation_poll_s,
     namespaces_of,
     recorded,
     recorded_at,
@@ -267,6 +268,43 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
 
     # Lower-cased, as MISS_ASKER compares them; spellings includes the user id.
     return sorted({s.lower() for s in await spellings(org, user_id)})
+
+
+async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> list[str]:
+    """The spellings that name the user and nobody else, lower-cased: what an entry another
+    caller typed is matched by. The user id alone, unless exactly one account of the org
+    holds it as its login handle or its verified email (`alias_rows.holders_of`): that
+    account is the user's, in any state. Then also each of `spellings`
+    (`folded_spellings`), and the handle and each verified email of a deactivated account,
+    to which the directory ties nothing (`aliases.verified_tie`), that no other account
+    holds: the handle, and an address the directory ties to the user alone. Of the
+    verified aliases (`alias_rows.verified_pairs`), the user's own that key them in any
+    state of their account (`alias_rows.admitted`) add their address, and another
+    person's at an address no account holds takes it out, with no read of that person's
+    account: an email the user's account stores unverified names the person who proved
+    it. A spelling another account holds, or two accounts do, is left out: it names that
+    account, or nobody alone. The alias rows are still stored when the ledger step asks,
+    which runs ahead of the steps that delete them (`USER_STEPS`). Decision reads,
+    uncached and past another replica's write; a failed read raises: the step fails
+    closed and the saga retries it."""
+    uid = user_id.lower()
+    ch = _default_client()
+    tied, _ = await aliases.verified_tie(
+        org, user_id, ch=ch, with_aliases=False, include_inactive=True
+    )
+    candidates = sorted({uid, *spellings, *(s.lower() for s in tied)})
+    holders = await alias_rows.holders_of(org, candidates, ch)
+    mine = holders.get(uid, set())
+    if len(mine) != 1:
+        return [uid]
+    names = {s for s in candidates if holders.get(s, set()) <= mine}
+    with own_write_reads(), decision_reads():
+        verified = await alias_rows.verified_pairs(org, mine, names - {uid}, ch)
+        held = [pair for pair in verified if pair[0] in mine]
+        admitted = await alias_rows.admitted(org, held, ch, include_inactive=True)
+    own = {address for _, address in admitted}
+    others = {a for person, a in verified if person not in mine and a not in holders}
+    return sorted((names - others) | own)
 
 
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
@@ -650,10 +688,13 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
     """The user's ledger rows, those answered to them under any of their spellings
-    included, and spend rollup rows, then this process's cached spend of the org, which
-    may hold the user's figure (`budget.forget_org`)."""
+    included, the entries that name the user on the rows of other callers of the org,
+    under a spelling that names the user and nobody else (`naming_spellings`), and spend
+    rollup rows, then this process's cached spend of the org, which may hold the user's
+    figure (`budget.forget_org`)."""
+    spellings = await folded_spellings(org, user_id)
     scrubbed = await memory_steps.scrub_events_by_user(
-        org, user_id, await folded_spellings(org, user_id)
+        org, user_id, spellings, await naming_spellings(org, user_id, spellings)
     )
     budget.forget_org(org)
     return scrubbed
@@ -690,8 +731,6 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
 
 # The identity of a shared proven-query record: agent, user and session `-`.
 _PROVEN_IDENTITY: Final = ("-", "-", "-")
-# not a setting: the wait between two reads of the purge tables' mutations
-_PURGE_POLL_S: Final = 1.0
 
 
 async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
@@ -702,9 +741,11 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
     version at, in either store, stays. A key a purge leaves unconfirmed is purged again
     once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
-    which carry the step's tag, and any other writer's, behind which it sends none of its
-    own. A run waits for them up to `erasure_mutation_wait_s` in all, then fails with
-    `MutationsAhead`, whose attempt counts: a mutation that keeps failing, or other
+    which carry the step's tag, or with none of those pending, any other writer's, behind
+    which it sends none of its own. A run waits for them up to `erasure_mutation_wait_s`
+    in all. An own mutation still running then fails the run with `MutationStillRunning`,
+    and a key the purge after the wait still leaves unconfirmed fails it with
+    `MutationsAhead`. Both count the attempt: a mutation that keeps failing, or other
     writers' that never leave the tables idle, end the saga abandoned for a person to see.
     With none of them left, the step purges once more, then fails, and the saga runs it
     again, which finds the key by its history."""
@@ -744,16 +785,22 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
 
 async def _mutations_waited(tag: str, deadline: float) -> bool:
     """Whether a mutation on a purge table held the purge back, each waited for until
-    `deadline`: the step's own, which carry its `tag` (`wait_for_saga_mutations`), then
-    any other writer's, a poll every `_PURGE_POLL_S`. Outside a saga a mutation carries no
-    tag, so none is the step's."""
-    waited = False
+    `deadline`: the step's own, which carry its `tag` (`wait_for_saga_mutations`, which
+    raises `MutationStillRunning` at the deadline), else any other writer's, read at the
+    pace of a wait for a mutation (`mutation_poll_s`). Once its own end, the purge runs
+    again at once: it sends nothing to a table another writer's mutation runs on, and its
+    residue check confirms the keys whose rows are gone. Outside a saga a mutation carries
+    no tag, so none is the step's."""
+    own = False
     for table in decision_purge.MUTATION_TABLES if tag else ():
         if await find_pending_mutation(table, tag) is not None:
             await wait_for_saga_mutations(table, wait_s=max(0.0, deadline - time.monotonic()))
-            waited = True
+            own = True
+    if own:
+        return True
+    started, waited = time.monotonic(), False
     while (wait := deadline - time.monotonic()) > 0 and await decision_purge.mutations_running():
-        await asyncio.sleep(min(_PURGE_POLL_S, wait))
+        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait))
         waited = True
     return waited
 

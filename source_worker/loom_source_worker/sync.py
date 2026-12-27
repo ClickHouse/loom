@@ -28,10 +28,12 @@ turn's uploads: a put answers it `unchanged`, and a batch, which writes the copy
 `stored`. A reader whose listed revision names when the list was read
 (`sync_types.RevisionCarriesAccess`) is not asked again: a list read again upstream is a
 new revision, so a copy at the listed revision holds the newest list there is, and a
-document listed at a new revision of its copy's content is such a refresh too. A reader
-that finds no list it can read for a document, or one read upstream too long ago, sends
-none of it: the document counts `access_missing` or `acl_stale`, and its copy keeps the
-list it holds until that one is too old to read.
+document listed at a new revision of its copy's content is such a refresh too. A
+document at no revision is sent at every turn, as no revision names its text, and while
+its copy, also at none, has a list due, it is taken for such a refresh whatever changed.
+A reader that finds no list it can read for a document, or one read upstream too long
+ago, sends none of it: the document counts `access_missing` or `acl_stale`, and its copy
+keeps the list it holds until that one is too old to read.
 
 A document a complete full listing no longer names loses its copy, unless the reader
 says absence retires nothing (`absence_retires`): such an upstream marks each document
@@ -794,18 +796,6 @@ def _canary(source: Mapping[str, Any]) -> dict[str, str] | None:
     return {key: str(value) for key, value in fields.items()}
 
 
-def _proves_permissions(report: Mapping[str, Any]) -> bool:
-    """Whether a report the harness made passes `document_permissions`, which only the
-    server's read of the access probe confirms."""
-    results = report.get("results")
-    return isinstance(results, list) and any(
-        isinstance(r, dict)
-        and r.get("word") == "document_permissions"
-        and r.get("outcome") == "proven"
-        for r in results
-    )
-
-
 def _features(claimed: dict[str, Any]) -> frozenset[str]:
     """What the server serves of the turn protocol: the claim answer's one list, which an
     older server leaves out."""
@@ -1457,7 +1447,9 @@ class _Turn(_Paced):
         self._qualification = result.wire()
         if self._links:
             self._link_check = result.link_pattern_check()
-        if self._canary is not None and _proves_permissions(self._qualification):
+        # The access probe goes with a report that passes `document_permissions`: only
+        # the server's read of the probe confirms that word.
+        if self._canary is not None and result.proves("document_permissions"):
             if not isinstance(live.ended, ClaimLost):  # no last commit follows a lost claim
                 try:
                     await self._put_canary(self._canary)
@@ -2019,13 +2011,17 @@ class _Turn(_Paced):
         alone: the copy can be searched and holds the content `revision` names, the whole
         revision unless the bound reader's revision carries the list, whose content part
         names it then (`RevisionCarriesAccess`). An empty revision names no content, so a
-        copy at one is sent for its text."""
+        copy at one is sent for its text at every turn. While its list is due the worker
+        cannot tell a list sent again from a changed text and takes the upload for the
+        list, which lets at most one upload a due list pass the turn's bound."""
         if held is None or not held.searchable:
             return False
         listed, stored = revision, held.revision
         if self._carries is not None:
             listed, stored = map(self._carries.content_revision, (listed, stored))
-        return bool(listed) and listed == stored
+        if not listed:
+            return not stored and self._list_due(held)
+        return listed == stored
 
     def _count_unsent(self, held: _Copy | None) -> str:
         """Count a document whose stored copy is `held` when the turn sends it no put:
@@ -2127,8 +2123,9 @@ class _Turn(_Paced):
         at_listed_id = document.original is not None or document.id == item.id
         if held is None and at_listed_id and _before(document.modified_at, self._floor):
             # The server judges the fetched time, which the listing may not give: it stores
-            # nothing before the window of a document it holds nowhere, so a put would be
-            # answered `unchanged` at every turn and spend the turn's documents.
+            # nothing before the window of a document or file it holds nowhere, so its put
+            # would be answered `unchanged` at every turn: a call wasted, and for a text on
+            # a namespace turn one of the turn's uploads.
             self._kept_out += 1
             return "", ""
         if document.original is not None:

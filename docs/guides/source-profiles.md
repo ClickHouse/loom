@@ -610,9 +610,10 @@ group `n`, each as `backport_rule_invalid` with `field` naming the rule and its 
 (`profile.backports[2].title`). A change that does not send them leaves the stored rules
 unchecked, so a rule only a later version compiles does not hold back the source's other
 edits. Backport rules on a source of another kind are refused either way
-(`backports_kind`). An apply or a dry run that changes the backport rules, unless it
-removes them all, waits until every server runs a version that derives them (503
-`rollout_incomplete`, retried after 30 seconds).
+(`backports_kind`). An add that stores backport rules, and an apply or an update's dry
+run that changes them to a non-empty list, wait until every server runs a version that
+derives them (503 `rollout_incomplete`, retried after 30 seconds). An add's dry run does
+not wait.
 
 ## Preview, then apply
 

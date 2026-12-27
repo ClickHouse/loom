@@ -91,11 +91,10 @@ import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { ApiError } from "../../lib/errors";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
-import { PAGE_OP_MIN_ROLE, callReason, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
+import { useNamespaceRoleRead, type HeldRole } from "../../lib/namespaceRole";
+import { PAGE_OP_MIN_ROLE, callReason, canCallPage, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
-import { canCall } from "../../lib/canCall";
 import { forgetShared, readAfterDecision, shared } from "../../lib/sharedReads";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
@@ -115,8 +114,8 @@ import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 import { learningSource } from "../../lib/learningWords";
 
-// The Meetings and chat tab's code loads when the tab first opens, with its rows' quotes and
-// review actions.
+// The Decisions tab's code loads when the tab first opens, with its rows' quotes and review
+// actions.
 /** The namespace's conflict counts (`countReview`), once per 25 s for every asker: the
  *  Conflicts tab reads them, and reads them again after each decision. `fresh` counts
  *  now instead of answering from the replica's cache, and drops the answer held; an asker
@@ -198,8 +197,10 @@ const LabelledOutputsPanel = lazy(() => import("./LabelledOutputs").then((m) => 
  *                  changed upstream, each settled by edge
  *   - Entity suggestions: the pairs of entity addresses that may name one entity, each
  *                  with its evidence, decided by a namespace admin after a dry run
- *   - Meetings and chat: the decisions of meetings and threads no person confirmed yet,
- *                  newest meeting first, and those marked wrong
+ *   - Decisions:   the decisions that wait for a person, from every origin (meetings, chats,
+ *                  email threads, issues and documents) and recorded ones with an owner no
+ *                  person confirmed, newest said first, the people who left with open
+ *                  decisions they own, and the decisions marked wrong
  *   - Link audits: samples of a source extractor's links, labelled correct or incorrect by
  *                  an admin until the extractor's links may be read as strong
  *   - Learnings:   the candidates the seeders proposed for promotion, with the curator's
@@ -270,7 +271,7 @@ function parentTab(view: QueueTab | null): QueueTab | null {
 
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
-  meetings_chat: "Meetings and chat",
+  meetings_chat: "Decisions",
   learnings: "Learnings",
   auto: "Auto-resolved",
   exceptions: "Exceptions",
@@ -390,9 +391,13 @@ function withEntitySuggestions(work: Work, admin: boolean, n: number | null | un
   };
 }
 
+/** The worklist kinds the Decisions tab counts, each once: a decision that waits for a
+ *  person, and a person who left with open decisions they own. */
+const DECISION_KINDS = ["discussion_decision", "decision_owner_inactive"];
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
- *  session memories, an opener its correction, a participant a meeting's decisions). */
+ *  session memories, an opener its correction, a participant the decisions of an item they
+ *  took part in). */
 const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: GatedNamespaceOp }[] = [
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
   { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
@@ -404,7 +409,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "reports", kinds: ["report", "correction", "answer_report"], icon: "flag" },
   { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
   { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
-  { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
+  { tab: "meetings_chat", kinds: DECISION_KINDS, icon: "chat", own: "decision.review" },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
   { tab: "link_audits", kinds: ["extractor_audit_due"], icon: "check-in-circle" },
   { tab: "labelled", kinds: [LABELLED_KIND], icon: "lock" },
@@ -614,7 +619,7 @@ function viewLabel(label: string, count: ReturnType<typeof tabWork>) {
 export function whoDecides(
   work: Work,
   kinds: readonly string[],
-  role: NamespaceRole | null,
+  role: HeldRole | null,
   namespace: string,
   own = false,
 ) {
@@ -708,7 +713,7 @@ export function ReviewQueue() {
   );
   // The tab lists retirements and reads their Undo records (audit.list): shown to a role
   // known to reach both. A role known not to sees it only when the address asks for it.
-  const autoReadable = canCall("memory.auto_retirements", role, whoami) && canCall("audit.list", role, whoami);
+  const autoReadable = canCallPage("memory.auto_retirements", role) && canCallPage("audit.list", role);
   const autoReason =
     callReason("memory.auto_retirements", queueRole, whoami, identity.namespace) ??
     callReason("audit.list", queueRole, whoami, identity.namespace);
@@ -813,7 +818,7 @@ export function ReviewQueue() {
     setMoved("");
     setAutoOpened(false);
     setAnswersFirst(null);
-    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor", "decisions_mode"])
+    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor", "decisions_mode", "kind"])
       setViewParam(key, null);
   }, [scopeKey]);
 
@@ -913,8 +918,8 @@ export function ReviewQueue() {
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab, group]);
 
-  // Meetings and chat picked under Browse, where nothing waits in it, opens on the decisions
-  // marked wrong; opened any other way, on those that wait.
+  // Decisions picked under Browse, where nothing waits in it, opens on the decisions marked
+  // wrong; opened any other way, on those that wait.
   const [markedFirst, setMarkedFirst] = useState(false);
   const pick = (t: QueueTab | null) => {
     setChoose(false);
@@ -924,12 +929,13 @@ export function ReviewQueue() {
     // Every pick is written: a reload keeps it.
     setViewParam("tab", t);
     // An item's key belongs to the two tabs that read it: Proposals opens the pending
-    // proposal under it and Reports lists the reports about it. On Meetings and chat the key
-    // names one decision, so it moves with no other tab.
+    // proposal under it and Reports lists the reports about it. On Decisions the key names
+    // one decision, so it moves with no other tab.
     if (tab === "meetings_chat" || (t !== "proposals" && t !== "reports")) setViewParam("key", null);
-    // The meeting or conversation the Meetings and chat tab is filtered to belongs to it, as
-    // do its Decisions mode and the shared collection whose sample that mode reads.
-    if (t !== "meetings_chat") for (const key of ["source_uri", "decisions_mode", "sample_of"]) setViewParam(key, null);
+    // The item and the review kind the Decisions tab is filtered to belong to it, as do its
+    // mode and the shared collection whose sample that mode reads.
+    if (t !== "meetings_chat")
+      for (const key of ["source_uri", "kind", "decisions_mode", "sample_of"]) setViewParam(key, null);
     if (t !== "reports") setViewParam("report", null);
     // The item a link marked on the Stewardship tab: a later return marks nothing.
     if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);

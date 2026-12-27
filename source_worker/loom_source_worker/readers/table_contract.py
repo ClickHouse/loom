@@ -115,6 +115,15 @@ def _entries(value: object) -> tuple[str, ...] | None:
     return tuple(trimmed for entry in value if (trimmed := entry.strip()))
 
 
+def withheld_at(checked: int | None, *, now_ms: int, lag_s: int) -> Withheld | None:
+    """Why a row whose list was read at `checked`, in milliseconds, is sent to nobody by
+    that time alone: `access_missing` for none, `acl_stale` for one read more than
+    `lag_s` seconds before `now_ms`; None for a list fresh enough to send."""
+    if checked is None:
+        return "access_missing"
+    return "acl_stale" if now_ms - checked > lag_s * 1000 else None
+
+
 def access_of(row: Mapping[str, object], *, now_ms: int, lag_s: int) -> SyncAccess | Withheld:
     """The access list a body read's `row` carries, or why it carries none usable:
     `access_missing` for a NULL or unreadable `acl_at` or an access column of another
@@ -134,8 +143,8 @@ def access_of(row: Mapping[str, object], *, now_ms: int, lag_s: int) -> SyncAcce
         or any(utf8_size(entry) is None for entry in (*emails, *groups, *domains))
     ):
         return "access_missing"
-    if now_ms - checked > lag_s * 1000:
-        return "acl_stale"
+    if (aged := withheld_at(checked, now_ms=now_ms, lag_s=lag_s)) is not None:
+        return aged
     return SyncAccess(
         emails=emails,
         groups=groups,

@@ -794,16 +794,7 @@ def _label_shape(namespace: str, scopes: Mapping[str, LabelScope]) -> dict[str, 
     an answer with one who does not."""
     if all(s.plain for s in scopes.values()):
         return {"beside": [t for t in sorted(scopes) if t != namespace]}
-    return {"scopes": [_canonical(scopes[t].cache_key) for t in sorted(scopes)]}
-
-
-def _canonical(value: Any) -> Any:
-    """`value` with every set sorted, so its JSON is the same in every process."""
-    if isinstance(value, (set, frozenset)):
-        return sorted(_canonical(v) for v in value)
-    if isinstance(value, (tuple, list)):
-        return [_canonical(v) for v in value]
-    return value
+    return {"scopes": [scopes[t].cache_key for t in sorted(scopes)]}
 
 
 async def ask_shape_sha256(

@@ -150,12 +150,23 @@ class _Repo:
         self.calls: list[tuple[Any, ...]] = []
         self.symbols: dict[str, list[dict[str, Any]]] = {}
         self.live: list[str] = []
+        self.refused: dict[str, str] = {}
 
     async def live_paths_page(self, org, ns, after, limit):
         return sorted(p for p in self.live if p > after)[:limit]
 
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: list(self.symbols.get(p, [])) for p in paths}
+
+    async def ingest_refusals(self, org, ns):
+        return dict(self.refused)
+
+    async def record_ingest_refusals(self, org, ns, refused):
+        self.refused.update(refused)
+
+    async def retire_ingest_refusals(self, org, ns, retired):
+        for path in retired:
+            del self.refused[path]
 
     async def live_call_misses_for_names(self, org, ns, names, *, limit=2000):
         self.calls.append(("misses", list(names), limit))
@@ -1612,6 +1623,7 @@ async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to
         stale = [f"src/{i}.cpp" for i in range(6)]
         stale_count, paths_total, commits_distinct, commits_checked = 6, 10, 3, 3
         commits_failed, truncated, took_ms = 0, False, 12
+        retired: dict[str, str] = {}
         missing: dict[str, str] = {}
 
     class _Healed:
@@ -1711,6 +1723,7 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
         stale = ["src/a.cpp"]
         stale_count, paths_total, commits_distinct, commits_checked = 1, 3, 0, 0
         commits_failed, truncated, took_ms = 0, False, 1
+        retired: dict[str, str] = {}
         missing = {"src/new.cpp": "b1"}
         gone = ["src/old.cpp"]
 
@@ -1802,6 +1815,7 @@ async def test_a_reconcile_that_changed_no_name_resolves_nothing(monkeypatch) ->
         stale = ["src/a.cpp"]
         stale_count, paths_total, commits_distinct, commits_checked = 1, 1, 0, 0
         commits_failed, truncated, took_ms = 0, False, 1
+        retired: dict[str, str] = {}
         missing: dict[str, str] = {}
         gone: list[str] = []
 

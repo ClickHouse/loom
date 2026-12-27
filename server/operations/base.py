@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import BaseModel
 from pydantic.config import JsonDict
+from pydantic.fields import FieldInfo
 
 from server.core.admission import Criticality
 from server.operations.wildcard_namespace import ADMITTED
@@ -70,6 +71,12 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # for on every turn of every session); the op still ACCEPTS it, over MCP by
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
+
+
+def marked_mcp_hidden(info: FieldInfo) -> bool:
+    """Whether an input field carries the `MCP_HIDDEN` mark."""
+    extra = info.json_schema_extra
+    return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
 
 
 def mcp_hidden_names(schema: Mapping[str, Any]) -> frozenset[str]:

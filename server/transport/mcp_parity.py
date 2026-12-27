@@ -17,10 +17,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from pydantic.fields import FieldInfo
-
 from server.operations.arguments import wire_fields
-from server.operations.base import MCP_HIDDEN, Operation
+from server.operations.base import Operation, marked_mcp_hidden
 from server.operations.toolsets import (
     _MCP_CONTEXT_OPS,
     ASSISTANT_DROPPED_ARGS,
@@ -97,12 +95,6 @@ def listed_tool(op: Operation, toolset: str) -> str | None:
     return op.mcp_tool_name if op.mcp_tool_name in listed_tool_names(toolset) else None
 
 
-def _marked(info: FieldInfo) -> bool:
-    """Whether an input field carries the `MCP_HIDDEN` mark."""
-    extra = info.json_schema_extra
-    return isinstance(extra, dict) and MCP_HIDDEN.items() <= extra.items()
-
-
 def hidden_fields(op: Operation, toolset: str) -> frozenset[str]:
     """The op's input fields the tool on `toolset` does not list, computed from
     declarations: the identity rule, field marks, the dashboard-only fields, the assistant
@@ -114,16 +106,16 @@ def hidden_fields(op: Operation, toolset: str) -> frozenset[str]:
     context = CONTEXT_TOOLSET in parts
     tool = op.mcp_tool_name
     if op.name in SYNTHETIC_TOOL_OPS and not is_assistant(toolset):
-        # The hand-written schema; on a `context` union, the fixed set plus the other
-        # parts' schema.
-        parent = any(part != CONTEXT_TOOLSET for part in parts)
-        left_out = (SYNTHETIC_HIDDEN[tool] | _unlisted(tool, toolset)) if parent else fields
+        # The hand-written schema, which every part but `context` lists; on a `context`
+        # union, the fixed set plus the other parts' schema.
+        lists_written = any(part != CONTEXT_TOOLSET for part in parts)
+        left_out = (SYNTHETIC_HIDDEN[tool] | _unlisted(tool, toolset)) if lists_written else fields
         hidden |= (left_out - set(CONTEXT_FIXED_SETS[tool])) if context else left_out
         return fields & hidden
     if context and op.name in _MCP_CONTEXT_OPS:
         hidden |= fields - set(CONTEXT_FIXED_SETS[tool])
     else:
-        hidden.update(name for name, info in wire.items() if _marked(info))
+        hidden.update(name for name, info in wire.items() if marked_mcp_hidden(info))
         hidden.update(_HIDDEN_OP_PROPS.get(op.name, ()))
     hidden |= _unlisted(op.name, toolset)
     if is_assistant(toolset):

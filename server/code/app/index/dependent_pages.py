@@ -28,7 +28,7 @@ PAGE_PATHS = 5000
 PAGE_READS = 8
 TARGETS_PER_READ = 1000
 # A batch of ambiguous targets also ends at a target whose hash is a multiple of this.
-# Not a setting: the scan record keeps one cursor for each batch, so batches cut the same
+# not a setting: the scan record keeps one cursor for each batch, so batches cut the same
 # way from one step to the next take its room once.
 _BATCH_END = 512
 _TARGET_EDGES = ("calls", "inherits", "fixture_use", "reads", READ_DEPENDENCY)

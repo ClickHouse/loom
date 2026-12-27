@@ -198,12 +198,8 @@ application's behalf, not at a model's or a person's choice, so they read throug
 `Agent.automatic_read` (`agent.automaticRead` in TypeScript): each read sends
 `include_per_item` set to the client's `automatic_per_item` and the header
 `X-Loom-Read: automatic`, with the body the SDK's own search method would send. The
-framework stores and sessions (LangGraph, Strands, OpenAI Agents, Agno and Mastra), the
-Haystack `LoomDocumentStore`'s own reads (`count_documents`, `filter_documents`, the
-lookup before a write or delete, and the get of each hit a `LoomRetriever` search
-returns) and the Java chat memories (Spring AI's
-`LoomChatMemoryRepository` and LangChain4j's `LoomChatMemoryStore`) read without the
-mark.
+framework stores, sessions and chat memories read their own rows the same way
+([below](#stores-sessions-and-chat-memories)).
 
 | `automatic_per_item` | What a knowledge reader serves                                                                                                                                                                |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -217,8 +213,8 @@ Set it where the client is built: `Agent(..., automatic_per_item=True)` (also
 `SyncAgent`, `Datapack` and `Transport`), `new LoomClient({ automaticPerItem: true })` or
 an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(...)` in
 Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
-`automatic_per_item` itself and keeps it in `to_dict`; it governs the search of the
-store's `LoomRetriever` alone.
+`automatic_per_item` itself and keeps it in `to_dict`; it governs the store's list of its
+documents and the search of its `LoomRetriever`.
 
 | Adapter                           | Reads it makes on its own                                                                                                                         |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -248,6 +244,71 @@ category (`warnings.filterwarnings("ignore", category=loom.LoomPerItemWarning)`)
 TypeScript emits a process warning of type `LoomPerItemWarning`, or logs one where there
 is no `process`. A caller whose access admits none of the documents left out is counted
 0 and not warned.
+
+### Stores, sessions and chat memories
+
+A framework store, session or chat memory reads back the rows it saved. Its reads of
+them are automatic reads as well: each sends `include_per_item` set to the client's
+`automatic_per_item` and the header `X-Loom-Read: automatic`. A row that holds no
+per-item content comes back at every setting. A row that does, one Loom kept for a
+person or labelled for the readers of its documents ([which reads serve per-item
+content](../../architecture/access-lists.md#which-reads-serve-per-item-content)), comes
+back only at `True`, when the token's per-item check admits each of its documents,
+within each collection's limit. At `"own"` and `False` the reads leave out every such
+row, the ones the token saved included. The reads behind a store's clear, pop, delete
+and update take the setting too, but for Haystack's (below), so at `"own"` and `False`
+they do not reach such a row: a cleared session keeps it, and it comes back at `True`.
+At `"own"` and `False`, Agno's upsert of a kept memory's id writes it as asked with a
+new `created_at`. Haystack's `LoomDocumentStore` lists its documents (`knowledge.list`)
+with the setting, then gets each one by its URI (`knowledge.get`) unmarked and with no
+`include_per_item`, as it does before a write or a delete: the SDK raises when a server
+a release behind leaves that field of a `knowledge.get` unapplied. That get serves every
+document the token's per-item check admits at every setting, its kept documents among
+them, so `FAIL`, `SKIP` and the default `NONE` never write over a kept document and
+`delete_documents` finds one.
+
+| Adapter                              | Reads of its own rows                                                                |
+| ------------------------------------ | ------------------------------------------------------------------------------------ |
+| LangGraph and LangGraph.js           | `LoomStore` (`memory.get`, `memory.list`, `memory.bulk_get`, `memory.search`)        |
+| OpenAI Agents, Python and TypeScript | `LoomSession` (`memory.list`, `memory.get`)                                          |
+| Strands, Python and TypeScript       | `LoomMemoryStore.search` (`memory.search`)                                           |
+| Agno                                 | `LoomMemoryDb` (`memory.list`, `memory.get`)                                         |
+| Haystack                             | `LoomDocumentStore` (`knowledge.list`)                                               |
+| Mastra                               | `LoomMemoryStorage` (`memory.list`, `memory.get`)                                    |
+| `Session`, Python and TypeScript     | `resume()` (`context.pack`, `conversation.get`) and `history()` (`conversation.get`) |
+| Spring AI and LangChain4j            | the chat memory's conversation window (`conversation.get`, `conversation.threads`)   |
+| n8n                                  | Loom Chat Memory (`memory.list`, `memory.get`), as its Per-Item Content option says  |
+
+A save that drew on per-item content can be kept in another namespace, or under another
+user, than the store reads; the write's answer then names where in its
+`withheld.kept_in`. A new row Loom keeps for a person is stored under that person's
+`user_id`. A store that reads under one user never reads back a row kept under
+another: the LangGraph stores read under none (`-`), the OpenAI Agents sessions, Agno,
+Mastra and n8n under theirs, the TypeScript Strands store under its scope's `userId`
+when it names one, and `Session`'s `resume()` reads a flush's memories under the
+session's user when it names one. The Python Strands store and Haystack compare the
+namespace alone. The store does not read such a row back, so it warns of the save,
+naming how many rows were kept, each namespace and user they were kept under, and the
+ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
+`UserWarning` that names the first line outside the SDK that led to the save: yours, or
+the framework's where the framework calls the store. A `SyncAgent` call runs on the
+agent's own thread, so the thread that made the call raises the warning once it returns.
+The default `warnings` filter shows it once for each message and line. TypeScript emits
+a process warning of type `LoomKeptWriteWarning` at each such save, or logs one where
+there is no `process`. The n8n node writes it to the execution's memory log and the n8n
+log. A row kept where the store reads is not warned of: the store reads it back at
+`True`, as above. A session's transcript turns and the Java conversation window's turns
+(`conversation.append`) are stored in their thread, where `history()` and the window
+read them, so they warn of nothing.
+
+Once an answer carries `mirrored`, which Loom sets on the answer of a request that read
+a mirror (documents served through their own access lists), a session's later automatic
+reads and writes stop with `AutomaticCaptureSuppressed`
+([session protection](../../reference/python-sdk.md#session-protection)). A store's
+read at `True`, and Haystack's get of a document by its URI at every setting, checks a
+row's per-item entries against the mirrors that hold its documents, so its answer can
+carry `mirrored`; its other reads at `"own"` and `False` check no document and never set
+it. The n8n chat memory has no session protection and keeps saving.
 
 ## LangChain
 
@@ -478,9 +539,10 @@ carry the variable name. A token supplied with `Secret.from_token` works at runt
 but Haystack refuses to serialize it. The store accepts `base_url=`, `api_key=`,
 `agent=` (default `haystack`), `store=` (default `default`) and
 [`automatic_per_item=`](#per-item-content-in-automatic-reads) (default `"own"`, kept
-in `to_dict`), which applies to the search of a `LoomRetriever` over the store and not
-to the store's own reads, among them the retriever's get of each hit. Explicit endpoint
-URLs cannot contain credentials, query strings or fragments.
+in `to_dict`), which applies to the store's list of its documents and the search of a
+`LoomRetriever` over the store, and not to its get of a document by its URI, among them
+the retriever's get of each hit. Explicit endpoint URLs cannot contain credentials, query
+strings or fragments.
 
 Each store maps a document id to a hashed URI under its own `haystack://` prefix and
 marks its rows with a store tag. Native document serialization preserves ids,
@@ -1474,6 +1536,9 @@ goes on.
 `make test-sdk-mastra-memory` runs the native tests with a fake Loom SDK transport.
 `make test-sdk-mastra-memory-live` uses `LOOM_BASE_URL` and `LOOM_API_KEY`, with optional
 `LOOM_ORG` and `LOOM_NAMESPACE`, to run the native memory lifecycle on a test deployment.
+`make test-sdk-stores-live` takes the same variables, with a token that administers the
+namespace, and checks that the TypeScript stores read back their own rows marked at each
+`automaticPerItem` setting.
 
 ## AI SDK
 
@@ -1519,9 +1584,11 @@ Set Organization, Namespace, Agent Name and User ID on each node. Connect Loom C
 Memory to the AI Agent's Memory input and set Session ID to the conversation identifier
 (such as the Chat Trigger's session ID). The workflow, user and session identify the
 history. Context Window Length limits the interactions sent to the agent; older
-messages stay in Loom until cleared. Remember stores durable facts separately from
-conversation history. Use separate namespaces and restricted tokens for mutually
-untrusted users.
+messages stay in Loom until cleared. The history's reads are
+[automatic reads](#stores-sessions-and-chat-memories) that send Per-Item Content (Own
+Only, the default; None; All Readable), and a turn drawn from per-item content comes back
+under All Readable alone. Remember stores durable facts separately from conversation
+history. Use separate namespaces and restricted tokens for mutually untrusted users.
 
 Without a community package, n8n's MCP Client Tool node can connect to Loom's MCP URL
 with `?toolset=core` and a bearer token, and expose `loom_memory_set` and `loom_search`
@@ -1730,11 +1797,12 @@ await agent.invoke("Which seat should I pick for my trip?");
   `<key_prefix>/<first 20 hex of sha256(content)>`, so the same fact added twice is one
   row and the server's supersession handles near-duplicates. Metadata values under `kind`,
   `source`, `topic` and `category` (strings up to 64 characters) become `key:value` tags.
-- **`search`** runs `memory.search` limited to the store's tags and memory type. When Loom
-  **abstains** (no hit above its calibrated floor), the store returns nothing rather than
-  a weak match, so the Memory Manager adds no context at all; a hit below the floor
-  in a response that does not abstain is left out too. Each entry's metadata carries
-  `memory_key`, `memory_type`, `similarity`, `source` and `valid_at`.
+- **`search`** runs `memory.search` over the agent's namespace, limited to the store's
+  tags and memory type. When Loom **abstains** (no hit above its calibrated floor), the
+  store returns nothing rather than a weak match, so the Memory Manager adds no context at
+  all; a hit below the floor in a response that does not abstain is left out too. Each
+  entry's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and
+  `valid_at`.
 
 | Option (Python / TypeScript)              | Default    | Effect                                                        |
 | ----------------------------------------- | ---------- | ------------------------------------------------------------- |

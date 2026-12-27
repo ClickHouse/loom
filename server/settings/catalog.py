@@ -3104,10 +3104,11 @@ class ContextSettings(BaseModel):
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
     # Seconds an (org, namespace, agent) mentor read serves before the agent is read again.
-    # A read under a plain label scope is made once for the deployment and stored, and the
-    # old one serves meanwhile, up to twice that age; one under another scope is cached per
-    # process. The profile as each token is told it for one audience is kept at most the TTL
-    # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call
+    # A read is made once for the deployment and stored per label scope, and the old one
+    # serves meanwhile, up to twice that age; one whose scope did not resolve, or in an org
+    # past `label_removals_max`, is each process's own and kept as briefly as a failed read.
+    # The profile as each token is told it for one audience is kept at most the TTL (a
+    # failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call
     # hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace
@@ -3663,7 +3664,9 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet.
+    # The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past
+    # which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf`
+    # read's probes are cut to it.
     vector_method_threshold_memory: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )

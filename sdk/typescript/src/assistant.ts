@@ -118,7 +118,9 @@ export interface AssistantCitation {
   /** For live: how many rows the call's reply carried; null otherwise. */
   rowCount: number | null;
   /** The quote a doc, memory or live citation ends with, as written; '' for none. A verified
-   *  citation's quote is in the text of the item it matched. */
+   *  citation's quote is in the text of the item it matched, in the form that text holds,
+   *  so a quote copied with a JSON escape such as `\n` that verified as the text it
+   *  encodes carries that text. */
   quote: string;
   /** For a citation of a decision, where it came from, its quote, who decided it and owns
    *  it, and the line to show; null for any other, and from an older server. Its `title`,

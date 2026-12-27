@@ -1829,8 +1829,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
   keys' live heads by namespace and key, inside the reader's user and session, the evidence
   count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
-  matched against its row's head. A failed head read leaves out the chunk rows, the counters
-  or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
+  matched against its row's head; a head read for set chunks that fails beside the chunk
+  leg's stage 2 is made again after the legs. Any other failed head read leaves out the
+  chunk rows, the counters or the set chunks it was for, noted in `degraded`, as a failed
+  ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A replaced row
@@ -2558,11 +2560,19 @@ column under `"C"` instead, which lowers ASCII letters alone in any locale. Only
 longer in bytes than in characters can keep a capital that fold leaves, so each step first
 reads those values once. It then binds the user's spellings together with the `"C"` fold of
 each such value that lowercases to one of them: for `josé@x.io`, a writer `human:JOSÉ@x.io`
-adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A marker naming the user is
-matched by the spellings as given, under the database's locale, so under C a marker's
-capital beyond ASCII is not matched. The count of what a user erasure leaves
-(`memories_written_left`) groups such writers in its own statement and lowercases them in
-Python instead, so the polled `erasure.status` reads the heads once.
+adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). The count of what a user erasure
+leaves (`memories_written_left`) groups such writers in its own statement and lowercases
+them in Python instead, so the polled `erasure.status` reads the heads once. A label set's
+person entry is matched as a writer is, by the persons beyond ASCII its org's sets hold. A
+`resolve:` marker naming the user is matched by a regular expression, as ClickHouse-only's
+RE2 matches it: in a spelling that holds a character beyond ASCII, the pattern writes each
+character whose case class under Unicode's simple case folding holds one beyond ASCII, the
+ASCII `k` and `s` among them, as the bracket of that class (`jo[Ssſ][Éé]\@x\.io`), and
+Postgres reads the trace under `"C"`, so both stores find the same markers in any locale. A
+spelling of ASCII alone keeps its pattern, so a ClickHouse-only step that reruns across an
+upgrade binds the string the earlier build bound and finds its own pending mutation; a
+marker that spells its `k` or `s` with the Kelvin sign or the long s is therefore matched in
+ClickHouse alone.
 
 The principal step first reads whose memory each one is, and which memories carry a
 marker naming the user, from the heads, the journal and ClickHouse's history
@@ -3564,7 +3574,10 @@ revision until its next write that inserts chunks; that state lasts, and every b
 it so ([authority migration](authority-migration.md#document-heads)).
 
 `knowledge.search` checks each page of candidates in one Postgres read
-(`server/knowledge/app/pg_serving.py`) before it reranks, collapses or cuts it. A full
+(`server/knowledge/app/pg_serving.py`) before it reranks, collapses or cuts it. A page
+that ranks no candidate names no head, and reads one row of the org's heads in its place
+(`pg_documents.heads_answer`): an empty page rests on the heads as a full one does, so a
+search that cannot reach them never answers as a namespace with nothing to find. A full
 page that left a candidate out (a stale one, or a second served version of one chunk) is
 fetched once more, twice as deep, with a second read, and `stale_dropped` counts the
 stale ones. A hybrid search ranks the hits only its BM25 leg found without their rows,

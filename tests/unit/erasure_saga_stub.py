@@ -4,6 +4,8 @@ answers one live row, so every step reaches every mutation it can issue."""
 from __future__ import annotations
 
 import contextvars
+import functools
+import inspect
 import json
 import re
 from datetime import datetime
@@ -12,10 +14,10 @@ from typing import Any
 import pytest
 
 from server.erasure.api.erasure import ErasureRequestInput
-from server.erasure.app import saga
+from server.erasure.app import saga, saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
-from server.erasure.store import steps_memory
+from server.erasure.store import steps_index_vectors, steps_memory
 from server.knowledge.domain import item_links, link_checks, marks
 
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
@@ -178,6 +180,10 @@ class _TraceCH:
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]
         if "toStartOfHour(ts) AS h" in sql:  # one hour holds the receipts to mark
             return [{"h": datetime(2026, 12, 1), "n": 1}]
+        # The namespaces of the user's memory copies: both copies' in one union, which
+        # none of the scope read prefixes below names.
+        if sql == steps_index_vectors.MEMORY_COPY_USER_NAMESPACES:
+            return [_AnyRow()]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows
@@ -218,9 +224,25 @@ class _TraceCH:
         return int(sql.startswith("INSERT INTO ") and " SELECT " in sql)
 
 
+async def _no_wait(_seconds: float) -> None:
+    return None
+
+
+def _unwaited(steps: tuple[tuple[str, Any], ...]) -> tuple[tuple[str, Any], ...]:
+    """`steps`, each step that waits through its `sleep` keyword (an index drop's hold of
+    `SEARCH_HOLD_SECONDS`, a fill's wait) handed one that returns at once."""
+    return tuple(
+        (name, functools.partial(fn, sleep=_no_wait))
+        if "sleep" in inspect.signature(fn).parameters
+        else (name, fn)
+        for name, fn in steps
+    )
+
+
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     """`run(scope_type, scope_value)`: the saga's trace of (step, statements).
-    `run.ch.executed` holds every statement, `run.last["out"]` the saga's result."""
+    `run.ch.executed` holds every statement, `run.last["out"]` the saga's result. Each
+    step's `sleep` returns at once."""
     trace: dict[str, list[tuple[str, str]]] = {}
     order: list[str] = []
     last: dict[str, Any] = {}
@@ -237,6 +259,11 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.observability.audit.emit", _noop)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
     monkeypatch.setattr(erasure_census, "residue_census", _clean)
+    # The saga's tables and the ones a replay or a hold's wait reads (`steps_for`).
+    for table in ("USER_STEPS", "NAMESPACE_STEPS", "SESSION_STEPS"):
+        unwaited = _unwaited(getattr(saga_steps, table))
+        monkeypatch.setattr(saga, table, unwaited)
+        monkeypatch.setattr(saga_steps, table, unwaited)
 
     real_do_step = saga._do_step
 

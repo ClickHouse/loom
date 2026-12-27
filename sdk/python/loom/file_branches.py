@@ -187,13 +187,14 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
     return keys
 
 
-def _file_copies(source: str, names: set[str]) -> list[bytes] | None:
+def _file_copies(source: str, names: set[str], tree: ast.Module | None) -> list[bytes] | None:
     """A parse failure could hide a competing copy. Drop this shortcut for the listing."""
     # Keep the filter necessary even for a multiline or parenthesized rival.
     if "==" not in source or source.count("[") < 2 or "return" not in source:
         return []
     try:
-        tree = ast.parse(source)
+        if tree is None:
+            tree = ast.parse(source)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return None
     # Only module functions and direct methods qualify on their own. Other
@@ -225,12 +226,14 @@ _WRITE = re.compile(
 )
 
 
-def returned_copies(sources: Mapping[str, str], names: Mapping[str, set[str]]) -> dict[bytes, str]:
+def returned_copies(
+    sources: Mapping[str, str], names: Mapping[str, set[str]], trees: Mapping[str, ast.Module]
+) -> dict[bytes, str]:
     matches: dict[bytes, str] = {}
     if not any(_WRITE.search(source) for source in sources.values()):
         return matches
     for path, source in sources.items():
-        keys = _file_copies(source, names[path])
+        keys = _file_copies(source, names[path], trees.get(path))
         if keys is None:
             return {}
         for key in keys:

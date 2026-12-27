@@ -16,7 +16,7 @@ from server.memory.app import stored_advice
 from tests.unit.clock_fake import ManualClock
 from tests.unit.stored_advice_fake import StoredAdvice
 
-KEY = stored_advice.AdviceKey("o", "ns", "kind/1", "", 86400)
+KEY = stored_advice.AdviceKey("o", "ns", "kind/1", "", 86400, "")
 
 
 @pytest.mark.asyncio
