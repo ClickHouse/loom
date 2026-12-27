@@ -15,6 +15,7 @@ import pydantic
 import pytest
 
 from server.auth.fanout import Split
+from server.core import diagnostics
 from server.core.errors import ValidationError
 from server.core.tag_sql import TagFilter
 from server.identity.domain import relations
@@ -762,9 +763,9 @@ async def test_a_mirrored_copy_is_a_candidate_only_where_its_reader_is_shown_it(
 async def test_candidates_the_reader_is_shown_past_the_bound_refuse_at_the_first_past_it(
     world: FilterWorld, bound_of_20: None
 ) -> None:
-    """Fails when the bound falls before the check, or when a mirror is read on past the
-    first copy kept past the bound: 12 documents leave room for 8 copies, and the ninth
-    copy the reader is shown, on the mirror's first page, refuses before any link is read."""
+    """Fails when a mirror is read on past the first copy kept past the bound: 12 documents
+    leave room for 8 copies, and the ninth copy the reader is shown, on the mirror's first
+    page, refuses before any link is read."""
     for i in range(12):
         world.doc(f"docs/{i:02d}.md")
     for i in range(30):
@@ -820,6 +821,24 @@ async def test_a_check_that_fails_ends_the_mirror_read_and_holds_no_copy(
     assert _reads(world) == [("pub",), (MIRROR,), (MIRROR,)]
 
 
+async def test_a_page_whose_check_fails_refuses_nothing_though_it_kept_copies_past_the_room(
+    world: FilterWorld, bound_of_20: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the bound refuses over the copies of a page whose check failed the plan:
+    16 documents leave room for 4 copies, the first check of the mirror's first page keeps
+    5 and the second fails the plan, so no copy is a candidate and none is counted."""
+    monkeypatch.setattr(item_links_read, "_CHECK_BATCH", 5)  # two checks a page of ten
+    for i in range(16):
+        world.doc(f"docs/{i:02d}.md")
+    copies = [_mirrored(world, f"drive/{i:02d}") for i in range(10)]
+    _fix_in_team(world, "docs/07.md", "drive/00")
+    world.failing_check = 2
+
+    assert await unlinked() == (("pub", "docs/07.md"),)
+    assert world.confirmed == copies[:5]  # kept by the first check, before the plan failed
+    assert _reads(world) == [("pub",), ("pub",), (MIRROR,)]
+
+
 async def test_a_mirror_is_read_apart_under_its_sources_tags_and_the_readers_keys(
     world: FilterWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -847,6 +866,28 @@ async def test_a_mirror_is_read_apart_under_its_sources_tags_and_the_readers_key
     assert world.candidate_reads[-1][0] == CandidateFilter(
         namespaces=(MIRROR,), source_tags=(f"source-id:{SID}",), access_keys=None
     )
+
+
+async def test_the_read_of_mirrored_copies_is_private_work_and_the_read_of_the_namespaces_is_not(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirror's copies are read as private work, as a mirror leg of search reads them, and
+    the documents of the namespaces searched are not: fails when either read runs as the
+    other does."""
+    world.doc(ISSUE)
+    _mirrored(world, "drive/notes")
+    read = world.witness_candidates
+    private: list[tuple[tuple[str, ...], bool]] = []
+
+    async def witness_candidates(org: str, f: CandidateFilter, **kw: Any) -> list[dict[str, Any]]:
+        private.append((f.source_tags, diagnostics.codes_only()))
+        return await read(org, f, **kw)
+
+    monkeypatch.setattr(link_filters.store, "witness_candidates", witness_candidates)
+
+    await unlinked()
+
+    assert private == [((), False), ((f"source-id:{SID}",), True)]
 
 
 async def test_a_source_filter_that_keeps_no_mirrored_source_reads_no_mirror(
@@ -928,6 +969,26 @@ async def test_a_mirror_is_read_to_its_last_page_and_each_copy_kept_is_checked_o
         ((MIRROR,), copies[19]),
     ]
     assert world.confirmed == [copies[0], copies[3], copies[15], copies[24]]
+
+
+async def test_more_mirrored_copies_holding_a_link_than_the_node_cap_refuse(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the holders bound leaves out the copies a mirror read kept: three copies
+    the reader is shown each hold a fix, past a node cap of 2."""
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 2)
+    for i in range(3):
+        _mirrored(world, f"drive/{i:02d}")
+    _fix_in_team(world, "drive/00", "drive/01", "drive/02")
+
+    with pytest.raises(ValidationError) as refused:
+        await unlinked()
+    assert refused.value.extra == {
+        "reason": "limit_exceeded",
+        "field": "not_linked",
+        "setting": "knowledge_links_traverse_max_nodes",
+        "limit": 2,
+    }
 
 
 def test_the_feature_page_names_each_bound_and_its_narrowing() -> None:

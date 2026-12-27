@@ -33,6 +33,7 @@ from typing import Any, Final, Literal
 
 from server.core import pg
 from server.core.ch import caller_shaped, class_timeout_s, plain_reads, query_tag
+from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.instances import fleet_at_cached
 from server.core.tag_sql import exact_tag_filter
@@ -390,8 +391,9 @@ async def _shown_copies(
     kept: list[dict[str, Any]] = []
     after: Address = ("", "")
     while True:
-        # The statement alone runs under the caller-shaped ceilings, as the first read's.
-        with caller_shaped(narrow=NARROW):
+        # The statement alone runs under the caller-shaped ceilings, as the first read's, and
+        # as private work, as a mirror leg of search does.
+        with caller_shaped(narrow=NARROW), private_work():
             rows = await store.witness_candidates(
                 scope.org, mirrors, after=after, n=WITNESS_CANDIDATES, exclude=exclude
             )
