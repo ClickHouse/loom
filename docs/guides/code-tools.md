@@ -366,6 +366,15 @@ A question about restoring a setting needs a matching getter and a
 setter in `finally`. Inspect both files to check the runtime behavior.
 Missing syntax support or ambiguous calls leave the choice to live search.
 
+For a Rust library, the Python SDK's `scip` extra can help trace two
+operations past public methods in `src/lib.rs`. For example, “How does
+the writer store the checksum and how does the reader check the offset?”
+can point to the modules that receive the calls. The client checks
+arguments and imports, then follows up to two calls inside each module.
+Both modules must mention both details in code. If matching types lead
+to different file pairs, use live search. Inspect the files to confirm
+how the code runs.
+
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided

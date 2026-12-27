@@ -213,6 +213,15 @@ in ClickHouse as before.
    the other as it is.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
    at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
+   The reconcile record (`reconcile` in `code_index_state`) holds in N-1 a capped map of the
+   paths its backfill refused (`unindexable`). N keeps them in `loom.code_ingest_refusals`
+   instead, and neither writes nor reads the map: N writes its record without the map at
+   once, an exception to this rule that is safe because N-1 reads a missing map as empty.
+   N-1 never reads the table. A path only N-1 refused is missing to N, which reads it once:
+   ingest refuses it again, the backfill owes it nothing and records the refusal, and N's
+   next reconciliation leaves the path out. N-1 reading N's record finds no map, so its
+   backfill reads those paths again, refuses them again and writes its map back, which N
+   ignores.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -23125,6 +23134,27 @@ in ClickHouse as before.
      gate checks that each build restores a snapshot the other took by the versions its
      rows hold in the source, writing none as the caller's content
      (`snapshot_restore_across`).
+
+945. **The tables that refuse a reserved name refuse `_org`**
+     (`472_reserved_names_org_layer.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.read_receipts`, `loom.answer_feedback` and
+     `loom.decision_strata` with one that refuses every reserved name of
+     `naming.not_reserved_sql`, the org layer's `_org` as well as a mirror's, a code
+     store's and a derived shadow's, so an insert that carries one is refused (code 469)
+     with every row it holds. N files an answer that carries an item under `_org` whole in
+     `loom.read_receipts_private` (`is_private_answer`), and no token, store or request of
+     N names `_org` (rule 943), so neither an answer's home nor a task's collection is
+     one. N-1 runs on N's schema with the constraint and meets it only on a deployment
+     whose rows sit under a namespace `_org` of their own, which `loom doctor` names
+     before the upgrade so that they move first (rule 943): a read N-1 serves from such a
+     namespace files its receipts in the process's shared receipt batch, one insert per
+     table per interval, so the constraint refuses that insert with every receipt the
+     replica queued in the interval, other orgs' included. ClickHouse checks a constraint
+     on an insert only, so the rows already stored, merges, and the erasure and retention
+     deletes of both builds run as before. A rollback keeps the constraint.
+     `tests/unit/test_read_receipts.py`, `tests/unit/test_answer_feedback_schema.py` and
+     `tests/unit/test_mirror_names_refused.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

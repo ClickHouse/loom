@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.api.models_symbol import CodeCallersInput, CodeEdgeWire
 from server.code.app.spans import code_span, span_attrs
+from server.code.app.symbol.call_sites import reconcile_callers
 from server.code.app.symbol.resolve import _seed_ids_of
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
@@ -46,6 +47,37 @@ def _walk_kinds(input: CodeCallersInput) -> list[str]:
     return kinds
 
 
+async def _hop_rows(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    frontier: list[str],
+    direction: str,
+    kinds: list[str],
+    limit: int,
+    min_confidence: float,
+    mixed: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    sites = mixed and "calls" in kinds
+    evidence: dict[str, Any] = {"with_revision": True, "with_sites": True} if sites else {}
+    rows = await repo.edges_for_symbols(
+        org,
+        ns,
+        frontier,
+        direction=direction,
+        edge_kinds=kinds,
+        limit=limit,
+        min_confidence=min_confidence,
+        **evidence,
+    )
+    # Count the raw rows. Reconciling the tiers cannot undo an earlier cut.
+    cut = len(rows) >= limit
+    rows = _prefer_scip_edges(rows)
+    if sites and direction == "callers":
+        rows = await reconcile_callers(repo, org, ns, rows, frontier)
+    return rows, cut
+
+
 async def _walk_edges(
     repo: CodeRepo,
     org: str,
@@ -57,6 +89,7 @@ async def _walk_edges(
     via_for: dict[str, str],
     overlay: PrOverlay | None,
     via_member: dict[str, str],  # member id -> owner qualified name
+    mixed: bool = False,
 ) -> tuple[list[CodeEdgeWire], bool, int, dict[int, int], list[str], tuple[OverlayChange, ...]]:
     """The bounded hop walk of code.callers / code.callees: (edges, truncated, hops,
     distinct next-frontier size per hop, the symbols past the seeds whose edges it read,
@@ -86,19 +119,20 @@ async def _walk_edges(
         if _hop:
             expanded.extend(frontier)
         with code_span(f"{direction}.hop", depth=_hop + 1, seeds=len(frontier)) as sp:
-            rows = await repo.edges_for_symbols(
+            rows, cut = await _hop_rows(
+                repo,
                 org,
                 ns,
                 frontier,
-                direction=direction,
-                edge_kinds=kinds,
-                limit=read_limit,
-                min_confidence=input.min_confidence,
+                direction,
+                kinds,
+                read_limit,
+                input.min_confidence,
+                mixed and overlay is None,
             )
-            if len(rows) >= read_limit:
-                truncated = True  # the hop's read was cut at its limit
+            truncated |= cut
             merged = _with_overlay_rows(
-                _prefer_scip_edges(rows),
+                rows,
                 overlay,
                 frontier,
                 direction=direction,

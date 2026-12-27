@@ -273,6 +273,214 @@ def queue_page(page):
     return units, run
 
 
+_TRACE = "A job needs a receipt. Trace QueueBatch from intake through dispatch to storage."
+
+
+@pytest.fixture
+def trace_page(queue_page, monkeypatch):
+    units, run = queue_page
+    for unit, (path, symbol) in zip(
+        units,
+        [
+            ("queue.go", "jobs::Queue::QueueBatch"),
+            ("queue_test.go", "jobs::TestQueueBatch"),
+            ("worker.go", "jobs::Worker::Dispatch"),
+            ("store.go", ""),
+            ("store.go", "jobs::Storage::Write"),
+        ],
+        strict=True,
+    ):
+        unit.unit_id = str(unit.start_line)
+        unit.path = "src/" + path
+        unit.symbol = symbol
+        unit.kind = "function" if symbol else "other"
+    definitions = [
+        {
+            "chunk_id": units[0].unit_id,
+            "path": units[0].path,
+            "scope": units[0].symbol,
+            "kind": units[0].kind,
+            "start_line": units[0].start_line,
+            "end_line": units[0].end_line,
+        }
+    ]
+
+    async def rank(repo, org, ns, state, *args, **kwargs):
+        state.definition_rows = definitions
+        return units
+
+    monkeypatch.setattr(pipeline, "_rank_units", rank)
+    return units, run, definitions
+
+
+@pytest.mark.parametrize(
+    "query", [_TRACE, "Trace QueueBatch from intake through dispatch to output using storage."]
+)
+async def test_trace_keeps_the_named_function_and_the_next_distinct_implementation(
+    trace_page, query
+):
+    units, run, _ = trace_page
+    result = await run(query=query)
+    assert [u.path for u in result.units] == [units[i].path for i in (0, 2, 4)]
+    assert [u.pointer for u in result.units] == [units[i].pointer for i in (0, 2, 4)]
+    assert [u.score for u in result.units] == [units[i].score for i in (0, 2, 4)]
+    assert "preview_delegates" not in result.retrieval_work
+    assert not result.preview_trace
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Trace QueueBatch from intake through dispatch to output, leaving out storage.",
+        "Trace QueueBatch from intake through dispatch to output leaving storage out.",
+        "Trace QueueBatch from intake through dispatch to storage, and show where its checks live.",
+        "Trace QueueBatch from intake through dispatch to storage, then explain why the queue stalls.",
+        "Trace QueueBatch from intake through dispatch to storage then show failures.",
+        "Trace QueueBatch from intake through dispatch to storage and explain retries.",
+        "Show the retry loop. Trace QueueBatch from intake through dispatch to output.",
+        "Where do the checks live? Trace QueueBatch from intake through dispatch to output.",
+        "Do not include storage. Trace QueueBatch from intake through dispatch to output.",
+        "Don't show storage. Trace QueueBatch from intake through dispatch to output.",
+        "Trace QueueBatch from intake through dispatch to output, excluding storage.",
+        "Trace QueueBatch from intake through dispatch to output, skipping storage.",
+        "Trace QueueBatch from intake through dispatch to output but not storage.",
+        "Trace QueueBatch from intake through dispatch to output without a write.",
+        "Trace QueueBatch from intake through dispatch to output instead of storage.",
+        "Trace QueueBatch from intake through dispatch to output rather than storage.",
+    ],
+)
+async def test_trace_preserves_the_ranking_for_exclusions(trace_page, query):
+    units, run, _ = trace_page
+    result = await run(query=query)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+async def test_trace_accepts_a_direct_function_and_a_mirrored_test_in_the_last_slot(trace_page):
+    units, run, definitions = trace_page
+    units.pop(3)
+    for u, (path, symbol) in zip(
+        units,
+        [
+            ("reader", "read_entries"),
+            ("test_reader", "test_read_entries"),
+            ("sorter", "sort_entries"),
+            ("writer", "write_entries"),
+        ],
+        strict=True,
+    ):
+        u.path = f"src/{path}.py"
+        u.symbol = f"src.{path}::{symbol}"
+    definitions[0].update(path=units[0].path, scope=units[0].symbol)
+    units[1], units[2] = units[2], units[1]
+    result = await run(query="Follow read_entries from parsing via sorting to output.")
+    assert [u.unit_id for u in result.units] == [units[i].unit_id for i in (0, 1, 3)]
+
+
+async def test_trace_respects_the_page_budget(trace_page):
+    units, run, _ = trace_page
+    original = await run(query="Where is QueueBatch?")
+    units[-1].symbol = "jobs::Storage::" + "Write" * 50
+    result = await run(query=_TRACE, token_budget=original.tokens_returned)
+    assert result.units == original.units
+    assert result.tokens_returned == original.tokens_returned
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"query": "Where is QueueBatch?"},
+        {"query": "Trace QueueBatch from intake to storage."},
+        {"query": _TRACE + " Include tests."},
+        {"query": _TRACE + " Show examples."},
+        {"query": _TRACE + " Use queue_test.go."},
+        {"query": _TRACE + " Compare QueueSingle."},
+        {"query": _TRACE.replace("dispatch", "another QueueSingle")},
+        {"query": _TRACE.replace("dispatch", "the example")},
+        {"query": _TRACE.replace("dispatch", "the tests")},
+        {"query": _TRACE.replace("dispatch", "the crash")},
+        {"query": _TRACE.replace("QueueBatch", "QueueSingle")},
+        {"query": _TRACE.replace("QueueBatch", "TestQueueBatch")},
+        {"path_prefix": "src/"},
+        {"top_k": 4},
+        {"report": "The queue is failing."},
+        {"legs": "lexical"},
+        {"kind_prior": "structural"},
+        {"connectivity": "support"},
+        {"focus_paths": ["src/"]},
+        {"page_offset": 1},
+        {"allow_source_pick": True},
+        {"rerank_endpoint": "builtin:pick"},
+        {"bodies": "paths"},
+    ],
+)
+async def test_trace_keeps_the_ranking_for_other_requests(trace_page, args):
+    units, run, _ = trace_page
+    result = await run(**{"query": _TRACE, **args})
+    assert [u.path for u in result.units[:3]] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    ("index", "field", "value"),
+    [
+        (0, "via", "definition"),
+        (1, "path", "src/nested/queue_test.go"),
+        (1, "path", "src/worker_test.go"),
+        (1, "symbol", "jobs::TestQueueBatchRetries"),
+        (1, "via", "vector"),
+        (2, "path", "src/worker_test.go"),
+        (2, "via", "lexical"),
+        (3, "via", "vector"),
+        (3, "kind", "class_skeleton"),
+        (3, "path", "src/other.go"),
+        (4, "path", "src/another.go"),
+        (4, "start_line", 0),
+        (4, "via", "lexical"),
+        (4, "symbol", "jobs::Other::QueueBatch"),
+    ],
+)
+async def test_trace_needs_a_mirror_and_both_legs_for_each_source(trace_page, index, field, value):
+    units, run, _ = trace_page
+    setattr(units[index], field, value)
+    result = await run(query=_TRACE)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize("case", ["missing", "ambiguous", "stale"])
+async def test_trace_preserves_the_original_page_without_one_current_definition(trace_page, case):
+    units, run, definitions = trace_page
+    if case == "missing":
+        definitions.clear()
+    elif case == "ambiguous":
+        definitions.append({"chunk_id": units[1].unit_id})
+    else:
+        definitions[0]["start_line"] += 1
+    result = await run(query=_TRACE)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize("case", ["partial", "constrained", "reranked", "risk", "pick"])
+async def test_trace_does_not_override_a_protected_ranking(trace_page, monkeypatch, case):
+    units, run, definitions = trace_page
+
+    async def rank(repo, org, ns, state, *args, **kwargs):
+        state.definition_rows = definitions
+        if case == "partial":
+            state.result.legs_timed_out = ["vector"]
+        elif case == "constrained":
+            state.constrained = True
+        elif case == "reranked":
+            state.reranked = frozenset({units[1].unit_id})
+        elif case == "risk":
+            state.result.retrieval_risk = "medium"
+        else:
+            state.result.pick_confidence = "high"
+        return units
+
+    monkeypatch.setattr(pipeline, "_rank_units", rank)
+    result = await run(query=_TRACE)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
 @pytest.mark.parametrize("name", ["queue.c", "`queue.c`", "queue.h", "queue.m", "queue.jsx"])
 async def test_preview_preserves_an_explicit_file_with_any_extension(queue_page, name):
     units, run = queue_page
