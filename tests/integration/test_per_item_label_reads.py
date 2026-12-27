@@ -28,6 +28,7 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     ROWS,
     PerItemWorld,
     email,
+    labelled_reads,
     per_item,
     served,
 )

@@ -2300,6 +2300,26 @@ async def _content_placement(client: _SettingsRecorder) -> None:
     await content_placement.admits(client, entry)
 
 
+async def _reader_check(client: _SettingsRecorder) -> None:
+    """A per-item write's check of a target's readers against its items' lists, past the
+    evidence that does not depend on the reader: the batched read of the lists' owners
+    (`reader_identity.resolve_readers`) and the one read of the groups the lists name
+    (`source_access.named_group_members`), which decide whether the write is stored for
+    every reader."""
+    access = AccessList(owner="ada@example.com", groups=("eng@example.com",))
+
+    async def evidence(org: str, items: Any) -> Any:
+        return [(access, (_LABEL_ITEM.mirror, "s1"))], {}
+
+    reader = ReaderIdentity("bo@example.com", frozenset({"bo@example.com"}), frozenset())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(item_check, "_evidence", evidence)
+        got = await item_check.check_for_readers(
+            "acme", [_LABEL_ITEM], ["bo@example.com"], identities={"bo@example.com": reader}
+        )
+    assert got is not None and len(client.sent) == 2, client.sent
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -3676,6 +3696,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # From those sets to the label sets that carry them and the rows those label: what a
     # person erasure finds as built from its items behind a mirror line.
     "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    # The item set a cited or revised row's label set carries, read by its key when the
+    # loaded sets lack it: what a write settles over.
+    "labels.items_carried": lambda c: label_sets.items_carried("acme", [("docs~derived", 7)]),
+    "per-item reader check": _reader_check,
     "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
         "acme",
         [("docs~derived", 7)],
