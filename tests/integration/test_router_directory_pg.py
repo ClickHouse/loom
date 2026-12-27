@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import json
 import os
+import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,7 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 
 from server.core import cell
-from server.router import directory, routing
+from server.router import directory, moves, routing
 from server.settings import settings
 
 
@@ -1286,8 +1287,9 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
 @pytest.mark.asyncio
 async def test_a_serving_later_cell_drops_and_adds_only_orgs_placed_on_it(own_dsn: str) -> None:
     """A serving later cell may drop a configured org, whose placement stays, and add one
-    whose placement names it; an org placed nowhere or in another cell stays refused. While
-    a drop is pending, a prepare rerun is refused naming the update, and passes after it."""
+    whose placement names it; an org placed nowhere or in another cell stays refused, and so
+    does one an unfinished move takes out of the cell. While a drop is pending, a prepare
+    rerun is refused naming the update, and passes after it."""
     import asyncpg
 
     first, dep = await _attaching_first(own_dsn)
@@ -1345,6 +1347,20 @@ async def test_a_serving_later_cell_drops_and_adds_only_orgs_placed_on_it(own_ds
         ):
             with pytest.raises(directory.OperatorRefused, match=why):
                 await update(orgs)
+        # While a move takes b out of the cell, naming b again is refused; once the move is
+        # aborted it is not.
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, origin, version) "
+            "VALUES ($1, 'active', $1, 'admin', 1) ON CONFLICT (org) DO NOTHING",
+            b,
+        )
+        run = moves.Owner(secrets.token_hex(16), "run", "loom-participant/run")
+        stopper = moves.Owner(secrets.token_hex(16), "abort", "loom-participant/abort")
+        move = await moves.open_move(b, later, first, run)
+        with pytest.raises(directory.OperatorRefused, match=f"org '{b}' is moving out of cell"):
+            await update([a, b])
+        await moves.take_over(move.move_id, run.owner, stopper)
+        await moves.abort(move.move_id, stopper.owner)
         added = await update([a, b])
         assert added.row.next_fp == both
     finally:

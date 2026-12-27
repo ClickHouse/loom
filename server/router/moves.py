@@ -31,7 +31,7 @@ from server.core import cell as cell_state
 from server.core import org_names
 from server.core.listed_names import quoted_name
 from server.core.provider_process import PARTICIPANT_TAG
-from server.router import directory
+from server.router import directory, fingerprints
 from server.router.directory import ACTIVE
 from server.settings import settings
 
@@ -207,21 +207,17 @@ async def _audit(conn: Any, action: str, detail: dict[str, Any]) -> None:
     )
 
 
-# Whether cell $1's current or next fingerprint names org $2 as configured, read under a
-# share lock of the cell's row, which `loom cell update` takes for update.
-_CONFIGURED = (
-    "SELECT is_first, EXISTS (SELECT 1 FROM unnest(ARRAY[current_fp, next_fp]) AS fp "
-    "WHERE fp->'fields'->'configured_orgs' @> jsonb_build_array($2::text)) AS listed "
-    "FROM loom_router.cells WHERE cell = $1 FOR SHARE"
-)
-
-
 async def configured_refusal(conn: Any, cell: str, org: str, *, opening: bool = False) -> str:
-    """Why `org` cannot leave `cell` while its configuration names it: a first cell keeps
-    its configured orgs; a later cell drops the org with `loom cell update` before the flip
-    (a move of it opens), since its later updates refuse an org placed in another cell."""
-    row = await conn.fetchrow(_CONFIGURED, cell, org)
-    if row is None or not row["listed"]:
+    """Why `org` cannot leave `cell` while its current or next fingerprint names it: a first
+    cell keeps its configured orgs; a later cell drops the org with `loom cell update`
+    before the flip (a move of it opens), since its later updates refuse an org placed in
+    another cell. The cell's row is read under a share lock, which `loom cell update` takes
+    for update."""
+    row = await conn.fetchrow(
+        "SELECT is_first, current_fp, next_fp FROM loom_router.cells WHERE cell = $1 FOR SHARE",
+        cell,
+    )
+    if row is None or org not in fingerprints.configured_orgs([row["current_fp"], row["next_fp"]]):
         return ""
     if row["is_first"]:
         return f"org {quoted_name(org)} is a configured org of the first cell, which keeps it"

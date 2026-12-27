@@ -378,8 +378,8 @@ more load, and what to do depends on which cell it is:
 
 Attaching a cell does not move load: the orgs a cell holds, and their growth, stay on it
 until you move one ([move an org between cells](cell-move.md)). An open cell below its
-`placements_max` also keeps its share of created orgs by room: a cell at 30,000 of
-50,000 beside a new one at 0 of 50,000 takes them again once the ratios meet.
+`placements_max` also keeps its share of created orgs by room: a cell at 30,000 of 50,000
+beside a new one at 0 of 50,000 takes them again once the ratios meet.
 
 This applies under the Postgres authority with a router. A ClickHouse-only deployment
 has no cells and no Postgres budget; its limits are in
@@ -803,8 +803,8 @@ cell leaves its major by moving its orgs to a cell on the new major, then retiri
    by `--max-window`: start well before the major's end of support. A configured org moves
    as in [a configured org of a later cell](cell-move.md#a-configured-org-of-a-later-cell);
    a deleted org stays.
-4. Retire the old cell, then delete its Postgres service and its document bucket or prefix
-   ([retire a cell](cell-move.md#retire-a-cell)).
+4. Retire the old cell, stop its processes, then delete its Postgres service and its
+   document bucket or prefix ([retire a cell](cell-move.md#retire-a-cell)).
 
 The first cell keeps the shared host and its configured orgs, and the router's directory
 holds every placement: neither moves this way, and each leaves a major in an outage you

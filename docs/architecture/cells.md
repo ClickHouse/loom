@@ -1989,7 +1989,8 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   end-user issuer C1 trusts for the org, the same `LOOM_JWT_END_USER_ISSUERS_JSON` entry
   with patterns that match it, since from the flip the router sends its tokens to C2 by
   their `org` claim. `apply` checks the rows and jobs again after its delta, under the
-  fence.
+  fence, and the issuers again before its drain and its seal: either cell's entries may
+  change while a precopy keeps the move open.
 - **A later cell's configured org.** `plan` and `precopy` accept an org C1's configuration
   names and print the step it needs: the drain, the seal and `flipping` refuse while C1's
   current or pending fingerprint lists it, so `loom cell update` drops it from C1 before
@@ -2292,13 +2293,16 @@ takes a later cell out of service once every org it held has moved away or been 
 C it refuses a `loom.tenancy` row in any state but `held` or `moved`, a `held` org the
 directory places elsewhere (a row `loom cell restore` settles), a row left of a moved org in
 the tables its removal empties or of a deleted org in the tables its deletion empties, and
-an object under such an org's prefix in C's document bucket. Then, under C's control claim,
-the router writes C `retired` (`POST /cells/v1/operator/cells/{cell}/retire`, audited). It
-refuses the first cell, a cell that is not serving or not closed, one that counts a placed
-org, one an unfinished move names, one holding the placement of an org not deleted, and one
-whose current or pending fingerprint names a configured org. A deleted org's placement stays
-on the retired cell, so its name stays retired. C's Postgres service and bucket can then go;
-its ClickHouse keeps the moved orgs' audit rows to their retention.
+an object under such an org's prefix in C's document bucket. A deleted org's deletion
+deletes its objects. A moved org's are deleted by hand: removal deletes none, and no row
+names them, since a move refuses an org whose rows name an object in C's bucket. Then, under
+C's control claim, the router writes C `retired`
+(`POST /cells/v1/operator/cells/{cell}/retire`, audited). It refuses the first cell, a cell
+that is not serving or not closed, one that counts a placed org, one an unfinished move
+names, one holding the placement of an org not deleted, and one whose current or pending
+fingerprint names a configured org. A deleted org's placement stays on the retired cell, so
+its name stays retired. Once C's processes stop, its Postgres service and bucket can go; its
+ClickHouse keeps the moved orgs' audit rows to their retention.
 
 ### Restoring a cell a move names
 

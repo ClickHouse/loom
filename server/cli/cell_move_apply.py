@@ -3,7 +3,8 @@ this cell (C2), after `precopy` has copied it (docs/architecture/cells.md, "Movi
 org"). C1 keeps its copy; `remove` deletes it later. The store's fence `precopy` put on
 both cells' tables is put again where a table lacks it. While C1's directory row names the
 org as a configured org of its current or next configuration, the drain, the seal and the
-flip refuse: a later C1 drops it with `loom cell update` first.
+flip refuse: a later C1 drops it with `loom cell update` first. The drain and the seal also
+refuse while C1 trusts an end-user issuer for the org that this cell does not.
 
 1. **Drain.** C1's row `held -> draining`, then a wait for every transaction that may have
    read `held`; a baseline pass copies again every Postgres unit either cell holds and every
@@ -1016,6 +1017,16 @@ async def recheck(run: Run, step: str) -> None:
         raise Lifted(f"{step}: {reason}")
 
 
+async def _leave_refusal(run: Run) -> str:
+    """Why the org may not leave C1 now ('' when it may): an end-user issuer C1 trusts for
+    it that this cell does not, or C1's configuration naming it. `plan` checked both, and
+    either may have changed in the days a precopy can keep the move open."""
+    issuer = cell_move.issuer_refusal(run.cells.source, run.org)
+    return issuer or await cell_move.configured_step(
+        run.directory, str(run.cells.source.cell), run.org
+    )
+
+
 async def to_the_flip(run: Run, seq_before: int) -> None:
     """Steps 1 to 8: everything before the router's flip, each failure lifted by `apply`."""
     cells, org = run.cells, run.org
@@ -1026,8 +1037,8 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
         raise Refused(reason)
     if reason := await _switch_waits(cells.target_pg, math.inf):
         raise Refused(reason)
-    if needs := await cell_move.configured_step(run.directory, cells, org):
-        raise Refused(needs)
+    if reason := await _leave_refusal(run):
+        raise Refused(reason)
     last = await drain(run)
     predicted = last + LEDGER_CLOCK_MARGIN_S
     if predicted > run.limits.max_window:
@@ -1051,11 +1062,10 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
     await final_check(run)
     await recheck(run, "before the seal")
     try:
-        needs = await cell_move.configured_step(run.directory, cells, org)
+        if reason := await _leave_refusal(run):
+            raise Refused(reason)
     except Refused as e:
         raise Lifted(f"before the seal: {e}") from None
-    if needs:
-        raise Lifted(f"before the seal: C1's configuration names org {org!r}", needs)
     await seal(run)
     await last_pass(run)
     await recheck(run, "before the flip")

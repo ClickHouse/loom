@@ -22,9 +22,10 @@ that exits 4 had an unknown outcome: run the same command again.
   bucket: a move copies no object. `plan` names them; each leaves with the upload jobs'
   30-day retention sweep.
 - Each end-user issuer whose `orgs` match the org is in C2's
-  `LOOM_JWT_END_USER_ISSUERS_JSON` too, with the same keys and an entry that matches the
-  org: its tokens go by their `org` claim to the org's cell, so from the flip C2 verifies
-  them. `plan` names an issuer C2 lacks.
+  `LOOM_JWT_END_USER_ISSUERS_JSON` too, with the same entry (its JWKS URL, keys and required
+  claims) and `orgs` that match the org: its tokens go by their `org` claim to the org's
+  cell, so from the flip C2 verifies them. `plan` names an issuer C2 lacks, and `apply`
+  checks again before its drain and its seal.
 - The org is not a configured org of the first cell, which keeps them. A later cell's
   configured org moves as [below](#a-configured-org-of-a-later-cell).
 - Plan the backups: removal waits for a backup of each of C2's stores that started an hour
@@ -120,11 +121,16 @@ loom cell retire --cell c1
 
 `retire` reads what c1 still holds and refuses, naming what clears it, while an org is
 counted on c1 or placed on it and not deleted, a move names c1, c1's configuration names an
-org, or rows or bucket objects of an org it held are left: a moved org's go with its
-`loom cell move remove`, a deleted org's with its deletion. It prints the moved and deleted
-orgs it counted. Then delete c1's Postgres service, and its document bucket or its prefix in
-a shared one; keep its ClickHouse service until the moved orgs' audit rows there reach their
-retention. A retired cell's name is not registered again, and a first cell is never retired.
+org, or rows or bucket objects of an org it held are left. A deleted org's rows and objects
+go with its deletion, and a moved org's rows with its `loom cell move remove`. A moved org's
+objects are deleted by hand: `remove` deletes none, and no row of c1 or c2 names them, since
+a move refuses an org whose rows name an object in c1's bucket. `retire` prints the moved
+and deleted orgs it counted.
+
+Then stop c1's processes (uninstall its release), and delete c1's Postgres service and its
+document bucket or its prefix in a shared one; keep its ClickHouse service until the moved
+orgs' audit rows there reach their retention. A retired cell's name is not registered again,
+and a first cell is never retired.
 
 ## When a cell is restored
 

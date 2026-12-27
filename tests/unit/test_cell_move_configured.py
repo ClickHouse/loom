@@ -9,6 +9,7 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from server.cli import cell_move
@@ -29,24 +30,20 @@ class _Directory:
         return self.row
 
 
-def _cells() -> Any:
-    return SimpleNamespace(source=SimpleNamespace(cell="eu-1"))
-
-
 def _fp(*orgs: str) -> dict[str, Any]:
     return cell.as_value({**cell.DEFAULTS, "configured_orgs": list(orgs)})
 
 
 async def test_an_org_the_source_does_not_configure_needs_no_step() -> None:
     directory = _Directory({"is_first": True, "current_fp": _fp("other"), "next_fp": None})
-    assert await cell_move.configured_step(directory, _cells(), "x") == ""  # type: ignore[arg-type]
+    assert await cell_move.configured_step(directory, "eu-1", "x") == ""  # type: ignore[arg-type]
     assert directory.read == ["eu-1"]
 
 
 async def test_the_first_cell_keeps_its_configured_orgs() -> None:
     directory = _Directory({"is_first": True, "current_fp": _fp("x"), "next_fp": None})
     with pytest.raises(cell_move.Refused, match="configured org of the first cell"):
-        await cell_move.configured_step(directory, _cells(), "x")  # type: ignore[arg-type]
+        await cell_move.configured_step(directory, "eu-1", "x")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("pair", [(_fp("x"), None), (_fp(), _fp("x")), (_fp("x"), _fp())])
@@ -55,8 +52,32 @@ async def test_a_later_cells_configured_org_moves_once_both_values_drop_it(pair:
     for, so `plan` and `precopy` go on and the drain, the seal and the flip refuse."""
     current, pending = pair
     row = {"is_first": False, "current_fp": current, "next_fp": pending}
-    step = await cell_move.configured_step(_Directory(row), _cells(), "x")  # type: ignore[arg-type]
+    step = await cell_move.configured_step(_Directory(row), "eu-1", "x")  # type: ignore[arg-type]
     assert "`loom cell update --cell eu-1 --config`" in step and "`--finish`" in step
+
+
+async def test_the_routers_refusal_of_the_cells_read_is_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A definite refusal (a wrong `--source-env` cell, a router replica not upgraded) exits
+    as a refusal; a lost reply stays an unknown outcome, which the same command reruns."""
+    from server.cli import cell_control
+    from server.core.cell_ch import Refusal
+
+    answer: list[Exception] = []
+
+    async def request(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise answer[0]
+
+    monkeypatch.setattr(cell_control, "request", request)
+    directory = cell_move.Directory(httpx.URL("http://router.example.test"))
+    answer.append(cell_control.RouterRefused([Refusal("cell control", "NO_SUCH_CELL")]))
+    with pytest.raises(cell_move.Refused, match="refused the read of cell 'eu-9'"):
+        await directory.cell("eu-9")
+    answer[0] = cell_control.refused("router reply unknown (ReadTimeout): stop and rerun")
+    with pytest.raises(cell_control.Refused) as raised:
+        await directory.cell("eu-9")
+    assert not isinstance(raised.value, cell_move.Refused)
 
 
 def _issuers(**specs: dict[str, Any]) -> dict[str, EndUserIssuer]:

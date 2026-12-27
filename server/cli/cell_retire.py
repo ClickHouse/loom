@@ -5,15 +5,18 @@ configuration once every org C held has moved away or been deleted. At C it read
 - every `loom.tenancy` row: `moved` (the org moved away) or `held` by an org placed on C,
   which the router then requires to be deleted;
 - the rows left of each org C held: none for a moved org in the tables its move's removal
-  empties (`cell_move_remove.residue`), and none for a deleted org in the tables its
+  empties (`cell_move_remove.residues`), and none for a deleted org in the tables its
   deletion empties (`org_scope`, the census the deletion closed on);
-- the objects left of each org under its prefixes in C's document bucket: none.
+- the objects left of each org under its prefixes in C's document bucket: none. A deleted
+  org's go with its deletion. A moved org's are deleted by hand: removal deletes none, and
+  no row names them, since a move refuses an org whose rows name an object in C's bucket.
 
 Then, under C's control claim, the router records C `retired` (`directory.retire`), refused
 unless C is a serving later cell, closed, with no org counted on it, no unfinished move, no
 placement but deleted orgs' and no configured org. Each refusal names what clears it. The
-operator then deletes C's Postgres service and document bucket (or C's prefix in a shared
-one); C's ClickHouse service keeps the moved orgs' audit rows to their retention.
+operator then stops C's processes and deletes C's Postgres service and document bucket (or
+C's prefix in a shared one); C's ClickHouse service keeps the moved orgs' audit rows to
+their retention.
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import reads, run_connected
 from server.core import org_move, pg
+from server.core.ch import decision_reads
+from server.core.listed_names import quoted_name
 from server.router import directory
 from server.settings import settings
 
@@ -65,7 +70,9 @@ async def tenancy(conn: Any) -> tuple[list[str], list[str]]:
     rows = await conn.fetch("SELECT org, state FROM loom.tenancy ORDER BY org")
     held = [str(r["org"]) for r in rows if r["state"] == org_move.HELD]
     moved = [str(r["org"]) for r in rows if r["state"] == _MOVED]
-    if other := [f"{r['org']!r} ({r['state']})" for r in rows if r["state"] not in _SETTLED]:
+    if other := [
+        f"{quoted_name(r['org'])} ({r['state']})" for r in rows if r["state"] not in _SETTLED
+    ]:
         raise cell_control.refused(
             f"orgs are in a move here: {_named(other)}; end each move (`loom cell move`) first"
         )
@@ -81,12 +88,12 @@ async def placed_elsewhere(router: httpx.URL, cell: str, held: list[str]) -> lis
     found: list[str] = []
     for i in range(0, len(held), SETTLED_MAX):
         answer = await Directory(router).call(
-            "POST", "/placed", {"orgs": held[i : i + SETTLED_MAX]}
+            "POST", "/placed", {"cell": cell, "orgs": held[i : i + SETTLED_MAX]}
         )
         found += [
-            f"{org!r} ({where or 'nowhere'})"
-            for org, where in answer["orgs"].items()
-            if where != cell
+            f"{quoted_name(org)} ({placed['cell'] or 'nowhere'})"
+            for org, placed in answer["orgs"].items()
+            if placed["cell"] != cell
         ]
     return sorted(found)
 
@@ -97,12 +104,13 @@ async def deleted_rows(orgs: list[str]) -> dict[str, list[str]]:
     from server.erasure.store import org_scope
 
     left: dict[str, list[str]] = {}
-    tables = [*await org_scope.org_tables(), "loom.instance_transfer_orgs"]
-    for i in range(0, len(orgs), _BATCH):
-        batch = orgs[i : i + _BATCH]
-        for table in tables:
-            for org in await org_scope.count_orgs(table, batch):
-                left.setdefault(org, []).append(table)
+    with decision_reads():  # a short count would retire a cell with rows live
+        tables = [*await org_scope.org_tables(), "loom.instance_transfer_orgs"]
+        for i in range(0, len(orgs), _BATCH):
+            batch = orgs[i : i + _BATCH]
+            for table in tables:
+                for org in await org_scope.count_orgs(table, batch):
+                    left.setdefault(org, []).append(table)
     for org in orgs:
         if found := await org_scope.pg_counts(org):
             left.setdefault(org, []).extend(sorted(found))
@@ -114,12 +122,7 @@ async def moved_rows(conn: Any, ch: Any, orgs: list[str]) -> dict[str, list[str]
     from server.cli import cell_move_remove
     from server.cli.cell_restore_moves import cell_store
 
-    store = cell_store(conn, ch)
-    left: dict[str, list[str]] = {}
-    for org in orgs:
-        if found := await cell_move_remove.residue(store, org):
-            left[org] = found
-    return left
+    return await cell_move_remove.residues(cell_store(conn, ch), orgs)
 
 
 async def objects(orgs: list[str]) -> list[str]:
@@ -146,14 +149,22 @@ async def census(conn: Any, ch: Any, router: httpx.URL, cell: str) -> dict[str, 
         )
     rows = {**await deleted_rows(held), **await moved_rows(conn, ch, moved)}
     if rows:
-        named = [f"{org!r} in {', '.join(tables[:3])}" for org, tables in sorted(rows.items())]
+        named = [
+            f"{quoted_name(org)} in {', '.join(tables[:3])}" for org, tables in sorted(rows.items())
+        ]
         raise cell_control.refused(
             f"rows of orgs it held are left: {_named(named)}; a moved org's move ends with "
             "`loom cell move remove`, a deleted org's with its deletion job (`loom org erase`)"
         )
-    if left := await objects([*held, *moved]):
+    if left := await objects(held):
         raise cell_control.refused(
-            f"objects of orgs it held are left in the bucket: {_named(left)}; delete them first"
+            f"objects of deleted orgs are left in the bucket: {_named(left)}; each goes with "
+            "its org's deletion job (`loom org erase`)"
+        )
+    if left := await objects(moved):
+        raise cell_control.refused(
+            f"objects of moved orgs are left in the bucket: {_named(left)}; a move refuses "
+            "an org whose rows name an object here, so no row names these: delete them"
         )
     return {"deleted_orgs": len(held), "moved_orgs": len(moved)}
 

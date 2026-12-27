@@ -486,7 +486,8 @@ async def _configures(conn: Any, cell: str, *orgs: str, pending: bool = False) -
 async def test_a_configured_org_flips_only_once_its_later_cell_drops_it(dsn: str) -> None:
     """The first cell keeps its configured orgs: a move of one never opens. A later cell's
     opens, and its flip is refused while the cell's current or pending configuration names
-    it; a configuration that names it again while it moves out is refused."""
+    it. (A configuration that names it again while it moves out is refused:
+    tests/integration/test_router_directory_pg.py.)"""
     import asyncpg
 
     first, a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(3))
@@ -510,11 +511,6 @@ async def test_a_configured_org_flips_only_once_its_later_cell_drops_it(dsn: str
                 await moves.flipping(move.move_id, owner.owner)
         await _configures(conn, a)
         assert (await moves.flipping(move.move_id, owner.owner))["move"]["state"] == "flipping"
-        # While the move is unfinished the source's configuration cannot name the org again.
-        async with directory.session() as session, session.transaction():
-            with pytest.raises(directory.OperatorRefused, match="is moving out of cell"):
-                await directory._refuse_moving_out(session, a, {"x"})
-            await directory._refuse_moving_out(session, b, {"x"})  # the target's may
     finally:
         await conn.close()
 
@@ -579,7 +575,7 @@ async def test_a_cell_retires_once_every_org_left_it(dsn: str) -> None:
             "VALUES ('kept', 'deleted', 'kept', 'admin', 1)"
         )
         await _configures(conn, a, "gone", pending=True)
-        await refused(a, f"names org\\(s\\) gone: run `loom cell update --cell {a} --config`")
+        await refused(a, f"names org\\(s\\) 'gone': run `loom cell update --cell {a} --config`")
         await _configures(conn, a)
 
         retired = await directory.retire(a, expected=await _observed(a))

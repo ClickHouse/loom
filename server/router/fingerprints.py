@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from server.core import cell
@@ -148,12 +148,23 @@ def org_change_refusal(values: Sequence[dict[str, Any] | None], *, serving: bool
     return ""
 
 
+def configured_orgs(values: Iterable[Any]) -> set[str]:
+    """The orgs `values` name as configured; None (no pending value), or a value that is not
+    a fingerprint object, names none."""
+    return {
+        org
+        for value in values
+        if isinstance(value, dict) and isinstance(value.get("fields"), dict)
+        for org in value["fields"].get("configured_orgs", [])
+    }
+
+
 def pending_org_change(current: dict[str, Any] | None, pending: dict[str, Any] | None) -> str:
     """Why a later cell's held pair cannot be registered again: a pending `loom cell
     update` changes its configured orgs, so the pair names two sets ('' when it does not)."""
     if current is None or pending is None or not readable(current) or not readable(pending):
         return ""
-    if org_change_refusal([current, pending]):
+    if configured_orgs([current]) != configured_orgs([pending]):
         return (
             "a pending `loom cell update` changes the cell's configured orgs: finish or "
             "revert the pending `loom cell update` first"

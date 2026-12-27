@@ -50,6 +50,7 @@ from server.core import (
     star_patterns,
 )
 from server.core.ch import ExternalCHClient
+from server.router import fingerprints
 from server.settings import Settings, settings
 from server.settings._live import coerce
 
@@ -169,10 +170,14 @@ class Directory:
         return max(found, key=lambda m: m["opened_at"], default=None)
 
     async def cell(self, name: str) -> dict[str, Any]:
-        """A cell's directory row, as `loom cell` reads it."""
+        """A cell's directory row, as `loom cell` reads it; the router's refusal of the read
+        is `Refused`, as `call`'s is."""
         from server.cli import cell_control
 
-        return await cell_control.request(self._router, name, None, "", method="GET")
+        try:
+            return await cell_control.request(self._router, name, None, "", method="GET")
+        except cell_control.RouterRefused as e:
+            raise Refused(f"the router refused the read of cell {name!r}: {e}") from None
 
 
 def new_owner(kind: str) -> dict[str, str]:
@@ -453,23 +458,19 @@ async def tables(
     return pg_tables, ch_tables
 
 
-def _names(row: dict[str, Any], org: str) -> bool:
-    """Whether a cell's directory row lists `org` among the configured orgs of its current
-    or next fingerprint."""
-    return any(
-        org in ((row.get(name) or {}).get("fields") or {}).get("configured_orgs", [])
-        for name in ("current_fp", "next_fp")
-    )
+def _configures(row: dict[str, Any], org: str) -> bool:
+    """Whether a cell's directory row names `org` as configured in its current or next
+    fingerprint."""
+    return org in fingerprints.configured_orgs([row.get("current_fp"), row.get("next_fp")])
 
 
-async def configured_step(directory: Directory, cells: Cells, org: str) -> str:
-    """The step a move of a configured org needs before its drain: '' when the source's
-    configuration does not name it. The first cell keeps its configured orgs (refused); a
-    later cell drops the org with `loom cell update` first, since after the flip its later
-    updates would refuse an org placed in another cell."""
-    source = str(cells.source.cell)
+async def configured_step(directory: Directory, source: str, org: str) -> str:
+    """The step a move of a configured org needs before its drain: '' when the `source`
+    cell's configuration does not name it. The first cell keeps its configured orgs
+    (refused); a later cell drops the org with `loom cell update` first, since after the
+    flip its later updates would refuse an org placed in another cell."""
     row = await directory.cell(source)
-    if not _names(row, org):
+    if not _configures(row, org):
         return ""
     if row.get("is_first"):
         raise Refused(f"org {org!r} is a configured org of the first cell, which keeps it")
@@ -483,7 +484,8 @@ async def configured_step(directory: Directory, cells: Cells, org: str) -> str:
 def issuer_refusal(source: Settings, org: str) -> str:
     """Why the org's end-user tokens would not be served here after the flip: they go by
     their `org` claim to the org's cell, so each end-user issuer the source trusts for the
-    org must be this cell's too, with the same keys and an `orgs` entry that matches it."""
+    org must be this cell's too: the same entry (its JWKS URL, keys and required claims),
+    with `orgs` that match it."""
     ours = settings.end_user_issuers()
     for issuer, theirs in sorted(source.end_user_issuers().items()):
         if not any(star_patterns.matches(p, org) for p in theirs.orgs):
@@ -541,13 +543,11 @@ async def plan(cells: Cells, directory: Directory, org: str) -> Planned:
     await _holds(cells, org, move["move_id"] if move else "")
     if reason := issuer_refusal(cells.source, org):
         raise Refused(reason)
-    needs = await configured_step(directory, cells, org)
+    needs = await configured_step(directory, str(cells.source.cell), org)
     if found_rows := await blockers(cells, org):
         raise Refused("; ".join(found_rows))
     pg_tables, ch_tables = await tables(cells)
-    return Planned(
-        move, versions["pg_format"], versions["majors"], pg_tables, ch_tables, needs
-    )
+    return Planned(move, versions["pg_format"], versions["majors"], pg_tables, ch_tables, needs)
 
 
 # --- Tenancy rows -------------------------------------------------------------------------

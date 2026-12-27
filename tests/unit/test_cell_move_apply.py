@@ -519,6 +519,7 @@ def _steps_to_the_flip(
     monkeypatch.setattr(cell_move, "blockers", _step(done, "blockers", answers.get("blockers", [])))
     monkeypatch.setattr(cell_move, "check_versions", _step(done, "check_versions", {}))
     monkeypatch.setattr(apply.fence, "side", _step(done, "side"))
+    monkeypatch.setattr(cell_move, "issuer_refusal", lambda _source, _org: "")
     monkeypatch.setattr(apply, "_prepare", _step(done, "prepare", run))
     monkeypatch.setattr(apply, "_row", _step(done, "row", {"state": "held"}))
     monkeypatch.setattr(apply, "_readers_refusal", _step(done, "readers", ""))
@@ -598,6 +599,37 @@ async def test_the_fences_last_try_lifts_without_another_drain(
     assert done.count("fence_clickhouse") == apply.FENCE_TRIES
     assert done.count("drain_loop") == apply.FENCE_TRIES - 1
     assert done[-2:] == ["fence_clickhouse", "lift"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["configured", "issuer"])
+@pytest.mark.parametrize(("from_check", "error"), [(1, cell_move.Refused), (2, cell_move.Lifted)])
+async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
+    monkeypatch: pytest.MonkeyPatch, cause: str, from_check: int, error: type[Exception]
+) -> None:
+    """C1's configuration naming the org, or an end-user issuer C1 trusts for it that this
+    cell does not, refuses before the drain; one found only after the drain (an update
+    pending at C1, an issuer entry changed since `plan`) lifts the run before the seal."""
+    done: list[str] = []
+    run = _run()
+    configured = from_check if cause == "configured" else 0
+    run.directory = router = _Router(configured=configured)  # type: ignore[assignment]
+    run.cells = _cells_of(source_pg=_Source([]), target_pg=None)
+    _steps_to_the_flip(monkeypatch, run, done)
+    checks: list[str] = []
+
+    def issuer_refusal(_source: Any, org: str) -> str:
+        checks.append(org)
+        if cause == "issuer" and len(checks) >= from_check:
+            return f"end-user issuer 'https://idp.example.test' signs for org {org!r}"
+        return ""
+
+    monkeypatch.setattr(cell_move, "issuer_refusal", issuer_refusal)
+    said = "end-user issuer" if cause == "issuer" else "`loom cell update --cell eu-1 --config`"
+    with pytest.raises(error, match=said):
+        await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
+    assert ("drain" in done) is (from_check == 2)
+    assert "seal" not in done and done[-1] == "lift"
 
 
 @pytest.mark.asyncio
