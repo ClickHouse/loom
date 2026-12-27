@@ -1080,9 +1080,11 @@ def test_two_scopes_of_the_class_default_ivf_leave_the_chunks_scope_unbuilt(
 ) -> None:
     """Fails when the chunks scope serves the chunk copy, or names no reason, while both
     memory scopes take the class default `ivf` and no row asks for a copy: neither the
-    copy nor the chunk copy is built, so the chunks scope reads as the scopes do."""
+    copy nor the chunk copy is built, so the chunks scope reads as the scopes do. The chunk
+    build stays `ready`, as the sweep leaves it when it empties the chunk copy."""
     monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
-    values = state.SlotValues({}, clustered=[])
+    chunk_build = (NS, methods.slot("build", "memory", "chunks"))
+    values = state.SlotValues({chunk_build: vi.READY}, clustered=[chunk_build])
     private = methods.method_from(values, NS, "memory", "private")
     found = methods.method_from(values, NS, "memory", "chunks")
     assert private.reason == "default_not_built"

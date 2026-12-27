@@ -70,17 +70,18 @@ The fill, the moves and every write file a row under the band the namespace's `b
 row names, which a pass reads once for every namespace of the copy (`Pass.bands`).
 
 An hourly sweep deletes the copy rows, centroids and `generation` rows of every
-namespace none of whose memory scopes reads `ivf`, once no write and no read still takes
-the row it replaced, and empties its `band` row, inside the pass's budget: the next
-pass goes on with a sweep the budget cut from the namespace it stopped at, and one with
-no budget left reads nothing. The sweep finds a namespace by its copy rows and by a band
-it holds, so it also frees a band whose rows went another way. It deletes the copy rows
-after the centroids and the `generation` row, and empties the `band` row last, so a
-namespace whose clear failed still holds its copy rows or its band and the next sweep
-clears it again. A band no row names is free once its partitions hold no active part
-(`budget.allocate_band`). Nothing runs while a process below the copies' migration is
-live (`vector_copy.MEMORY_COPY_MIGRATION`), or with every index turned off for the
-deployment.
+namespace whose copy no longer reads `ivf` (for `loom.memory_ivf` none of its memory
+scopes reads `ivf`, for `loom.memory_chunk_ivf` a scope reads `hnsw` or none reads
+`ivf`), once no write and no read still takes the row it replaced, and empties its
+`band` row, inside the pass's budget: the next pass goes on with a sweep the budget cut
+from the namespace it stopped at, and one with no budget left reads nothing. The sweep
+finds a namespace by its copy rows and by a band it holds, so it also frees a band whose
+rows went another way. It deletes the copy rows after the centroids and the `generation`
+row, and empties the `band` row last, so a namespace whose clear failed still holds its
+copy rows or its band and the next sweep clears it again. A band no row names is free
+once its partitions hold no active part (`budget.allocate_band`). Nothing runs while a
+process below the copies' migration is live (`vector_copy.MEMORY_COPY_MIGRATION`), or
+with every index turned off for the deployment.
 """
 
 from __future__ import annotations
@@ -1018,8 +1019,10 @@ async def sweep(
 ) -> tuple[Counter[str], tuple[str, str] | None]:
     """Delete the copy rows, the centroids and the `generation` row, and empty the `band`
     row, of every namespace after `after` holding copy rows or a band (`bands`, each
-    namespace's band as `read_bands` read it) none of whose memory scopes reads `ivf`,
-    once every write and every read that took the row it replaced has ended, until
+    namespace's band as `read_bands` read it) whose copy no longer reads `ivf` (for
+    `loom.memory_ivf` none of its memory scopes reads `ivf`, for `loom.memory_chunk_ivf`
+    a scope reads `hnsw` or none reads `ivf`), once every write and every read that took
+    the row it replaced has ended, until
     `deadline` (`time.monotonic()`), the pass's budget. A namespace cleared leaves
     `bands`. The namespaces cleared (`swept`) and those whose delete failed (`errors`),
     each left for the next sweep, and where a sweep the deadline cut goes on from: the
