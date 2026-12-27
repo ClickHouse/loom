@@ -174,7 +174,7 @@ async def test_rollback_preflight_reads_only_one_batch_at_a_time(monkeypatch, co
         remove=[],
     )
     at = datetime.now(UTC)
-    policy = await namespace_rollback.refuse_before_writes(
+    checked = await namespace_rollback.refuse_before_writes(
         "o", [("n", plan)], applied_at=at, ch=object()
     )
     await namespace_rollback.apply_rollback(
@@ -184,6 +184,6 @@ async def test_rollback_preflight_reads_only_one_batch_at_a_time(monkeypatch, co
         applied_at=at,
         ch=object(),
         applied=namespace_rollback.Applied(),
-        policy=policy,
+        checked=checked,
     )
     assert seen == ([2, 1] if count == 3 else [2]) * 2

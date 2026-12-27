@@ -163,11 +163,11 @@ async def test_rollback_checks_later_batches_before_writing_the_first(
     )
     applied, at = namespace_rollback.Applied(), datetime.now(UTC).replace(tzinfo=None)
     with pytest.raises(HTTPException, match="422"):
-        policy = await namespace_rollback.refuse_before_writes(
+        checked = await namespace_rollback.refuse_before_writes(
             "o", [("n", plan)], applied_at=at, ch=object()
         )
         await namespace_rollback.apply_rollback(
-            "o", "n", plan, applied_at=at, ch=object(), applied=applied, policy=policy
+            "o", "n", plan, applied_at=at, ch=object(), applied=applied, checked=checked
         )
     written.assert_not_awaited()
     assert applied.reinstated == applied.removed == 0

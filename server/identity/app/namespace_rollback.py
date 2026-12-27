@@ -193,7 +193,7 @@ async def handle_namespace_rollback(
     applied_at = _naive_utc(now)
     # Both names are checked before either writes: a refused row leaves the namespace as
     # it was.
-    policy = await memory_rollback.refuse_before_writes(
+    checked = await memory_rollback.refuse_before_writes(
         input.org, plans, applied_at=applied_at, ch=ch
     )
     applied = memory_rollback.Applied()
@@ -208,7 +208,7 @@ async def handle_namespace_rollback(
                     applied_at=applied_at,
                     ch=ch,
                     applied=applied,
-                    policy=policy,
+                    checked=checked,
                 )
         completed = True
     except ChecksRequiredError as e:

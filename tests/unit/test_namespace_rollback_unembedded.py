@@ -60,7 +60,7 @@ def _action(key: str, action: str, version_to: int) -> RollbackAction:
 async def _apply(plan: RollbackPlan, applied: rb.Applied | None = None) -> None:
     """`plan` applied to `test/personal` after its check, as the handler runs them."""
     ch = object()
-    policy = await rb.refuse_before_writes("test", [("personal", plan)], applied_at=_NOW, ch=ch)
+    checked = await rb.refuse_before_writes("test", [("personal", plan)], applied_at=_NOW, ch=ch)
     await rb.apply_rollback(
         "test",
         "personal",
@@ -68,7 +68,7 @@ async def _apply(plan: RollbackPlan, applied: rb.Applied | None = None) -> None:
         applied_at=_NOW,
         ch=ch,
         applied=applied or rb.Applied(),
-        policy=policy,
+        checked=checked,
     )
 
 

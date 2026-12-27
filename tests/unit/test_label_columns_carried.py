@@ -492,9 +492,9 @@ async def test_a_rollback_keeps_the_label_of_the_version_it_reinstates(
         version_to=5,
     )
     plan = RollbackPlan(reinstate=[action], remove=[])
-    policy = await rb.refuse_before_writes("o", [("n", plan)], applied_at=NOW, ch=kept)
+    checked = await rb.refuse_before_writes("o", [("n", plan)], applied_at=NOW, ch=kept)
     await rb.apply_rollback(
-        "o", "n", plan, applied_at=NOW, ch=kept, applied=rb.Applied(), policy=policy
+        "o", "n", plan, applied_at=NOW, ch=kept, applied=rb.Applied(), checked=checked
     )
     (reinstated,) = planned
     assert _labels(reinstated.row) == LABEL

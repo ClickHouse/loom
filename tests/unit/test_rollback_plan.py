@@ -10,6 +10,7 @@ import pytest
 
 from server.core.errors import ValidationError
 from server.core.past_time import record_bound_ns
+from server.memory.app.namespace_rollback import Checked
 from server.memory.domain.rollback import plan_rollback
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -39,9 +40,9 @@ def _r(key: str, now: int, at: int, tomb: int = 0) -> dict:
     }
 
 
-async def _no_refusal(*_a: object, **_k: object) -> dict:
+async def _no_refusal(*_a: object, **_k: object) -> Checked:
     """`refuse_before_writes` of a plan no blacklist pattern or deletion refuses."""
-    return {}
+    return Checked({}, 0)
 
 
 def test_the_rollback_bound_is_the_last_ns_of_the_microsecond_and_naive_means_utc() -> None:
@@ -198,9 +199,9 @@ async def test_apply_reinstates_the_historical_row_and_tombstones_the_newborn(
 
     plan = plan_rollback([_r("old", now=300, at=200), _r("new", now=300, at=0)])
     applied, ch = datetime(2026, 2, 1), _CH()
-    policy = await refuse_before_writes("o", [("n", plan)], applied_at=applied, ch=ch)
+    checked = await refuse_before_writes("o", [("n", plan)], applied_at=applied, ch=ch)
     await apply_rollback(
-        "o", "n", plan, applied_at=applied, ch=ch, applied=Applied(), policy=policy
+        "o", "n", plan, applied_at=applied, ch=ch, applied=Applied(), checked=checked
     )
 
     by_key = {r["memory_key"]: r for r in inserted}
@@ -876,10 +877,10 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
 
     checked: list[list[str]] = []
 
-    async def _check(org: str, plans: list, **_k: object) -> dict:
+    async def _check(org: str, plans: list, **_k: object) -> Checked:
         checked.append([name for name, _ in plans])
         assert not applied_to  # both names are checked before either writes
-        return {}
+        return Checked({}, 0)
 
     async def _readable(org: str, shadow: str, actions: list, **_k: object) -> list:
         return actions  # the caller reads every row of the shadow

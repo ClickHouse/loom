@@ -311,11 +311,11 @@ async def _roll_back(values: dict[str, str], ch: Any) -> None:
     """A rollback of `n` that reinstates each key of `values`, checked and then applied as
     the handler runs them."""
     plan = _plan(*values)
-    policy = await namespace_rollback.refuse_before_writes(
+    checked = await namespace_rollback.refuse_before_writes(
         "o", [("n", plan)], applied_at=NOW, ch=ch
     )
     await namespace_rollback.apply_rollback(
-        "o", "n", plan, applied_at=NOW, ch=ch, applied=namespace_rollback.Applied(), policy=policy
+        "o", "n", plan, applied_at=NOW, ch=ch, applied=namespace_rollback.Applied(), checked=checked
     )
 
 
