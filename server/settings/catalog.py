@@ -1143,6 +1143,12 @@ class AuthSettings(BaseModel):
     # label, what the public or everyone in the org reaches). A wider label is refused
     # (label_too_wide) rather than stored for almost nobody.
     write_label_max_namespaces: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
+    # Restricted items a write's label may carry and stay labelled for the target's readers;
+    # past it the write is kept for its person or its writer alone. Read at write time only.
+    write_label_max_items: Annotated[int, LIVE] = Field(default=64, ge=1, le=512)
+    # Restricted items a kept row's label may carry; past it the write is refused
+    # (per_item_label_over_limit). Read at write time only.
+    kept_label_max_items: Annotated[int, LIVE] = Field(default=4_096, ge=512, le=4_096)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.

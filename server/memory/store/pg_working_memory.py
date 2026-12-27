@@ -77,12 +77,14 @@ class Decided[T](NamedTuple):
     """A write's decision over the block's rows: `row`, stored under the name its
     `namespace` holds (None: the block deleted under both names), after its label set
     when `new_set` (a set the label state may lack, stored in the row's transaction so
-    the two commit together), and `out`, what else its caller takes from it. `write` sets
-    `set_stored`: whether it stored that set or made it live again."""
+    the two commit together, with the item set it carries and that set's size, `items`),
+    and `out`, what else its caller takes from it. `write` sets `set_stored`: whether it
+    stored that set or made it live again."""
 
     row: dict[str, Any] | None
     out: T
     new_set: bool = False
+    items: tuple[int, int] = (0, 0)
     set_stored: bool = False
 
 
@@ -161,6 +163,8 @@ async def write[T](
                 int(row["label_set_id"]),
                 row["input_namespaces"],
                 actor=actor,
+                item_set_id=decided.items[0],
+                item_count=decided.items[1],
                 conn=conn,
             )
             decided = decided._replace(set_stored=stored_set)

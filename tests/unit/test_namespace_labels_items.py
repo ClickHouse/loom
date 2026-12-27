@@ -363,6 +363,21 @@ async def test_items_admitted_answers_from_the_requests_memo(world: Any) -> None
     assert world.check.asked == [[A, B], [C]]
 
 
+async def test_a_writes_check_of_its_items_counts_as_no_read(world: Any) -> None:
+    """Fails when a write's check of the items it draws on counts per-item checks or marks
+    the answer unverified, as a read that hides rows does, or keeps an answer it could not
+    verify, so a read of the same items later in the request is served from it uncounted."""
+    world.check.admits = None
+    assert await namespace_labels.items_admitted(ORG, [A], read=False) == frozenset()
+    assert (world.counted, world.unverified) == ([], 0)
+    world.check.admits = {A, B}
+    assert await namespace_labels.items_admitted(ORG, [A, B], read=False) == frozenset({A, B})
+    assert world.counted == []
+    # A read later in the request takes the write's verified answer.
+    assert await namespace_labels.items_admitted(ORG, [A, B]) == frozenset({A, B})
+    assert world.check.asked == [[A], [A, B]]
+
+
 async def test_the_item_sets_load_once_per_request(world: Any) -> None:
     assert await namespace_labels.item_sets(ORG, [102, 101, 0]) == {101: (A, B), 102: (B, C)}
     assert await namespace_labels.item_sets(ORG, [101, 103]) == {101: (A, B), 103: (D,)}
