@@ -588,7 +588,7 @@ def test_the_journal_files() -> None:
         "476_citation_credits.sql",
         "477_kept_sides_gate.sql",
         "478_oauth_state_consent.sql",
-        "477_chunk_vector_tables.sql",
+        "479_chunk_vector_tables.sql",
     ]
 
 
