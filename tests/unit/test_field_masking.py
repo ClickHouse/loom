@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.auth import authz, field_access, reach, sharing
+from server.auth import authz, fail_closed, field_access, reach, sharing
 from server.core import label_scope
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.evidence import TextRange
@@ -77,6 +77,7 @@ from server.live.domain.jsonrows import rows_sha256
 from server.live.domain.model import LegResult, ResultTable
 from server.memory.domain.corpus_synthesis import CorpusChunk
 from server.memory.domain.read_receipts import ReceiptedDocument
+from server.observability import sli
 from server.operations.base import Role
 from server.operations.content import content_names
 from server.operations.registry import ALL_OPERATIONS
@@ -1270,6 +1271,141 @@ async def test_each_field_class_refusal_names_the_grants_that_may_lack_the_class
         {"reason": "field_class_not_granted"},
         {"reason": "field_class_not_granted"},
     ]
+
+
+@pytest.mark.parametrize("op", sorted(REFUSING_READS))
+async def test_a_read_that_cannot_mask_answers_unavailable_where_a_role_could_not_be_read(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Where the class is hidden in a namespace whose classes were read while a role they
+    rest on could not be, each read that refuses answers 503 `field_classes_unavailable`
+    with its retry hint, in words that name neither the namespace nor the class."""
+    _live_items(monkeypatch)
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
+    body = declared.input_model.model_validate(
+        {"org": ORG, "namespace": "support", **REFUSING_READS[op]}
+    )
+    person = principal(
+        "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
+    )
+    with (
+        acting_as(person),
+        over_http(),
+        pytest.raises(field_masking.FieldClassesUnavailable) as refused,
+    ):
+        await declared.handler(body)
+    e = refused.value
+    assert (e.status_code, e.extra["reason"]) == (503, "field_classes_unavailable")
+    assert e.extra["retry_after_s"] == 5
+    assert "customer_id" not in e.message and "support" not in e.message
+
+
+async def test_each_refusing_helper_answers_unavailable_where_a_role_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """Each of the four answers 503 `field_classes_unavailable`, which the ledger files as
+    the server's, where the class is hidden only in a namespace whose classes were read
+    while a role they rest on could not be; the failed read is no note of the request's."""
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    with pytest.raises(field_masking.FieldClassesUnavailable) as hidden:
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    masking = await field_masking.masking_for(ORG, ["support"])
+    with pytest.raises(field_masking.FieldClassesUnavailable) as filtered:
+        field_masking.refuse_hidden_filters(
+            masking, [FacetPredicate(field="customer", values=(VALUE,))]
+        )
+    with pytest.raises(field_masking.FieldClassesUnavailable) as computed:
+        await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None
+    refusals = [hidden.value, filtered.value, computed.value, field_masking.original_refused(item)]
+    for refused in refusals:
+        assert isinstance(refused, field_masking.FieldClassesUnavailable)
+        assert (refused.status_code, refused.extra["retry_after_s"]) == (503, 5)
+        assert refused.extra["reason"] == "field_classes_unavailable"
+        assert sli.status_class(False, refused.code, refused) == "server"
+    assert not fail_closed.unreadable()
+
+
+async def test_a_class_hidden_with_every_role_read_refuses_whatever_else_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """A class hidden in a namespace whose roles were all read is a 403 that names that
+    namespace, field and class, whatever is hidden in a namespace read while a role could
+    not be: that one alone answers 503. A mirror and a shadow are marked by the namespace
+    that declares for them, and a namespace that hides no name is never marked."""
+    world.declared.append(Declaration("sales", "account", "contact", "facet:plans/account"))
+    world.unverified.add("sales")
+    world.value("t/1", VALUE)
+    world.value("s/1", "ACCT-9", ns="sales", field="account")
+    masking = await field_masking.masking_for(ORG, ["sales", "support"])
+    assert masking.unverified == frozenset({"sales"})
+
+    with pytest.raises(AuthInsufficientError) as hidden:
+        await field_masking.refuse_hidden(ORG, ["sales", "support"], "knowledge.inspect")
+    assert "'support'" in hidden.value.message and "'customer_id'" in hidden.value.message
+    assert "sales" not in hidden.value.message and "contact" not in hidden.value.message
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_hidden(ORG, ["sales"], "knowledge.inspect")
+
+    mirror, shadow = "acl-0123456789abcdef01234567", "sales~derived"
+    world.owners[(ORG, mirror)] = "sales"
+    copies = await field_masking.masking_for(ORG, [mirror, shadow, "support~derived"])
+    assert copies.unverified == frozenset({mirror, shadow})
+
+    both = [
+        FacetPredicate(field="account", values=("ACCT-9",)),
+        FacetPredicate(field="customer", values=(VALUE,)),
+    ]
+    with pytest.raises(AuthInsufficientError) as filtered:
+        field_masking.refuse_hidden_filters(masking, both)
+    assert filtered.value.extra == {"reason": "field_class_not_granted", "field": "customer"}
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        field_masking.refuse_hidden_filters(masking, both[:1])
+
+    items = [("sales", "s/1"), ("support", "t/1")]
+    with pytest.raises(AuthInsufficientError) as computed:
+        await field_masking.refuse_classed_items(ORG, items, "knowledge.query")
+    assert "'customer_id'" in computed.value.message and "contact" not in computed.value.message
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_classed_items(ORG, items[:1], "knowledge.query")
+
+    world.held["sales"] = EVERY
+    assert (await field_masking.masking_for(ORG, ["sales"])).unverified == frozenset()
+
+
+async def test_a_read_that_masks_is_served_where_a_role_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """A read that masks serves its items with the class masked and counted where the
+    namespace's classes were read while a role they rest on could not be, and the item's
+    masking carries the mark for a read that refuses."""
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    hit = _hit(f"Order for {VALUE}")
+    await field_masking.mask_search_hits(ORG, [hit])
+    assert hit.content == f"Order for {MASKED}"
+    assert world.counted == [("customer_id", "search", 1)]
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None and item.unverified
+    assert item.text(f"Call {VALUE}") == f"Call {MASKED}"
+    assert not fail_closed.unreadable()
+
+
+async def test_a_failure_noted_earlier_in_the_request_leaves_a_refusal_as_it_is(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a failed read the request noted before the class check (the gate's,
+    another check's) marks a namespace whose roles were all read, or is forgotten by the
+    check: the refusal is the 403 and the note stays."""
+    fail_closed.note_unreadable()
+    with pytest.raises(AuthInsufficientError) as refused:
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    assert refused.value.extra == {"reason": "field_class_not_granted"}
+    assert fail_closed.unreadable()
 
 
 async def test_a_read_that_masks_nothing_refuses_an_admin_whose_audience_lacks_a_class(

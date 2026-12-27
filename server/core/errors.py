@@ -2699,9 +2699,13 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait when the org's field class declarations could not be read or are more
     than one read takes, or a mirror's owner, the caller's grants or the values the items
     hold under a classed field could not be read (docs/architecture/sharing.md, Field
-    classes): nothing was served, so resend the call. Values past one read's bound are
-    served: the items' texts read `masked` whole. A write that is stored (a metadata
-    update, a dataset approval, a draft decision, each corrections op but
+    classes): nothing was served, so resend the call. A read that refuses the values it
+    cannot mask also answers it where a class is hidden from the request only by a role
+    that could not be read (the caller's as an admin of the namespace, a bot's, a trusted
+    caller's or a person audience's) or because the creator a service account inherits
+    from could not be read, as the request may read the class. Values past one read's
+    bound are served: the items' texts read `masked` whole. A write that is stored (a
+    metadata update, a dataset approval, a draft decision, each corrections op but
     `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
     answers it: its answer's texts, for a hold each document title, read `masked` whole
     and `degraded` names `field_classes_unread`.
