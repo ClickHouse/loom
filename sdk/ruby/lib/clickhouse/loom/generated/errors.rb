@@ -145,6 +145,11 @@ module ClickHouse
       CODE = "BAD_FIELD_VALUE"
     end
 
+    # `BAD_FORGE`: Server code
+    class BadForge < Error
+      CODE = "BAD_FORGE"
+    end
+
     # `BAD_INPUT`: Server code
     class BadInput < Error
       CODE = "BAD_INPUT"
@@ -1195,6 +1200,11 @@ module ClickHouse
       CODE = "REMOTE_REFUSED"
     end
 
+    # `REMOVE_AND_ADD`: Server code
+    class RemoveAndAdd < Error
+      CODE = "REMOVE_AND_ADD"
+    end
+
     # `REPO_EXISTS`: Server code
     class RepoExists < Error
       CODE = "REPO_EXISTS"
@@ -1243,6 +1253,11 @@ module ClickHouse
     # `RESTRICTED_NOT_OPEN`: Server code
     class RestrictedNotOpen < Error
       CODE = "RESTRICTED_NOT_OPEN"
+    end
+
+    # `RESTRICTED_NOT_ORG_READABLE`: Server code
+    class RestrictedNotOrgReadable < Error
+      CODE = "RESTRICTED_NOT_ORG_READABLE"
     end
 
     # `RETENTION_APPLIES`: HTTP 422. 422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a namespace that removes memories by age (its own `retention_days`, its org's default or `retention_memory_days`)…
@@ -1610,6 +1625,11 @@ module ClickHouse
       CODE = "TOO_MANY_TOKENS"
     end
 
+    # `TRUNK_EXISTS`: Server code
+    class TrunkExists < Error
+      CODE = "TRUNK_EXISTS"
+    end
+
     # `UNKNOWN_ARGUMENT`: Server code
     class UnknownArgument < Error
       CODE = "UNKNOWN_ARGUMENT"
@@ -1710,6 +1730,7 @@ module ClickHouse
       "BAD_ENUM_FIELD" => BadEnumField,
       "BAD_FIELD_NAME" => BadFieldName,
       "BAD_FIELD_VALUE" => BadFieldValue,
+      "BAD_FORGE" => BadForge,
       "BAD_INPUT" => BadInput,
       "BAD_JOIN_POLICY" => BadJoinPolicy,
       "BAD_KIND" => BadKind,
@@ -1920,6 +1941,7 @@ module ClickHouse
       "READS_LLM_FREE" => ReadsLlmFree,
       "RECALL_REQUIRES_FILTER" => RecallRequiresFilter,
       "REMOTE_REFUSED" => RemoteRefused,
+      "REMOVE_AND_ADD" => RemoveAndAdd,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
       "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
@@ -1930,6 +1952,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RESTRICTED_NOT_ORG_READABLE" => RestrictedNotOrgReadable,
       "RETENTION_APPLIES" => RetentionApplies,
       "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
@@ -2003,6 +2026,7 @@ module ClickHouse
       "TIMELINE_REQUIRES_FILTER" => TimelineRequiresFilter,
       "TOKEN_NAME_TAKEN" => TokenNameTaken,
       "TOO_MANY_TOKENS" => TooManyTokens,
+      "TRUNK_EXISTS" => TrunkExists,
       "UNKNOWN_ARGUMENT" => UnknownArgument,
       "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,

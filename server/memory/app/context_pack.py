@@ -15,7 +15,7 @@ import logging
 import math
 import string
 import sys
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -165,6 +165,7 @@ if TYPE_CHECKING:
     from server.knowledge.app.source_search_proofs import SearchProofs
     from server.memory.api.models_lifecycle import MemoryStackOutput
     from server.memory.app.stack import CheckedStack
+    from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
 
@@ -954,6 +955,9 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
 
 
 async def _pack_profile(st: _PackState) -> None:
+    """The profile section: the render serves, counts and names the sections that carry
+    per-item entries under the pack's per-item scope, so the answer's `include_per_item`
+    entry counts what it left out and names the caller's own such sections it served."""
     input = st.input
     if not st.wanted("profile"):
         return
@@ -1899,23 +1903,20 @@ async def _pack_decisions_from_hits(
         _pack_records(input, [str(h.memory_key) for h in decision_hits]),
         _decision_trust(input, decision_hits),
     )
+    # The record each line prints, then the one read that says which of them are copied.
+    recs = [
+        _line_record(records.get(str(h.memory_key)) or {}, h, input.namespace)
+        for h in decision_hits
+    ]
+    recs_copied = await _records_copied(input, decision_hits, recs)
     lines: list[str] = []
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
     names_leads = [replaced_names.lead(h) for h in decision_hits]
-    copied = False  # a line prints copied text (`_prints_copied`)
-    for h, t, names_lead in zip(decision_hits, trusts, names_leads, strict=True):
+    copied = any(recs_copied)  # a line prints copied text (`_prints_copied`, `_records_copied`)
+    for h, t, names_lead, rec in zip(decision_hits, trusts, names_leads, recs, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
-        rec = records.get(str(h.memory_key)) or {}
         excerpt = str(getattr(h, "content_excerpt", "") or "").strip()
-        if rec and getattr(h, "use_guidance", None) is not None:
-            # The record is read by key, so bind its statement to the guided revision. The
-            # stored excerpt is compared, never its served text.
-            statement = memory_value(rec, proposed=rec.get("stage") == "proposed")
-            digest = getattr(h, "_guidance_content_sha256", "")
-            matches = served_content_sha256(statement) == digest if digest else statement == excerpt
-            if ns != input.namespace or not matches:
-                rec = {}
         stage = str(getattr(h, "stage", "") or "")
         event = getattr(h, "event", None)
         label = served_label.line_label(
@@ -2059,6 +2060,78 @@ def _record_tail(rec: dict[str, Any]) -> str:
         verdict = " (succeeded)" if succ is True else " (failed)" if succ is False else ""
         tail += f"; realized: {realized}{verdict}"
     return tail
+
+
+def _line_record(rec: dict[str, Any], hit: Any, namespace: str) -> dict[str, Any]:
+    """The record a decisions line prints: `rec`, read at the hit's key, or none. The
+    record is read by key, so a hit that carries use guidance keeps it only where it is
+    bound to the guided revision: the hit is a row of the pack's `namespace` and the
+    record's statement is the guided content. The stored excerpt is compared, never its
+    served text."""
+    if not rec or getattr(hit, "use_guidance", None) is None:
+        return rec
+    statement = memory_value(rec, proposed=rec.get("stage") == "proposed")
+    digest = getattr(hit, "_guidance_content_sha256", "")
+    excerpt = str(getattr(hit, "content_excerpt", "") or "").strip()
+    matches = served_content_sha256(statement) == digest if digest else statement == excerpt
+    home = getattr(hit, "namespace", "") or namespace
+    return rec if home == namespace and matches else {}
+
+
+async def _records_copied(
+    input: ContextPackInput, hits: Sequence[Any], recs: Sequence[dict[str, Any]]
+) -> list[bool]:
+    """Whether the record each decisions line prints is read as copied from outside Loom:
+    `recs` holds the record of each of `hits` (`_line_record`), and a line with none
+    answers False. The record is read by key across writers in the pack's namespace
+    (`_pack_records`), so it may be another writer's than the hit's row, of a stricter
+    class than the hit names. One that stores a class is read by it: a copied class, or
+    one Loom does not know (`provenance.copied_of`). One that stores none is read by its
+    writer's live row at the key, as on every other read of a decision
+    (`decision.read_class`). Where the hit is that row (`_is_writers_row`) the hit's class
+    answers (`_prints_copied`) and no row is read. The writers' rows of the other such
+    records are read once for the section (`_writers_rows`): a row that stores a copied
+    class, none or one Loom does not know reads its record as copied, and so does a
+    writer with no row. When that read fails, each of those records is read as copied."""
+    from server.memory.app.decision import read_class
+
+    copied: list[bool] = []
+    unread: dict[int, str] = {}  # line -> the key of its record, whose writer's row is read
+    for i, (hit, rec) in enumerate(zip(hits, recs, strict=True)):
+        stored = str(rec.get("_source_class") or "")
+        copied.append(bool(stored and copied_of(stored)))
+        if rec and not stored and not _is_writers_row(hit, rec, input.namespace):
+            unread[i] = str(hit.memory_key)
+    if unread:
+        rows = await _writers_rows(input, {key: recs[i] for i, key in unread.items()})
+        for i, key in unread.items():
+            copied[i] = rows is None or bool(read_class("", rows.get(key)))
+    return copied
+
+
+def _is_writers_row(hit: Any, rec: dict[str, Any], namespace: str) -> bool:
+    """Whether `hit` is the live row of the writer of `rec`, a record read in the pack's
+    `namespace`: a row of that namespace under the record's agent, user and session."""
+    home = getattr(hit, "namespace", "") or namespace
+    writer = tuple(rec["_identity"])
+    return names_row(hit) and home == namespace and hit_row_key(hit)[1:4] == writer
+
+
+async def _writers_rows(
+    input: ContextPackInput, recs: Mapping[str, Mapping[str, Any]]
+) -> dict[str, MemoryRow] | None:
+    """The live row of the writer of each of `recs`, decision records a section prints, by
+    memory key, in one read, whatever the caller may see (`kind_records.writer_rows`): the
+    class alone is taken from them (`_records_copied`). None when the read fails, which
+    reads each of the records as copied."""
+    from server.memory.app import kind_records
+
+    try:
+        return await kind_records.writer_rows(input.org, input.namespace, recs)
+    except Exception as e:  # noqa: BLE001 — the pack is served: an unread row fences its record
+        degradations.partial("context.pack", "decision_writers_unread", e)
+        log.warning("context.pack: decision writers' rows unavailable: %s", e)
+        return None
 
 
 def _copied(item: Any) -> bool:
@@ -2994,7 +3067,7 @@ _PACK_SECTIONS: tuple[str, ...] = (
     "runs",
 )
 # The sections whose reads count what the request's per-item scope leaves out.
-_COUNTING_SECTIONS = ("memory_stack", "knowledge")
+_COUNTING_SECTIONS = ("profile", "memory_stack", "knowledge")
 # The sections a `reviewed_only` pack never serves: every one but the memory search, whose
 # check filters its rows. Listings and other planes hold no review by another person and
 # are cut before a filter could run.

@@ -17,21 +17,49 @@ if TYPE_CHECKING:
 
 _LIB = "src/lib.rs"
 _BUDGET = 128 * 1024
-_CLAUSE = re.compile(
-    r"how (?:does )?(?:the |an? )?([a-z]{4,}er) "
-    r"(?:(?:choose|decide|determine)s? (?:how|when|whether) to )?"
-    r"(?:check|get|handle|hold|load|pass|read|record|represent|save|set|store|use|write)s? "
-    r"(?:(?:an?|the|that|its) )?([a-z]{4,})(?: (?:number|value|field|flag))?"
+_ROLE = r"(?:(?:the|an?) )?(?P<role>[a-z]{4,}er)"
+_DETAIL = r"(?:(?:an?|the|that|its) )?(?P<detail>[a-z]{4,})(?: (?:number|value|field|flag))?"
+_ACTION = r"(?:check|get|handle|hold|load|pass|read|record|represent|save|set|store|use|write)"
+_NOUN = r"(?:check|handling|recording|representation|storage|use)"
+_PASSIVE = (
+    r"(?:checked|handled|held|loaded|passed|read|recorded|represented|saved|set|stored|used|written)"
+    rf" (?:by|in) {_ROLE}"
 )
+_CLAUSES = (
+    re.compile(
+        rf"(?:how (?:does )?)?{_ROLE} "
+        rf"(?:(?:choose|decide|determine)s? (?:how|when|whether) to )?{_ACTION}s? {_DETAIL}"
+    ),
+    re.compile(rf"(?:how )?{_DETAIL} is {_PASSIVE}"),
+    re.compile(rf"how is {_DETAIL} {_PASSIVE}"),
+    re.compile(
+        rf"{_ROLE}'s (?:{_NOUN} of|(?:decision|choice) (?:to {_ACTION}|"
+        rf"about (?:checking|handling|reading|recording|storing|using))) {_DETAIL}"
+    ),
+)
+_FROM = re.compile(rf"(?:{_DETAIL} )?from ")
+_REFERENCE = re.compile(rf"its {_NOUN} (?:in|by) {_ROLE}")
+_THROUGH = re.compile(r" (?:to|through) ")
+_JOIN = re.compile(r",? (?:and(?: then)?|then) |\? (?=how )")
 _OTHER = re.compile(
     r"\b(?:not|no|never|or|unless|instead|except|only|defined?|declared?|examples?|"
     r"test\w*|document\w*|before|after|which|where|files?|paths?|fails?|errors?|crash(?:es)?)\b"
 )
 _COMPARISON = re.compile(
-    r"why (?:does|do|can) (?:(?:an?|the) )?"
-    r"(?:([a-z]+) (?:succeed|work) (?:on|for|with)|[a-z]+(?: [a-z0-9.]+)? ([a-z]+)) "
-    r"(?:both|all) [a-z0-9.]+(?: and [a-z0-9.]+)?"
+    r"why (?:does|do|can) (?:(?:an?|the) )?([a-z]+) (?:succeed|work) (?:on|for|with) "
+    r"(?:both|all) (?:inputs|examples|cases|values)"
 )
+_NUMBER = r"[0-9]+(?:\.[0-9]+)*"
+_OPERANDS = rf"(?:both )?(?P<left>{_NUMBER}) and (?P<right>{_NUMBER})"
+_PATTERN = (
+    r"(?:the |an? )?(?:condition|constraint|format|pattern|requirement|rule|template) "
+    r"(?P<pattern>(?:[0-9]+|[a-z*])(?:\.(?:[0-9]+|[a-z*]))+)"
+)
+_INPUTS = re.compile(
+    rf"(?:what (?:makes|lets)|why (?:can|do|would)) {_OPERANDS} "
+    rf"(?P<verb>[a-z]+)(?: {_PATTERN})?"
+)
+_PATTERN_FIRST = re.compile(rf"why (?:does|can|would) {_PATTERN} (?P<verb>[a-z]+) {_OPERANDS}")
 _Key = tuple[str, str]
 
 
@@ -40,30 +68,73 @@ class Stage(NamedTuple):
     words: frozenset[tuple[bytes, bytes]]
 
 
+def _compares(text: str, roles: tuple[str, str]) -> bool:
+    if example := _COMPARISON.fullmatch(text):
+        return _root(example[1]) + "er" in roles
+    inputs = _INPUTS.fullmatch(text) or _PATTERN_FIRST.fullmatch(text)
+    if not inputs or _root(inputs["verb"]) + "er" not in roles:
+        return False
+    if inputs["left"] == inputs["right"]:
+        return False
+    if inputs["pattern"]:
+        # Both values must fit the same pattern, including every literal part.
+        pattern = inputs["pattern"].split(".")
+        for value in (inputs["left"], inputs["right"]):
+            parts = value.split(".")
+            if len(parts) != len(pattern) or any(
+                p.isdigit() and p != v for p, v in zip(pattern, parts, strict=True)
+            ):
+                return False
+    return True
+
+
+def _bind(text: str, subject: str | None = None) -> tuple[str, str] | None:
+    if subject:
+        # In "trace X from ...", the first operation must refer back to X.
+        if ref := _REFERENCE.fullmatch(text):
+            return ref["role"], _root(subject)
+        if not text.endswith(" it"):
+            return None
+        text = text[:-2] + subject
+    for clause in _CLAUSES:
+        if match := clause.fullmatch(text):
+            return match["role"], _root(match["detail"])
+    return None
+
+
 def _request(query: str) -> tuple[str, str, str, str] | None:
-    if len(query) > 256 or not query.isascii() or " and how " not in query.lower():
+    if len(query) > 256:
         return None
-    text = query.lower()
-    if (
-        _ordered_anchors(query)
-        or _EXCLUSION.search(text)
-        or _OTHER.search(text)
-        or (DOC_WORDS | TEST_WORDS).intersection(re.findall("[a-z]+", text))
-    ):
+    query = query.replace("’", "'")
+    if not query.isascii():
         return None
-    preface, _, request = text.rpartition("? ")
-    request = re.sub(r"^(?:please )?(?:trace|follow|explain) ", "", request)
-    left, _, right = request.rstrip(".?").partition(" and ")
-    if not (a := _CLAUSE.fullmatch(left)) or not (b := _CLAUSE.fullmatch(right)):
+    lower = query.lower()
+    text = " ".join(lower.split()).rstrip(".?")
+    preface = ""
+    if text.startswith(("why ", "what ")):
+        preface, _, text = text.partition("? ")
+    command = re.match(r"(?:please )?(?:trace|follow|explain) ", text)
+    if not command and not text.startswith("how "):
         return None
-    # A comparison must turn on one of the two operations.
-    if preface and (
-        not (example := _COMPARISON.fullmatch(preface))
-        or _root(example[1] or example[2]) + "er" not in (a[1], b[1])
-    ):
-        return None
-    if a[1] != b[1] and _root(a[2]) != _root(b[2]):
-        return a[1], b[1], _root(a[2]), _root(b[2])
+    if command:
+        text = text[command.end() :]
+    start = _FROM.match(text) if command else None
+    if start:
+        text = text[start.end() :]
+    for split in (_THROUGH if start else _JOIN).finditer(text):
+        a = _bind(text[: split.start()], start["detail"] if start else None)
+        b = _bind(text[split.end() :])
+        if not a or not b or a[0] == b[0] or a[1] == b[1]:
+            continue
+        if (
+            _ordered_anchors(query)
+            or _EXCLUSION.search(lower)
+            or _OTHER.search(lower)
+            or (DOC_WORDS | TEST_WORDS).intersection(re.findall("[a-z]+", lower))
+            or (preface and not _compares(preface, (a[0], b[0])))
+        ):
+            return None
+        return a[0], b[0], a[1], b[1]
     return None
 
 
@@ -78,13 +149,17 @@ def _parser() -> Parser | None:
         return None
 
 
-def _entries(catalog: FileCatalog) -> dict[_Key, _Declaration]:
+def rust_package(catalog: FileCatalog) -> bool:
     files = catalog._modules
-    if (
-        not 3 <= len(files) <= 32
-        or not all(m.path.endswith(".rs") for m in files)
-        or sum(m.size_bytes or 0 for m in files) > _BUDGET
-    ):
+    return (
+        3 <= len(files) <= 32
+        and all(m.path.endswith(".rs") for m in files)
+        and sum(m.size_bytes or 0 for m in files) <= _BUDGET
+    )
+
+
+def _entries(catalog: FileCatalog) -> dict[_Key, _Declaration]:
+    if not rust_package(catalog):
         return {}
     methods: dict[_Key, _Declaration] = {}
     conflicts = {name.lower() for name in catalog._owners}
@@ -141,10 +216,12 @@ def _text(node: Node | None) -> str:
 
 
 class _Module(NamedTuple):
+    root: Node
     imports: dict[str, str]
     children: set[str]
     types: dict[str, set[str]]
     functions: dict[str, Node]
+    structs: dict[str, Node]
     facts: dict[str, tuple[set[tuple[str, str]], set[str]]]
 
 
@@ -162,11 +239,25 @@ def _items(parent: Node) -> Iterator[Node]:
         marked = False
 
 
+def _conditional(root: Node) -> bool:
+    # Inspect attribute tokens only. A comment or feature name can say cfg.
+    pending = [n for n in root.named_children if n.type == "inner_attribute_item"]
+    while pending:
+        node = pending.pop()
+        if node.type == "identifier" and _text(node) == "cfg":
+            return True
+        if node.type in {"inner_attribute_item", "attribute", "token_tree"}:
+            pending.extend(n for n in node.named_children if not n.is_extra)
+    return False
+
+
 def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module | None:
     if root.has_error or root.descendant_count > 20_000:
         return None
+    if _conditional(root):
+        return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
-    result = _Module({}, set(), {}, {}, {})
+    result = _Module(root, {}, set(), {}, {}, {}, {})
     for item in _items(root):
         if item.type == "use_declaration":
             use = re.fullmatch(r"(?:pub )?use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});", _text(item))
@@ -185,6 +276,8 @@ def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module 
             name = _text(item.child_by_field_name("name"))
             if _verified(item, rows.get(scope + name), path):
                 result.types[name] = set()
+                if item.type == "struct_item":
+                    result.structs[name] = item
                 if item.type == "enum_item" and (body := item.child_by_field_name("body")):
                     result.types[name].update(
                         _text(v.child_by_field_name("name"))
@@ -395,12 +488,13 @@ def _evidence(
     return Stage("src/" + receiver + ".rs", frozenset(words))
 
 
-def stage_links(
-    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
-) -> dict[_Key, Stage | None]:
-    entries = _entries(catalog)
-    if not entries or not (parser := _parser()):
-        return {}
+ModuleLoader = Callable[[str], _Module | None]
+
+
+def rust_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> ModuleLoader | None:
+    """Share verified syntax trees during construction. Never keep the loader in the catalog."""
+    if not rust_package(catalog) or _LIB not in sources or not (parser := _parser()):
+        return None
     rows = {d.qualified: d for group in catalog._owners.values() for d in group}
     counts = Counter(d.qualified for group in catalog._owners.values() for d in group)
     rows = {k: d for k, d in rows.items() if counts[k] == 1}
@@ -414,6 +508,12 @@ def stage_links(
             modules[path] = _module(path, parser.parse(text.encode()).root_node, rows)
         return modules.get(path)
 
-    if not (root := load("lib")):
+    return load
+
+
+def stage_links(
+    catalog: FileCatalog, load: ModuleLoader | None, digest: Callable[[str], bytes]
+) -> dict[_Key, Stage | None]:
+    if not load or not (entries := _entries(catalog)) or not (root := load("lib")):
         return {}
     return {key: _linked(key[0], row, root, load, catalog, digest) for key, row in entries.items()}

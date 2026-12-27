@@ -1,5 +1,6 @@
 """Which source namespaces a reader of a copy's audit and ledger rows may be told, and
-which label namespaces a reader of a label settings change's audit row.
+which of the other namespaces a label settings change's, a document move's or a
+declassification's audit row names.
 
 The audit row of `memory.copy_rule.run` is written in the destination namespace and
 counts memories of the rule's source namespace, and it, the rows of
@@ -10,7 +11,9 @@ original's namespace. A reader gets the counts and the name only with the viewer
 on the source (`caller_audit_subject`, `scoped_ledger_row`, which take this module's
 answer). The audit row of a label settings change names the namespaces of the default
 label it changed, and a reader gets each name by the same check
-(`server/identity/domain/label_settings_audit.py`).
+(`server/identity/domain/label_settings_audit.py`), as it gets the namespace at the
+other end of a document move and the label namespaces a declassification dropped
+(`server/memory/domain/audit_naming.py`).
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from typing import Any
 
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.domain.label_settings_audit import label_namespaces
+from server.memory.domain.audit_naming import other_namespaces
 from server.memory.domain.copy_rules import (
     LEDGER_SOURCE_EVENTS,
     LEDGER_SOURCE_FIELDS,
@@ -43,9 +47,15 @@ def _audit_source(event_type: str, subject: str) -> str:
 
 def audit_names(event_type: str, subject: str) -> set[str]:
     """The namespaces an audit row names that its reader is told only when it reads
-    them: a copy's source, and the namespaces of the default label a label settings
-    change holds before and after (`label_namespaces`); none for any other row."""
-    return {_audit_source(event_type, subject), *label_namespaces(event_type, subject)} - {""}
+    them: a copy's source, the namespaces of the default label a label settings change
+    holds before and after (`label_namespaces`), and the namespace at the other end of a
+    document move or the label namespaces a declassification dropped
+    (`other_namespaces`); none for any other row."""
+    return {
+        _audit_source(event_type, subject),
+        *label_namespaces(event_type, subject),
+        *other_namespaces(event_type, subject),
+    } - {""}
 
 
 def _ledger_sources(row: Mapping[str, Any]) -> list[str]:
@@ -56,7 +66,7 @@ def _ledger_sources(row: Mapping[str, Any]) -> list[str]:
     return [source for source in named if isinstance(source, str) and source]
 
 
-async def readable_sources(
+async def readable_names(
     org: str,
     rows: Iterable[tuple[str, str]],
     *,
@@ -64,10 +74,10 @@ async def readable_sources(
     ledger_rows: Iterable[Mapping[str, Any]] = (),
 ) -> frozenset[str]:
     """The namespaces the caller reads among those the audit rows of `rows` name
-    (`audit_names`: a copy's source, a label settings change's label namespaces) and the
-    sources the copy ledger rows of `ledger_rows` name. `rows` are
-    `(event_type, subject)` pairs and `ledger_rows` agent_events rows of one answer of
-    `op`.
+    (`audit_names`: a copy's source, a label settings change's label namespaces, a
+    document move's other end, a declassification's dropped namespaces) and the sources
+    the copy ledger rows of `ledger_rows` name. `rows` are `(event_type, subject)` pairs
+    and `ledger_rows` agent_events rows of one answer of `op`.
 
     Each distinct name takes one viewer check (`named_namespaces`), and a namespace the
     caller reads leaves the restricted-access audit row such a read leaves. A check
@@ -82,7 +92,7 @@ async def readable_sources(
 
 def scoped_ledger_row(row: dict[str, Any], readable: frozenset[str]) -> dict[str, Any]:
     """An agent_events row as a caller reads it: a copy's names its source in its
-    arguments and its answer only when the source is in `readable` (`readable_sources`)."""
+    arguments and its answer only when the source is in `readable` (`readable_names`)."""
     if set(_ledger_sources(row)) <= readable:
         return row
     return {**row, "args": unnamed_source(row["args"], LEDGER_SOURCE_FIELDS)}

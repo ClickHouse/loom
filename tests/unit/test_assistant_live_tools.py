@@ -25,7 +25,7 @@ import pytest
 from starlette.responses import JSONResponse
 
 from server.assistant.api.models import AskOptions, AssistantAskInput
-from server.assistant.app import ask, catalogue, ledger_facts, routes, tools
+from server.assistant.app import ask, catalogue, ledger_facts, routes, runtime, tools
 from server.assistant.domain import context, live_cites, recoverable
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth import reach as auth_reach
@@ -297,6 +297,90 @@ def test_a_request_s_wait_is_worked_out_as_it_is_sent(
         "message": "no time is left for a live operation",
     }
     assert len(offline) == 1 and used == 1
+
+
+def test_a_request_refused_as_it_is_sent_is_held_by_its_arguments_as_sent(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a live request refused for time as it is sent keeps the repeat key it was
+    checked under, or holds no key: it is held as a request refused before it is sent is,
+    by its arguments exactly as sent, so the identical request sent again repeats the
+    refusal, sends nothing and is not counted."""
+    monkeypatch.setattr(settings, "live_query_deadline_s", 30.0)
+    monkeypatch.setattr(settings, "assistant_answer_ttl_s", TTL_S)
+    monkeypatch.setattr(settings, "assistant_wrap_up_share", SHARE)
+
+    async def late_then_again() -> tuple[tools.Prepared, tools.CallRecord, tools.Tools]:
+        loop = asyncio.get_running_loop()
+        clock = ManualClock(t=100.0)
+        with idle_time(loop, clock):
+            tool = tools.Tools("acme", HOME, "t", "r", ends=loop.time() + AFTER_S + 10.0)
+            checked = tool.prepare("c1", LIVE, _calls(3), origin="model_tool", wrapped=False)
+            assert isinstance(checked, tools.Prepared)
+            clock.t += 9.5
+            late = await tool.dispatch(checked)
+            tool.commit([late])
+            return checked, late, tool
+
+    checked, late, tool = asyncio.run(late_then_again())
+    assert _refused_unsent(late) and late.result["error"]["code"] == "NO_TIME_LEFT"
+    # The key `_live_checked` holds for a request it refuses unsent, and that key alone:
+    # not the repeat key the request was checked under.
+    sent = tools.sent_key(late.op, late.arguments)
+    assert sent != checked.key
+    assert tool.seen == {sent: tools.Sent(late.call_id, checked.search)}
+    again = asyncio.run(tool_call(tool, LIVE, _calls(3), origin="model_tool"))
+    assert (again.outcome, again.result) == ("repeat", {"repeat_of": late.call_id})
+    assert offline == [] and tool.calls_used == 1
+
+
+def test_a_request_refused_as_it_is_sent_counts_as_one_of_the_answer_s_tool_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a live request refused for time as it is sent, its time spent while it
+    waited for a send slot behind its turn's other request, counts each of its calls
+    toward the answer's tool calls, or when the answer reads the count before the turn's
+    sends end (`agent._send_checked`)."""
+
+    async def no_unknown_names(_text: str, _receipts: object) -> list[str]:
+        return []
+
+    # The name check builds the docs index in a thread on its first call in a process: a
+    # wait the idle clock would run to the answer's deadline.
+    monkeypatch.setattr(runtime.citations, "unknown_names", no_unknown_names)
+    clock = ManualClock(t=100.0)
+    sent: list[dict[str, Any]] = []
+
+    def tools_answer(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == LIVE:
+            sent.append(args)
+            # The first request runs until half a second is left before the wrap-up.
+            clock.t += args["deadline_ms"] / 1000 - 0.5
+        return _answered(name, args)
+
+    # The host's two reads, the first request's call and the late request, counted once.
+    answer, events = run_answer(
+        monkeypatch,
+        "Which tickets are open?",
+        turns=[
+            Turn(calls=[(LIVE, _calls(1)), (LIVE, _calls(3, op=OPEN))]),
+            f"T-1 is open [live:{DIGEST[:12]}].",
+        ],
+        tools_answer=tools_answer,
+        reads=OFFERED,
+        clock=clock,
+        assistant_max_tool_calls=16,
+        assistant_parallel_tool_calls=1,
+        assistant_answer_ttl_s=TTL_S,
+        assistant_wrap_up_share=SHARE,
+        live_query_deadline_s=float(TTL_S),
+    )
+    assert not any(isinstance(e, dict) and "error" in e for e in events)
+    ran, late = [c for c in answer.state.calls if c.op == "live.query"]
+    assert ran.outcome == "ok" and _refused_unsent(late) and len(sent) == 1
+    assert late.result["error"]["code"] == "NO_TIME_LEFT"
+    (completion,) = [e["completion"] for e in events if isinstance(e, dict) and "completion" in e]
+    assert answer.state.calls_used == 4 and completion["tool_calls"] == 4
 
 
 def test_a_setting_under_a_second_is_the_wait_and_never_refuses_for_time(
@@ -1296,8 +1380,6 @@ def test_a_chat_answer_sends_its_live_citation_as_json(
     played = ScriptedModel([Turn(calls=[(LIVE, _calls(1))]), f"T-1 [live:{DIGEST[:12]}]."])
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: played)
-    # Room for the closing turn, which the price model reserves whole before it is sent.
-    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 1.0)
     _serve_catalogue(monkeypatch, _card())
     http, _rows = client
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "stream": streamed})
@@ -1375,10 +1457,6 @@ def test_the_chat_route_s_row_counts_the_live_calls_and_holds_no_row(
     played = ScriptedModel([Turn(calls=[(LIVE, asked)]), "One ticket is open."])
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: played)
-    # Room for both turns, which the price model reserves whole before each is sent: at
-    # the default ceiling the first turn's reservation crosses the cost wrap-up share and
-    # the live call is refused unsent.
-    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 1.0)
     rows: list[dict[str, str]] = []
     monkeypatch.setattr(
         routes,

@@ -128,6 +128,32 @@ async def _py_lane_context(
 # not a setting: the backfill's second resolution walks as many levels down as a file's
 # hierarchy read climbs (base, grandparent, great-grandparent), so the two must not drift
 PY_BASES_DEPTH = 3
+# not a setting: the rows one level of a file's hierarchy read keeps and the class ids it
+# binds, which decide the bases a file resolves
+PY_BASES_ROWS = 2000
+PY_BASES_IDS = 400
+
+
+def py_base_names(pf: ParsedFile) -> list[str]:
+    """The bare names of the bases `pf`'s heritage clauses name."""
+    return [base.rsplit(".", 1)[-1].split("::")[-1] for _derived, base in pf.inherits]
+
+
+def py_base_ids(pf: ParsedFile, name_table: dict[str, list[tuple[str, str, str]]]) -> list[str]:
+    """The ids of the classes `pf`'s heritage clauses name: the first level of its hierarchy
+    read."""
+    return [c[0] for bare in py_base_names(pf) for c in name_table.get(bare, []) if c[2] == "class"]
+
+
+def py_bases_level(ids: list[str], seen: set[str]) -> list[str]:
+    """The ids one level of a file's hierarchy read binds: those of `ids` no earlier level
+    read, the first `PY_BASES_IDS` of them."""
+    return [i for i in dict.fromkeys(ids) if i not in seen][:PY_BASES_IDS]
+
+
+def py_bases_next(rows: list[dict[str, Any]]) -> list[str]:
+    """The ids the next level reads: the bases one level's rows name."""
+    return [str(r["to_symbol_id"]) for r in rows if r.get("to_symbol_id")]
 
 
 async def _py_class_bases(
@@ -141,17 +167,15 @@ async def _py_class_bases(
     heritage clauses name and their bases, from the `inherits` rows — so
     `self.process()` in a compiler subclass reaches `Compiled.process` two files up, and
     `super().__init__()` a mixin's. One keyed edge read per level, `PY_BASES_DEPTH`
-    levels, only for files with clauses."""
+    levels, only for files with clauses; a round answers them from its own reads
+    (`RoundReads.prefetch`)."""
     if not pf.inherits:
         return {}
-    ids: list[str] = []
-    for _derived, base in pf.inherits:
-        bare = base.rsplit(".", 1)[-1].split("::")[-1]
-        ids.extend(c[0] for c in name_table.get(bare, []) if c[2] == "class")
+    ids = py_base_ids(pf, name_table)
     out: dict[str, list[str]] = {}
     seen: set[str] = set()
     for _ in range(PY_BASES_DEPTH):
-        wanted = [i for i in dict.fromkeys(ids) if i not in seen][:400]
+        wanted = py_bases_level(ids, seen)
         if not wanted:
             break
         seen.update(wanted)
@@ -162,18 +186,16 @@ async def _py_class_bases(
                 wanted,
                 direction="callees",
                 edge_kinds=["inherits"],
-                limit=2000,
+                limit=PY_BASES_ROWS,
             )
         except Exception as e:  # noqa: BLE001 — a missing hierarchy costs recall, not the file
             logger.debug("code ingest: inherits read failed for %s: %s", pf.path, e)
             break
-        ids = []
         for r in rows:
             frm, to = str(r.get("from_qualified_name") or ""), str(r.get("to_qualified_name") or "")
             if frm and to and to not in out.setdefault(frm, []):
                 out[frm].append(to)
-            if r.get("to_symbol_id"):
-                ids.append(str(r["to_symbol_id"]))
+        ids = py_bases_next(rows)
     return out
 
 
@@ -628,6 +650,74 @@ async def _go_service_context(
 _EMBED_PATHS_CAP = 4000
 
 
+def _go_receiver_rows(
+    pf: ParsedFile,
+    name_table: dict[str, list[tuple[str, str, str]]],
+    rows: list[dict[str, Any]],
+    own: str,
+    packages: dict[str, str],
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Keep signatures by ID and only unambiguous receiver declarations by name."""
+    from server.code.domain.extract.go_implementors import (
+        agreed_receiver_rows,
+        declaration_signature,
+        receiver_dependencies,
+        receiver_owners,
+        type_element,
+    )
+    from server.code.domain.extract.go_receivers import UNRESOLVED_RECEIVER
+
+    # The compiler keeps its own ID, but the parser signature names types
+    # relative to its dotted package, even on a joined compiler row.
+    rows = [
+        {**r, "qualified_name": r["parser_name"]}
+        if r.get("parser_name")
+        and r.get("signature_tier") == "treesitter"
+        and len(r.get("tier_ids") or ()) == 2
+        else r
+        for r in rows
+    ]
+    tagged = any(" [go:build " in s.signature for s in pf.symbols) or any(
+        r["kind"] != "function" and " [go:build " in str(r.get("signature") or "") for r in rows
+    )
+    needed, reached = receiver_dependencies(pf, rows) if tagged else ({}, set())
+    # An untagged dependency can supply the embeds for a tagged alias.
+    scoped = {qn.rpartition("::")[2] for qn in reached}
+    for name in {r["name"] for r in rows if r["kind"] in ("type", "struct")}:
+        if any(kind == "interface" for _, _, kind in name_table.get(name, ())):
+            scoped.add(name)
+    keep = receiver_owners(pf, name_table, packages, own, scoped) if scoped else set()
+    by_id = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        kind, qn = row["kind"], row["qualified_name"]
+        symbol_id = str(row["symbol_id"])
+        signature = str(row.get("signature") or "")
+        declaration = declaration_signature(signature)
+        by_id[symbol_id] = declaration
+        # Only the promotion walk needs a single owner across packages.
+        # Element and field maps retain the actual package qualifier.
+        if kind in ("struct", "type") and row["name"] in scoped and not type_element(signature):
+            required = needed.get(row["name"])
+            if qn not in keep or (required and required != {qn}):
+                continue
+        if kind in ("struct", "type", "const", "var", "field"):
+            # Preserve unrelated rows. A qualifier in a newly enabled chain
+            # belongs to its declaring file, which may import another package.
+            if qn in reached and "." in declaration:
+                row = {**row, "unresolved": True}
+            # The qualified field map checks the owner's package. The
+            # lookup by ID alone cannot prove a promoted field is local.
+            if (
+                kind == "field"
+                and qn in reached
+                and (row.get("unresolved") or qn.partition("::")[0] != own)
+            ):
+                by_id[symbol_id] = UNRESOLVED_RECEIVER
+            groups.setdefault(qn, []).append(row)
+    return by_id, agreed_receiver_rows(pf, name_table, groups)
+
+
 async def _go_rows(
     repo: CodeRepo,
     org: str,
@@ -706,10 +796,9 @@ async def _go_lane_context(
         candidate_method_keys,
         go_clauses_of,
         implementor_type_names,
+        receiver_bindings,
         struct_embeds,
         type_alias_target,
-        type_element,
-        value_type,
     )
     from server.code.domain.extract.lang_go import go_package_context
 
@@ -734,36 +823,33 @@ async def _go_lane_context(
     if reads:
         lane_context["go_range_reads"] = reads
     if wanted:
-        lane_context["go_method_sigs"] = {
-            str(r["symbol_id"]): str(r.get("signature") or "") for r in rows
-        }
+        own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
+        packages = lane_context["go_clauses"] | lane_context["go_packages"]
+        lane_context["go_method_sigs"], rows = await off_loop(
+            _go_receiver_rows,
+            pf,
+            name_table,
+            rows,
+            own,
+            packages,
+        )
         # The types each bound struct embeds, from its row
         embeds = {
             str(r["qualified_name"]): struct_embeds(str(r.get("signature") or ""))
             for r in rows
-            if r.get("kind") == "struct"
+            if r.get("kind") == "struct" and not r.get("unresolved")
         }
         lane_context["go_struct_embeds"] = {qn: e for qn, e in embeds.items() if e}
-        # This package's consts / vars by declared type, and the element type of every
-        # named container the file's types name
-        own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
-        lane_context["go_value_types"] = {
-            str(r["name"]): value_type(str(r.get("signature") or ""))
-            for r in rows
-            if r.get("kind") in ("const", "var")
-            and str(r["qualified_name"]).partition("::")[0] == own
-            and value_type(str(r.get("signature") or ""))
-        }
-        lane_context["go_type_elems"] = {
-            str(r["name"]): type_element(str(r.get("signature") or ""))
-            for r in rows
-            if r.get("kind") == "type" and type_element(str(r.get("signature") or ""))
-        }
+        lane_context["go_value_types"], lane_context["go_type_elems"] = receiver_bindings(
+            rows, own, packages
+        )
         # `type Dynamic = Variant` — the typed rung follows it
         lane_context["go_type_aliases"] = {
             str(r["qualified_name"]): type_alias_target(str(r.get("signature") or ""))
             for r in rows
-            if r.get("kind") == "type" and type_alias_target(str(r.get("signature") or ""))
+            if r.get("kind") == "type"
+            and not r.get("unresolved")
+            and type_alias_target(str(r.get("signature") or ""))
         }
     if sites:
         lane_context.setdefault("go_type_elems", {}).update(sites)

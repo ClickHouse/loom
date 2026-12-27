@@ -81,6 +81,7 @@ from server.erasure.store.predicates import (
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
     EVENT_AUDIENCE_USER,
+    EVENT_USER_FORMS,
     JOB_PERSON,
     NS_EQ,
     NS_IN,
@@ -290,17 +291,33 @@ _EVENT_REFS_SCRUB = (
 )
 # One UPDATE: the identity column and what the row pointed at.
 EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
-# A user erasure's ledger rows: the user's own calls, by `user_id` or as the end user
-# (`subject` `user:<user_id>`), and the calls answered to them under any of their spellings.
-_USER_EVENTS = (
-    "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
-    f"OR {EVENT_AUDIENCE_USER})"
+# The entries that hold a user by value, on the request side and the result side.
+_ARGS_USER = frozenset({"subject", "read_user_id"})
+ARGS_USER_KEYS: tuple[str, ...] = tuple(
+    sorted(_ARGS_USER | {RESULT_PREFIX + name for name in _ARGS_USER})
 )
-# The user erasure's: a call answered to the user keeps its caller's `user_id` and
-# `subject`, so erasing one user never rewrites another's identity.
+_ARGS_USER_IN = ", ".join(f"'{k}'" for k in ARGS_USER_KEYS)
+# An entry `(k, v)` of a row's `args` that names the user: its value is a spelling that
+# names the user and nobody else (`naming`), alone or after `user:`.
+_ENTRY_NAMES_USER = f"k IN ({_ARGS_USER_IN}) AND has({EVENT_USER_FORMS}, lowerUTF8(v))"
+# The user's own call, by `user_id` or as the end user (`subject` `user:<user_id>`), or a
+# call answered to them under any of their spellings.
+_USER_BY_COLUMN = f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {EVENT_AUDIENCE_USER})"
+# A user erasure's ledger rows: those, and a call of another caller with an entry that
+# names the user.
+_USER_EVENTS = (
+    f"org = {{org:String}} AND ({_USER_BY_COLUMN} "
+    f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args))"
+)
+# The user erasure's. A row a column selects loses what it pointed at; a row selected by
+# an entry alone loses the entries that name the user and the digest of its arguments,
+# and keeps its caller's `user_id` and `subject`, its `memory_key` and every other entry.
 _USER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
-    f"'{ERASED}', user_id), {_EVENT_REFS_SCRUB}, "
+    f"'{ERASED}', user_id), "
+    f"memory_key = if({_USER_BY_COLUMN} AND memory_key != '', '{ERASED}', memory_key), "
+    f"args = mapApply((k, v) -> (k, if((({_USER_BY_COLUMN} AND k IN ({_ARGS_SCRUB_IN})) "
+    f"OR ({_ENTRY_NAMES_USER}) OR k = '_sha256') AND v != '', '{ERASED}', v)), args), "
     f"subject = if(subject = {{p:String}}, '{ERASED}', subject), "
     f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience)"
 )
@@ -315,6 +332,7 @@ async def scrub_events_by_user(
     org: str,
     user_id: str,
     spellings: Sequence[str],
+    naming: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
@@ -324,22 +342,36 @@ async def scrub_events_by_user(
     another caller made and answered to them
     loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
     and what it pointed at, since what it read was read for them, and keeps its caller's
-    `user_id` and `subject`. Preserves aggregate cost rollups; removes the identity and
-    what it pointed at. Then the user's rows of the hourly spend rollup (`_delete_spend`),
-    which hold the user_id in their sort key."""
+    `user_id` and `subject`. Any other call of the org with an entry under a key of
+    `ARGS_USER_KEYS` whose value is one of `naming`, alone or after `user:`, loses each
+    such entry and the digest of its arguments, and keeps its caller's `user_id` and
+    `subject`, its `memory_key` and every other entry. `naming` holds the spellings that
+    name the user and nobody else, lower-cased: an entry holds what its caller typed, and
+    one under a spelling another account holds stays as written. Preserves aggregate cost
+    rollups; removes the identity and what it pointed at. Then the user's rows of the
+    hourly spend rollup (`_delete_spend`), which hold the user_id in their sort key."""
     ch = ch or _default_client()
-    params = {"org": org, "uid": user_id, "p": "user:" + user_id, "spellings": list(spellings)}
+    params = {
+        "org": org,
+        "uid": user_id,
+        "p": "user:" + user_id,
+        "spellings": list(spellings),
+        "naming": list(naming),
+    }
     total = 0
-    for table in EVENT_TABLES:
-        total += await count_then_mutate(
-            table,
-            count_where=_USER_EVENTS,
-            mutation=_USER_EVENTS_SCRUB,
-            mutation_where=_USER_EVENTS,
-            params=params,
-            final=False,
-            ch=ch,
-        )
+    # Each count reads the `args` of every row of the org: the DDL class's deadline, as a
+    # delete's.
+    with statement_timeout(class_timeout_s("ddl")):
+        for table in EVENT_TABLES:
+            total += await count_then_mutate(
+                table,
+                count_where=_USER_EVENTS,
+                mutation=_USER_EVENTS_SCRUB,
+                mutation_where=_USER_EVENTS,
+                params=params,
+                final=False,
+                ch=ch,
+            )
     return total + await _delete_spend(ch, _USER_SPEND, {"org": org, "uid": user_id})
 
 
@@ -1167,7 +1199,7 @@ class FillWait(NamedTuple):
 
 
 def _fill_wait(slot: str, limit_s: int) -> FillWait:
-    sql = fill_wait_sql("loom.chunk_vector_state", slot=slot, limit_s=limit_s)
+    sql = fill_wait_sql("loom.chunk_vector_state", slots=(slot,), limit_s=limit_s)
     return FillWait(
         slot,
         limit_s,
@@ -1194,7 +1226,7 @@ async def fill_wait_seconds(
         return 0.0
     if pg.enabled():
         return await pg_state.fill_wait_seconds(
-            org, namespaces, slot=wait.slot, limit_s=wait.limit_s
+            org, namespaces, slots=(wait.slot,), limit_s=wait.limit_s
         )
     client = ch or _default_client()
     with own_write_reads():

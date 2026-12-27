@@ -165,6 +165,17 @@ def test_a_live_quote_matches_the_rows_of_the_call_it_names():
     assert missed.failure == "quote_not_found"
 
 
+def test_a_live_quote_copied_across_a_line_break_carries_the_form_the_rows_hold() -> None:
+    r"""A live citation's quote that verifies only as the text its `\n` encodes carries
+    that text, as a doc citation's does."""
+    rows = [{"ticket": "T-1", "state": "waiting on the courier\npickup"}]
+    call = _ticket_call("T-1", receipt={"digest": DIGEST}, rows=rows)
+    receipt = _receipt("live.query", live_cites.annotate({"calls": [call]}))
+    cited = r'[live:0123456789ab | "T-1 waiting on the courier\npickup"]'
+    (verified,) = citations_of(cited, [receipt])
+    assert (verified.verified, verified.quote) == (True, "T-1 waiting on the courier\npickup")
+
+
 def test_a_live_quote_matches_a_csv_call_and_a_table_call_with_its_constants():
     csv = _ticket_call(
         "T-1", receipt={"digest": DIGEST}, rows="ticket,state\nT-1,waiting on the courier pickup\n"

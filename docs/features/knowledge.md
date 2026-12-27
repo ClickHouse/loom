@@ -545,6 +545,15 @@ operation.
   requests are offered only on a restricted namespace; Edit items changes each team's
   data sets, and the source's details list its teams
   ([a tracker's teams](#syncing-a-trackers-teams)).
+- An issue's history: a `github` source and a tracker source of teams list each issue's
+  field changes after its comments under **History**, each with who made it and when,
+  for the fields `kind_options.issue_event_fields` names: status, resolution and
+  assignee where the kind reports them by default, and `[]` reads none.
+  `loom knowledge source update --namespace eng --name issues --kind-option 'issue_event_fields:=["status","labels"]'`
+  sets them; in the dashboard, the **History fields** checkboxes of Add a source and
+  Edit items. `loom knowledge source inspect` prints `History fields:`. A changed list
+  writes each issue again
+  ([issue history](../architecture/discussion-contract.md#issue-history)).
 - A tracker source read with an app's client credentials:
   `loom knowledge source add --kind linear --credential-file <file>` or
   `loom knowledge source rotate --credential-file <file>`, the file holding
@@ -6863,19 +6872,19 @@ only ask for the more exact method. `coverage.legs[].vector` names a scan as it 
 `codes_first` reads full precision, and is named `exact`, while the codes are switched
 off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts.
 
-| `reason`           | The namespace was ranked by its scan because                                                                                                                                                                                                                                     | In `degraded` |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model                                                                                                                                                                    | no            |
-| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                   | no            |
-| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; the caller's reads leave rows of a clustered namespace out; or a filtered read of the index came back short           | no            |
-| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows, or their count failed                                                                                                                                                                         | no            |
-| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                                                                                           | no            |
-| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                                                                                       | no            |
-| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                                                                                          | no            |
-| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                            | yes           |
-| `cold`             | a ClickHouse replica has not loaded the index's graphs since it started or dropped them from its cache, or a read of the index passed `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, after which the index is left for 30 s ([warm-up](document-vector-search.md#warm-up-after-a-restart)) | no            |
-| `failed`           | a read of the index, the clusters or the coded copy failed or could not fill the page, or a read of the clusters or the copy passed its one-second limit; that read is left for 30 s                                                                                             | yes           |
-| `below_min_size`   | the namespace follows the documents default, `hnsw`, and holds fewer chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, so no graph is built for it ([document vector search method](document-vector-search.md))                                                              | no            |
+| `reason`           | The namespace was ranked by its scan because                                                                                                                                                                                                                                  | In `degraded` |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model; or, past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, its graph waits for its coded copy's clusters to be verified (status reason `copy_not_clustered`)           | no            |
+| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                | no            |
+| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; the caller's reads leave rows of a clustered namespace out; or a filtered read of the index came back short        | no            |
+| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows, or their count failed                                                                                                                                                                      | no            |
+| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                                                                                        | no            |
+| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                                                                                    | no            |
+| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                                                                                       | no            |
+| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                         | yes           |
+| `cold`             | a ClickHouse replica has not loaded the index's graphs since it started or dropped them from its cache, or a read of the index passed `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, after which the index is left for 30 s ([warm-up](document-vector-search.md#warm-up-and-fallback)) | no            |
+| `failed`           | a read of the index, the clusters or the coded copy failed or could not fill the page, or a read of the clusters or the copy passed its one-second limit; that read is left for 30 s                                                                                          | yes           |
+| `below_min_size`   | the namespace follows the documents default, `hnsw`, and holds fewer chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, so no graph is built for it ([document vector search method](document-vector-search.md))                                                           | no            |
 
 A filtered search reads the index when its filters keep at least
 `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that
@@ -8211,13 +8220,17 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `snippet_truncated`, `text_range` and `next`.
 
 `knowledge.get` takes `fields` too: the answer keeps the named fields beside `found`,
-`source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
-`your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
-`history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
-with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
-answer whose `fields` leave out `content` covers the whole span in one page, and a
-`cut.next` carries the call's `fields`.
+`source_uri`, `namespace`, `source_class` and the rest of the document's information-flow
+label (`audience_label`, `machine_authored`, `_meta`), on an item of a read of several
+its `deferred`, what says which answer it is (`replaced_by`, `your_draft`, `draft`, and
+on a read at another time `as_recorded`, `since` and `history_coverage`) and what says
+which span it holds and how the read continues (`range`, `complete`, `evidence`,
+`body_total`, `truncated`, `cut`, `set_changed`), a labelled document's `label`, with
+`fresh` what the source read now or why it was not read (`fresh`, `fresh_unavailable`),
+with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count` (a read
+at another time names in `ignored_args` what it does not read), and the `audience` the
+answer was served for. An answer whose `fields` leave out `content` covers the whole span
+in one page, and a `cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 
@@ -9819,12 +9832,12 @@ document's record is parsed again
 
 `knowledge.citations.check` takes up to 50 citations, each a reference to a document and
 the words quoted from it, and answers for each one whether those words are in the
-revision it cites. It calls no model and no embedder, stores nothing and returns no
-document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
-over MCP through `loom_op`. In the dashboard, a document's preview on the Documents page has
-**Check a quote**, which sends one quote for the document shown and shows the sentence
-of the extracted text a found quote stands in. Citations of code go to
-`code.verify_citations`.
+revision it cites. It calls no model and no embedder and returns no document text; a
+`found` citation records a credit of its document, with no text. It is called by name:
+over HTTP, through the SDKs and `loom call`, and over MCP through `loom_op`. In the
+dashboard, a document's preview on the Documents page has **Check a quote**, which sends
+one quote for the document shown and shows the sentence of the extracted text a found
+quote stands in. Citations of code go to `code.verify_citations`.
 
 A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
 `version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
@@ -9935,10 +9948,14 @@ is counted as an ingested file. From a checkout,
 `pytest tests/unit/test_citation_check_fixtures.py -q` asserts these counts, and with
 `-s` it prints them by format and write path.
 
-**What a verdict does.** The op stores nothing and changes nothing, and a record that
-acts on a verdict says so where it is described: the curator's
-[draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
-when each quote it rests on reads `found`, and its
+**What a verdict does.** The op changes nothing. Each `found` citation records one
+citation credit of its document against the caller's run (the run bound to the request:
+the `X-Loom-Run-Id` header, or an MCP session's run; else `req:<request id>`): the
+document, the cited revision and the caller, never the quote
+([citation credits](../architecture/read-receipts.md#citation-credits)). No answer
+carries a credit. A record that acts on a verdict says so where it is described: the
+curator's [draft step](../architecture/curator.md#the-draft-step) writes a drafted
+answer only when each quote it rests on reads `found`, and its
 [correction step](../architecture/curator.md#prepared-corrections) submits a plan only
 when each quote of the plan does.
 
@@ -10018,7 +10035,10 @@ stand in the draft:
 
 A marker stays on one line. An address, a section, a memory key and a path hold no
 square bracket, so a marker left open is not a citation and the next marker is found on
-its own. A bare link ends at the first space, quote, square or angle bracket,
+its own. An address or a section never runs on into a `| "` that opens a quote, so a
+marker whose quote holds a double quote or runs past 2,000 characters is not a citation,
+nor is a `[help:...]` marker with a quote; a link inside such a marker reads as a bare
+link. A bare link ends at the first space, quote, square or angle bracket,
 parenthesis or backtick, at a character no URL holds (`{`, `}`, `|`, `\`, `^`), and at a
 typographic quote or a full-width punctuation mark or bracket, such as `”` or `。`. So a
 link in a code span, in emphasis or before a full-width full stop reads as the bare
@@ -10140,7 +10160,9 @@ the namespace's document heads. The text read is the one `knowledge.get` uses: u
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
 confirms that with one more read and leaves the document out of its answer, as it does
 for every caller; it writes nothing to Postgres. For its documents a call leaves only
-its ledger row and the audit rows above, and no
+its ledger row, the audit rows above and one
+[citation credit](../architecture/read-receipts.md#citation-credits) per document a
+`found` citation cites (no text), and no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
 part of the document. Each `memory.get` read a draft's memory citations ask for leaves
 the decision row of a history policy rule that judges it and, once admitted, the read
@@ -11029,6 +11051,12 @@ the replay cache cannot answer under the ClickHouse authority, runs the move aga
 document that moved the first time answers `not_found`. Under the Postgres authority each of
 the two writes is its own commit. The ordering and what a cut-off move leaves are in
 [failure and recovery](../architecture/failure-and-recovery.md#knowledge-move).
+
+A move is audited in both places: the op's own `knowledge.move` row where the documents
+were names where they went (`to_namespace`), and a row where they went names where they
+came from (`from_namespace`). Each name is answered only to a caller who reads that
+namespace, and blank to any other, by `audit.list`, `erasure.export` and the audit tail of
+`namespace.snapshot` ([reading the trail](./observability/audit.md#reading-the-trail)).
 
 ### Documents under legal hold
 

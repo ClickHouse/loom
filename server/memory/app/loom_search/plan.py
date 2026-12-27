@@ -390,6 +390,26 @@ async def build_plan(
     )
 
 
+def memory_address(addressed: str, names: Sequence[str] | None, read: Sequence[str]) -> str:
+    """The address a named memory search uses both to park a page and to read it.
+    The addressed namespace is eligible only within the memory leg's limit."""
+    if names and addressed not in read:
+        return names[0]
+    return addressed
+
+
+async def page_address(input: SearchInput, named: Named) -> str | None:
+    """An agent continues from its home even if it searched a team alone. Use
+    the same readable names and limit as the first page, before reading a blob."""
+    names = named.readable
+    if names is None:
+        return input.namespace
+    if not names:
+        return None
+    read, _, _ = await _fanout(input, names, None)
+    return memory_address(input.namespace, names, read)
+
+
 async def _fanout(
     input: SearchInput, names: tuple[str, ...] | None, instants: Instants | None
 ) -> tuple[list[str], list[str], Literal["this", "all_mine"]]:

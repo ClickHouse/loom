@@ -175,8 +175,8 @@ export function VocabularyToolbar({
   onStarter: () => void;
   onExport: () => void;
   onApply: () => void;
-  /** The org scope's Show reach: each row then counts the namespaces that copy, hide or
-   *  shadow its term. */
+  /** The org scope's Show reach: each term the org layer holds a row of then counts the
+   *  namespaces that copy, hide or shadow it. */
   reach?: { on: boolean; onChange: (on: boolean) => void };
   /** The list holds only the terms the org changed in the last 7 days (`?changed=7d`). */
   changed?: boolean;

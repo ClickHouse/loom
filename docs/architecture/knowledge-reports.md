@@ -10,12 +10,19 @@ document that now holds the knowledge. A reporter lists the reports they filed w
 same op. A report never edits its target; the fix is an ordinary memory or document write.
 A participant who reads a meeting, a thread or a decision from one asks its admins to
 remove it, or their words in it, with a [removal request](#removal-requests): a report of
-kind `remove` that an admin resolves with what was done.
+kind `remove` that an admin resolves with what was done. A person's `wrong` label on an
+assistant answer (`assistant.feedback.submit`) files a review draft on each verified item
+the answer cited that the labeler reads, skipping an item whose namespace's rules deny the
+call or whose cited version has moved: an open `incorrect` report with the labeler as its
+reporter, written under the server's own `actor` `process:answer-feedback` with
+`source_class` `derived`, since the server, not the labeler, composes its text
+([review drafts](assistant.md#review-drafts-and-answer-reports)).
 
 ```mermaid
 flowchart LR
     A["agent or client"] -->|"knowledge.reports.submit"| R["loom.knowledge_reports"]
     P["participant (viewer)"] -->|"knowledge.reports.request_removal"| R
+    L["person labelling an answer"] -->|"assistant.feedback.submit: wrong"| R
     R -->|"knowledge.reports.list / get"| M["maintainers (admins)"]
     R -->|"knowledge.reports.list / get: their own"| A
     M -->|"knowledge.reports.update"| R

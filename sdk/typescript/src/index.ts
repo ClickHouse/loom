@@ -28,6 +28,9 @@ export type {
   AssistantUsage,
   ChartDropped,
   CitationDecision,
+  DecisionHistory,
+  HistoryVersion,
+  VersionState,
 } from "./assistant.js";
 export type { Postable } from "./audience.js";
 export {

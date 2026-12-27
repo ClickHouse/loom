@@ -15,7 +15,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.auth.bot_flags import ActingFor, MaxRole
+from server.auth.bot_flags import ActingFor, FlagsState, MaxRole
+from server.auth.namespace_labels import WriteLabelsState
 from server.auth.reach import Mode
 
 
@@ -84,10 +85,9 @@ class WhoamiAnswer(_Answer):
     impersonated_by: str = ""
     act: str = ""
     acting_for_mode: Mode = "own"
-    # `bot_flags.state()` and `namespace_labels.capability()`.
-    bot_flags: Literal["pending", "enforced"] = "pending"
+    bot_flags: FlagsState = "pending"
     sender_constrained: bool = False
-    write_labels: Literal["pending", "enforced"] = "pending"
+    write_labels: WriteLabelsState = "pending"
     declassifies: bool = False
     audience: str | None = None
     private_notes: PrivateNotes | None = None
@@ -96,6 +96,9 @@ class WhoamiAnswer(_Answer):
     acted_for_active: bool = False
     ceiling_access: list[CeilingAccess] = Field(default_factory=list)
     delegation_id: str = ""
+    # On a delegation token, whether its bot is a client on the person's device that holds
+    # no key (`public`), read from the bot's row.
+    client_kind: Literal["public", "confidential"] = "confidential"
     # ISO 8601 in UTC with milliseconds; null for a token minted before the claim existed.
     consent_expires_at: str | None = None
     renewal_link: str = ""

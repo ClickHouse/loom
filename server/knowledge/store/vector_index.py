@@ -90,9 +90,9 @@ _OF_MODEL = "embedding_model = {model:String} AND embedding_dim = {dim:UInt16}"
 _INDEXABLE = f"{_OF_MODEL} AND hidden = 0"
 # Every statement that writes index rows inside ClickHouse picks their chunk rows on
 # `loom.chunks` and takes each one's vector from its copy row (`vector_copy.keyed_copy_sql`):
-# a chunk stores none of its own once its copy holds it. These are the chunk columns the
-# pick reads, and what an index row takes of them. A copy within one (org, namespace)
-# also picks the chunks' time and stamps, which its rows copy (`_TAKEN`).
+# a chunk may store none of its own (`vector_copy.drops_vector`). These are the chunk
+# columns the pick reads, and what an index row takes of them. A copy within one (org,
+# namespace) also picks the chunks' time and stamps, which its rows copy (`_TAKEN`).
 _PICKED = (
     "org, namespace, embedding_model, embedding_dim, source_uri, chunk_idx, doc_version, "
     "agent, user_id, session_id"
@@ -294,6 +294,18 @@ LIVE_UNEXPIRED_CHUNKS = f"{LIVE_CHUNKS} AND {UNEXPIRED_SQL}"
 WRITTEN_7D = (
     f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} "
     "AND created_at >= now() - INTERVAL 7 DAY"
+)
+
+
+# The namespace's searches of the last day, and those whose vector leg a graph could not
+# serve and its fallback answered (`out_vector_fallback`, `request_work.note_vector_fallback`):
+# what a dry run of a fallback weighs.
+FALLBACK_SEARCHES = (
+    "SELECT count() AS searches, countIf(args['out_vector_fallback'] != '') AS fell_back "
+    "FROM loom.agent_events "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND ts > now64(3) - INTERVAL 1 DAY "
+    "AND operation IN ('knowledge.search', 'search.query')"
 )
 
 
@@ -715,6 +727,16 @@ async def written_7d(org: str, namespace: str, *, model: str, ch: _CHClient | No
         WRITTEN_7D, {"org": org, "ns": namespace, "model": model}
     )
     return int((row or {}).get("n") or 0)
+
+
+async def fallback_searches(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """The namespace's searches of the last day, and of them those its fallback answered."""
+    row = await (ch or _default_client()).query_one(
+        FALLBACK_SEARCHES, {"org": org, "ns": namespace}
+    )
+    return int((row or {}).get("searches") or 0), int((row or {}).get("fell_back") or 0)
 
 
 async def stored_key(

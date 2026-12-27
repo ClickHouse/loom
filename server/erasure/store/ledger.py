@@ -23,6 +23,7 @@ from server.erasure.domain.ledger_sql import (
     FENCE_SCOPE_VALUE,
     LIVE_LEDGER_DAYS,
     LIVE_SESSION_ROWS,
+    NOT_ABANDONED,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
     unfinished_reaching_params,
@@ -401,14 +402,17 @@ async def unfinished_since(
     margin_s: int,
     *,
     limit: int | None = None,
+    skip_abandoned: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The org's erasures that had not finished by `since_s` (ClickHouse clock, seconds):
     in progress, failed, or completed after `since_s - margin_s`, at most `limit` of
-    them; never a session saga, which deletes only raw turns that neither caller (the
-    answer cache, originals) reads. Each row has `erasure_id`, `scope_type`, `scope_value`
-    and `state`. Read with sequential consistency: a fence on it must see an erasure
-    another replica just registered."""
+    them; never a session saga, which deletes only raw turns that no caller (the answer
+    cache, originals, the answer record, the close of an answer report) reads.
+    `skip_abandoned` leaves out a saga the recovery worker gave up on; resumed, it is
+    `in_progress` again. Each row has `erasure_id`, `scope_type`, `scope_value` and
+    `state`. Read with sequential consistency: a fence on it must see an erasure another
+    replica just registered."""
     ch = ch or _default_client()
     limit_clause = f"LIMIT {int(limit)}" if limit is not None else ""
     with sequential_reads():
@@ -417,10 +421,17 @@ async def unfinished_since(
             SELECT toString(id) AS erasure_id, scope_type, {FENCE_SCOPE_VALUE} AS scope_value,
                    toString(status) AS state
             FROM loom.erasure_requests FINAL
-            WHERE org = {{org:String}} AND {UNFINISHED_SINCE} AND scope_type != 'session'
+            WHERE org = {{org:String}} AND {UNFINISHED_SINCE} AND {NOT_ABANDONED}
+              AND scope_type != 'session'
             {limit_clause}
             """,
-            params={"org": org, "since": int(since_s), "margin": int(margin_s)},
+            params={
+                "org": org,
+                "since": int(since_s),
+                "margin": int(margin_s),
+                "skip_abandoned": skip_abandoned,
+                "abandoned": ABANDONED_REASON_PREFIX,
+            },
         )
 
 

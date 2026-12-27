@@ -55,22 +55,21 @@ neither key, and a server that predates them returns neither
 ([chat app identity](../architecture/security.md#chat-app-identity)).
 
 `GET /v1/whoami` also returns `bot_flags`, whether every replica enforces bot flags
-(`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim of
-the same name, `write_labels`, whether a write is labelled with the namespaces its
+(`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim
+of the same name. `write_labels` says whether a write is labelled with the namespaces its
 caller read ([labels](../architecture/labels.md); `pending` or `enforced`, as
-`ops.capabilities` reports it), and `declassifies`, whether the token's own subject has
+`ops.capabilities` reports it). `declassifies` says whether the token's own subject has
 labelled outputs to review: it holds the declassify role of a label namespace in use, or
 answers for a target with a derived shadow or `declassify_review`
 ([labelled outputs](../architecture/labels.md#labelled-outputs)). A bot's token (an `sa:`
 subject) gets `flags` too, the flags the token carries in the shape `/v1/admin/bots.list`
-lists them: `read_only`, `grants_only`,
-`grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
-`require_audience`, `companion_writer`, `declares_derivation`, `isolates_contexts` and
-`unknown`. A bot token with a flag this server does not enforce, or
-a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with
-`reason: bot_flags_pending` and `Retry-After: 30`, here and on every route, so `unknown` is
-always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a 503 whose
-`detail` names the flags, with the same `Retry-After`.
+lists them: `read_only`, `grants_only`, `grants_only_max_role` (`viewer` or `writer`),
+`acting_for` (`attribution` or `strict`), `require_audience`, `companion_writer`,
+`declares_derivation`, `isolates_contexts` and `unknown`. A bot token with a flag this
+server does not enforce, or a flag name or value it cannot read, is answered 503
+`AUTH_UNAVAILABLE` with `reason: bot_flags_pending` and `Retry-After: 30`, here and on
+every route, so `unknown` is always empty in a whoami answer. A SCIM route answers it in
+SCIM's error form, a 503 whose `detail` names the flags, with the same `Retry-After`.
 `act` and `acting_for_mode` say who acts in a call sent with this request and how, as the
 op endpoint resolves the token and `X-Loom-On-Behalf-Of`: `""` and `own` for a caller
 reading as itself; for a delegation token the bot that holds it and reads as the person in
@@ -82,7 +81,9 @@ strictly that carries namespace roles, lists those roles, which bound every call
 says whether that subject holds a grant of its own (not through a group, `everyone` or a
 public grant) of at least viewer on a namespace of the caller's token, or on a collection
 above one; null when it cannot be read. A delegation token also gets `delegation_id`, the consent it
-reads under, and `consent_expires_at`, when that consent ends (null for a token minted
+reads under, `client_kind`, `public` when its bot is a client on the person's device that
+holds no key and `confidential` otherwise, read from the bot's row (503 when it cannot be
+read), and `consent_expires_at`, when that consent ends (null for a token minted
 without it). From `auth_delegation_renew_notice_days` before that end it also gets
 `renewal_link`, a page where the person extends the consent
 ([bots that read as a person](../architecture/delegation.md#renewal)).
@@ -919,12 +920,12 @@ however often it is sent with its key:
   a mirrored document before it is sent stores no answer either and runs again when
   repeated: a list of held values (`knowledge.source.held`) that holds such a document is
   one.
-- A call of an op that is not a content write stores no answer when it served an item
-  whose namespace could not be read: the stored answer would record less than the call
-  served, so a call repeated with the key runs again and marks its run incomplete again
-  ([run reads](../features/runs.md#run-reads-and-parent-runs)). A content write
-  (`memory.set`, `task.create`) stores its answer all the same, since running it again
-  would apply the write a second time.
+- A call that does not write, a content write's dry run included, stores no answer when
+  it served an item whose namespace could not be read: the stored answer would record less
+  than the call served, so a call repeated with the key runs again and marks its run
+  incomplete again ([run reads](../features/runs.md#run-reads-and-parent-runs)). A content
+  write (`memory.set`, `task.create`) stores its answer all the same, since running it
+  again would apply the write a second time.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a

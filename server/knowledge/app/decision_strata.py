@@ -48,6 +48,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.auth.context import current_auth
 from server.core import ch_params, leases
+from server.core.background import bounded_gather
 from server.core.ch import get_client
 from server.core.datetimes import (
     as_aware_utc,
@@ -110,8 +111,9 @@ LINKS_READ: Final = 32
 # claim, whose TTL is sized for it (`leases.claim_ttl_s`); each statement is bound to
 # `leases.statement_bound` of that TTL
 DRAW_WORK_S: Final = 48.0
-# not a setting: the documents a report holds in memory at once while it cuts names
+# not a setting: the documents one name read holds in memory while a report cuts names
 NAME_TEXTS_HELD: Final = 32
+NAME_READS_AT_ONCE: Final = 4  # not a setting: the name reads a report runs at once
 
 
 async def require_fleet() -> None:
@@ -165,8 +167,8 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     org, namespace = input.org, input.namespace
     claim = "decision-strata:" + json.dumps([org, namespace])
     # A lease has no fencing: `settle_writes` keeps the claim until an insert whose reply
-    # was lost can no longer land, so the next draw never reads no open task while an
-    # older draw's task row is still on its way.
+    # was lost can no longer land, so a later draw cannot miss a task row an earlier
+    # draw's insert may still land.
     ttl_s = leases.claim_ttl_s(DRAW_WORK_S)
     async with leases.holding(claim, ttl_s=ttl_s, settle_writes=True) as held:
         if not held:
@@ -527,13 +529,21 @@ async def _linked(out: _Draw, sampled: list[tuple[str, str]], mining: Sequence[s
     documents of the namespace's mining sources that one of its links names and no set
     holds yet. A document's links are read at every key a link names it by, as every link
     read keys it (`item_links_read.with_keys`: its address, its stored forms and the
-    addresses its aliases name), under the authority rule every link read takes
-    (`item_links_read.authority_terms`, every row a read serves); they and the documents
-    they name are read under the caller's label condition (`store.linked_addresses`,
-    `store.documents_at`)."""
+    addresses its aliases name), under the rows the one authority rule keeps with `all`
+    (`item_links_read.every_row_terms`); they and the documents they name are read under
+    the caller's label condition (`store.linked_addresses`, `store.documents_at`)."""
     refs = await item_links_read.with_keys(
         out.org,
-        [item_links_read.SeedRef(out.namespace, uri, uri, out.namespace, ()) for _, uri in sampled],
+        [
+            item_links_read.SeedRef(
+                namespace=out.namespace,
+                source_uri=uri,
+                address=uri,
+                shown_namespace=out.namespace,
+                keys=(),
+            )
+            for _, uri in sampled
+        ],
     )
     keys: dict[int, list[str]] = defaultdict(list)  # address key -> sampled item ids
     for (item_id, _), ref in zip(sampled, refs, strict=True):
@@ -541,14 +551,13 @@ async def _linked(out: _Draw, sampled: list[tuple[str, str]], mining: Sequence[s
             keys[k].append(item_id)
     if not keys:
         return
-    scope = await item_links_read.scope_over(out.org, [out.namespace])
     links = await store.linked_addresses(
         out.org,
         out.namespace,
         list(keys),
         seed=out.rule.seed,
         per=LINKS_READ,
-        terms=item_links_read.authority_terms(scope, "all"),
+        terms=item_links_read.every_row_terms(),
     )
     if not links:
         return
@@ -906,9 +915,9 @@ class _Names:
     """Who a gold span names in its item at the pinned revision: a whole turn's speaker,
     from the item's turn map (`maps`), or a span's characters, cut from its text as the
     span counts it (`ds.ItemText`), read only for the spans asked. Texts are read
-    `NAME_TEXTS_HELD` at a time and dropped once their names are cut, so a report holds
-    names, not documents. Only the items of `rows` are read; a span of another, or one
-    never asked, names no one."""
+    `NAME_TEXTS_HELD` a read, `NAME_READS_AT_ONCE` reads at a time, and dropped once their
+    names are cut, so a report holds names, not documents. Only the items of `rows` are
+    read; a span of another, or one never asked, names no one."""
 
     def __init__(
         self, org: str, rows: Mapping[str, Mapping[str, Any]], maps: Mapping[str, TurnMap]
@@ -918,19 +927,25 @@ class _Names:
 
     async def read(self, asked: Iterable[tuple[str, ds.Span]]) -> None:
         """Cut the name each span of characters among `asked` names, once, reading the
-        texts its items need `NAME_TEXTS_HELD` at a time."""
+        texts its items need `NAME_TEXTS_HELD` a read, `NAME_READS_AT_ONCE` reads at a
+        time."""
         wanted: dict[str, set[ds.Span]] = defaultdict(set)
         for i, span in asked:
             if not span.whole_turn and i in self.rows and (i, span) not in self.named:
                 wanted[i].add(span)
-        held = sorted(wanted)
-        for at in range(0, len(held), NAME_TEXTS_HELD):
-            part = held[at : at + NAME_TEXTS_HELD]
+
+        async def cut(part: list[str]) -> None:
             found = await item_texts(self.org, (self.rows[i] for i in part))
             for i in part:
                 text = found.get(ds.item_address(self.rows[i]), ds.NO_TEXT)
                 for span in wanted[i]:
                     self.named[(i, span)] = ds.person_named(span, text.of(span), self.turns(i))
+
+        held = sorted(wanted)
+        await bounded_gather(
+            NAME_READS_AT_ONCE,
+            (cut(held[at : at + NAME_TEXTS_HELD]) for at in range(0, len(held), NAME_TEXTS_HELD)),
+        )
 
     def turns(self, item_id: str) -> Sequence[Turn] | None:
         return ds.turns_of(self.maps.get(item_id))

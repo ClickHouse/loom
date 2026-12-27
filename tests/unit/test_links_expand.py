@@ -120,6 +120,7 @@ async def _plan(
     *,
     parked: Any = None,
     served: Any = None,
+    named: Any = None,
     knowledge: KnowledgeReads = ("pub",),
 ) -> Any:
     """A search.query plan of `request` for what is held now, by relevance, with no named
@@ -129,7 +130,9 @@ async def _plan(
         scope = SimpleNamespace(namespaces=list(knowledge))
     return SimpleNamespace(
         input=request,
+        parked=parked,
         namespace=request.namespace,
+        namespaces=(request.namespace,),
         view="full",
         order="relevance",
         instants=None,
@@ -698,6 +701,28 @@ async def test_a_search_hit_expands_where_its_item_is_stored(
     [item] = served["linked"]
     assert (item["edge"]["from"], item["edge"]["to"]) == ("drive/notes", "drive/plan")
     assert (item["node"]["namespace"], item["node"]["title"]) == ("team", "Plan")
+
+
+async def test_a_hit_its_own_document_places_reads_no_copy_of_its_address(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source registered in `team` holds an admitted copy of `drive/notes`, and `team`
+    holds a readable document of that address of its own. Fails when placing the hit
+    reads the copy's head too, a read in every mirror of the namespace's sources that a
+    hit whose own document is readable discards."""
+    world.reach.add("team")
+    world.mirror_sources[("acl-1", SID)] = "team"
+    world.doc(COPY, ns="acl-1", tags=(f"source-id:{SID}",), title="Notes")
+    world.admitted.add(("acl-1", COPY))
+    world.doc("drive/notes", ns="team", title="Notes")
+    world.doc("drive/todo", ns="team", title="Todo")
+    world.link("drive/notes", "drive/notes", "drive/todo", ns="team")
+
+    answer = await _knowledge(monkeypatch, [_hit("drive/notes", ns="team")], expand=EXPAND)
+
+    [served] = answer["results"]
+    assert _others(served) == ["drive/todo"]
+    assert [uris for _, uris in world.head_reads if COPY in uris] == []
 
 
 @pytest.mark.parametrize("unlisted", [OTHER, COPY])

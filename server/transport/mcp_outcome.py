@@ -233,6 +233,10 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     from server.memory.api.models_loom_search import SearchInput, memory_filter
 
     full = result.model_dump()
+    if mcp_tools.recall_connection(call.toolset):
+        # Cases need current evidence. Keep the fenced hits, but omit the rule to
+        # answer from memory alone before fitting either channel or marking the session.
+        full["memory"].pop("reader_instructions", None)
     asked = call.input_obj
     narrowed = memory_filter(asked) if isinstance(asked, SearchInput) else None
     ignored = search_ignored_block(call.op, call.arguments)

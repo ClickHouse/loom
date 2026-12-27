@@ -2,7 +2,7 @@
 
 A listing's tool schema holds the op's input fields minus a hidden list. Every name on the
 list comes from a declaration: the identity the server fills, a field's `MCP_HIDDEN` mark,
-the dashboard-only fields, the assistant toolset's argument tables, the `context` fixed
+the dashboard-only fields, the assistant and recall argument tables, the `context` fixed
 sets, the cuts of the tiers that list fewer options (`mcp_tools._UNLISTED_FIELDS`), and
 the list below of what the hand-written `loom_search` schema leaves out.
 `tests/unit/test_mcp_stable_parity.py` holds every listing that carries an op with a
@@ -17,16 +17,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from pydantic.fields import FieldInfo
-
 from server.operations.arguments import wire_fields
-from server.operations.base import MCP_HIDDEN, Operation
+from server.operations.base import Operation, marked_mcp_hidden
 from server.operations.toolsets import (
     _MCP_CONTEXT_OPS,
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     CONTEXT_TOOLSET,
     MCP_TOOLSETS,
+    RECALL_TOOLSET,
     SYNTHETIC_TOOL_OPS,
     is_assistant,
     namespace_from_connection,
@@ -35,7 +34,7 @@ from server.operations.toolsets import (
 from server.transport.mcp_config import _LOOM_SEARCH_TOOL_NAME
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
 from server.transport.mcp_schemas import _HIDDEN_IDENTITY_PROPS, _HIDDEN_OP_PROPS
-from server.transport.mcp_tools import _unlisted, listed_tool_names
+from server.transport.mcp_tools import RECALL_FIELDS, _unlisted, listed_tool_names
 
 # Per hand-written tool, the input fields its schema leaves out on every listing. A
 # declaration, never applied to the schema: a name the schema lists and this list holds
@@ -97,33 +96,29 @@ def listed_tool(op: Operation, toolset: str) -> str | None:
     return op.mcp_tool_name if op.mcp_tool_name in listed_tool_names(toolset) else None
 
 
-def _marked(info: FieldInfo) -> bool:
-    """Whether an input field carries the `MCP_HIDDEN` mark."""
-    extra = info.json_schema_extra
-    return isinstance(extra, dict) and MCP_HIDDEN.items() <= extra.items()
-
-
 def hidden_fields(op: Operation, toolset: str) -> frozenset[str]:
     """The op's input fields the tool on `toolset` does not list, computed from
     declarations: the identity rule, field marks, the dashboard-only fields, the assistant
-    argument tables, and the declared synthetic, tier and context lists."""
+    and recall argument tables, and the declared synthetic, tier and context lists."""
     wire = wire_fields(op.input_model)
     fields = frozenset(wire)
+    if toolset == RECALL_TOOLSET:
+        return fields - RECALL_FIELDS[op.name]
     hidden = set(_HIDDEN_IDENTITY_PROPS)
     parts = toolset_parts(toolset)
     context = CONTEXT_TOOLSET in parts
     tool = op.mcp_tool_name
     if op.name in SYNTHETIC_TOOL_OPS and not is_assistant(toolset):
-        # The hand-written schema; on a `context` union, the fixed set plus the other
-        # parts' schema.
-        parent = any(part != CONTEXT_TOOLSET for part in parts)
-        left_out = (SYNTHETIC_HIDDEN[tool] | _unlisted(tool, toolset)) if parent else fields
+        # The hand-written schema, which every part but `context` lists; on a `context`
+        # union, the fixed set plus the other parts' schema.
+        lists_written = any(part != CONTEXT_TOOLSET for part in parts)
+        left_out = (SYNTHETIC_HIDDEN[tool] | _unlisted(tool, toolset)) if lists_written else fields
         hidden |= (left_out - set(CONTEXT_FIXED_SETS[tool])) if context else left_out
         return fields & hidden
     if context and op.name in _MCP_CONTEXT_OPS:
         hidden |= fields - set(CONTEXT_FIXED_SETS[tool])
     else:
-        hidden.update(name for name, info in wire.items() if _marked(info))
+        hidden.update(name for name, info in wire.items() if marked_mcp_hidden(info))
         hidden.update(_HIDDEN_OP_PROPS.get(op.name, ()))
     hidden |= _unlisted(op.name, toolset)
     if is_assistant(toolset):

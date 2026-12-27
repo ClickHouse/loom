@@ -191,7 +191,7 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         status=422,
         code="VALIDATION_FAILED",
         next_step="Remove the named text or link, then save again.",
-        carries=("finding",),
+        carries=("findings",),
     ),
     *_rows(
         "audience_grants_entry_owned",
@@ -357,6 +357,39 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         code="VALIDATION_FAILED",
         next_step="Send fewer, up to the named setting.",
         carries=("setting",),
+    ),
+    *_rows(
+        "kept_beside_shared",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Write it under another key or `source_uri`, or share your own kept version "
+        "first with `memory.update_by_id` and `per_item_outcome: labelled`.",
+    ),
+    *_rows(
+        "row_key_held",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Write it under another key or `source_uri`.",
+    ),
+    *_rows(
+        "share_changes",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Revise the row first, then share it with no other field.",
+        carries=("field",),
+    ),
+    *_rows(
+        "writer_required",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="Ask an admin of the namespace for write access, then retry.",
+    ),
+    *_rows(
+        "personal_collection",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="Disclose the row from the dashboard instead: a share does not move a row "
+        "out of a personal collection.",
     ),
 )
 

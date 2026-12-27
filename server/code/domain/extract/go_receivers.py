@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import posixpath
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -47,6 +47,9 @@ _FUNC_NODES: frozenset[str] = frozenset(
 _CALL_PREFIX = "call:"
 _CALL_NODES: frozenset[str] = frozenset({"call_expression", "type_conversion_expression"})
 _REF_PREFIX = "ref:"
+# A declared receiver with no reliable package must still rule out a
+# same-file namesake or the method of the container instead of its element.
+UNRESOLVED_RECEIVER = "<unresolved>"
 _CONTAINER_TYPES: frozenset[str] = frozenset(
     {
         "slice_type",
@@ -612,10 +615,11 @@ class GoReceiverTyper:
             return ""
         current = self._element_of(head) if indexed[0] and head else head
         for fld, idx in zip(names[1:], indexed[1:], strict=True):
+            if current == UNRESOLVED_RECEIVER:
+                return current
             if not current:
                 return ""
-            bare = current.rsplit(".", 1)[-1]
-            fields = self._fields.get(bare)
+            fields = self._fields.get(current)
             nxt = fields.get(fld, "") if fields else ""
             if not nxt and self.field_lookup is not None:
                 nxt = self.field_lookup(current, fld) or ""
@@ -630,18 +634,17 @@ class GoReceiverTyper:
         container is its own element — a binding already carries a slice's or map's
         element."""
         alias, _, bare = tname.rpartition(".")
-        elem = (self._elems.get(bare, "") if not alias else "") or self.type_elems.get(bare, "")
-        if not elem:
-            return tname
-        if alias and "." not in elem and elem[:1].isupper():
-            return f"{alias}.{elem}"  # the element is spelled in the type's own package
-        return elem
+        elem = (self._elems.get(bare, "") if not alias else "") or self.type_elems.get(tname, "")
+        return elem or tname
 
     def bind_values(self, values: dict[str, str]) -> None:
         """Package-level consts and vars declared in OTHER files of this package, typed
         from their rows (`const KindA Kind`); this file's own declarations win."""
         for name, tname in values.items():
-            if tname:
+            owner, _, member = name.rpartition(".")
+            if owner:
+                self._fields.setdefault(owner, {}).setdefault(member, tname)
+            elif tname:
                 self._module.bindings.setdefault(name, tname)
 
     def chain_fields(self) -> set[tuple[str, str]]:
@@ -654,11 +657,18 @@ class GoReceiverTyper:
                 out.add((parts[0], parts[i]))
         return out
 
-    def _lookup(self, line: int, name: str, hops: int = 0) -> str:
+    def _binding(self, line: int, name: str) -> str:
         for scope in self._scopes:  # innermost first
             if scope.start <= line <= scope.end and name in scope.bindings:
-                return self._resolve(scope.bindings[name], line, hops)
-        return self._resolve(self._module.bindings.get(name, ""), line, hops)
+                return scope.bindings[name]
+        return self._module.bindings.get(name, "")
+
+    def _lookup(self, line: int, name: str, hops: int = 0) -> str:
+        return self._resolve(self._binding(line, name), line, hops)
+
+    def package_receiver(self, line: int, name: str) -> bool:
+        """A local value can shadow an import even before its type is resolved."""
+        return name in self._import_aliases and not self._binding(line, name)
 
     def _resolve(self, binding: str, line: int = 0, hops: int = 0) -> str:
         if binding.startswith(_REF_PREFIX):
@@ -692,18 +702,21 @@ class GoReceiverTyper:
             return found
         return ""
 
+    def type_spellings(self) -> Iterator[str]:
+        """Keep qualifiers until the declaring packages have been checked."""
+        for scope in (*self._scopes, self._module):
+            for v in scope.bindings.values():
+                if not v.startswith(_REF_PREFIX):
+                    yield self._resolve(v)
+        for fields in self._fields.values():
+            yield from fields.values()
+
     def type_names(self) -> set[str]:
         """Every bare type name a binding in this file is written as (`Store` of `s
         *st.Store`, `box` of `&box{}`) — the struct rows the ingest reads so a method
         the type does not define can be looked up on the types it embeds in ANOTHER file
         (cross-file promotion)."""
-        out: set[str] = set()
-        for scope in (*self._scopes, self._module):
-            for v in scope.bindings.values():
-                if not v.startswith(_REF_PREFIX):
-                    out.add(self._resolve(v).rsplit(".", 1)[-1])
-        for fields in self._fields.values():
-            out.update(t.rsplit(".", 1)[-1] for t in fields.values())
+        out = {t.rsplit(".", 1)[-1] for t in self.type_spellings()}
         return {t for t in out if t.isidentifier()}
 
     def callees(self) -> set[str]:
@@ -739,6 +752,26 @@ def go_receiver_chain(node: Any, source: bytes) -> str:
         head = go_receiver_chain(operand, source)
         return f"{head}[]" if head else ""
     return ""
+
+
+def receiver_types(pf: ParsedFile, typer: GoReceiverTyper) -> set[str]:
+    """Include inline literals, assertions and new(T). An empty spelling
+    means that a later return or field lookup can still change the owner."""
+    out = set()
+    if pf.tree is not None:
+        for call in named_descendants(pf.tree.root_node):
+            if call.type != "call_expression":
+                continue
+            fn = call.child_by_field_name("function")
+            if fn is None or fn.type != "selector_expression":
+                continue
+            value = fn.child_by_field_name("operand")
+            if value is not None:
+                written = go_value_spelling(value, pf.source)
+                line = call.start_point[0] + 1
+                if not typer.package_receiver(line, written):
+                    out.add(typer.type_of(line, written))
+    return out
 
 
 def unbound_receiver_heads(pf: Any, typer: GoReceiverTyper) -> set[str]:

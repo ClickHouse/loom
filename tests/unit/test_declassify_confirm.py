@@ -163,6 +163,41 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     assert after == []
 
 
+async def test_a_memory_row_under_a_newer_live_version_of_its_key_is_superseded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow row a failed supersede left live beside a newer version of its
+    key under the target is written over that version, which would serve the older text
+    and lose the newer write without an error, or is left live, which every later dry run
+    would select again under a confirm that never declassifies it."""
+    row = _row(5)
+    current = SimpleNamespace(version=5, tombstoned_at=None)
+    newer = SimpleNamespace(version=7, tombstoned_at=None)
+    after: list[str] = []
+    superseded: list[tuple[list[Any], str]] = []
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {keys[0]: newer, keys[1]: current}
+
+    async def unexpected(*a: Any, **kw: Any) -> None:
+        after.append("written")
+
+    async def supersede(rows: list[Any], op: str) -> None:
+        superseded.append((rows, op))
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
+    monkeypatch.setattr(declassify_places.labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(declassify_places, "queue_written", unexpected)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="person", writer_kind="person")
+    await declassify_places.place("acme", "team", row, label, lambda: after.append("landed"))
+    assert after == []
+    assert superseded == [([current], "governance.declassify")]
+
+
 async def test_a_memory_row_counts_once_its_version_landed(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -330,6 +365,11 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
     async def store_edit(now: Any, row: Any, *a: Any, **kw: Any) -> None:
         stored.append(now.source_uri)
 
+    owners: list[tuple[str, str, int]] = []
+
+    async def relabel_owner(org: str, ns: str, uri: str, label: Any) -> None:
+        owners.append((ns, uri, int(label["label_set_id"])))
+
     async def record_write(*a: Any, **kw: Any) -> None:
         return None
 
@@ -341,8 +381,12 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
     monkeypatch.setattr(writes.source_claims, "heads_under_claim", heads_under_claim)
     monkeypatch.setattr(writes.document_gate, "admit", admit)
     monkeypatch.setattr(writes, "_store_edit", store_edit)
+    monkeypatch.setattr(writes.item_links_write, "relabel_owner", relabel_owner)
     out = await _confirm()
     assert (out.count, out.declassified, stored) == (3, 2, ["notes/1.md", "notes/3.md"])
+    # Fails when a document relabelled in place keeps the rows it owns under its old label.
+    narrowed = set_ids.set_id(("hr#0",))
+    assert owners == [("team~derived", f"notes/{i}.md", narrowed) for i in (1, 3)]
     ((_, subject),) = world["audit"]
     assert subject["rows"] == {"document": ["d1", "d3"]}
 

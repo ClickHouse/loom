@@ -13,9 +13,10 @@ sample or label of a version the profile no longer runs, a label written as its 
 stops running left counting, a mirrored source left out of its audit, waiting samples
 read past those a call answers, a sample whose owner or match is gone read again by every
 call, a link of a retired sample that a later draw cannot take again, a draw that keeps
-two samples of one arm in a round or opens the same starts first in every call, draw
-positions kept past the hour from the first draw or moved by a draw whose samples were
-not stored, a serving index read per source or with no source to list, a due index read
+two samples of one arm in a round while as many starts as samples wanted have links left,
+leaves the samples past an even share to a later round, or opens the same starts first in
+every call, draw positions kept past the hour from the first draw or moved by a draw whose
+samples were not stored, a serving index read per source or with no source to list, a due index read
 on a links read's path or answering past its life, an index read begun before a label
 answering the read after it, an index that cannot be read serving extractor rows strong
 or saying nothing of it, a downgrade bound past what one parameter holds as it is
@@ -38,9 +39,9 @@ from typing import Any
 import pytest
 
 from server.auth import authz, field_access, reach
-from server.auth.context import process_caller
-from server.core import ch_params, label_scope, per_item_scope
-from server.core.ch import sequential_reads_active
+from server.auth.context import current_auth, org_quota_key, process_caller
+from server.core import ch_params, label_scope, per_item_scope, request_work
+from server.core.ch import quota_key_var, sequential_reads_active, set_quota_key
 from server.core.errors import (
     AuthInsufficientError,
     LoomServerError,
@@ -255,7 +256,7 @@ class World:
             # A draw's reads of the links wait on no other replica's writes.
             assert not sequential_reads_active()
             w.candidate_calls.append(
-                {"asserter": asserter, "arms": list(arms), "drawn": list(drawn)}
+                {"asserter": asserter, "arms": list(arms), "drawn": list(drawn), "per": per}
             )
             links = sorted(w.candidates, key=_key)
             return [
@@ -538,20 +539,22 @@ async def test_sample_skips_drawn_and_invisible(world: World) -> None:
     answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
 
     # The version holds one sample, so the draw opens the second start and the third,
-    # then the first in place of the two that read to the end, then the first again past
-    # the link it kept; a link drawn already, or examined in a round before, is not read
-    # again.
+    # then the first in place of the two that read to the end, which takes both samples
+    # still wanted and reads to the end too; a link drawn already, or examined in a round
+    # before, is not read again. Every arm reads PER_START links for each sample of the
+    # round's largest share.
     assert world.candidate_calls == [
-        {"asserter": ASSERTER, "arms": [Position(B), Position(C)], "drawn": ["00000000000000aa"]},
+        {
+            "asserter": ASSERTER,
+            "arms": [Position(B), Position(C)],
+            "drawn": ["00000000000000aa"],
+            "per": link_audits.PER_START,
+        },
         {
             "asserter": ASSERTER,
             "arms": [Position(A)],
             "drawn": ["00000000000000aa", "00000000000000b1"],
-        },
-        {
-            "asserter": ASSERTER,
-            "arms": [Position(*_key(world.candidates[0]))],
-            "drawn": ["00000000000000a1", "00000000000000aa", "00000000000000b1"],
+            "per": 2 * link_audits.PER_START,
         },
     ]
     [shown] = answer.samples
@@ -612,6 +615,56 @@ async def test_a_draw_spreads_its_samples_over_the_starts(world: World) -> None:
     assert [s.owner.address for s in second.samples] == [*owners[4:], *owners[:2]]
     # One arm a sample, in one statement a draw.
     assert [len(c["arms"]) for c in world.candidate_calls] == [4, 4]
+
+
+async def test_a_draw_from_fewer_starts_than_samples_keeps_the_count_asked(
+    world: World,
+) -> None:
+    """One start's owner holds twelve readable links and a call asks ten samples. Fails
+    when each arm keeps one sample a round, so the call answers one a round, three in
+    all, while undrawn links remain."""
+    owner = "https://tracker.example.com/OPS/100"
+    refs = [f"OPS-{200 + j}" for j in range(12)]
+    world.docs = {owner: _doc(owner, "Ticket", f"Blocked by {', '.join(refs)}.")}
+    world.candidates = [
+        _link(owner, f"https://tracker.example.com/OPS/{200 + j}", f"{j:016x}")
+        for j in range(len(refs))
+    ]
+    world.starts = [owner]
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=10))
+
+    assert len({s.sample_id for s in answer.samples}) == 10
+    assert {s.owner.address for s in answer.samples} == {owner}
+    # One arm takes the ten in one statement, reading PER_START links for each.
+    assert [len(c["arms"]) for c in world.candidate_calls] == [1]
+    assert [c["per"] for c in world.candidate_calls] == [10 * link_audits.PER_START]
+
+
+async def test_a_draw_that_does_not_divide_over_the_starts_gives_the_first_arm_one_more(
+    world: World,
+) -> None:
+    """Two starts' owners hold three readable links each and a call asks three samples.
+    The first arm keeps two and the second one, in one statement that reads PER_START
+    links for each sample of the larger share. Fails when no arm takes the sample past
+    the even share, which leaves it to a second round, or when the statement reads for
+    the smaller share."""
+    owners = [f"https://tracker.example.com/OPS/{100 + i}" for i in range(2)]
+    refs = [f"OPS-{200 + j}" for j in range(3)]
+    world.docs = {u: _doc(u, "Ticket", f"Blocked by {', '.join(refs)}.") for u in owners}
+    world.candidates = [
+        _link(u, f"https://tracker.example.com/OPS/{200 + j}", f"{i:08x}{j:08x}")
+        for i, u in enumerate(owners)
+        for j in range(len(refs))
+    ]
+    world.starts = owners
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=3))
+
+    assert sorted(s.owner.address for s in answer.samples) == [owners[0], owners[0], owners[1]]
+    assert [(len(c["arms"]), c["per"]) for c in world.candidate_calls] == [
+        (2, 2 * link_audits.PER_START)
+    ]
 
 
 async def test_the_starts_of_a_draw_are_the_same_under_every_label_scope(
@@ -1770,6 +1823,42 @@ async def test_a_due_index_answers_while_one_read_replaces_it_behind(
     now[0] += link_audits.SERVING_LIFE_S
     assert await link_audits.serving_index(ORG) is not replaced
     assert len(reads.calls) == 9
+
+
+async def test_a_read_behind_its_callers_is_charged_to_the_org_in_a_context_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """Fails when the read that replaces a due index runs under the quota key, the token
+    or the request (and so the deadline) of the caller that found it due, not charged to
+    the org in a context of its own."""
+    reads = IndexReads(monkeypatch, [])
+    now = [time.monotonic()]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    held = await link_audits.serving_index(ORG)
+    now[0] += link_audits.SERVING_REFRESH_S
+    sources_of = sources_store.index_sources_of  # the read `IndexReads` answers
+    seen: list[tuple[str, Any, Any]] = []
+
+    async def watched(org: str) -> list[KnowledgeSource]:
+        seen.append((quota_key_var.get(), current_auth(), request_work.current()))
+        return await sources_of(org)
+
+    monkeypatch.setattr(sources_store, "index_sources_of", watched)
+
+    async def caller() -> asyncio.Future[Any] | None:
+        """The read behind a caller with a quota key, a token and a request of its own."""
+        set_quota_key(f"{ORG}:{PERSON.subject}")
+        request_work.begin()
+        with acting_as(PERSON):
+            assert await link_audits.serving_index(ORG) is held
+        return link_audits._serving_reads.running(ORG)
+
+    refresh = await asyncio.create_task(caller())  # the caller's context ends with its task
+    assert refresh is not None
+    await refresh
+
+    assert seen == [(org_quota_key(ORG), None, None)]
+    assert reads.calls == ["sources", "profiles", "labels"] * 2
 
 
 async def test_a_label_does_not_take_an_index_read_begun_before_it(

@@ -343,8 +343,10 @@ operation: the call, the parameter schema, the kind (`query`, `get`, `status` or
 `search`), whose credential it is sent with, the columns of its rows and its bounds. The
 worker refuses to start on a profile whose origin is not `https://host[:port]` or whose
 `bearer_audience` is not an `https` URL at that origin, an operation over the other
-transport, an operation that admits more bytes than one read (`content_bytes`), or one
-past the read mapping's complexity budget.
+transport, an operation whose HTTP request names a `result` that contradicts the
+operation's (`json` for a `text` operation, `text` for a `structured` one), an operation
+that admits more bytes than one read (`content_bytes`), or one past the read mapping's
+complexity budget.
 
 A profile holds no secret. A `service` operation is sent with the record its
 `service_records` names for the caller's organization: an operator's record owned by

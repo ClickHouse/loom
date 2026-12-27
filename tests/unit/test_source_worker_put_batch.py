@@ -1027,6 +1027,28 @@ def test_an_unreadable_keep_out_ends_the_turn_before_any_entry(
     assert world.leases == {} and lane.copies(src.source_id) == []
 
 
+def test_an_unreadable_keep_out_ends_the_turn_on_a_document_type_past_the_cap(
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new document type of a source at its cap, sent before a copy the source holds,
+    while the keep-out list cannot be read. Fails when the batch stores a copy, answers a
+    status, or keeps the turn's lease: the room the keep-out read may free cannot be
+    read, so the document type is planned, and the keep-out read after the plan ends the
+    turn."""
+    src = world.assign(max_documents=1)
+    held = lane.seed(src.source_id, "page-1")
+    _erased_among(monkeypatch, RuntimeError("store down"))
+    claim = ops._claim().claim
+    with pytest.raises(LoomServerError) as refused:
+        _batch(claim, _document("file-1"), _entry("page-1", revision="r2"))
+    assert refused.value.to_detail()["code"] == "CLAIM_LOST"
+    assert len(extractor.calls) == 1
+    assert world.leases == {} and lane.copies(src.source_id) == [held]
+
+
 def _uris(src: Any, *document_ids: str) -> list[str]:
     return sorted(assigned_uri(src.source_id, d) for d in document_ids)
 

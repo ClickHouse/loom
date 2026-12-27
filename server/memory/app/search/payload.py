@@ -37,8 +37,9 @@ from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
-from server.memory.domain.probation import is_probationary
-from server.memory.domain.provenance import SOURCE_CLASSES, strictest_of
+from server.memory.domain.probation import is_probationary, turn_is_probationary
+from server.memory.domain.provenance import strictest_of
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
@@ -536,6 +537,13 @@ async def _expand_unit_bodies(
     for h in order:
         if id(h) in row_ids:
             text, read = _whole(h)
+            if (
+                (getattr(h, "score_components", None) or {}).get("named_match")
+                and not getattr(h, "governed", None)
+                and not _matched_body(h, read)
+            ):
+                h._body_unconfirmed = True
+                text, read = None, None
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4), read))
     return await _spend_bodies(bodied, budget, input)
 
@@ -664,6 +672,24 @@ def _note_served(h: Any, read: Any) -> None:
         note_row(read)
 
 
+def _revision(read: Any) -> tuple[int, str]:
+    if isinstance(read, _Copy):
+        return read.version, read.sha256
+    return int(getattr(read, "version", 0) or 0), row_content_sha256(read)
+
+
+def _matched_body(h: Any, read: Any) -> bool:
+    """A later read cannot borrow the match or verification of a different body."""
+    if read is None:
+        return False
+    if h._guidance_head_version:
+        return _guidance_read(h, read)
+    version, digest = _revision(read)
+    return version == (h.version or h._row_version) and (
+        not is_content_hash(h._row_content_sha256) or h._row_content_sha256 == digest
+    )
+
+
 def _guidance_read(h: Any, read: Any) -> bool:
     """Whether the hit's guidance was built on the revision `read` holds: the head's
     version and content hash, each hash as its store's head read gives it (a copy's hash
@@ -671,11 +697,7 @@ def _guidance_read(h: Any, read: Any) -> bool:
     here: it carried its whole value, so the text its guidance was built on is served."""
     if read is None:
         return True
-    if isinstance(read, _Copy):
-        version, digest = read.version, read.sha256
-    else:
-        version, digest = int(getattr(read, "version", 0) or 0), row_content_sha256(read)
-    return bool(version == h._guidance_head_version and digest == h._guidance_content_sha256)
+    return _revision(read) == (h._guidance_head_version, h._guidance_content_sha256)
 
 
 def _value_text(v: Any) -> str:
@@ -814,6 +836,7 @@ async def _expand_source_bodies(
         for h in hits
         if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory", "record")
         and not getattr(h, "governed", None)  # it carries the admin's text
+        and not getattr(h, "_body_unconfirmed", False)
         and not is_shared_row(h)
         and names_memory(h)
     ]
@@ -862,10 +885,8 @@ async def _expand_source_bodies(
         # the hit names none, and it is held too when the passage's row stores `external`,
         # or no class Loom knows under an `external` fact.
         own = str(getattr(h, "source_class", "") or "")
-        h._repeats_unattested_external = (
-            is_probationary(h)
-            or passage.source_class == "external"
-            or (own == "external" and passage.source_class not in SOURCE_CLASSES)
+        h._repeats_unattested_external = is_probationary(h) or turn_is_probationary(
+            passage.source_class, behind_external=own == "external"
         )
         h.verified = False
         h.source_class = strictest_of(own, passage.source_class)

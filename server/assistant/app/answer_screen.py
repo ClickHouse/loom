@@ -89,6 +89,7 @@ _FIXED_FIELDS: Final[dict[str, Any]] = {
         "owner_basis",
         "owner_resolved",
         "version",
+        "state",
     },
 }
 # What a host links a citation by, which the screen reads as addresses: by the terms and

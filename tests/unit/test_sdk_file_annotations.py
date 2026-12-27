@@ -64,6 +64,19 @@ _ASK = "Where is the inclusive lower bound on priority enforced for fields annot
     "definition",
     [
         "Where is the Floor annotation declared?",
+        "Could you tell me which Java file defines the inclusive lower priority bound annotation @Floor?",
+        "Could you show me which file defines the inclusive lower priority bound @Floor?",
+        "Can you tell me where @Floor is defined for an inclusive lower priority bound?",
+        "Please show me where the inclusive lower priority bound annotation @Floor is declared.",
+        "Which Java file defines the inclusive lower priority bound annotation @Floor?",
+        "Which file defines the inclusive lower priority bound @Floor?",
+        "Where is the @Floor annotation for an inclusive lower priority bound defined?",
+        "Where is @Floor, the inclusive lower priority bound, defined?",
+        "Which Java file declares @Floor, used for an inclusive lower bound?",
+        "Which file defines the @Floor annotation for an inclusive lower bound?",
+        "Where is the inclusive lower bound annotation @Floor defined?",
+        "Where is the inclusive lower priority bound annotation @Floor defined?",
+        "Where is the inclusive lower priority limit @Floor defined?",
         "Which Java file declares @Floor, used for a checked field bound?",
         "Which file declares @Floor, the lower bound enforced on a field?",
         "Where is @Floor defined for the lower bound checked on each field?",
@@ -352,3 +365,150 @@ def test_a_unicode_escape_cannot_hide_a_competing_reader(token):
     local = catalog.with_sources(texts, expected_commit=_COMMIT)
     assert local is not None
     assert not local.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+_MEASURE = "Setting the priority to exactly 5.0 causes my field marked @Ceiling(5) to disappear."
+_ACTION = "Where is the upper priority bound made exclusive?"
+
+
+def _check_measurement(q, *, expected=()):
+    catalog, texts = _catalog()
+    current = catalog.with_sources(texts, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT)
+    assert current and lazy
+    if expected:
+        assert catalog.source_paths_for(q, expected_commit=_COMMIT)
+        assert not catalog.shortlist(q, expected_commit=_COMMIT)
+    for select in (current.shortlist, lazy.shortlist):
+        assert not select(q, expected_commit="b" * 40)
+        assert select(q, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize(
+    "measurement",
+    [
+        _MEASURE,
+        _MEASURE.replace("causes", "makes").replace("to disappear", "disappear"),
+        _MEASURE.replace("causes", "leaves").replace("to disappear", "hidden"),
+        _MEASURE.replace("Setting the priority to exactly 5.0 causes", "A priority of 5 causes"),
+        "A field marked @Ceiling(5.00) disappears when the configured priority is 5.",
+        "With priority set to 5, a field marked @Ceiling(5.0) is missing.",
+    ],
+)
+@pytest.mark.parametrize(
+    "ask",
+    [
+        _ACTION,
+        "Where is the exclusive upper bound enforced?",
+        "Which rule makes the upper bound on priority exclusive?",
+        "Could you tell me where the upper priority limit is enforced as exclusive?",
+    ],
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_boundary_is_grounded_in_an_equal_measurement(ask, measurement, first):
+    _check_measurement(
+        " ".join([ask, measurement] if first else [measurement, ask]), expected=(_RULE,)
+    )
+
+
+_OBSERVED = (
+    "With the priority set to exactly 5.0, my @Ceiling(5) field disappears. "
+    "Which check makes that upper bound exclusive?"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OBSERVED,
+        "At priority 3.5, the @Floor(3.5) field appears. "
+        "Which rule enforces this inclusive lower limit on priority?",
+        "Where is that exclusive upper bound checked? " + _MEASURE,
+    ],
+)
+def test_a_check_can_refer_to_an_observed_threshold(query):
+    _check_measurement(query, expected=(_RULE,))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OBSERVED.replace("5.0", "5.1"),
+        _OBSERVED.replace("upper", "lower"),
+        _OBSERVED.replace("exclusive", "inclusive"),
+        _OBSERVED.replace("disappears", "appears"),
+        _OBSERVED.replace("upper bound", "upper height bound"),
+        _OBSERVED.replace("disappears", "disappears after a restart"),
+        _OBSERVED.replace("that", "not that"),
+        _ASK.replace("the inclusive", "this inclusive"),
+    ],
+)
+def test_a_reference_to_a_threshold_needs_the_same_measured_effect(query):
+    _check_measurement(query)
+
+
+def test_an_inclusive_lower_bound_keeps_the_field_at_the_threshold():
+    q = (
+        (_ACTION + " " + _MEASURE)
+        .replace("exclusive", "inclusive")
+        .replace("upper", "lower")
+        .replace("Ceiling", "Floor")
+        .replace("disappear", "appear")
+    )
+    _check_measurement(q, expected=(_RULE,))
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("5.0", "5.01"),
+        ("5.0", "05"),
+        ("5.0", "-5.0"),
+        ("(5)", "(5.5)"),
+        ("5.0", "5 + 0"),
+        ("exactly", "almost"),
+        ("exclusive", "inclusive"),
+        ("exclusive", "not exclusive"),
+        ("exclusive", "exclusive and where is the result stored"),
+        ("upper", "lower"),
+        ("priority bound", "height bound"),
+        ("the priority to", "the height to"),
+        ("upper priority", "upper priority priority"),
+        ("bound made exclusive", "bound enforced for height as exclusive"),
+        ("my field", "my method"),
+        ("field marked", "field not marked"),
+        ("causes", "never causes"),
+        ("disappear", "appear"),
+        ("marked @Ceiling", "marked @Floor"),
+        ("disappear", "disappear in tests"),
+        ("Setting", "Which routine is setting"),
+        ("@Ceiling", "@Example"),
+        ("5.0", "5.0 or 6"),
+        ("disappear.", "disappear?"),
+    ],
+)
+def test_a_second_direction_property_or_role_cannot_be_ignored(a, b):
+    pair = _ACTION + " " + _MEASURE
+    assert a in pair
+    _check_measurement(pair.replace(a, b))
+
+
+def test_an_annotation_declaration_is_not_the_only_result_for_a_qualified_bound():
+    path = "src/rules/Ceiling.java"
+    row = dict(
+        path=path,
+        symbol="src.rules.Ceiling::Ceiling",
+        kind="interface",
+        via="both",
+        granularity="preview",
+        elided=False,
+        start_line=8,
+        end_line=11,
+        body="8\t@Target(ElementType.FIELD)\n9\tpublic @interface Ceiling {\n",
+        next="code.read expected_commit=" + _COMMIT,
+    )
+    preview = dict(as_of=dict(status="fresh", commit=_COMMIT), retrieval_risk="low", results=[row])
+    assert not shortlist(_ACTION + " " + _MEASURE, "ns", preview)
+    assert shortlist(
+        "Where is @Ceiling defined for an exclusive upper priority bound?", "ns", preview
+    ) == (path,)
