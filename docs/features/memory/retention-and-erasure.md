@@ -796,12 +796,12 @@ flowchart TD
   address no account holds that another person holds as a verified alias. A spelling left
   out is selected by an `erasure.request` with that spelling as its `user_id`. Where one
   account holds that spelling, the request is that account's erasure, and selects by its
-  login handle and its other spellings too. Each step, the census, a replay,
-  `loom erasure-re-verify` and the receipts of `erasure.export` read the spellings when
-  they run, in up to three directory reads; a read that fails stops the step, and
-  `erasure_recovery` runs it again. The entity step and the census find the user's entity
-  rows by the verified emails among the spellings, read once at the saga's start with one
-  more directory read.
+  login handle and its other spellings too. Each step that selects by a spelling, the
+  census, a replay, `loom erasure-re-verify` and the receipts of `erasure.export` read
+  the spellings when they run, in up to three directory reads; a read that fails stops
+  the step, and `erasure_recovery` runs it again. The entity step and the census find the
+  user's entity rows by the verified emails among the spellings, read once at the saga's
+  start with one more directory read.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account

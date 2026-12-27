@@ -927,7 +927,8 @@ async def test_the_entity_keys_of_a_user_are_those_of_the_verified_emails_among_
     verified email only that account holds or an id that is itself an address, or keys
     anything for an id that is no address and has no verified email; or when the keys send
     another count of reads than they need: the verified ties in one, and the user's
-    spellings after it only where a verified email is tied."""
+    spellings after it, sent only where the verified ties answer an email (a verified
+    email, or the id itself where it is an address)."""
     hashes = _email_hashes(*emails)
     assert await saga_steps.verified_contact_keys("acme", user_id) == hashes
     assert len(directory.calls) == reads

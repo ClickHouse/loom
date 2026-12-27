@@ -1035,8 +1035,8 @@ async def _verified_person_hashes(org: str, user_id: str) -> list[str]:
     """The person hashes of the user's verified emails that name no other account: of the
     emails the directory ties to the user as verified (`aliases.verified_spellings`),
     those the user's spellings keep (`folded_spellings`). One read of the verified ties,
-    then the reads of the spellings, sent only where a verified email is tied; a failed
-    read raises."""
+    then the reads of the spellings, sent only where the verified ties answer an email: a
+    verified email, or the id itself where it is an address. A failed read raises."""
     from server.auth.aliases import verified_spellings
 
     spellings = await verified_spellings(org, user_id)
