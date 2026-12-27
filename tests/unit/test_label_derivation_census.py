@@ -368,14 +368,20 @@ NOT_STORING: dict[str, str] = {
     ),
 }
 
+# A conversation turn takes the per-item outcome of the reads that attribute it alone
+# (`labels.turn_label`), no namespace entry.
+_TURN = (
+    "stores a turn in the thread's namespace, or one drawn from per-item reads in its derived "
+    "shadow with that outcome alone"
+)
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
 # The copies, the forks and the move take no content field and write a row read from
 # another namespace, so the content check does not find them: they are listed here by name.
 UNLABELLED: dict[str, str] = {
-    "conversation.append": "stores a turn in the thread's namespace",
-    "conversation.import": "stores imported turns in the thread's namespace",
-    "conversation.save_message": "stores a turn in the thread's namespace",
+    "conversation.append": _TURN,
+    "conversation.import": _TURN,
+    "conversation.save_message": _TURN,
     "decision.outcome": (
         "rewrites a decision with the outcome it sends, under its row's label; an outcome "
         "per-item reads attribute is refused"

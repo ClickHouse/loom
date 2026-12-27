@@ -34,6 +34,8 @@ class _Replicas:
         vectors = self.embeddings[-1:] if visible else []
         if "SELECT 1 AS ok" in sql:
             return {"ok": 1} if messages else None
+        if "SELECT namespace FROM loom.conversations" in sql:
+            return {"namespace": messages[-1]["namespace"]} if messages else None
         if "groupUniqArray(user_id)" in sql:
             if not messages:
                 return {"n": 0}

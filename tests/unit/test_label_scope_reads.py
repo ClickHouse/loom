@@ -203,6 +203,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:_unheld_embeddings",
             "server.knowledge.store.conversations:embedding_state",
             "server.knowledge.store.conversations:message_exists",
+            "server.knowledge.store.conversations:message_home",
             "server.knowledge.store.conversations:message_state",
             "server.knowledge.store.conversations:removed_msg_ids",
             "server.knowledge.store.conversations:tombstone_embedding_if_message_gone",

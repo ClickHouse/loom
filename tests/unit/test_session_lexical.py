@@ -215,14 +215,22 @@ async def test_the_partition_count_reads_the_table_it_caps() -> None:
     assert "FROM loom.memory_evidence" in sql and "hasAllTokens(content_lc," in sql
 
 
+# Each session of the pairs (ns, s) and (ns, t) under both names of its namespace: the
+# shadow holds its turns drawn from per-item reads.
+_BOTH_NAMES = [("ns", "s"), ("ns", "t"), ("ns~derived", "s"), ("ns~derived", "t")]
+
+
 async def test_sessions_with_conversations_reads_each_pair_once() -> None:
-    ch = Recorder([{"namespace": "ns", "thread_id": "t"}])
+    ch = Recorder(
+        [{"namespace": "ns", "thread_id": "t"}, {"namespace": "ns~derived", "thread_id": "s"}]
+    )
     assert await S.sessions_with_conversations("o", [], ch=ch) == set() and ch.calls == []
     got = await S.sessions_with_conversations("o", [("ns", "t"), ("ns", "s"), ("ns", "t")], ch=ch)
-    assert got == {("ns", "t")}
+    # a session whose only turns the shadow holds is recorded in its namespace
+    assert got == {("ns", "t"), ("ns", "s")}
     sql, params, _ = ch.calls[0]
     # deleted rows count too: a session is served from its recording or not at all
-    assert "tombstoned_at" not in sql and params["pairs"] == [("ns", "s"), ("ns", "t")]
+    assert "tombstoned_at" not in sql and params["pairs"] == _BOTH_NAMES
 
 
 async def test_evidence_turn_numbers_count_each_turn_by_its_first_copy() -> None:
@@ -296,13 +304,19 @@ async def test_the_evidence_reads_inside_the_reach_and_its_retention_window() ->
 
 
 async def test_session_writers_read_every_row_of_the_session() -> None:
-    ch = Recorder([{"namespace": "ns", "session_id": "t", "writer": "human:a"}])
+    ch = Recorder(
+        [
+            {"namespace": "ns", "session_id": "t", "writer": "human:a"},
+            {"namespace": "ns~derived", "session_id": "t", "writer": "human:b"},
+        ]
+    )
     assert await S.session_writers("o", [], ch=ch) == {} and ch.calls == []
     got = await S.session_writers("o", [("ns", "t"), ("ns", "s"), ("ns", "t")], ch=ch)
-    assert got == {("ns", "t"): {"human:a"}}
+    # a turn the shadow holds counts its writer with the session's
+    assert got == {("ns", "t"): {"human:a", "human:b"}}
     sql, params, _ = ch.calls[0]
     # deleted rows count too: a writer deletes only a session that was all theirs
-    assert "tombstoned_at" not in sql and params["pairs"] == [("ns", "s"), ("ns", "t")]
+    assert "tombstoned_at" not in sql and params["pairs"] == _BOTH_NAMES
     assert "FROM loom.conversations" in sql and "FROM loom.memory_evidence" in sql
     assert "FROM loom.conversation_embeddings" in sql
 

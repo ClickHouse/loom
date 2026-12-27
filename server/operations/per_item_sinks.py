@@ -5,18 +5,20 @@ A request that served a per-item item carries the mirror mark (`request_work.mar
 and the transports answer such a call alone, so no other call of its batch writes after it.
 Each store listed here consults the mark before it writes (`SINKS`, `SESSIONS`): a cache
 entry, a miss record, the table its read receipts go to, an answer's precedent, an
-assistant answer's record. A conversation's turns arrive in later calls (`SESSION_OPS`):
-each is session content, which a client sends only while it keeps the session rule, so a
-session that saw a mirrored answer sends nothing more (docs/architecture/document-sources.md,
-The session rule). A turn carries no write label yet, so that rule alone keeps a turn drawn
-from a per-item read from a shared conversation's other readers. The stores of a later
-write (a run's outputs) take its per-item reads through the write's label, which keeps
-what it stores to the readers every item admits or to its writer
-(docs/architecture/labels.md). An export op reads no mirror, and stores nothing of what it
-reads inside its own request (`EXPORTS`). `tests/unit/test_per_item_sinks.py` reads each
-function named here and fails on one whose body does not consult the mark, and on an export
-op's handler module that marks a request or reads through a module that does;
-`mirror_readiness` finds each in the build.
+assistant answer's record, a conversation's turn. A conversation's turns arrive in later
+calls, each stored with the per-item outcome of the reads that attribute it
+(`labels.turn_label`): a turn drawn from a per-item read is kept for its reader, or stored
+for the readers every item admits, never for a shared conversation's other readers. The
+other session content arrives in later calls too (`SESSION_OPS`), which a client sends only
+while it keeps the session rule, so a session that saw a mirrored answer sends nothing more
+(docs/architecture/document-sources.md, The session rule). The stores of a later write (a
+run's outputs) take its per-item reads through the write's label, which keeps what it
+stores to the readers every item admits or to its writer (docs/architecture/labels.md).
+An export op reads no mirror, and stores nothing of what it reads inside its own request
+(`EXPORTS`). `tests/unit/test_per_item_sinks.py` reads each function named here and fails
+on one whose body does not consult the mark, and on an export op's handler module that
+marks a request or reads through a module that does; `mirror_readiness` finds each in the
+build.
 
 Data only: no import of the stores it names.
 """
@@ -78,13 +80,18 @@ SESSIONS: Final[tuple[Store, ...]] = (
         "an answer that read a mirror keeps no statement",
         "server.assistant.app.runtime:_may_keep_proven",
     ),
+    Store(
+        "conversation turns",
+        "conversation.append, conversation.import and conversation.save_message store a turn "
+        "with the per-item outcome of its reads, and refuse one of a marked request that "
+        "they attribute to no item",
+        "server.memory.app.labels:turn_label",
+    ),
 )
 
-# The ops that store a session's turns, each session content (`Operation.session_content`).
+# The other ops that store a session's content, each session content
+# (`Operation.session_content`).
 SESSION_OPS: Final[Mapping[str, str]] = {
-    "conversation.append": "a conversation turn",
-    "conversation.import": "a past conversation turn",
-    "conversation.save_message": "a turn its user saved for search",
     "memory.set_from_messages": "memories extracted from a conversation's messages",
     "session.brief_save": "a session's brief",
     "working_memory.set": "a session's working memory",

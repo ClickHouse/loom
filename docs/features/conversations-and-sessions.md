@@ -112,6 +112,14 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   the mark, and the titler then asks once more and marks the thread again.
   `conversation.get` and `conversation.list` still serve the turn in its thread
   ([sensitivity](../architecture/security.md#sensitivity)).
+- **A turn drawn from a per-item read is its reader's.** A turn that
+  `conversation.append`, `conversation.import` or `conversation.save_message` writes after
+  its writer read an item behind a source's permission lists is stored with that read's
+  outcome: kept for its writer (`withheld` with `kept_in`), or stored for the readers every
+  item's list admits (`withheld_from_readers`). `per_item_outcome` (`auto`, `labelled` or
+  `kept`) asks for one, and `applied` says when it was served otherwise. In a shared
+  conversation the other readers do not read such a turn, and their reads of the thread do
+  not count or number it ([labels](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 
 ### Saving single messages
 

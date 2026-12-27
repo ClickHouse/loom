@@ -93,6 +93,7 @@ from server.erasure.store.predicates import (
     RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
+    SESSION_THREAD,
     SESSION_TURN_COPIES,
     STEWARD_OR_ACTOR,
     STRATA_NS_EQ,
@@ -217,7 +218,8 @@ class Substrate:
     sequential: bool = False
     # The step that owns the table in the session scope; "" → not counted there. The
     # session's rows are found by `scopes.SESSION_TABLES`, or org-wide when `ns_pred` is
-    # "1", or by `session_where` for a table that has no session column.
+    # "1", or by `session_where` for a table that has no session column or whose session's
+    # rows its namespace's derived shadow holds too.
     session_step: str = ""
     session_where: str | None = None
     # The rows of the scope no count takes as residue (None: every row is).
@@ -641,6 +643,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
+        session_where=SESSION_THREAD,
     ),
     Substrate(
         "loom.conversation_threads",
@@ -648,6 +651,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
+        session_where=SESSION_THREAD,
     ),
     Substrate(
         "loom.conversation_embeddings",
@@ -655,6 +659,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
+        session_where=SESSION_THREAD,
     ),
     # The projection of the Postgres authority's message heads: a user's by saver.
     Substrate(
@@ -663,6 +668,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
+        session_where=SESSION_THREAD,
         pg_only=True,
     ),
     Substrate(

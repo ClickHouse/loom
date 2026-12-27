@@ -18,7 +18,7 @@ from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import label_scope, org_registry, pg, pg_registry, request_work
+from server.core import label_scope, naming, org_registry, pg, pg_registry, request_work
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
@@ -82,10 +82,11 @@ class ThreadLockBusy(OverloadedError):
 
 @asynccontextmanager
 async def saved_message_write_lock(org: str, namespace: str, thread_id: str) -> AsyncIterator[None]:
-    """Serialize saved-state commits and embedding hand-offs for one thread."""
+    """Serialize saved-state commits and embedding hand-offs for one thread, whose turns its
+    namespace and that namespace's derived shadow hold: one lock for both names."""
     from server.core.leases import LeaseBusy, LeaseLost, cluster_lease
 
-    identity = json.dumps([org, namespace, thread_id], separators=(",", ":"))
+    identity = json.dumps([org, naming.target_of(namespace), thread_id], separators=(",", ":"))
     name = "conversation-saved:" + hashlib.sha256(identity.encode()).hexdigest()
     try:
         async with cluster_lease(name, ttl_s=30, wait_s=LOCK_WAIT_S):
@@ -136,6 +137,11 @@ class MessageInsert(BaseModel):
     ts: datetime | None = None  # CH supplies now() when None
     # Whom the turn belongs to (`session_owner()`), which session reach compares; '' is nobody's.
     writer: str = ""
+    # A turn drawn from per-item reads (`labels.turn_label`), stored in its target's derived
+    # shadow: its label's entries and set id, which its vector row carries too. () and 0
+    # for every other turn.
+    input_namespaces: tuple[str, ...] = ()
+    label_set_id: int = 0
 
 
 class ThreadRow(TypedDict):
@@ -213,6 +219,8 @@ class ConversationEmbeddingRow(TypedDict):
     ts: datetime
     # The turn's writer, copied from its message row.
     writer: str
+    # The turn's label set, for a turn its target's derived shadow holds.
+    label_set_id: NotRequired[int]
 
 
 def _hydrate(row: dict[str, Any]) -> MessageRow:
@@ -266,6 +274,8 @@ async def append(
         "saved_at": msg.saved_at,
         "writer": msg.writer,
     }
+    if msg.label_set_id:
+        row |= {"input_namespaces": list(msg.input_namespaces), "label_set_id": msg.label_set_id}
     if msg.ts is not None:
         row["ts"] = msg.ts
     if once_per_identity:
@@ -320,6 +330,41 @@ async def message_exists(
     return bool(row and row.get("ok"))
 
 
+async def message_home(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> str | None:
+    """The name that holds a turn, a tombstoned one too, as `message_exists` finds it: its
+    thread's namespace, or that namespace's derived shadow for a turn drawn from per-item
+    reads (`naming.key_names`); None when neither holds it. A re-sent append, an import,
+    a save and an unsave address the turn by its msg_id under either name."""
+    ch = ch or _default_client()
+    with own_write_reads():
+        row = await ch.query_one(
+            """
+            SELECT namespace FROM loom.conversations
+            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+              AND agent = {agent:String} AND thread_id = {tid:String}
+              AND msg_id = {mid:String}
+            ORDER BY namespace
+            LIMIT 1
+            """,
+            params={
+                "org": org,
+                "nss": naming.key_names(namespace),
+                "agent": agent,
+                "tid": thread_id,
+                "mid": msg_id,
+            },
+        )
+    return str(row["namespace"]) if row else None
+
+
 class StoredMessage(BaseModel):
     """What conversation.save_message judges a stored (thread_id, msg_id) by,
     over every row it has (a racing append can leave two)."""
@@ -339,6 +384,8 @@ class StoredMessage(BaseModel):
     unsaved: int
     # The latest row's writer, which a re-embed of the stored turn keeps.
     writer: str = ""
+    # The latest row's label set (`MessageInsert.label_set_id`), which its vector row takes.
+    label_set_id: int = 0
 
 
 async def message_state(
@@ -365,6 +412,7 @@ async def message_state(
                    argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
                    argMax(writer, ts) AS writer,
+                   argMax(label_set_id, ts) AS label_set_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
                    groupUniqArray(user_id) AS owners,
@@ -397,6 +445,7 @@ async def message_state(
         tombstoned=bool(row["tombstoned"]),
         unsaved=int(row["unsaved"]),
         writer=str(row.get("writer") or ""),
+        label_set_id=int(row.get("label_set_id") or 0),
     )
     if not pg.enabled():
         return stored
@@ -1617,9 +1666,11 @@ async def live_messages(
     (code 181), and conversation.append's existence check keeps msg_ids unique.
 
     Every live turn is read, so a compaction numbers and retires the thread's turns as
-    stored; `admitted` says whether the request's label scope admits the turn, and a
-    turn it hides is never summarized (`_compaction_candidates`), so its text reaches no
-    row without its label.
+    stored; `admitted` says whether the request's label scope admits the turn and its
+    thread's namespace holds it, and any other turn, one its label scope hides or one
+    its derived shadow holds (a turn drawn from per-item reads, which its reader alone
+    reads), is never summarized (`_compaction_candidates`), so its text reaches no row
+    without its label.
 
     Under the Postgres authority the read is sequential: a compaction that missed an
     earlier one's tombstones on a lagging replica would restate those turns again."""
@@ -1634,7 +1685,7 @@ async def live_messages(
     params: dict[str, Any] = {"org": org, "agent": agent, "tid": thread_id}
     sql = f"""
         SELECT msg_id, role, content, ts, metadata, {user}, run_id, {saved}, writer,
-               /*label*/ AS admitted
+               (/*label*/ AND NOT {naming.shadow_name_sql()}) AS admitted
         FROM loom.conversations{joined}
         WHERE org = {{org:String}}
           AND /*key*/

@@ -19,6 +19,7 @@ from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
 from server.memory.api.models_common import HIGH_TEXT
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
@@ -58,7 +59,7 @@ class ConversationCreateOutput(BaseModel):
     created_at: datetime
 
 
-class ConversationAppendInput(BaseModel):
+class ConversationAppendInput(PerItemOutcomeField):
     org: str
     namespace: str
     agent: str
@@ -105,7 +106,7 @@ class ConversationImportInput(ConversationAppendInput):
         return value
 
 
-class ConversationAppendOutput(BaseModel):
+class ConversationAppendOutput(PerItemRow, PerItemApplied):
     # The message id: the one sent, or the content hash the server derived.
     msg_id: str
     # Server time of this call; the message's timestamp when it was written.
@@ -128,7 +129,7 @@ class ConversationAppendOutput(BaseModel):
     not_indexed: Literal["", "pending", "embed_failed", "high_sensitivity", "role"] = ""
 
 
-class ConversationSaveMessageInput(BaseModel):
+class ConversationSaveMessageInput(PerItemOutcomeField):
     """Save one chat message a user picked for search, whether or not the
     namespace records transcripts.
 
@@ -157,7 +158,7 @@ class ConversationSaveMessageInput(BaseModel):
     user_id: str = Field(min_length=1, max_length=256)
 
 
-class ConversationSaveMessageOutput(BaseModel):
+class ConversationSaveMessageOutput(PerItemRow, PerItemApplied):
     conversation_id: str
     message_id: str
     # True when the turn is saved and has a vector the saved search ranks: a new

@@ -5,6 +5,16 @@ from __future__ import annotations
 import pytest
 
 
+def _home_of(exists):
+    """A fake `message_home` over a fake `message_exists`: the addressed namespace when it
+    says the turn exists."""
+
+    async def home(org, namespace, agent, thread_id, msg_id, **_):
+        return namespace if await exists(org, namespace, agent, thread_id, msg_id) else None
+
+    return home
+
+
 @pytest.mark.asyncio
 async def test_append_is_a_noop_when_logging_disabled(monkeypatch) -> None:
     from server.knowledge.api.models_conversations import ConversationAppendInput
@@ -76,6 +86,9 @@ async def test_append_reports_a_written_turn_and_a_duplicate(monkeypatch) -> Non
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", _home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "message_state", state)
     monkeypatch.setattr(conversation_repo, "embedding_state", no_vector)

@@ -875,13 +875,16 @@ long, so the digests it leaves out do not crowd out readable ones ranked below t
 
 The other labelled tables follow the same placement:
 
-- `conversations` is append-only, so a turn's condition applies to each row. A turn the
-  condition hides reads as deleted in a session's numbering, so a window and a hit's ref
-  number the same turns. The saved-state projection (`conversation_states`) and the
-  presence checks that only decide which source serves a session read the names alone.
-  `conversation_embeddings` takes the condition after `FINAL`. Compaction summarizes only
-  the turns the condition admits: the summary row carries no label, so a hidden turn stays
-  live and verbatim.
+- `conversations` is append-only, so a turn's condition applies to each row. A turn of
+  the thread's namespace that the condition hides reads as deleted in a session's
+  numbering, so a window and a hit's ref number the same turns; a turn of the derived
+  shadow it hides is not numbered at all ([a conversation turn drawn from per-item
+  reads](#a-conversation-turn-drawn-from-per-item-reads)). The saved-state projection
+  (`conversation_states`) and the presence checks that only decide which source serves a
+  session read the names alone. `conversation_embeddings` takes the condition after
+  `FINAL`. Compaction summarizes only the turns of the thread's namespace that the
+  condition admits: the summary row carries no label, so a hidden turn and a turn the
+  shadow holds stay live and verbatim.
 - A record query takes the condition on each record after `FINAL`, and reads its field
   rows by the names alone. A query at a past record bound applies it to the version at
   the bound, so a hidden one is absent, and a record history to each version after
@@ -2980,6 +2983,44 @@ offer or an event names is named by key and hash alone. An event holds the same 
 and the turn's excerpt and is served to its author and the namespace's admins, as wide
 as the capture it came from.
 
+## A conversation turn drawn from per-item reads
+
+A conversation turn takes no entry for the namespaces its writer read: a thread is read by
+every reader of its namespace, and a turn is what its writer said there. The ops that store
+a turn (`stores_turns`: `conversation.append`, `conversation.import` and
+`conversation.save_message`) take the per-item outcome of the item reads that attribute it
+alone (`labels.turn_label`), settled as a task line is, and take `per_item_outcome` and
+answer `withheld`, `withheld_from_readers` and `applied` as an op that stores content does.
+A turn no item attributes is stored in the thread's namespace, as before. A kept turn
+carries its person's kept entry and is filed under their login handle
+(`labels.person_user`), so a user erasure under that handle reaches it, and a request that
+names another user is refused 422 `person_entry_user`; a withheld one carries its writer
+identity's entry; either, and a labelled one, carries the items as an item set and is
+stored in the thread's derived shadow with its label set, which its vector row carries
+too. The label set and its items are stored before the turn (`labels.record_write`). A
+request that served an item itself and whose reads attribute its turn to nothing is
+refused 503 `derivation_pending`: the item's read is not recorded yet, and the turn would
+be stored for every reader of the thread.
+
+A turn is addressed by its msg_id under either name of its thread's namespace
+(`conversations.message_home`): a re-sent append or import, a save and an unsave find it
+wherever it is stored, and the thread's lock covers both names. The reads of a thread take
+the label condition on each row, so a shared conversation serves a kept turn to its person
+alone and a labelled one to the readers every item admits. A session's numbering numbers
+the turns of both names together under the thread's namespace, and a shadow turn the
+condition hides is not numbered, so the thread counts nothing of it for any other reader: a
+turn's ref is the reader's, and two readers of a thread with a kept turn number the turns
+after it apart. A search hit and a ref read name the thread's namespace, never the shadow.
+No derivation reads a shadow turn (`labels.derivable`), so no title, summary or extraction
+holds its text, and compaction leaves it live and verbatim. A session delete, its census
+and its Postgres heads cover both names (`predicates.SESSION_THREAD`); a namespace erasure
+reaches the shadow with its target, and a user erasure reaches the turn by its user.
+
+A turn's row keeps its namespace's retention by the name it is stored under: a shadow turn
+takes its org's default, as every shadow row does, whatever its namespace sets. A
+declassification lifts namespace entries, which no turn carries, so it reaches no turn
+(`declassify.NOT_REWRITTEN`).
+
 ## One current version per key
 
 A memory key, a record key and a memory id are each one logical row across a target and
@@ -4184,6 +4225,14 @@ people's writes, whose run read an access mirror is refused the same way, as suc
 write is. `loom doctor --rollback-to` refuses a rollback below it while a task, task
 event, run, run intent, run board row or run check carries a line with items
 (`rollback_task_lines`).
+
+A build before `label_scope.TURN_PER_ITEM_MIGRATION` (migration 498) would fold a turn its
+thread's derived shadow holds into a compaction summary every reader of the thread reads,
+number it apart from its thread and leave it behind when its session is deleted: a turn
+whose per-item reads attribute it is refused 503 `OVERLOADED`, reason
+`rollout_incomplete`, until every live process runs it, and nothing is stored.
+`loom doctor --rollback-to` refuses a rollback below it while a turn carries a label set
+(`rollback_conversation_turns`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

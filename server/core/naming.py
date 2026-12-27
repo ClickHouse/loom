@@ -179,6 +179,11 @@ def shadow_name_sql(column: str = "namespace") -> str:
     return f"match({column}, '^{_SHADOW_FORM}$')"
 
 
+def target_sql(column: str = "namespace") -> str:
+    """`target_of` over `column`, as a ClickHouse expression."""
+    return f"replaceRegexpOne({column}, '{SHADOW_SUFFIX}$', '')"
+
+
 def key_names(namespace: str) -> list[str]:
     """The names one key, record key, memory id or document address is held under:
     `namespace`'s target, then the target's derived shadow."""
