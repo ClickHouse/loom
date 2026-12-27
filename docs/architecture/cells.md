@@ -1955,9 +1955,10 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   last copy again. One unfinished move per org, and `loom_router.move_cells` holds each
   cell to one move at a time. Opening locks the org's name, its directory row and both
   cells' rows, refuses an org that is not active or not placed on the source, a cell that
-  is not serving, a closed or full target, and adds the org to the target's `placed`; an
-  abort takes it back. A takeover names the owner it replaces; an abort's owner is replaced
-  by no run, and only it aborts or releases. The operator routes live under
+  is not serving, a closed or full target, and an org whose earlier move a restore stopped
+  and no `recover` has settled, and adds the org to the target's `placed`; an abort takes
+  it back. A takeover names the owner it replaces; an abort's owner is replaced by no run,
+  and only it aborts or releases. The operator routes live under
   `/cells/v1/operator/moves` (check, open, list, newest first, read, `recovery`, `placed`,
   `arrivals`, and a move's `owner`, `waited`, `org`, `flipping`, `flipped`, `abort`,
   `release`, `backed-up`, `removing`, `done`, `restored` and `recovered`), refused 404

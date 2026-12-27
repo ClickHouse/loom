@@ -5,6 +5,7 @@ tests/integration/test_cell_move_apply_cells.py."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -75,6 +76,19 @@ def test_a_restore_stops_the_move_until_a_recover_settles_its_record():
     # rerun of a recover that stopped partway takes it again; its end settles the record.
     assert _move(owner="c" * 32, owners=recover_owner, restores=record).stopped()
     assert not _move(owner="c" * 32, owners=recover_owner, restores=record, settled=1).stopped()
+
+
+def test_no_move_of_the_org_opens_while_an_earlier_one_waits_for_recover():
+    # A recover that stopped between `release` and `recovered` leaves its aborted move
+    # stopped with the cells let go. The open refuses, so a recover rerun still finds that
+    # move as the org's latest.
+    owners = {"r" * 32: {"kind": moves.RESTORE}, "c" * 32: {"kind": moves.RECOVER}}
+    record = ({"cell": "c2", "owner": "r" * 32},)
+    stopped = _move(state="aborted", owner="c" * 32, owners=owners, restores=record)
+    plain = _move(state="aborted", move_id="n" * 32)
+    said = moves._stopped_refusal([plain, stopped])
+    assert "m" * 32 in said and "recover --org acme" in said
+    assert moves._stopped_refusal([plain, replace(stopped, settled=1)]) == ""
 
 
 # --- `remove` -----------------------------------------------------------------------------

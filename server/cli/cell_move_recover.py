@@ -236,7 +236,7 @@ async def recover(cells: move.Cells, directory: move.Directory, org: str) -> dic
     found = checked["move"]
     # A `recover` that stopped after the abort's last step, which lets the move's cells go,
     # and before `/recovered` leaves an aborted move `check` no longer finds: only its
-    # settling is left.
+    # settling is left. The router opens no later move of the org until it is settled.
     released = found is None
     if released:
         found = await directory.latest(org)

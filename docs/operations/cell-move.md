@@ -77,9 +77,9 @@ loom cell move recover --org acme --to c2 --source-env ~/cells/c1.env
 `recover` ends a move that had not flipped as `abort` does. After the flip it makes C2 the
 authority and copies the org from C1 again into each of C2's stores that may lack the copy,
 and into no other; once `remove` has started it stops instead (exit 5) and names the backup
-to restore that store from. A `recover` that stops partway runs again. After a copy again,
-record new backups of C2 that started an hour or more after `recover` ended, then run
-`backed-up` and `remove` as above.
+to restore that store from. A `recover` that stops partway runs again, and no new move of
+the org opens until it ends. After a copy again, record new backups of C2 that started an
+hour or more after `recover` ended, then run `backed-up` and `remove` as above.
 
 A cell restored after its moves ended settles each org's row by its placement, and deletes
 again the rows of each org that moved away unless no move into the cell came after the org's
