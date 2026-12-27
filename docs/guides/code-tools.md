@@ -404,7 +404,9 @@ When a dispatcher calls several functions in its file, compact mode
 can show just the short helper for one field. The field must appear
 repeatedly in the question, in an equality check, in the helper name
 and in its code or docstring. Pass `compress_callers=False` to keep
-the dispatcher alongside that helper.
+the dispatcher alongside that helper when both fit. If the question
+names a guard or asks to preserve the field, the ordinary choice stays
+in place.
 
 If the window misses all calls to a helper shown in the same file,
 compact mode can show the calls and their guards alongside the matching

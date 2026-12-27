@@ -811,6 +811,12 @@ def test_compact_does_not_drop_a_branch_body_hit(hit: int) -> None:
     "query",
     [
         "Do not modify the labels. " + _TRIM,
+        "Fix user order. Don't touch labels. Labels should remain unchanged.",
+        "Trim users but don’t change labels. Labels should stay.",
+        "Trim users, preserve labels. Keep labels untouched.",
+        "Fix the order of users. Preserve labels and retain the labels list.",
+        "Change the labels guard to accept labels even for multiple entries. Preserve valid user order.",
+        "Change the condition to handle labels with multiple labels. Preserve valid user order.",
         "Change dispatch. " + _TRIM,
         "Change Dispatch. " + _TRIM,
         "Change dispatch(). " + _TRIM,
@@ -826,6 +832,7 @@ def test_compact_keeps_a_named_or_ambiguous_branch(query: str) -> None:
 @pytest.mark.parametrize(
     ("before", "after"),
     [
+        ("kind in valid_groups", "kind in ('labels', 'groups')"),
         ('kind == "labels"', 'kind != "labels"'),
         ('kind == "labels"', 'kind in "labels"'),
         ('kind == "labels" and', 'kind == "labels" or'),
@@ -849,7 +856,9 @@ def test_compact_keeps_a_named_or_ambiguous_branch(query: str) -> None:
 )
 def test_compact_requires_one_visible_unambiguous_branch(before: str, after: str) -> None:
     source = _DISPATCH.replace(before, after)
-    hit = source.splitlines().index("    if kind in valid_groups:") + 1
+    hit = next(
+        i for i, line in enumerate(source.splitlines(), 1) if line.startswith("    if kind in ")
+    )
     assert "dispatch" in {line.method for line in _dispatch_excerpt(source, hit=hit).lines}
 
 
@@ -884,6 +893,22 @@ def test_compact_branch_does_not_use_a_nested_dispatcher() -> None:
         '    def nested():\n        if kind == "labels":\n            return _read_labels(data[0])',
     )
     assert "dispatch" in {line.method for line in _dispatch_excerpt(source, hit=1).lines}
+
+
+def test_compact_detects_reversed_equality_on_the_same_field() -> None:
+    source = _DISPATCH.replace(
+        "    if kind", "    if 'labels' == kind: return _read_users(data)\n    if kind"
+    )
+    assert "dispatch" in {line.method for line in _dispatch_excerpt(source, hit=1).lines}
+
+
+def test_compact_does_not_replace_a_helper_with_one_that_cannot_fit() -> None:
+    source = _DISPATCH.replace(
+        "kind, data", "kind, data,\n" + "".join(f"    opt{i},\n" for i in range(26)), 1
+    )
+    source = source.replace("def _read_labels(text):", "def _read_labels(\n    text,\n):")
+    methods = {line.method for line in _dispatch_excerpt(source, hit=1, compress=False).lines}
+    assert {"dispatch", "_read_users"} <= methods
 
 
 def test_compact_branch_respects_other_hits_in_the_dispatcher() -> None:

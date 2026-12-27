@@ -747,18 +747,40 @@ def _branch_call(caller: _Method, terms: set[str]) -> tuple[str, str] | None:
         if not isinstance(stmt.value, ast.Call) or not isinstance(stmt.value.func, ast.Name):
             return None
         target = stmt.value.func.id, word
+    # A reversed comparison or a membership list can consume the same
+    # tag before the apparent destination. Require one literal in this scope.
+    if (
+        target
+        and sum(
+            isinstance(n, ast.Constant)
+            and isinstance(n.value, str)
+            and _singular(n.value.lower()) == target[1]
+            for n in _nodes(caller.fn)
+        )
+        != 1
+    ):
+        return None
     return target
 
 
 def _branch_helper(
-    caller: _Method, other: _Method, ranked: list[_Method], query: _Question
+    caller: _Method, other: _Method, ranked: list[_Method], query: _Question, text: str
 ) -> _Method | None:
     if caller.owner or len(caller.file.hits) != 1 or caller.file is not other.file:
         return None
     if query.qualified or query.explicit or query.specific - {"A", "I"}:
         return None
     names = {word.lower() for word in query.names}
-    if not _calls_method(caller, other) or names & {"not", "never", "without", "avoid", "except"}:
+    if not _calls_method(caller, other):
+        return None
+    # An exclusion may repeat the field to leave alone. A guard edit
+    # needs its caller even when its field and helper are unambiguous.
+    if re.search(
+        r"\b(?:no|not|never|without|avoid|except|unless|untouched|unchanged|intact)\b"
+        r"|n['’]t\b|\b(?:guards?|conditions?|branch(?:es)?|dispatch(?:er)?|checks?|routing)\b",
+        text,
+        re.I,
+    ):
         return None
     if any(m.fn.name.lower() in names or _identified(m, query) for m in (caller, other)):
         return None
@@ -766,6 +788,9 @@ def _branch_helper(
     if not match:
         return None
     name, word = match
+    for clause in re.findall(r"\b(?:preserve|keep|leave|retain)\b[^.!?;]*", text, re.I):
+        if word in _tokens(clause):
+            return None
     matches = [m for m in ranked if m.file is caller.file and not m.owner and m.fn.name == name]
     if len(matches) != 1 or matches[0] in (caller, other) or word not in _tokens(name):
         return None
@@ -1210,7 +1235,11 @@ def python_edit_excerpt(
     )
     selected = _select(ranked, question)
     if len(selected) == 2 and compact and question.repeated:
-        helper = _branch_helper(selected[0], selected[1], ranked, question)
+        helper = _branch_helper(selected[0], selected[1], ranked, question, query)
         if helper:
-            selected = [helper] if compress_callers else [selected[0], helper]
+            pair = [selected[0], helper]
+            if compress_callers:
+                selected = [helper]
+            elif helper in _allocate(pair, {})[0]:
+                selected = pair
     return _render(selected, question, compress_callers)
