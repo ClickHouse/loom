@@ -549,7 +549,9 @@ as its first call's row does. Until a handler's check, or the check of the names
 stored result records, has placed it, the row of a call addressed by a row's id, or
 to an op that names a namespace the gate does not check, keeps of the call's arguments only
 its measurements, counts, flags and modes, and of its answer's identifier entries the same
-kinds of key: it holds no `memory_key`, no id, key, path, hash or version its answer states,
+kinds of key and no list under one: it holds no `memory_key`, no id, key, path, hash or
+version its answer states, none of the members a `code.repo_group.set` answer lists in
+`removed`,
 and of the error of a call the gate admitted its code and class ([after the handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the
 body of an op whose input has no such field names nothing on the row. A call that names no
 org and is refused before the gate is recorded under the token's org, or with no token under

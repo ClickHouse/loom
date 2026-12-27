@@ -404,7 +404,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
 # symbol, a name, a subject, an entity, a source, a source org or namespace, a date a
 # stored row states, a digest of stored content, or a word its writer chose, and is left
 # out there with every text key. A test lists the keys left out, so a new identifier key
-# is classified when it is added.
+# is classified when it is added. An answer's list under one of these keys is a list of
+# names and is left out of such a row too (`project_result`).
 UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
     {
         # The dashboard's paint telemetry.
@@ -2030,9 +2031,10 @@ def project_result(
     a pydantic model is dumped first. Never raises, always bounded.
 
     `names` False keeps, of the identifier fields, the keys of `UNPLACED_ROW_KEYS`
-    alone: the row of a call no check placed in a namespace holds no key, id, path or
-    other name its answer states. The counts, flags and measurements derived from the
-    answer are kept either way.
+    alone, and no list under one: the row of a call no check placed in a namespace holds
+    no key, id, path or other name its answer states, and a list there is a list of
+    names (the members a repository group edit `removed`, where most answers count).
+    The counts, flags and measurements derived from the answer are kept either way.
 
     `carried` names each list of the answer that the reply carried less of, as (first, end,
     held) (`request_work.reply_carried`): `out_served_n` counts the items the reply carried.
@@ -2085,7 +2087,9 @@ def project_result(
         for key in sorted(result):
             if key in IDENTITY_KEYS or key not in IDENTIFIER_KEYS:
                 continue
-            if not names and key not in UNPLACED_ROW_KEYS:
+            if not names and (
+                key not in UNPLACED_ROW_KEYS or isinstance(result[key], (list, tuple))
+            ):
                 continue
             rendered = _identifier_of(key, result[key])
             if rendered is not None:

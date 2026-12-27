@@ -238,7 +238,8 @@ text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memo
 `description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
 key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
 of its arguments covers what it keeps. Of its answer's identifier entries it keeps the same
-keys, so no id, key, path, hash or version the answer states; the counts, flags and
+keys and no list under one, so no id, key, path, hash or version the answer states and none
+of the members a `code.repo_group.set` answer lists in `removed`; the counts, flags and
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of

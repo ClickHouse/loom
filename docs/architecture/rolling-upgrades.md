@@ -24298,6 +24298,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_decision_revision.py`, `tests/unit/test_decision_retirement.py` and
      `tests/unit/test_chain_decision_leg.py` check N's side; the mixed-version gate does
      not check this rule.
+983. **A ledger row no check placed keeps no list of its answer** (no migration; the
+     `args` of a `code.repo_group.set` ledger row): N's ledger row of a call no check
+     placed in a namespace keeps no list among its answer's identifier entries, so the row
+     of a `code.repo_group.set` call, filed under `-`, holds no `out_removed`, the members
+     the edit removed. N-1's row of the same call holds them, joined by commas. A row N-1
+     wrote keeps the entry until ledger retention removes the row, and `erasure.export` of
+     either build answers it as stored, to an admin of `-`. A rollback leaves N's rows
+     without the entry. `tests/unit/test_ledger_row_unchecked_namespace.py` checks N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

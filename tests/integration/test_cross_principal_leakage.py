@@ -24242,6 +24242,74 @@ def test_a_document_move_s_ledger_row_holds_no_digest_of_where_the_documents_wen
     assert args["_sha256"] != _arguments_digest(sent), args
 
 
+def test_a_repository_group_edit_s_ledger_row_names_no_member(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A repository group edit names no namespace the gate checks, so its ledger row is
+    filed under `-`, and `erasure.export` serves the row with its arguments to an admin of
+    `-`. The row names no member of the group: not those the call sent, and not the one
+    the edit removed, which the call's answer names (the control)."""
+    from server.code.app.index import repo_registry
+    from server.code.store.index import CodeRepo
+
+    org, tag = unique_org("group-ledger"), uuid.uuid4().hex[:8]
+    members = [f"code-{part}-{tag}" for part in ("billing", "orders", "refunds")]
+
+    async def register() -> None:
+        for namespace in members:
+            await repo_registry.insert_entry(
+                org=org,
+                namespace=namespace,
+                repo=f"acme/{namespace}",
+                branch="main",
+                classification="standard",
+                join_policy="open",
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+                created_by="leakage-suite",
+            )
+
+    async def unregister() -> None:
+        for namespace in members:
+            await CodeRepo().deactivate_code_repo(org, namespace)
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+    try:
+        admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+        group = {"org": org, "repo_group": "checkout", "members": members, "if_version": 0}
+        made = _post(control_plane_url, admin, "code.repo_group.set", group)
+        assert made.status_code == 200, made.text[:300]
+        fewer = {**group, "members": members[:2], "if_version": made.json()["group"]["version"]}
+        edited = _post(control_plane_url, admin, "code.repo_group.set", fewer)
+        assert edited.status_code == 200, edited.text[:300]
+        assert edited.json()["removed"] == members[2:], edited.text[:300]
+
+        export = {
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": "-",
+            "requester": "ops@example.com",
+        }
+        got: list[httpx.Response] = []
+
+        def edits() -> list[dict[str, str]]:
+            rows = got[-1].json()["agent_events"]["rows"]
+            return [r["args"] for r in rows if r["operation"] == "code.repo_group.set"]
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, admin, "erasure.export", export))
+            return got[-1].status_code == 200 and len(edits()) == 2
+
+        wait_until(landed, max_wait=30, interval=0.5, description="both edits' ledger rows")
+        for args in edits():
+            assert "out_removed" not in args, args
+            assert not [value for value in args.values() if tag in value], args
+    finally:
+        _in_process.run(unregister)
+
+
 def test_a_user_export_holds_a_move_s_audit_row_only_for_a_reader_of_the_name_that_matches(
     control_plane_url: str, mint_test_token
 ) -> None:
