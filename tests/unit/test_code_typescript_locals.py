@@ -86,6 +86,10 @@ def test_unaddressable_or_ambiguous_owners_do_not_publish_a_local(source: bytes)
     [
         b' "run"() {}',
         b'["run"]() {}',
+        b'[ /* alias */ "run"]() {}',
+        b"[ ( /* alias */ `run` ) ]: null",
+        rb'"r\x75n"() {}',
+        rb"r\u0075n: 1",
         b"run: function() {}",
         b"run: 5",
         b"run",

@@ -47,12 +47,16 @@ def _returned_methods(statement: Any, source: bytes) -> Iterator[tuple[str, Any]
             name = member
         else:
             continue
-        if (
-            name is not None
-            and name.type == "computed_property_name"
-            and name.named_child_count == 1
-        ):
-            name = _unwrap(name.named_child(0))
+        # An escape can spell the same key as an identifier. Decline this
+        # object's methods when comparing their source spelling is unsafe.
+        if name is not None and "\\" in node_text(name, source):
+            return
+        while name is not None and name.type in {
+            "computed_property_name",
+            "parenthesized_expression",
+        }:
+            name = next((n for n in name.named_children if n.type != "comment"), None)
+        name = _unwrap(name)
         counts[_key_text(name, source).strip("`")] += 1
     yield from ((key, method) for key, method in methods if counts[key] == 1)
 
