@@ -753,6 +753,141 @@ def test_an_ambiguous_list_item_stays_open():
 
 
 @pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Where are thumbnails rendered?", ()),
+        ("Which file formats thumbnails?", ()),
+        ("Where is the lease clock deleted?", ()),
+        ("Where is the lease clock reset?", ()),
+        ("Is the lease clock deleted?", ()),
+        ("Does it delete the lease clock?", ()),
+        ("Is the lease clock reset?", ()),
+        ("Does it delete the lease clock", ()),
+        ("Is the lease clock deleted.", ()),
+        ("Can it reset the lease clock", ()),
+        ("Can it get the lease clock?", ()),
+        ("Does it use the lease clock", ()),
+        ("Does it update the lease clock", ("src/jobs.py",)),
+        ("Does it update the lease clock?", ("src/jobs.py",)),
+        ("Where is the lease clock updated?", ("src/jobs.py",)),
+    ],
+)
+def test_a_report_cannot_supply_the_only_evidence_for_a_location(question, expected):
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    query = "The scheduler updates the lease clock.  " + question
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("opening", ["Please can it", "Please could it", "Can you"])
+def test_a_polite_question_before_a_report_still_requires_evidence_for_its_action(opening):
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = f"{opening} delete the lease clock. The scheduler updates the lease clock."
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    assert not local.shortlist(query.replace("delete", "get"), expected_commit=_COMMIT)
+    assert local.shortlist(query.replace("delete", "update"), expected_commit=_COMMIT) == (
+        "src/jobs.py",
+    )
+
+
+@pytest.mark.parametrize(
+    ("report", "question", "body"),
+    [
+        (
+            "The reader decodes the header value.",
+            "Where is the header value encoded?",
+            "def read(): return reader.decode(header, value)\n",
+        ),
+        (
+            "The cache stores the session state.",
+            "Which file restores the session state?",
+            "def add(): return cache.store(session, state)\n",
+        ),
+    ],
+)
+def test_repeating_the_object_cannot_supply_a_different_action(report, question, body):
+    sources = {"src/jobs.py": body, "src/idle.py": "def idle(): pass\n"}
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+    assert not local.shortlist(report + " " + question, expected_commit=_COMMIT)
+    assert not local.shortlist(question[:-1] + ". " + report, expected_commit=_COMMIT)
+
+
+def test_a_report_can_repeat_an_object_when_the_source_supports_both_actions():
+    sources = {
+        "src/jobs.py": (
+            "def tick(): return scheduler.update(lease, clock)\n"
+            "def stop(): return scheduler.delete(lease, clock)\n"
+        ),
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = "The scheduler updates the lease clock. Where is the lease clock deleted?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert not local.shortlist(query.replace("deleted", "reset"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "request_text", ["Find the definition", "Show the declaration", "Locate the definition"]
+)
+def test_a_repeated_subject_keeps_the_definition_check_out_of_the_source_terms(request_text):
+    sources = {
+        "src/jobs.py": "def readFrame(): return decode(binary, packets)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = f"{request_text} of readFrame for binary packets. It decodes binary packets."
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
+def test_a_report_cannot_break_a_tie_for_the_requested_operation():
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/other.py": "def adjust(): return update(lease, clock)\n",
+    }
+    query = "The scheduler updates the lease clock. Where is the lease clock updated?"
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("order", ["Before", "After"])
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "rounding fractional charges, where does checkout record invoice currency?",
+        "a temporary outage. Where does the pending notification queue resume delivery?",
+        "outage. Where does the pending notification queue resume delivery?",
+    ],
+)
+def test_a_leading_event_cannot_establish_execution_order(order, rest):
+    question = f"{order} {rest}"
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "Which file defines Checkout for recording invoice currency before rounding fractional charges?",
@@ -1710,6 +1845,8 @@ _BUFFER = "Where does readFrame throw the stream buffer error?"
         _BUFFER,
         "The stream buffer throws during draining. Where does readFrame enforce this check?",
         "A draining stream buffer throws. Where does readFrame check that condition?",
+        "The stream buffer throws. Where does readFrame raise this exception?",
+        "The stream buffer throws an exception during draining. Where does readFrame throw this exception?",
         "Where does readFrame throw an error for a draining stream buffer?",
     ],
 )
@@ -2254,3 +2391,86 @@ def test_request_openings_cannot_turn_the_command_verb_into_a_declaration(
     ):
         assert local is not None
         assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+_DENIAL = (
+    "I can read the stream buffer directly in a reader, but doing the same thing in a worker throws. "
+    "Point me to the check in readFrame that disallows the worker's read."
+)
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        "Point me to the check in readFrame that disallows the worker's read.",
+        "Show me the guard in readFrame that prevents the worker's read.",
+        "Find the check in readFrame that blocks the worker's read.",
+        _CHECKED,
+    ],
+)
+def test_a_repeat_can_name_the_context_and_action_in_the_requested_check(ask):
+    query = _DENIAL.partition(". ")[0] + ". " + ask
+    view = _guarded_reader(action='throw new Error("Cannot read the stream buffer in a worker")')
+    assert not view.catalog.shortlist(query, expected_commit=_COMMIT)
+    assert view.catalog.source_paths_for(query, expected_commit=_COMMIT)
+    assert not view.shortlist(query, expected_commit="c" * 40)
+    assert view.shortlist(query, expected_commit=_COMMIT) == ("src/stream.ts",)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("worker's read", "reader's read"),
+        ("worker's read", "worker's write"),
+        ("worker's read", "worker's direct read"),
+        ("worker's read", "other worker's read"),
+        ("disallows", "allows"),
+        ("disallows", "does not prevent"),
+        ("check", "test"),
+        ("readFrame", "writeFrame"),
+        ("in a worker throws", "in a builder throws"),
+        ("in a reader", "in a worker"),
+        ("same thing", "opposite"),
+        ("same thing", "same thing twice"),
+        ("stream buffer", "stream limit"),
+        ("throws", "succeeds"),
+        ("throws", "never throws"),
+        ("worker's read.", "worker's read and list its callers."),
+    ],
+)
+def test_a_contrast_cannot_switch_the_failed_actor_or_operation(before, after):
+    view = _guarded_reader(action='throw new Error("Cannot read the stream buffer in a worker")')
+    assert before in _DENIAL
+    assert not view.shortlist(_DENIAL.replace(before, after), expected_commit=_COMMIT)
+
+
+def test_a_comment_can_repeat_a_request_without_implementing_the_check() -> None:
+    view = _guarded_reader(
+        action='throw new Error("Cannot read the stream buffer in a worker")',
+        extra="// Point to the check that disallows the worker's read of the same thing.\n",
+    )
+    plain = _DENIAL.partition(". ")[0] + ". " + _CHECKED
+    a = file_sources._source_query(_DENIAL, view.catalog)
+    b = file_sources._source_query(plain, view.catalog)
+    assert a and b and a.parts == b.parts
+    for query in (_DENIAL, plain):
+        assert view.shortlist(query, expected_commit=_COMMIT) == ("src/stream.ts",)
+    for wrong in ("read the file", "write the stream buffer"):
+        altered = _guarded_reader(action=f'throw new Error("Cannot {wrong} in a worker")')
+        assert not altered.shortlist(_DENIAL, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("object_name", "actor", "message"),
+    [
+        ("stream state", "worker", "Cannot read the stream stats in a worker"),
+        ("stream buffer", "cache", "Cannot read the stream buffer while caching"),
+        ("stream buffer", "store", "Cannot read the stream buffer while storing"),
+        ("stream buffer", "worker", "Cannot read the stream buffers in a worker"),
+        ("stream buffer", "worker", "Cannot read the stream buffer in workers"),
+    ],
+)
+def test_an_error_requires_the_named_action_object_and_context(object_name, actor, message):
+    query = _DENIAL.replace("worker", actor).replace("stream buffer", object_name)
+    view = _guarded_reader(action=f'throw new Error("{message}")')
+    assert not view.shortlist(query, expected_commit=_COMMIT)

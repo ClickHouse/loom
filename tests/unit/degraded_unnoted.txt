@@ -802,6 +802,7 @@ server/memory/app/precedents.py::schedule_store._bg::1                          
 server/memory/app/private_notes.py::_records::1                                        fail_closed  # the team's recording switch for a saved private note's answer: unread, it is told as on, so the answer warns that the conversation is recorded; the note is saved either way
 server/memory/app/procedure.py::handle_procedure_record_run::1                         telemetry
 server/memory/app/procedure_evolve.py::_record_evolve_metric::1                        telemetry
+server/memory/app/profile.py::_shadow_carries_items::1                                 fail_closed  # a shadow's label sets, unread: the shadow is told as carrying items, so the scope's load reads the sets again, and one that cannot read them serves no shadow row
 server/memory/app/profile_search.py::_queue_detached::1                                write
 server/memory/app/profile_search.py::queue_profile_reembed::1                          write
 server/memory/app/profile_search.py::reembed_after_write::1                            write

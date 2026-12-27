@@ -1330,9 +1330,9 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,104 | 74.1 | 18,526 |
-| `assistant`, `standard` | 39 | 72,973 | 73.0 | 18,243 |
-| `all`, `standard` | 89 | 149,172 | 149.2 | 37,293 |
+| `readonly`, `standard` | 54 | 74,150 | 74.2 | 18,537 |
+| `assistant`, `standard` | 39 | 73,019 | 73.0 | 18,254 |
+| `all`, `standard` | 89 | 149,218 | 149.2 | 37,304 |
 | `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
 | `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
 | `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
@@ -1350,12 +1350,12 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 717,744 | 717.7 | 179,436 |
+| `all`, `full` | 89 | 717,968 | 718.0 | 179,492 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,027 | 172.0 | 43,006 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,073 | 172.1 | 43,018 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,005 | 97.0 | 24,251 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,062 | 173.1 | 43,265 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,108 | 173.1 | 43,277 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 

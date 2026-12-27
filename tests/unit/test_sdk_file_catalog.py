@@ -201,6 +201,228 @@ def test_definition_questions_keep_the_qualified_name_and_case():
     assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
 
 
+def test_independent_definitions_keep_request_order_and_exact_spelling() -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("Resize", "img.layout::Resize")),
+        _file("img/axes.py", _symbol("Rotate", "img.axes::Rotate")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    pair = "Where is Rotate defined? Show the implementation of `Resize()`."
+    assert catalog.shortlist(pair, expected_commit=_HEAD) == ("img/axes.py", "img/layout.py")
+    triple = pair + " Which file declares PixelFilter?"
+    assert catalog.shortlist(triple, expected_commit=_HEAD) == (
+        "img/axes.py",
+        "img/layout.py",
+        "img/filters.ts",
+    )
+    assert not catalog.shortlist(triple, expected_commit="b" * 40)
+    assert not catalog.shortlist(triple.replace("Rotate", "ROtate"), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "followup",
+    [
+        "Where is PixelFilter implemented?",
+        "Which file implements PixelFilter.applyMask?",
+        "Where is flip_axis defined? Which file declares Missing?",
+        "Where is flip_axis defined? Which file defines rotate?",
+        "Where is flip_axis defined? Show the declaration of Resize. Which file defines Missing?",
+        "Where is flip_axis defined for overlays?",
+        "Why does flip_axis run?",
+        "Which file declares Resize?",
+        "\nWhere is flip_axis defined?",
+    ],
+)
+def test_independent_definitions_need_a_distinct_owner_for_every_request(followup: str) -> None:
+    catalog = _catalog(
+        _file(
+            "img/layout.py",
+            _symbol("resize_image", "img.layout::resize_image"),
+            _symbol("Resize", "img.layout::Resize"),
+        ),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
+        _file("img/rotate.py", _symbol("rotate", "img.rotate::rotate")),
+        _file(
+            "img/filters.ts",
+            _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface"),
+            _symbol("applyMask", "img.filters::PixelFilter::applyMask"),
+        ),
+    )
+    query = "Where is resize_image defined? " + followup
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
+def test_independent_definitions_disambiguate_only_the_qualified_name() -> None:
+    catalog = _catalog(
+        _file("img/axes.py", _symbol("Rotate", "img.axes::Rotate")),
+        _file("img/scene.py", _symbol("Rotate", "img.scene::Rotate")),
+        _file("img/layout.py", _symbol("Resize", "img.layout::Resize")),
+    )
+    query = "Find the definition of img.axes::Rotate. Which file defines Resize?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/axes.py", "img/layout.py")
+    assert not catalog.shortlist(query.replace("img.axes::", ""), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("opening", "end"), [("Please show", "."), ("Can you show", "?"), ("Can you show me", "?")]
+)
+@pytest.mark.parametrize(
+    ("requests", "expected"),
+    [
+        (
+            ("implementation of Resize", "declaration of PixelFilter"),
+            ("img/layout.py", "img/filters.ts"),
+        ),
+        (("definition of resize_image", "implementation of PixelFilter"), ()),
+        (("definition of resize_image", "definition of flip_axis", "definition of rotate"), ()),
+        (
+            (
+                "definition of resize_image for overlays",
+                "implementation of PixelFilter for overlays",
+            ),
+            (),
+        ),
+    ],
+)
+def test_independent_definitions_keep_each_prefaced_request(
+    opening: str, end: str, requests: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    catalog = _catalog(
+        _file(
+            "img/layout.py",
+            _symbol("Resize", "img.layout::Resize"),
+            _symbol("resize_image", "img.layout::resize_image"),
+        ),
+        _file(
+            "img/axes.py",
+            _symbol("flip_axis", "img.axes::flip_axis"),
+            _symbol("rotate", "img.axes::rotate"),
+        ),
+        _file("img/scene.py", _symbol("rotate", "img.scene::rotate")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    query = " ".join(f"{opening} the {request}{end}" for request in requests)
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is resize_image defined for overlays? Where is PixelFilter implemented for overlays?",
+        "Where is resize_image defined, assuming overlays? Where is PixelFilter implemented, assuming overlays?",
+        "Which file defines resize_image(data)? Which file implements PixelFilter(image)?",
+        "Where is resize_image(data) defined? Where is PixelFilter(image) implemented?",
+        "Where is `resize_image(data)` defined? Where is `PixelFilter(image)` implemented?",
+        "Which file defines `resize_image(data)`? Which file implements `PixelFilter(image)`?",
+        "Which file defines `resize_image(data)`? Which file defines `flip_axis(data)`? "
+        "Which file defines `Missing(x)`?",
+        "For overlays, where is resize_image defined? For overlays, where is PixelFilter implemented?",
+        "Please, show me the definition of resize_image. Please, show me the implementation of PixelFilter.",
+        "First: which file defines Missing(x)? Next: which file defines resize_image? "
+        "Last: which file declares flip_axis?",
+        "Step 1: which file defines resize_image(data)? Step 2: which file implements PixelFilter(image)?",
+        "What module defines resize_image? Which class implements PixelFilter?",
+        "What is the definition of resize_image? What is the implementation of PixelFilter?",
+        "Locate resize_image in the editor. For overlays, give me the implementation of PixelFilter.",
+        "I saw resize_image and PixelFilter defined together. Where are they implemented?",
+        "Definition of resize_image. Implementation of PixelFilter.",
+        "I want the definition of resize_image. I need the implementation of PixelFilter.",
+        "Where does resize_image run? Implementation of PixelFilter.",
+        "Where is resize_image defined and where is PixelFilter implemented?",
+        "The module declares resize_image and flip_axis. Which file defines Missing(data)?",
+        "Definition of Missing(x). Definition of resize_image. Definition of flip_axis.",
+    ],
+)
+def test_definition_requests_with_extra_conditions_cannot_use_names_alone(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "I saw resize_image and flip_axis defined together. Where are they implemented?",
+        "The definition of resize_image changed. Where does flip_axis run?",
+        "Where does resize_image run? Where does flip_axis run?",
+    ],
+)
+def test_a_report_or_prose_question_can_still_name_both_endpoints(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/layout.py", "img/axes.py")
+
+
+@pytest.mark.parametrize("member", ["Query.where", "Query.find", "Query::where"])
+def test_a_qualified_member_in_a_report_is_not_a_request(member: str) -> None:
+    catalog = _catalog(
+        _file(
+            "pkg/query.py",
+            _symbol("where", "pkg.query::Query::where", kind="method"),
+            _symbol("find", "pkg.query::Query::find", kind="method"),
+        ),
+        _file("pkg/items.py", _symbol("select_items", "pkg.items::select_items")),
+        _file("pkg/types.ts", _symbol("RowFilter", "pkg.types::RowFilter", kind="interface")),
+    )
+    query = f"The definition of {member} changed. Where does select_items run?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("pkg/query.py", "pkg/items.py")
+    query = f"The implementation of {member} changed. Where are {member} and RowFilter declared?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("pkg/query.py", "pkg/types.ts")
+    pair = f"Where is {member} defined? Where is RowFilter declared?"
+    assert catalog.shortlist(pair, expected_commit=_HEAD) == ("pkg/query.py", "pkg/types.ts")
+    assert not catalog.shortlist(pair.replace("declared", "implemented"), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where are resize_image and implementation.PixelFilter declared?",
+        "Where does resize_image run? Where does implementation.PixelFilter run?",
+        "The implementation of resize_image changed. Where are resize_image and PixelFilter declared?",
+    ],
+)
+def test_an_implementation_mention_outside_the_request_keeps_the_declaration(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file(
+            "img/filters.ts",
+            _symbol("PixelFilter", "implementation::PixelFilter", kind="interface"),
+        ),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/layout.py", "img/filters.ts")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How does Synth.play change pitch? Locate the player call and bend_note implementation.",
+        "For a PitchWheel with the bend_note option, find the controller and the implementation "
+        "that shifts the tone.",
+    ],
+)
+def test_an_implementation_can_describe_only_one_end_of_a_call(query: str) -> None:
+    catalog = _catalog(
+        _file(
+            "music/synth.py",
+            _symbol("play", "music.synth::Synth::play", kind="method"),
+            _symbol("PitchWheel", "music.synth::PitchWheel", kind="class"),
+        ),
+        _file("music/notes.py", _symbol("bend_note", "music.notes::bend_note")),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("music/synth.py", "music/notes.py")
+
+
 @pytest.mark.parametrize(
     "question",
     [

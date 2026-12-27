@@ -3024,12 +3024,13 @@ rewrites; under the ClickHouse authority that row's removals, on every record a 
 stores at a key), and the declassification rewrites the row alone: under the Postgres
 authority it rewrites `memory_current`, so a read of the record's head, which judges the
 head by that row, serves the record, while `memory.record.query` and
-`memory.record.history` leave its published versions out until the record is written again or a `loom reconcile` over its key sends its head again with
-the row's label. The record stays hidden, never served sooner than its row. The other
-labelled tables keep the label columns of the head they are built from, so no selection
-finds a labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row
-whose label carries [per-item entries](#per-item-entries) is never selected: a narrowed
-label holds entries alone, so it would serve the row to readers its items refuse.
+`memory.record.history` leave its published versions out until the record is written
+again or a `loom reconcile` over its key sends its head again with the row's label. The
+record stays hidden, never served sooner than its row. The other labelled tables keep
+the label columns of the head they are built from, so no selection finds a labelled row
+there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
+[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
+alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read
@@ -3088,12 +3089,15 @@ ids, up to `declassify_rows_max`, are more than a journal record holds), also wh
 row failed, each counting those rows, and only then lowers the estimates, a failure of
 which is logged. A journal record that fails leaves the rows rewritten, logged and counted
 as any widening record written after its change is, so the confirm still answers what it
-wrote, or the refusal that stopped it. The selection and the reviewed confirm's read of
-the audit log decide what a confirm does, so they read with the decision settings and
-sequential consistency. The lists decide nothing and read with the default settings, but
-their reads of the label sets and of what waits for review (the `labelled_output` kind,
-the `namespaces` view's `pending` and the backlog) read with sequential consistency, as a
-read after the caller's own confirm does.
+wrote, or the refusal that stopped it. A reader of the target is named the namespaces the
+audit row holds in `dropped` only where it reads them, with the others counted in
+`dropped_hidden`
+([reading the trail](../features/observability/audit.md#reading-the-trail)). The selection
+and the reviewed confirm's read of the audit log decide what a confirm does, so they read
+with the decision settings and sequential consistency. The lists decide nothing and read
+with the default settings, but their reads of the label sets and of what waits for review
+(the `labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
+sequential consistency, as a read after the caller's own confirm does.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
 target's Declared complete writes of that run reviewed as they are, which rewrites

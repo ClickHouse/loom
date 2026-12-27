@@ -116,6 +116,7 @@ from server.erasure.store import (
     census,
     derived_rows,
     hold_waits,
+    ledger,
     outside_rows,
     removal_markers,
     speaker_code_rows,
@@ -2451,6 +2452,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # a copy a person erasure left unjudged.
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
         c, {"acme": ["team"]}
+    ),
+    # Whether the restored row of an erasure a reconcile holds back still runs.
+    "erasure left to a reconcile": lambda c: ledger.leave_to_reconcile(
+        [("acme", "00000000-0000-4000-8000-00000000000a")],
+        ch=c,  # type: ignore[arg-type]
     ),
     "erasure residue census": lambda c: census.residue_census(
         "acme",

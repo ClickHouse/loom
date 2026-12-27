@@ -38789,6 +38789,7 @@ class LineageOut(TypedDict, total=False):
     said_at: NotRequired[Optional[str]]
     link: NotRequired[str]
     offset_ms: NotRequired[Optional[int]]
+    recording_file: NotRequired[int]
     address: NotRequired[str]
     stance: NotRequired[str]
 

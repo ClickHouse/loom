@@ -2101,12 +2101,14 @@ Upgrading to the first release after 1.4 does not roll: it is
 
    When `loom migrate --dry-run` lists a migration and the deployment takes
    [native backups](./backup-and-recovery.md#native-backups), run
-   `loom backup run --group content --full` now: a governance or memory backup at the new
-   head restores only with a content backup at that head, and the full makes the one after
-   the deploy (step 4) an incremental of what the migration rewrote. Until that backup
-   completes a restore takes the backups from before the deploy, and `LoomBackupOld` fires
-   for governance and memory once they pass an hour; a migration that rewrites content
-   tables makes that window as long as the content backup.
+   `loom backup run --group content --full` now with the running build, since the new one
+   refuses a database its migrations have not reached
+   ([backup layouts](./backup-and-recovery.md#backup-layouts)): a governance or memory
+   backup at the new head restores only with a content backup at that head, and the full
+   makes the one after the deploy (step 4) an incremental of what the migration rewrote.
+   Until that backup completes a restore takes the backups from before the deploy, and
+   `LoomBackupOld` fires for governance and memory once they pass an hour; a migration that
+   rewrites content tables makes that window as long as the content backup.
 
    A deployment of the Postgres authority moving to a build that keeps knowledge document
    heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by hand: the newer build

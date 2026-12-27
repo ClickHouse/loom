@@ -1707,13 +1707,12 @@ def _label_with(*removals: str) -> dict[str, Any]:
 async def test_a_record_any_op_writes_is_published_with_its_writers_row_label(
     monkeypatch: pytest.MonkeyPatch, written: list[Any]
 ) -> None:
-    """A memory.record.write that names no removals, as a requirement, hypothesis or
-    experiment op and a direct write do, over another writer's unlabelled head with
-    another rating. Under Postgres the writer's memory row at the key carries a label, and
-    reads judge the head by that row. Fails when the record or its field rows go to
-    ClickHouse without that label, where memory.record.query judges each row by its own
-    columns, or when the fold quotes the record in a conflict row, which every reader of
-    the namespace reads."""
+    """A direct memory.record.write, which names no removals, over another writer's
+    unlabelled head with another rating. Under Postgres the writer's memory row at the key
+    carries a label, and reads judge the head by that row. Fails when the record or its
+    field rows go to ClickHouse without that label, where memory.record.query judges each
+    row by its own columns, or when the fold quotes the record in a conflict row, which
+    every reader of the namespace reads."""
     from server.memory.app import records as h
 
     sent: list[jobs.Job] = []

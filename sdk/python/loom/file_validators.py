@@ -96,7 +96,11 @@ _PLACE = re.compile(
 _PLACED = re.compile(
     r"(?:inserted|put|placed|added|registered|scheduled|set|made)?(?: ?(?:to )?(?:run|execute)s?)?"
 )
-_OWNER = re.compile(r"(?:(?:the|an?|my) )?#(?: ([a-z]{3,}))?|the ([a-z]{3,})|it")
+_NAMED = r"(?:(?:the|an?|my) )?#"
+# An arbitrary word after the class name could negate or qualify the verb.
+_OWNER = re.compile(
+    rf"{_NAMED}|it|(?:{_NAMED}|the) (field|validator|filter|checker|rule|schema|constraint)"
+)
 _TARGET = re.compile(
     r"(?:(?:the|its|an?) )?(?:(?:usual|normal|default|standard) )?(?:([a-z]{3,}) )?"
     r"(?:pattern|regex|regexp|regular expression)(?: check)?"
@@ -123,7 +127,7 @@ def _precedence(clause: str) -> tuple[str, str] | None:
     if actor:
         if not verb or not (owner := _OWNER.fullmatch(actor)):
             return None
-        kind = owner[1] or owner[2] or ""
+        kind = owner[1] or ""
     operation, _, action = left[internal.end() :].strip().partition(" ")
     if (
         not re.fullmatch("[a-z]{3,}", operation)
@@ -204,18 +208,18 @@ _GOAL = re.compile(
 )
 _CONTRAST = re.compile(r",? (?:even (?:when|if|though)|although) ")
 _MISMATCH = re.compile(r" (?:does(?:n't| not) match|fails to match) ")
+_ACCEPTANCE = re.compile(r" (?:accepts? (.+)|lets? (.+) through)$")
 
 
 def _accepted(clause: str) -> tuple[str, str, str] | None:
     """Keep the receiver, the checked part and the complete input distinct."""
-    parts = re.split(r" accepts? ", clause)
-    if len(parts) != 2 or "@" not in parts[1]:
+    if "@" not in clause or not (action := _ACCEPTANCE.search(clause)):
         return None
-    owner = _OWNER.fullmatch(parts[0])
-    value = _value(parts[1])
+    owner = _OWNER.fullmatch(clause[: action.start()])
+    value = _value(action[1] or action[2])
     if not owner or not value:
         return None
-    return owner[1] or owner[2] or "", value[0], value[1]
+    return owner[1] or "", value[0], value[1]
 
 
 class _Request(NamedTuple):
@@ -237,9 +241,6 @@ def _request(query: str, owner: str) -> _Request | None:
         text = re.sub(r"^(?:for|in) #,? | (?:in|for) #$", "", " ".join(text.split()))
         for clause in re.split(r",? and ", text):
             clause = _GOAL.sub("", clause)
-            if not re.search(r" accepts? ", clause):
-                clauses.append(clause)
-                continue
             # Only an acceptance tied to a failed match implies a bypass.
             if link := _CONTRAST.search(clause):
                 failed = _MISMATCH.split(clause[link.end() :])
@@ -248,10 +249,13 @@ def _request(query: str, owner: str) -> _Request | None:
                     return None
                 clauses.append(clause)
                 clause = clause[why.end() : link.start()]
-            elif sentence.asked:
+            outcome = _accepted(clause)
+            if not outcome and not link:
+                clauses.append(clause)
+                continue
+            if not outcome or report or (sentence.asked and not link):
                 return None
-            if report or not (report := _accepted(clause)):
-                return None
+            report = outcome
             terms.update(_parts(report[0]))
     if len(clauses) != 2:
         return None

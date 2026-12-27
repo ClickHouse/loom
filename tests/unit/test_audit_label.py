@@ -534,7 +534,7 @@ async def test_an_export_serves_and_counts_only_the_audit_rows_the_scope_admits(
     async def none(*_: Any, **__: Any) -> Any:
         return {}
 
-    monkeypatch.setattr(handlers, "readable_sources", none)
+    monkeypatch.setattr(handlers, "readable_names", none)
     monkeypatch.setattr(handlers, "listed_namespaces", AsyncMock(return_value=frozenset()))
     rows = [
         {"event_type": "memory.set", "namespace": TARGET, "subject": s}

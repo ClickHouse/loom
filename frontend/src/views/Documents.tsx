@@ -87,9 +87,10 @@ import { GatedItem, menuReasons } from "../components/ui/GatedItem";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
-import { canWrite, needsRole, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { canWrite, needsRole, roleOnNamespace } from "../lib/namespaceRole";
 import { ROLE_LOADING, callReason, canCallPage, needsLine, roleReason } from "../lib/callReason";
 import { useTrunkRepository, useTrunkWriterReason } from "../lib/trunkRepository";
+import { useRoleRead } from "../lib/useGrantRows";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
@@ -490,7 +491,9 @@ export function Documents() {
   // so nothing flips from available to locked; a role the dashboard cannot know once read
   // (unread, a `*` claim over a lower grant, a scoped token with no row) keeps the writes and
   // the server decides.
-  const roleRead = useNamespaceRoleRead(picked.namespace);
+  // A repository's trunk reads the repository's own role, as its memory page does: an org or
+  // platform admin's own reach covers no repository.
+  const roleRead = useRoleRead(picked.org, picked.namespace, trunk.repository !== "");
   const whoami = useStore((s) => s.whoami);
   // Who the tree remembers folds for. App draws no page before whoami answers (with auth off
   // it is the server's single user), so it is "" only for a token that names no subject.
@@ -1262,14 +1265,14 @@ export function Documents() {
     reloadAfterWrite();
   };
   // Whether the caller may add a row's source's exclusion rules (a namespace admin): an
-  // admin claim reaches no collection, so only the collection's own role decides. On a
-  // row's namespace other than the header's the page reads no role: only an admin claim
-  // that reaches it counts, which the role read answers with no rows.
+  // admin claim reaches no collection, so only the collection's own role decides. A row's
+  // namespace other than the header's goes by the caller's role there, from the rows the
+  // page read: an admin claim that reaches it, or an admin grant on it.
   const addsRules = (r: KnowledgeEntry): boolean => {
     const ns = placeOf(r).namespace;
     const c = byName.get(ns);
     if (c) return c.role === "admin";
-    const held = ns === picked.namespace ? roleRead.role : roleOnNamespace(whoami, null, ns);
+    const held = ns === picked.namespace ? roleRead.role : roleOnNamespace(whoami, roleRead.rows, ns);
     return canCallPage("knowledge.source.set_rules", held);
   };
   // Excludes a source's copy from its source: the copy is retired and later syncs skip
@@ -1703,7 +1706,7 @@ export function Documents() {
   const templateOf = useLinkTemplates(identity.org, checked);
   // A namespace's writer, as Still accurate, the document's panels and the stale list's group
   // confirms ask it: on a trunk its maintainer.
-  const writerReason = useTrunkWriterReason(repository ? picked.namespace : "", repository);
+  const writerReason = useTrunkWriterReason(picked.org, repository ? picked.namespace : "", repository);
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
   const previewLink = displayLink(previewEntry?.source_link);

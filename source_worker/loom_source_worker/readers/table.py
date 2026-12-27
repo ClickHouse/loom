@@ -59,6 +59,16 @@ MAX_TEXT_BYTES together as JSON, as ClickHouse's `toJSONString` writes them, ref
 `too_large`, and one the profile cannot be applied to with `profile_refused`. The row's
 id, times and revision are the listing's, read whatever the profile keeps.
 
+A profile with a `thread` block (`shape: issue_thread`) reads each row as an issue
+thread and sends it as one record the server composes (`issue_thread`): the title, body,
+link, author and creation time are the document's columns, and the block maps the
+number, the state, the labels, the author's email, and the comments and field changes,
+each a JSON array of the record's objects as text, the changes kept only for its
+`event_fields`. The body, comments and changes take at most MAX_TEXT_BYTES together. A
+comments or changes value that is no JSON array of objects is that row's defect,
+`shape_column_invalid`, and a row with no creation time or date
+`shape_record_incomplete`.
+
 A profile with `body_format: object` reads a manifest: each row names a file in an
 S3-compatible store (`object_uri`) with its media type, size and SHA-256, and the copy is
 that file, which the turn uploads under its claim and puts (`objects`). Such a row has no
@@ -88,16 +98,24 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 import httpx
 from pydantic import Field, StringConstraints, ValidationError, model_validator
 
-from .. import budget
+from .. import budget, issue_thread
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import ProfileRefused, canonical, loads_once, utf8_size, visible_ascii
+from .._syntax import (
+    ProfileRefused,
+    canonical,
+    loads_once,
+    put_link,
+    utf8_size,
+    visible_ascii,
+)
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
+from ..issue_thread import DEFAULT_EVENT_FIELDS, EVENT_FIELDS_MAX, EventField, Shape
 from ..objects import (
     ObjectReader,
     ObjectRef,
@@ -296,6 +314,32 @@ class _Columns(Strict):
     participants: _Name | None = None
 
 
+class _ThreadColumns(Strict):
+    """A profile's `thread` block: each row is an issue thread (`shape: issue_thread`),
+    sent as one record the server composes (`issue_thread`), with these columns besides
+    the document's own, each read as `thread_<key>`: the issue's number, state and
+    author's email (strings), its labels (an array of strings), and its comments and
+    field changes, each a JSON array of the record's objects as text. `event_fields`
+    names the fields whose changes the record carries; the others never leave the
+    worker."""
+
+    shape: Shape
+    number: _Name | None = None
+    state: _Name | None = None
+    labels: _Name | None = None
+    author_email: _Name | None = None
+    comments: _Name | None = None
+    events: _Name | None = None
+    event_fields: Annotated[tuple[EventField, ...], Field(max_length=EVENT_FIELDS_MAX)] = (
+        DEFAULT_EVENT_FIELDS
+    )
+
+    def mapped(self) -> dict[str, str]:
+        """Each mapped column by the name a statement reads it as (`thread_<key>`)."""
+        found = self.model_dump(exclude_none=True, exclude={"shape", "event_fields"})
+        return {f"thread_{key}": column for key, column in found.items()}
+
+
 class _Config(Strict):
     """A table profile's own keys."""
 
@@ -331,6 +375,8 @@ class _Config(Strict):
     page_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
     # The columns of a row that may leave the worker, and how they are redacted.
     fields: FieldsSpec | None = None
+    # Each row is an issue thread, sent as one record with these columns.
+    thread: _ThreadColumns | None = None
 
     @model_validator(mode="after")
     def _held_to(self) -> _Config:
@@ -374,6 +420,24 @@ class _Config(Strict):
                 "access namespace sends no access list; remove permission_lag_s",
                 "$.permission_lag_s",
                 code="permission_lag_present",
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _shaped(self) -> _Config:
+        """A profile of issue threads maps the issue's body and reads it as it is: as
+        text, with no body format column, no objects and no field profile, as the record
+        is the server's to compose."""
+        if self.thread is None:
+            return self
+        if self.columns.body is None:
+            raise ProfileRefused(
+                "a thread maps a body column", "$.columns.body", code="shape_columns_missing"
+            )
+        if self.body_format != "text" or self.columns.body_format is not None or self.fields:
+            raise ValueError(
+                "a thread reads the body as it is: body_format text, no body_format column "
+                "and no fields"
             )
         return self
 
@@ -512,7 +576,14 @@ class _Statements:
         elif config.fields is None:
             assert columns.body is not None  # mapped on every profile of text (`_Config`)
             body = column(columns.body)
-            over = f"length({body}) > {{text_bytes:UInt64}}"
+            thread = config.thread
+            # A thread's comments and changes are its text too: the bound is on all three,
+            # each NULL read as '', so a NULL body still bounds the other two.
+            texts = [body]
+            if thread is not None:
+                named = (columns.body, thread.comments, thread.events)
+                texts = [f"ifNull({column(c)}, '')" for c in named if c]
+            over = f"{' + '.join(f'length({t})' for t in texts)} > {{text_bytes:UInt64}}"
             content = [
                 title,
                 f"if({over}, '', {body}) AS body",
@@ -521,6 +592,11 @@ class _Statements:
                 *([f"{column(columns.links)} AS links"] if columns.links else []),
                 *([f"{column(columns.facets)} AS facets"] if columns.facets else []),
             ]
+            for name, mapped in (thread.mapped() if thread is not None else {}).items():
+                value = column(mapped)
+                if name in ("thread_comments", "thread_events"):
+                    value = f"if({over}, '', {value})"
+                content.append(f"{value} AS {name}")
         else:
             # A profile's record: each column it keeps, the n-th as `kept_<n>`; no other
             # content column is read. A row whose kept columns, written as JSON together,
@@ -854,6 +930,8 @@ class _Session:
             if isinstance(row.get("name"), str) and isinstance(row.get("type"), str)
         }
         mapped = config.columns.model_dump(exclude_none=True)
+        if (thread := config.thread) is not None:
+            mapped |= thread.mapped()
         if config.access == "namespace":
             # Mapped only under `acl_columns: ignore`, and read by no statement: a change
             # to one changes nothing a turn reads.
@@ -1044,19 +1122,6 @@ def _key(row: dict[str, Any]) -> str | None:
     return key if key and utf8_size(key) is not None else None
 
 
-def _link(link: str) -> str:
-    """The link when a copy may store it, by the put's rule: https, with a host and no
-    user name, and no backslash, space or control character."""
-    if "\\" in link or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in link):
-        return ""
-    try:
-        parsed = urlsplit(link)
-        kept = parsed.scheme == "https" and parsed.hostname and parsed.username is None
-    except ValueError:
-        return ""
-    return link if kept else ""
-
-
 def kept_tags(values: object) -> tuple[tuple[str, ...], int]:
     """The tags of a row an upload may carry, each once and in the row's order, and
     how many were left out: a tag that is no string, is empty or over the put's
@@ -1186,6 +1251,67 @@ def _participants(row: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
     return tuple(people)
 
 
+def _objects(value: object) -> list[dict[str, Any]]:
+    """A thread column's comments or changes: the objects of its JSON array, none for
+    NULL or '', each link the record may not carry (`issue_thread.record_link`) sent as
+    none. Text that is no JSON array of objects refuses with `shape_column_invalid`; a
+    link of another type is left for the server's format to refuse."""
+    if value is None or value == "":
+        return []
+    try:
+        found = loads_once(value) if isinstance(value, str) else None
+    except (ValueError, RecursionError):
+        found = None
+    if not isinstance(found, list) or not all(isinstance(one, dict) for one in found):
+        raise ReaderError("shape_column_invalid")
+    return [
+        {**one, "url": issue_thread.record_link(url)}
+        if isinstance(url := one.get("url"), str)
+        else one
+        for one in found
+    ]
+
+
+def _thread_record(
+    row: dict[str, Any],
+    thread: _ThreadColumns,
+    title: str,
+    body: str,
+    link: str,
+    author: str,
+    opened: str,
+) -> str:
+    """The issue thread's record a row holds, as the put's text: its title, body, link,
+    author and opening (`opened`) from the document's columns, the rest from the thread
+    columns, its changes those to `thread.event_fields`. A row with no time it was opened
+    refuses with `shape_record_incomplete`, a labels value that is no array of strings
+    with `protocol`, and a comments or changes column as `_objects` does."""
+    if not opened:
+        raise ReaderError("shape_record_incomplete")
+    labels = row.get("thread_labels") or []
+    if not isinstance(labels, list) or not all(isinstance(one, str) for one in labels):
+        raise ReaderError("protocol")
+    record = {
+        "number": _text(row, "thread_number"),
+        "title": title,
+        "state": _text(row, "thread_state"),
+        "labels": labels,
+        "author": issue_thread.person(author, _text(row, "thread_author_email"), False),
+        "opened_at": opened,
+        "url": link,
+        "body": body,
+        "comments": _objects(row.get("thread_comments")),
+        "events": issue_thread.kept_events(_objects(row.get("thread_events")), thread.event_fields),
+    }
+    try:
+        text = issue_thread.text_of(record)
+    except ValueError:  # a number JSON cannot spell
+        raise ReaderError("shape_column_invalid") from None
+    if (utf8_size(text) or 0) > MAX_TEXT_BYTES:
+        raise ReaderError("too_large")
+    return text
+
+
 class _InvalidColumn(ReaderError):
     """An object column whose value the contract refuses: the row's defect (`protocol`),
     which `table-check` names."""
@@ -1211,7 +1337,7 @@ def _object_of(row: dict[str, Any]) -> OriginalRow:
     sha256 = _text(row, "content_sha256")
     if not _SHA256.fullmatch(sha256):
         raise _InvalidColumn("content_sha256")
-    recording_link = _link(_text(row, "recording_link"))
+    recording_link = put_link(_text(row, "recording_link"))
     # Half of a surrogate pair is no text the put can carry (`TableReader.fetch`).
     if utf8_size(recording_link) is None:
         raise _InvalidColumn("recording_link")
@@ -1653,7 +1779,7 @@ class TableReader:
         # text: in the body or any other value the document keeps it is this row's
         # defect, as a NULL body is.
         title = _text(content, "title") or document_id
-        link = _link(_text(content, "link"))
+        link = put_link(_text(content, "link"))
         revision = self._listed_revision(row, updated)
         tags, left_out = kept_tags(content.get("tags"))
         author = _text(content, "author")
@@ -1669,20 +1795,31 @@ class TableReader:
             raise ReaderError("protocol")
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
-        text, mime_type, dropped = (
-            self._sent(body, body_format) if original is None else ("", "", ())
-        )
+        created = iso_time(answered_ms(row.get("created_at")))
+        modified = iso_time(answered_ms(row.get("date")))
+        dropped: tuple[tuple[str, int], ...]
+        if (thread := self._config.thread) is not None:
+            opened = created or modified
+            record = _thread_record(
+                row, thread, _text(content, "title"), body, link, author, opened
+            )
+            # The server titles the copy from the record: its number and title.
+            text, mime_type, dropped, title = record, issue_thread.MEDIA_TYPE, (), ""
+        else:
+            text, mime_type, dropped = (
+                self._sent(body, body_format) if original is None else ("", "", ())
+            )
         return SyncDocument(
             id=document_id,
             title=title,
             text=text,
             link=link,
             revision=revision,
-            modified_at=iso_time(answered_ms(row.get("date"))),
+            modified_at=modified,
             tags=tags,
             mime_type=mime_type,
             access=access,
-            created_at=iso_time(answered_ms(row.get("created_at"))),
+            created_at=created,
             author=author,
             fields_digest=self.fields_digest,
             entry_links=links,

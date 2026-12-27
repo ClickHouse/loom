@@ -785,18 +785,6 @@ export async function getJson<T>(path: string, opts: RequestOpts = {}): Promise<
   return readJson(await request("GET", path, undefined, opts.signal));
 }
 
-/** The namespace's memory total, and nothing else: `memory.list` with `count_only`, two
- *  cached counts and no page — asking for `limit 1` instead would cost the whole page
- *  statement. */
-export async function countMemories(id: Identity, opts: RequestOpts = {}): Promise<number> {
-  const r = await post<{ total?: number | null }>(
-    "/v1/memory.list",
-    { ...id, agent: "*", limit: 1, count_only: true },
-    opts.signal,
-  );
-  return r.total ?? 0;
-}
-
 /** Where a decision came from: a meeting transcript, a chat thread or channel-day, an email
  *  thread, an issue thread, any other document, or `decision.record` by an agent or a
  *  person. */

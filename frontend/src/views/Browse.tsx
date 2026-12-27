@@ -33,7 +33,7 @@ import { MembersDialog } from "../flows/MembersDialog";
 import { SqlAccessDialog } from "../flows/SqlAccessLine";
 import { GuideDialog } from "../flows/GuideDialog";
 import { COLLECTION_PREFIX, NAMESPACE_NAME, isCollectionName, isPersonalCollection } from "../lib/namespace";
-import { RANK } from "../lib/canCall";
+import { RANK, allows } from "../lib/canCall";
 import { roleOnNamespace } from "../lib/namespaceRole";
 import { AUTO_REGISTER_TAG, canEditGuide, claimStanding, ownerSetupLine, withdrawWords } from "../lib/namespaceUpdate";
 import { callReason } from "../lib/callReason";
@@ -1308,7 +1308,7 @@ function RequestAccessCard({
 
   const standing = claimStanding(whoami, typedName);
   // A token's claim (jwt) is no grant: its holder asks as a newcomer.
-  const alreadyHasIt = existingRole !== undefined && existingRole !== "jwt" && RANK[existingRole] >= RANK[role];
+  const alreadyHasIt = existingRole !== undefined && existingRole !== "jwt" && allows(role, existingRole);
 
   const submit = async () => {
     if (!typedName || alreadyHasIt || busy) return;

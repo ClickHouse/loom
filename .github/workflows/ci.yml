@@ -1492,9 +1492,9 @@ jobs:
           curl -fsS http://localhost:7780/v1/health >/dev/null || { tail -100 server-bucket.log; exit 1; }
           pytest -q tests/integration/test_governance_outbox.py
       # The tenant-isolation gates against a server that enforces auth. The numbered
-      # parts run them with auth off, where every token is ignored and no refusal is seen.
-      # The checks of the isolation gates part are independent: a failure in
-      # one does not skip the next (`!cancelled()`).
+      # parts run them with auth off, where a call without a token is refused nothing and
+      # no write is labelled. The checks of the isolation gates part are independent: a
+      # failure in one does not skip the next (`!cancelled()`).
       - name: Boot control plane with auth on
         id: auth_on
         if: >-
@@ -1603,6 +1603,7 @@ jobs:
           tests/integration/test_labelled_audit_rows.py
           tests/integration/test_label_ingest.py
           tests/integration/test_stewardship_labels.py
+          tests/integration/test_label_default.py::test_a_copy_out_of_a_labelled_namespace_carries_its_label_and_a_move_is_refused
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
