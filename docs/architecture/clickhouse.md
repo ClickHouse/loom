@@ -2758,7 +2758,7 @@ within an index worker's pass, and a command writes none.
 ### The memory coded copies
 
 `memory_ivf` and `memory_chunk_ivf` are the coded copies a memory scope whose method is
-`ivf` reads (migration 466, `server/memory/domain/vector_copy.py`,
+`ivf` reads (migration 469, `server/memory/domain/vector_copy.py`,
 `server/memory/store/vector_copy.py`, `server/memory/app/vector_ivf_build.py`):
 `memory_ivf` a row for each version of `memory_embeddings` and each leg (`value`, and
 `key` where the key vector has the value vector's width) under its scope, identity, key
@@ -2788,7 +2788,7 @@ generation a read may have stopped routing by. The namespace's `ivf` build fills
 rest, so a scope serves `ivf` only once its `build` row is the `ivf` build's own and
 `ready` under the namespace's current reset, and the scan until then
 ([vector index methods](vector-index-methods.md#scopes-and-their-state-rows)). Migration
-466 is the gate: while a process below it is live, which writes no copy row, no build
+469 is the gate: while a process below it is live, which writes no copy row, no build
 begins, no search reads a copy and `knowledge.vector_search_set` refuses `ivf` for
 memory.
 

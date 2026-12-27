@@ -26,7 +26,7 @@ from server.memory.domain.vector_index import COPIED_COLUMNS, servable
 # a memory copy, and `knowledge.vector_search_set` refuses `ivf` for memory until no such
 # process is live (`instances.fleet_at`). tests/unit/test_memory_vector_copy.py ties it to
 # the file.
-MEMORY_COPY_MIGRATION: Final = 466
+MEMORY_COPY_MIGRATION: Final = 469
 
 COPY_TABLE: Final = "loom.memory_ivf"
 CHUNK_COPY_TABLE: Final = "loom.memory_chunk_ivf"
