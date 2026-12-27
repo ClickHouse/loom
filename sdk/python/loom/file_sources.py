@@ -267,11 +267,42 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
     return left, right
 
 
+_LIMIT_ACTION = r"(?:hit|reach|exceed|trigger|throw)"
+_LIMIT_NAME = r"(?P<name>[a-z][a-zA-Z]+)"
+_BOUND = r"(?P<limit>[a-z ]+?)"
 _LIMIT = re.compile(
-    r"(?:[Ww]hy|[Ww]here) (?:can|does|would) ([a-z][a-zA-Z]+) (?:still )?"
-    r"(?:hit|reach|exceed|trigger|throw) ([a-z ]+?) ((?:in|on|for|when|while) [a-z ]+)"
-    r"(?:[?.] (?:[Tt]race|[Ff]ollow) (?:what happens )?([a-z ,]+) (?:throws|fails))?[.?]?"
+    rf"(?:[Ww]hy|[Ww]here|[Hh]ow) (?:can|does|would) {_LIMIT_NAME} (?:still )?"
+    rf"{_LIMIT_ACTION} {_BOUND} (?P<detail>(?:in|on|for|when|while) [a-z ]+)"
 )
+_TRIGGER = re.compile(
+    rf"(?:[Hh]ow|[Ww]hy) (?:can|does|would) (?P<detail>[a-z ]+?) (?:still )?"
+    rf"{_LIMIT_ACTION} {_BOUND} (?:in|inside) {_LIMIT_NAME}"
+)
+_TRIGGERED = re.compile(
+    rf"(?:[Hh]ow|[Ww]hy) (?:is|was) {_BOUND} (?:triggered|reached|exceeded) by "
+    rf"(?P<detail>[a-z ]+?) (?:in|inside) {_LIMIT_NAME}"
+)
+_LIMIT_TRACE = re.compile(
+    r"[?.] (?:[Tt]race|[Ff]ollow) (?:what happens )?([a-z ,]+) (?:throws|fails)$"
+)
+
+
+def _limit_roles(query: str) -> tuple[str, str, str, str] | None:
+    if len(query) > 256:
+        return None
+    text = query[:-1] if query.endswith(("?", ".")) else query
+    direction = _LIMIT_TRACE.search(text)
+    request, trace = (text[: direction.start()], direction[1]) if direction else (text, "")
+    # "Follow" introduces the trace only at a sentence boundary. The same
+    # word in an operand still signals a second request.
+    if _SKIP.intersection(re.findall("[a-z]+", (request + " " + trace).lower())):
+        return None
+    if single := _LIMIT.fullmatch(request):
+        return single["name"], single["limit"], single["detail"], trace
+    # With the input first, we need a separate trace to identify the owner.
+    if trace and (cause := _TRIGGER.fullmatch(request) or _TRIGGERED.fullmatch(request)):
+        return cause["name"], cause["limit"], "on " + cause["detail"], trace
+    return None
 
 
 class _Limit(NamedTuple):
@@ -284,9 +315,9 @@ class _Limit(NamedTuple):
 
 def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
     """One named operation, a specific limit and a qualified choice of owner."""
-    if len(query) > 256 or not (match := _LIMIT.fullmatch(query)):
+    if not (roles := _limit_roles(query)):
         return None
-    name, limit, detail, trace = match.groups("")
+    name, limit, detail, trace = roles
     rows = catalog._owners.get(name, ())
     paths = {d.path for d in rows}
     if (
@@ -295,7 +326,6 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
         or len(paths) != len(rows)
         or any(not p.endswith(".java") for p in paths)
         or any(d.kind != "function" or d.tier != "treesitter" for d in rows)
-        or _SKIP.intersection(re.findall("[a-z]+", query.lower()))
         or re.search(
             r"\b(?:and|or|not|no|never|other|before|after|prior|later|earlier|both|either"
             r"|override\w*|compare\w*|test\w*|doc\w*|except|instead|without)\b",
