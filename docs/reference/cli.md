@@ -229,7 +229,12 @@ Commands fall into three kinds:
     `not applied by the server: <field>, ...` for a field the server served the call
     without and one `degraded: <entry>` line for each part the answer is missing; where
     `--json` prints the operation's answer, that answer holds both. `loom call` prints
-    the first line after its JSON.
+    the first line after its JSON. Where its `--help` says so, a command reads a field it
+    sent as not applied instead: `loom compliance declassify` and `loom compliance export`
+    print no answer, print `not applied by this server: <field>, ...; try again after the
+    upgrade` on standard error (after a `declassify --confirm` that rewrote rows or
+    marked a run reviewed, whose write stands, `...; the server stored the call without
+    it`) and exit 1.
   - Where a command's row ends with the fields of an operation, the command takes that
     operation's other fields as tokens ([Operation fields](#operation-fields)).
 

@@ -380,9 +380,10 @@ class KnowledgeSourceWorkerAttention(BaseModel):
     namespace: str
     name: str
     # `needs_reconnect`, `blocked`, `revoked` or `upstream_disabled`; on a `none` answer
-    # also `qualification_required`: a mirrored source whose per-document permissions are
-    # not proven, by a worker that does not put the access probe or after a probe that
-    # failed. Its turns go on, each copy read through its own access list.
+    # also `qualification_required`: a mirrored source other than a push source whose
+    # per-document permissions are not proven, by a worker that does not put the access
+    # probe or after a probe that failed. Its turns go on, each copy read through its own
+    # access list.
     status: str
     # The error code a `blocked` source ended on; '' for another status.
     reason: str = ""
@@ -392,7 +393,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `claimed`: a turn is the caller's; `none`: nothing to do now.
     status: str
     # With `none`: seconds until the caller's next source is due, 15 at least and the
-    # deployment's sync interval at most.
+    # deployment's sync interval at most; 15 to a claim that names a source another turn
+    # of it holds.
     retry_after_s: int = 0
     # With `claimed`: the turn's proof, sent with every commit. A secret of the turn.
     claim: str = ""

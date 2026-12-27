@@ -20909,15 +20909,20 @@ in ClickHouse as before.
      for the same mark, so before it `knowledge.source.list` and
      `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
      `progress` and the catalogue's carry no rate. The listing progress lives in the
-     sync state (`listing`, `turn_started_at`, `turn_estimate`, `listed_items`, and a
-     Slack channel entry's `walk_documents`); N-1 copies keys it does not know when it
-     rewrites a state and never advances them, so while both builds run the progress
-     counts the turns N runs, and a worker turn N-1 claimed that lapses is dated by the
-     last turn N claimed. A source synced before N keeps no listing, and shows none
-     until a turn on N lists it from its start: a turn that lists only what changed
-     since begins none. A Slack channel walk N-1 starts keeps the count of the walk
-     before it, which N's turns of that walk add to until the channel's next walk starts
-     on N. A native turn on N dates the end of a complete full listing in the sync
+     sync state (`listing`, `counts_turn`, `turn_started_at`, `turn_estimate`,
+     `listed_items`, and a Slack channel entry's `walk_documents`); N-1 copies keys it
+     does not know when it rewrites a state and never advances them, so while both builds
+     run the progress counts the turns N runs. A worker turn's commit on N names the turn
+     in `counts_turn` and dates it by the turn's own claim, which its lease holds. N-1's
+     commits leave `counts_turn` naming an earlier turn, so N never takes their counts
+     for that turn's own: a worker turn whose commits all land on N-1 never shows as
+     running, folds nothing in at its lapse and leaves no pass record. A source synced
+     before N keeps no listing, and shows none until a turn on N lists it from its start:
+     a turn that lists only what changed since begins none, and a GitHub source or a
+     Linear team or workspace source lists from its start only at its first turn, so one
+     synced before N shows none. A Slack channel walk N-1 starts keeps the count of the
+     walk before it, which N's turns of that walk add to until the channel's next walk
+     starts on N. A native turn on N dates the end of a complete full listing in the sync
      state's `last_full_at`, which N-1 keeps and never moves: while both builds run, a
      source shows the last complete listing a turn on N ended, and none before one has.
      N-1 rewrites a mirrored source's namespace row without `last_full_at` and

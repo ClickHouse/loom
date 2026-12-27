@@ -3566,7 +3566,10 @@ revision until its next write that inserts chunks; that state lasts, and every b
 it so ([authority migration](authority-migration.md#document-heads)).
 
 `knowledge.search` checks each page of candidates in one Postgres read
-(`server/knowledge/app/pg_serving.py`) before it reranks, collapses or cuts it. A full
+(`server/knowledge/app/pg_serving.py`) before it reranks, collapses or cuts it. A page
+that ranks no candidate names no head, and reads one row of the org's heads in its place
+(`pg_documents.heads_answer`): an empty page rests on the heads as a full one does, so a
+search that cannot reach them never answers as a namespace with nothing to find. A full
 page that left a candidate out (a stale one, or a second served version of one chunk) is
 fetched once more, twice as deep, with a second read, and `stale_dropped` counts the
 stale ones. A hybrid search ranks the hits only its BM25 leg found without their rows,

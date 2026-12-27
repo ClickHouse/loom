@@ -11,9 +11,11 @@ file's size estimate), prints it, then streams the pack from POST /v1/compliance
 the file through `<file>.partial`, renamed once the stream ended. A date --from starts at
 that day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC
 when it names no zone. --check stops after the plan. Org admin of the org, or platform
-admin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or
-a file that could not be written, 2 when the stream was cut short (the partial file is
-deleted).
+admin for any org (--org). A plan the server made without a --sections or --read-rows
+it was sent prints only `not applied by this server: <field>; try again after the
+upgrade` on standard error, and no pack is written. Exit 0 when written, 1 on a refusal,
+a server out of reach, a plan made without a field sent or a file that could not be
+written, 2 when the stream was cut short (the partial file is deleted).
 
 `verify` needs no login, no configuration and no network: it checks the manifest's
 signature under the pack's key history (or the keys --trusted-key pins), the manifest's
@@ -129,7 +131,12 @@ def add_parser(sub: Any) -> None:
         "export",
         help="write the org's evidence pack for a window to a file",
         description="Ask compliance.export for the pack's plan, print the window and each "
-        "file's size estimate, then stream the pack from /v1/compliance/pack into the file.",
+        "file's size estimate, then stream the pack from /v1/compliance/pack into the file. "
+        "A plan the server made without a --sections or --read-rows it was sent prints only "
+        "`not applied by this server: <field>; try again after the upgrade` on standard "
+        "error, and no pack is written. Exit 0 when written, 1 on a refusal, a server out "
+        "of reach, a plan made without a field sent or a file that could not be written, "
+        "2 when the stream was cut short.",
     )
     export.add_argument(
         "--from",
@@ -221,6 +228,11 @@ async def _export(args: argparse.Namespace, base_url: str | None) -> int:
                 sections=args.sections,
                 read_rows=args.read_rows,
             )
+            # The op has no row of `APPLIED_FIELDS`, so the transport passes a plan made
+            # without a field sent; its pack would be another than the one asked for.
+            sent = [name for name in ("sections", "read_rows") if getattr(args, name)]
+            if (code := cli_output.refuse_unapplied(plan, sent)) is not None:
+                return code
             if not args.json:
                 _print_plan(plan)
             if args.check:
