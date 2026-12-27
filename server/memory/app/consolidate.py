@@ -905,13 +905,12 @@ def _merged_label(cluster: list[dict[str, Any]]) -> LabelSet | None:
         raise _LabelTooWide() from e
 
 
-def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
-    """Whether `row`, a head the merge read as holding `read_sha`, holds other text now,
-    is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is
-    judged alone, scoped or holds a reserved tag now (a type-only or tags-only rewrite
-    keeps the hash too)."""
+def _held_since(row: memory_repo.MemoryRow, member: Mapping[str, Any]) -> bool:
+    """A member can change files or repository tags without changing its text hash.
+    Neither overwriting its key nor retiring it may discard that change."""
     return (
-        hash_text(row.content_sha256) != read_sha
+        hash_text(row.content_sha256) != hash_text(member.get("content_sha256"))
+        or _merge_scope({"files": row.files, "tags": row.tags}) != _merge_scope(member)
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
@@ -971,7 +970,7 @@ async def _summary_target(
             head is None
             or head.tombstoned_at is not None
             or str(head.memory_id) != str(over["memory_id"])
-            or _held_since(head, hash_text(over.get("content_sha256")))
+            or _held_since(head, over)
         ):
             raise _HeldSince(key)
         if any(
@@ -1221,10 +1220,8 @@ async def _retire_merged(
         # Each row is retired under the name it is stored under.
         by_name.setdefault(str(r["namespace"]), []).append(str(r["memory_id"]))
 
-    # Each above the head it reads, as a delete's tombstone, and only while that head holds
-    # the text the merge read, unpinned and unlocked: a value written, a pin or a lock since
-    # is not the merge's to undo. Its vector retire carries the tombstone's version.
-    merged = {str(r["memory_id"]): hash_text(r.get("content_sha256")) for r in cluster}
+    # Compare each fresh head with the member the merge checked, even on a retry.
+    merged = {str(r["memory_id"]): r for r in merged_rows}
 
     versions: dict[str, int] = {}
     held_ids: set[str] = set()  # a row deleted since is not held: it is gone

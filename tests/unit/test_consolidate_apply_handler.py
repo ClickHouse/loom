@@ -768,23 +768,47 @@ async def test_a_summary_that_cannot_be_written_records_a_failed_run_and_the_nex
         assert dropped == [("consolidate.merge", reason)]
 
 
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize(
+    ("field", "before", "after"),
+    [("files", "auth.py", "billing.py"), ("tags", "repo:one", "repo:two")],
+)
 @pytest.mark.asyncio
-async def test_a_member_kept_live_is_reported_beside_the_applied_summary(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_member_rescoped_at_retirement_is_left_live(
+    monkeypatch: pytest.MonkeyPatch, retry: bool, field: str, before: str, after: str
 ) -> None:
-    # Fails when a member the retirement left live is listed as retired.
-    world = _World(monkeypatch, _two_row_cluster())
+    rows = _two_row_cluster()
+    for row in rows:
+        row[field] = [before]
+    world = _World(monkeypatch, rows)
     (cluster,) = await _previewed(world, _LLM(_DOG))
 
-    async def _one_left(*_a: Any, **_k: Any) -> Any:
-        return consolidate._Retired([_FOOD_ID], ["dog_name"])
+    if retry:
 
-    monkeypatch.setattr(consolidate, "_retire_merged", _one_left)
+        async def _cut_off(*_a: Any, **_k: Any) -> None:
+            raise RuntimeError("the process ended")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(consolidate, "_retire_merged", _cut_off)
+            with pytest.raises(RuntimeError, match="the process ended"):
+                await _apply([cluster])
+
+    async def _heads(*_a: Any, **_k: Any) -> dict[str, MemoryRow]:
+        # Only the retirement read sees the new scope. Both text hashes still match.
+        assert len(world.summaries()) == 1
+        return {
+            _FOOD_ID: world.start[_FOOD_ID].model_copy(update={field: [after], "version": 6}),
+            _NAME_ID: world.start[_NAME_ID].model_copy(update={field: [before]}),
+        }
+
+    monkeypatch.setattr("server.memory.store.lifecycle.heads_by_ids_for_write", _heads)
     out = await _apply([cluster])
     (answer,) = out.clusters
     assert (answer.status, answer.reason) == ("applied", "members_left_live")
-    assert answer.retired_keys == ["dog_food"]
+    assert answer.retired_keys == world.tombstoned() == ["dog_name"]
+    assert len(world.summaries()) == 1
     (run,) = world.runs()
+    assert run["source_memory_ids"] == [_NAME_ID]
     assert run["failure_reason"] == "merged rows left live: changed since the read"
 
 

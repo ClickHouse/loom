@@ -364,13 +364,17 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = 
         )
 
     async def _get_by_id(mid, *, org=None, ch=None, **kw):
-        key = {r["memory_id"]: r["memory_key"] for r in ch_rows_by_id}.get(mid, "k")
-        return _existing(mid, key)
+        row = next((r for r in ch_rows_by_id if r["memory_id"] == mid), None)
+        if row is None:
+            return _existing(mid, "k")
+        return _existing(mid, row["memory_key"]).model_copy(
+            update={"files": row["files"], "tags": row["tags"]}
+        )
 
     async def _get_by_key(identity, *, memory_key, **kw):
         # the canonical key's head: the merged row there, if the cluster read one
         mid = next((r["memory_id"] for r in ch_rows_by_id if r["memory_key"] == memory_key), None)
-        return _existing(mid, memory_key) if mid is not None else None
+        return await _get_by_id(mid) if mid is not None else None
 
     ch_rows_by_id = ch.rows
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_get_by_id))
@@ -456,7 +460,8 @@ async def test_merged_from_rows_get_full_tombstone_version_rows(
             "11111111-1111-1111-1111-111111111111",
             "22222222-2222-2222-2222-222222222222",
         }
-        assert row["tags"] == ["pet"] and row["entities"] == ["bowie"]
+        assert row["tags"] == (["food"] if row["memory_key"] == "dog_food" else ["pet"])
+        assert row["entities"] == ["bowie"]
         assert row["created_at"] == _T0 - timedelta(days=10)
         assert row["content_sha256"] == "a" * 64
         assert row["run_id"] == "r1"
@@ -1136,8 +1141,10 @@ async def test_an_unlabelled_credential_row_never_reaches_the_merge_model(
         {"lock_mode": "no_delete"},
         {"content_sha256": "b" * 64},
         {"redacted_at": _T0},
+        {"files": ["billing.py"]},
+        {"tags": ["repo:two"]},
     ],
-    ids=["pinned", "locked", "rewritten", "redacted"],
+    ids=["pinned", "locked", "rewritten", "redacted", "files", "repository"],
 )
 @pytest.mark.asyncio
 async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
@@ -2496,15 +2503,13 @@ async def test_the_summary_write_retires_the_two_members_it_replaces(
 def test_a_row_scoped_since_the_read_is_held() -> None:
     """A tags-only revision keeps the hash: a member scoped since the read is left as a
     pinned one is, while provenance tags alone hold nothing."""
-    from server.core.hashing import hash_text
-
     row = _existing("m1", "dog_name")
-    read_sha = hash_text(row.content_sha256)
-    assert not consolidate._held_since(row, read_sha)
+    member = {"content_sha256": row.content_sha256}
+    assert not consolidate._held_since(row, member)
     scoped = row.model_copy(update={"tags": ["scope:session"]})
-    assert consolidate._held_since(scoped, read_sha)
+    assert consolidate._held_since(scoped, member)
     provenance = row.model_copy(update={"tags": ["branch:feat/x", "lineage:abc"]})
-    assert not consolidate._held_since(provenance, read_sha)
+    assert not consolidate._held_since(provenance, member)
 
 
 @pytest.mark.asyncio
