@@ -627,28 +627,62 @@ def _service_name(scope: str) -> str:
     return " ".join(_symbol_case(scope, prose=True).split())
 
 
+def _reading_site(claim: str) -> str:
+    """The location can precede the service, the verb or a comma."""
+    if leading := _LEADING_SITE.fullmatch(claim.partition(",")[0].strip()):
+        return " " + leading["site"]
+    field = _CHANGE_FROM.search(claim) or _WAS_NOW.search(claim) or _READING_FIELD.search(claim)
+    if field and (before := _SITE_WITH_SERVICE.search(claim[: field.start()].rstrip())):
+        return before["site"]
+    return ""
+
+
+def _target_at(scope: str, site: str) -> str:
+    # “For billing in production” already includes its site.
+    return _service_name(scope if scope.casefold().endswith(site.casefold()) else scope + site)
+
+
 def _applied_targets(text: str) -> Iterator[str]:
     """In “1ms in production. This applies to billing”, both qualifiers
-    name the target. Look back only as far as the last such clause."""
+    name the target. Look back only as far as the last reading."""
     start = 0
     for match in _APPLIES.finditer(text):
-        site = _TRAILING_SITE.search(text, start, match.start() - 1)
-        scope = match["scope"].rstrip(".!?")
-        yield _service_name(scope + (site["site"] if site else ""))
+        claim = _SENTENCE_GAP.split(text[start : match.start() - 1])[-1]
+        site = _reading_site(claim)
+        if not site and (trailing := _TRAILING_SITE.search(claim)):
+            site = trailing["site"]
+        yield _target_at(match["scope"].rstrip(".!?"), site)
         start = match.end()
 
 
-def _leading_targets(text: str) -> Iterator[str]:
-    """In “for billing changed from 1ms to 2ms in production” the site
-    follows the second reading, even though the service precedes both."""
+def _service_targets(text: str) -> Iterator[str]:
+    """Keep a leading service and site together in either order. The number
+    in “At station 1 for billing,” belongs to the site, not to a reading."""
     for sentence in _SENTENCE_GAP.split(text):
         claim = sentence.rstrip(".!?")
+        location = _reading_site(claim)
+        lead, comma, rest = claim.partition(",")
+        if comma:
+            prefix = " " + lead.strip()
+            place = _SITE_WITH_SERVICE.fullmatch(prefix)
+            if place and place["scope"]:
+                yield _service_name(place["scope"] + place["site"])
+                claim = rest
+            elif service := _FOR_TARGET.fullmatch(prefix):
+                yield _target_at(service["scope"], location)
+                claim = rest
+        before: set[int] = set()
         for match in _SERVICE_BEFORE_VALUE.finditer(claim):
+            before.add(match.start("scope"))
             site = match["site"]
             if not site and _CHANGE_WORD.search(claim, match.end()):
                 if trailing := _TRAILING_SITE.search(claim, match.end()):
                     site = trailing["site"]
-            yield _service_name(match["scope"] + (site or ""))
+            yield _target_at(match["scope"], site or location)
+        for match in _SERVICE_AFTER_VALUE.finditer(claim):
+            # In “on node 1 for billing was 4ms” the 1 is not another reading.
+            if match.start("scope") not in before:
+                yield _target_at(match["scope"], match["site"] or location)
 
 
 def _distinct_sites(text: str) -> bool:
@@ -688,10 +722,7 @@ def multiple_targets(text: str) -> bool:
         return False
     if not targets and not _FOR_WORD.search(text, mention.end()):
         return False
-    targets.update(_leading_targets(text))
-    targets.update(
-        _service_name(m["scope"] + (m["site"] or "")) for m in _SERVICE_AFTER_VALUE.finditer(text)
-    )
+    targets.update(_service_targets(text))
     return len(targets) > 1
 
 

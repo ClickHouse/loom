@@ -2563,6 +2563,34 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry policy was on for billing. It is now off for shipping.",
         ),
         (
+            "In production for billing, the retry delay is 1ms. In production for shipping, the retry delay is 3ms.",
+            "In production for billing, the retry delay is 2ms. In production for shipping, the retry delay is 3ms.",
+        ),
+        (
+            "For billing in production, the retry delay is 1ms. For shipping in production, the retry delay is 3ms.",
+            "For billing in production, the retry delay is 2ms. For shipping in production, the retry delay is 3ms.",
+        ),
+        (
+            "For billing, the retry delay is 1ms in production. For shipping, the retry delay is 3ms in production.",
+            "For billing, the retry delay is 2ms in production. For shipping, the retry delay is 3ms in production.",
+        ),
+        (
+            "For billing, the retry delay is 1ms. For shipping, the retry delay is 3ms.",
+            "For billing, the retry delay is 2ms. For shipping, the retry delay is 3ms.",
+        ),
+        (
+            "On node 2 for billing, the retry delay is 1ms. For shipping on node 2, the retry delay is 3ms.",
+            "On node 2 for billing, the retry delay is 2ms. For shipping on node 2, the retry delay is 3ms.",
+        ),
+        (
+            "For billing, the retry delay was 4ms, now 1ms. The retry delay for shipping is 3ms.",
+            "For billing, the retry delay was 4ms, now 2ms. The retry delay for shipping is 3ms.",
+        ),
+        (
+            "At station 1 for billing, the retry delay changed from 4ms to 1ms. At station 1 for shipping, the retry delay is 3ms.",
+            "At station 1 for billing, the retry delay changed from 4ms to 2ms. At station 1 for shipping, the retry delay is 3ms.",
+        ),
+        (
             "The retry delay in production for billing is 1ms. The retry delay in staging for billing is 3ms.",
             "The retry delay in production for billing is 2ms. The retry delay in staging for billing is 3ms.",
         ),

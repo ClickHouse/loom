@@ -19,6 +19,25 @@ TRAIN = (
 )
 
 
+@pytest.mark.parametrize("site", ["in production", "on node 1", "at station 2"])
+@pytest.mark.parametrize(
+    "again",
+    [
+        "For billing {site}, the retry delay is 1ms.",
+        "{site} for billing, the retry delay is 1ms.",
+        "For billing, the retry delay {site} is 1ms.",
+        "The retry delay {site} is 1ms. This applies to billing.",
+        "The retry delay {site} for billing changed from 4ms to 1ms.",
+        "The retry delay for billing was 4ms, now 1ms {site}.",
+    ],
+)
+def test_a_repeated_reading_has_one_target(site: str, again: str) -> None:
+    from server.memory.domain.conflicts import multiple_targets
+
+    note = f"The retry delay is 1ms for billing {site}. " + again.format(site=site)
+    assert not multiple_targets(note)
+
+
 def test_value_tokens_find_times_money_and_units() -> None:
     assert value_tokens(OLD) == {"27:12", "5k"}
     assert value_tokens("paid $40 and 12% tax at 5:30pm") == {"$40", "12%", "5:30pm"}
@@ -227,6 +246,41 @@ def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_curren
         ),
         (
             "The retry delay is {}ms in production for billing. The retry policy is off for shipping",
+            "1",
+            "2",
+        ),
+        (
+            "In production for billing, the retry delay is {}ms. In production for shipping, the retry delay is 3ms",
+            "1",
+            "2",
+        ),
+        (
+            "For billing in production, the retry delay is {}ms. For shipping in production, the retry delay is 3ms",
+            "1",
+            "2",
+        ),
+        (
+            "For billing, the retry delay is {}ms in production. For shipping, the retry delay is 3ms in production",
+            "1",
+            "2",
+        ),
+        (
+            "For billing, the retry delay is {}ms. For shipping, the retry delay is 3ms",
+            "1",
+            "2",
+        ),
+        (
+            "On node 2 for billing, the retry delay is {}ms. For shipping on node 2, the retry delay is 3ms",
+            "1",
+            "2",
+        ),
+        (
+            "For billing, the retry delay was 4ms, now {}ms. The retry delay for shipping is 3ms",
+            "1",
+            "2",
+        ),
+        (
+            "At station 1 for billing, the retry delay changed from 4ms to {}ms. At station 1 for shipping, the retry delay is 3ms",
             "1",
             "2",
         ),
