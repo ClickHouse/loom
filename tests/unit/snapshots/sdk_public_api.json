@@ -5878,6 +5878,8 @@
     "ErrorCategory",
     "GrantStore",
     "INVALID_RESPONSE_CODE",
+    "ISSUE_THREAD_MEDIA_TYPE",
+    "ISSUE_THREAD_PUT",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
     "LabelRefused",

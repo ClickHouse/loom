@@ -22,6 +22,8 @@ import math
 import unicodedata
 import zlib
 
+from server.knowledge.domain import issue_thread
+
 # The kind of observation that is an inference from a listing, not the upstream's own
 # answer about one document.
 ABSENT = "absent"
@@ -34,7 +36,13 @@ MAX_TITLE_CHARS = 512  # not a setting: the put op's wire contract
 MAX_PAYLOAD_CHARS = 8_000_000  # not a setting: the put op's wire contract
 # A page of `stored` stops at this many bytes of items.
 MAX_STORED_PAGE_BYTES = 1_000_000  # not a setting: the stored op's wire contract
-MIME_TYPES = {"text/plain": "text", "text/markdown": "markdown"}
+# The media types a put's text is sent as, each with the copy's `ingested_format`: an issue
+# thread's record is composed by the server (`issue_thread`).
+MIME_TYPES = {
+    "text/plain": "text",
+    "text/markdown": "markdown",
+    issue_thread.MEDIA_TYPE: issue_thread.FORMAT,
+}
 MAX_TAGS = 32  # not a setting: the put op's wire contract
 MAX_TAG_CHARS = 64  # not a setting: the put op's wire contract
 # What starts the three tags that mark a copy as its source's.

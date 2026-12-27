@@ -2694,7 +2694,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `revision_contract` | `DeclaredContract \| None` | `None` | With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. |
 | `table_contract` | `KnowledgeSourceWorkerTableContract \| None` | `None` | With `done`, from a table or push reader: the contract it reads under and what its contract checks found, shown on the source while it is assigned on this profile; None keeps what the last turn sent. |
 | `held` | `bool` | `False` | With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left`, so the next turn lists that page again. |
-| `failed_reasons` | `dict[str, int]` | *(computed)* | Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol, source_address_taken, timeout, upstream_unavailable, validation_failed; another… |
+| `failed_reasons` | `dict[str, int]` | *(computed)* | Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_format, invalid_text, not_found, protocol, shape_column_invalid, shape_record_incomplete… |
 | `dropped_elements` | `dict[str, int]` | *(computed)* | The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does not count refuses the commit. |
 | `mailbox_evidence` | `list[KnowledgeSourceWorkerMailboxEvidence] \| None` | `None` | With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld included; a mailbox of the source the list leaves out is one the mapping does not name. |
 | `total_estimate` | `int \| None` | `None` | The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. |
@@ -2728,7 +2728,7 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `text_sha256` | `str` | `''` | The SHA-256 of the document's text, or of the transcript JSON, as UTF-8, lower-case hex; required with `text` and `transcript`. |
 | `title` | `str` | required | The document's title; stored without control characters, cut at 512 characters. |
 | `source_link` | `str` | `''` | An https link to the document at the host, with no user name; '' for none. |
-| `mime_type` | `str` | `''` | What the text is: text/plain or text/markdown; required with `text` and refused with the other kinds. |
+| `mime_type` | `str` | `''` | What the text is: text/plain, text/markdown, or an issue thread's record (application/vnd.loom.issue-thread+json); required with `text` and refused with the other kinds. |
 | `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. |
 | `created_at` | `str` | `''` | When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. |
 | `source_author` | `str` | `''` | Who created the document at the host, as a display name; stored on one line cut at 256 characters, and not stored when it holds an email address. |
@@ -2755,9 +2755,9 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`, and with an original or a transcript `queued`, `upload_required`, `object_mismatch`, `no_extractor`, `extraction_failed` or `extractor_unavailable`. |
+| `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`, with an original or a transcript `queued`, `upload_required`, `object_mismatch`, `no_extractor`, `extraction_failed` or `extractor_unavailable`, and with an… |
 | `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror. |
-| `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with `extraction_failed`: the extractor's or the transcriber's code. |
+| `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with `extraction_failed`: the extractor's or the transcriber's code; with `invalid_format`: the first field of the record the format refuses, as a dotted path. |
 | `format` | `str` | With an original: the format the server reads it as. |
 | `links_invalid` | `int` | The upload's declared links not kept, malformed or over a bound, and its copy's links its derive held back (`item_links.HELD_BACK`) or whose attribute or address the write found not of its type. |
 | `facets_invalid` | `int` | The upload's declared facet values not kept: malformed, or over a bound. |
@@ -2778,7 +2778,7 @@ Upload 1-500 documents of a claimed source in one call, each decided as a put de
 | `namespace` | `str` | required | The namespace of the claimed source. |
 | `name` | `str` | required | The claimed source's name. |
 | `claim` | `str` | required | The claim the turn was answered with. |
-| `entries` | `list[KnowledgeSourceWorkerBatchEntry]` | required | 1-500 documents, at most 4 of a document type, each document id once. |
+| `entries` | `list[KnowledgeSourceWorkerBatchEntry]` | required | 1-500 documents, at most 4 of a document type and 20 issue threads, each document id once. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

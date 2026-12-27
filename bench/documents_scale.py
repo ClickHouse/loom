@@ -1276,38 +1276,43 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     }
 
 
-# The tables that hold a document vector, each in its `embedding` column: the chunks, the
-# coded copy every search reads and the `hnsw` index rows.
-VECTOR_TABLES = ("chunks", "chunk_ivf", "chunk_vectors")
+# The tables that hold a document vector beside the graph tables, each in its
+# `embedding` column: the chunks and the coded copy every search reads.
+VECTOR_TABLES = ("chunks", "chunk_ivf")
 
 
 def stored_bytes(run: Run, _keep: Keep) -> dict[str, Any]:
     """The bytes the document vectors take on disk, the compressed `embedding` column of
-    each of `VECTOR_TABLES`' active parts (`system.parts_columns`), against what one
-    full-precision copy of each copy row's vector takes (`full`, two bytes a value), the
-    codes of those rows (`codes`, one bit a value) and the index rows' copy (`index`, two
-    bytes a value). The chunks of an access mirror and of a derived shadow keep their
-    vectors (`kept`, two bytes a value) beside their copy rows. Held to: the chunks at
-    most 1% of `full` past `kept`, and the three tables at most 10% over
+    the active parts (`system.parts_columns`) of each of `VECTOR_TABLES` and of every
+    document graph table, where a namespace's `hnsw` index rows may be placed, against
+    what one full-precision copy of each copy row's vector takes (`full`, two bytes a
+    value), the codes of those rows (`codes`, one bit a value) and the index rows' copy
+    (`index`, two bytes a value). The chunks of an access mirror and of a derived shadow
+    keep their vectors (`kept`, two bytes a value) beside their copy rows. Held to: the
+    chunks at most 1% of `full` past `kept`, and the tables together at most 10% over
     `full + codes + index + kept`. The counts read narrow columns alone; with no copy
     row the leg is not built."""
+    from server.core.vectors.index.classes import graph_tables
     from server.knowledge.domain.vector_copy import keeps_vector_sql
 
     ch = run.ch
+    graphs = [t.removeprefix("loom.") for t in graph_tables("documents")]
+    tables = [*VECTOR_TABLES, *graphs]
     stored = {
         str(table): int(n)
         for table, n in ch.query(
             "SELECT table, sum(column_data_compressed_bytes) FROM system.parts_columns "
             "WHERE database = 'loom' AND table IN {tables:Array(String)} "
             "AND column = 'embedding' AND active GROUP BY table",
-            parameters={"tables": list(VECTOR_TABLES)},
+            parameters={"tables": tables},
         ).result_rows
     }
     copies = int(ch.query("SELECT count() FROM loom.chunk_ivf").result_rows[0][0])
     if not copies:
         return {"not_built": "loom.chunk_ivf holds no row"}
     dim = int(ch.query("SELECT max(embedding_dim) FROM loom.chunks").result_rows[0][0])
-    indexed = int(ch.query("SELECT count() FROM loom.chunk_vectors").result_rows[0][0])
+    counts = " + ".join(f"(SELECT count() FROM loom.{t})" for t in graphs)
+    indexed = int(ch.query(f"SELECT {counts}").result_rows[0][0])
     kept_rows = int(
         ch.query(
             f"SELECT count() FROM loom.chunks WHERE {keeps_vector_sql()} AND notEmpty(embedding)"
@@ -1316,12 +1321,12 @@ def stored_bytes(run: Run, _keep: Keep) -> dict[str, Any]:
     full, codes = copies * dim * 2, copies * dim // 8
     index, kept = indexed * dim * 2, kept_rows * dim * 2
     chunks = stored.get("chunks", 0)
-    total = sum(stored.get(t, 0) for t in VECTOR_TABLES)
+    total = sum(stored.get(t, 0) for t in tables)
     whole = 1.1 * (full + codes + index + kept)
     misses = _at_most("the chunks' vector bytes", chunks, 0.01 * full + kept)
-    misses += _at_most("the vector bytes of the three tables", total, whole)
+    misses += _at_most("the vector bytes of the chunk, copy and graph tables", total, whole)
     return {
-        "stored_bytes": {t: stored.get(t, 0) for t in VECTOR_TABLES},
+        "stored_bytes": {t: stored.get(t, 0) for t in tables},
         "copy_rows": copies,
         "index_rows": indexed,
         "kept_rows": kept_rows,

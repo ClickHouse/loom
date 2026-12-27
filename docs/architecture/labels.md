@@ -52,8 +52,9 @@ A table of rows built from several rows by a worker or a sync step is listed in
 `label_scope.DERIVED_TABLES` with how its rows keep their sources' labels (see
 [Derived rows](#derived-rows)). Every other table the erasure census knows as holding
 content is listed in `label_scope.UNLABELLED_TABLES` with the reason it needs no label:
-promoted copies, the graph index copies `chunk_vectors` and `memory_vectors` (each
-candidate is read again on its base row, and no shadow is indexed), the code index,
+promoted copies, the graph index copies `chunk_vectors` (with `chunk_vectors_2` to `_4`)
+and `memory_vectors` (each candidate is read again on its base row, and no shadow is
+indexed), the code index,
 ledgers, caches and the parts of a document read through it, among others.
 `tests/unit/test_label_table_census.py` fails for a content table in none of the four,
 and for a labelled table whose columns `schemas/schema.sql` lacks.
@@ -3024,12 +3025,13 @@ rewrites; under the ClickHouse authority that row's removals, on every record a 
 stores at a key), and the declassification rewrites the row alone: under the Postgres
 authority it rewrites `memory_current`, so a read of the record's head, which judges the
 head by that row, serves the record, while `memory.record.query` and
-`memory.record.history` leave its published versions out until the record is written again or a `loom reconcile` over its key sends its head again with
-the row's label. The record stays hidden, never served sooner than its row. The other
-labelled tables keep the label columns of the head they are built from, so no selection
-finds a labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row
-whose label carries [per-item entries](#per-item-entries) is never selected: a narrowed
-label holds entries alone, so it would serve the row to readers its items refuse.
+`memory.record.history` leave its published versions out until the record is written
+again or a `loom reconcile` over its key sends its head again with the row's label. The
+record stays hidden, never served sooner than its row. The other labelled tables keep
+the label columns of the head they are built from, so no selection finds a labelled row
+there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
+[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
+alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read

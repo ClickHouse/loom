@@ -453,6 +453,62 @@ async def test_file_selection_prefers_one_module_function_over_a_method() -> Non
 
 
 @pytest.mark.parametrize(
+    ("subject", "other", "expected"),
+    [
+        ("dispatch", "group_parcels", ()),
+        ("dispatch", "groupGroup", ("pkg/dispatch.py",)),
+        ("dispatch", "group_with", ("pkg/dispatch.py",)),
+        ("dispatch", "group_dispatch", ("pkg/dispatch.py",)),
+        ("dispatch_routes", "group_parcels", ("pkg/dispatch.py",)),
+    ],
+)
+async def test_one_rival_declaration_can_explain_the_action(subject, other, expected) -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/dispatch.py", f"pkg.dispatch::{subject}", f"def {subject}():"),
+        ("pkg/worker.py", f"pkg.worker::{other}", f"def {other}():"),
+    )
+    query = "How does dispatch group parcels with matching routes?"
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == expected
+    assert result.preview is preview and result.path is None
+    assert tool_files(query, "code-lib", preview) == (None, expected)
+
+
+@pytest.mark.parametrize(
+    ("path", "symbol", "opening", "supported"),
+    [
+        (
+            "pkg/dispatch.py",
+            "pkg.dispatch::DeliveryRoutes::dispatch",
+            "    def dispatch(self):",
+            True,
+        ),
+        ("pkg/dispatch.py", "pkg.dispatch::DeliveryRoutes::dispatch", "def dispatch():", False),
+        ("routes/dispatch.py", "routes.dispatch::dispatch", "def dispatch():", False),
+        ("pkg/dispatch.go", "pkg.routes::Dispatch", "func Dispatch() {", False),
+        (
+            "pkg/dispatch.go",
+            "pkg.app::DeliveryRoutes::Dispatch",
+            "func (r *DeliveryRoutes) Dispatch() {",
+            True,
+        ),
+    ],
+)
+async def test_a_method_owner_can_support_the_subject_but_a_package_cannot(
+    path: str, symbol: str, opening: str, supported: bool
+) -> None:
+    preview = _preview((path, symbol), ("pkg/worker.py", "pkg.worker::group_parcels"))
+    first, other = preview["results"]
+    first.update(kind="function", body=f"1\t{opening}\n")
+    other.update(kind="function", body="1\tdef group_parcels():\n")
+    query = "How does dispatch group parcels with matching routes?"
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ((path,) if supported else ())
+
+
+@pytest.mark.parametrize(
     ("query", "path", "symbol", "opening"),
     [
         ("frame parsers", "lib/io.py", "lib.io::frameparser", "def frameparser(data):"),

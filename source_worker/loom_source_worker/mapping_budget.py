@@ -34,10 +34,17 @@ Rule = Literal[
 
 # The placeholders of version 1.
 _V1_PLACEHOLDERS: Final = frozenset({"document_id", "cursor", "since", "scope"})
-# The path keys that read a list of strings, through `[*]` or not; every other path
-# reads one value and holds no `[*]`.
+# The path keys that read a list of strings, through `[*]` or not, and the paths of an
+# issue thread's lists; every other path reads one value and holds no `[*]`.
 _MANY_VALUED: Final = frozenset(
     {"tags_path", "access_emails_path", "access_groups_path", "access_domains_path"}
+)
+_THREAD_LISTS: Final = frozenset(
+    {
+        "fetch.thread.labels_path",
+        "fetch.thread.comments.items_path",
+        "fetch.thread.events.items_path",
+    }
 )
 # The calls a follow-up's `$from` may name: a follow-up is one hop from them.
 _ONE_HOP: Final = frozenset({"fetch", "listing"})
@@ -176,6 +183,17 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
         ]
     owners += [(f"live_ops[{n}]", op) for n, op in enumerate(_items(_at(document, "live_ops")))]
     owners += [("mailboxes", _at(document, "mailboxes"))]
+    # An issue thread's block, its lists and the people it names.
+    thread = _at(document, "fetch", "thread")
+    for where, keys in (
+        ("fetch.thread", ()),
+        ("fetch.thread.author", ("author",)),
+        ("fetch.thread.comments", ("comments",)),
+        ("fetch.thread.comments.author", ("comments", "author")),
+        ("fetch.thread.events", ("events",)),
+        ("fetch.thread.events.actor", ("events", "actor")),
+    ):
+        owners.append((where, _at(thread, *keys)))
     for where, owner in owners:
         if isinstance(owner, dict):
             for key, value in owner.items():
@@ -300,7 +318,8 @@ def _expressions(document: dict[str, Any]) -> None:
                 segments = jsonpath.parse(value)
             except ValueError:
                 raise MappingRefused("expressions", where) from None
-            if jsonpath.Star in segments and where.rpartition(".")[2] not in _MANY_VALUED:
+            many = where.rpartition(".")[2] in _MANY_VALUED or where in _THREAD_LISTS
+            if jsonpath.Star in segments and not many:
                 raise MappingRefused("expressions", where)
     for where, kind, value in sent_values(document):
         if isinstance(value, str) and any(mark in value for mark in _TEMPLATE_MARKS):

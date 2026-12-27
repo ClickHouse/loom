@@ -839,6 +839,46 @@ async def test_the_graph_of_several_documents_masks_each_node_and_edge_by_its_ow
     assert one.title == f"{VALUE} escalation"  # a copy: a cache may share the node
 
 
+async def test_an_answer_of_several_items_is_masked_once_by_the_names_and_values_of_them_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edge that carries the text of two items, stored in namespaces that hide
+    different names, reads `masked` under each name and in the place of each item's value,
+    a value that holds the other item's among them, each cell and the one text counted
+    once; an item whose namespace hides no name adds nothing. With the values past one
+    read's bound the text reads `masked` whole."""
+    declared = [*DECLARED, Declaration("sales", "owner", "contact", "facet:deals/owner")]
+    world = classed_world(monkeypatch, declared)
+    world.value("t/1", "ACME")
+    world.value("d/1", "ACME-7", ns="sales", field="owner")
+    keys = [("support", "t/1"), ("sales", "d/1"), ("open", "x/1")]
+
+    def edge(attributes: dict[str, str]) -> GraphEdge:
+        return GraphEdge(
+            from_="d/1",
+            to="t/1",
+            relation="mentions",
+            direction="in",
+            authority="strong",
+            basis="stated",
+            asserters=["stated:text"],
+            attributes=attributes,
+            hop=1,
+        )
+
+    joint = edge({"customer": "c", "owner": "o", "note": "ACME-7 for ACME"})
+    await field_masking.mask_joint_answers(ORG, [(keys, joint)], "search")
+
+    masked = {"customer": MASKED, "owner": MASKED, "note": f"{MASKED} for {MASKED}"}
+    assert joint.attributes == masked
+    assert world.counted == [("contact", "search", 2), ("customer_id", "search", 2)]
+    assert [sorted(items) for items, _, _ in world.reads] == [sorted(keys[:2])]
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    bounded = edge({"note": "nothing here names a value"})
+    await field_masking.mask_joint_answers(ORG, [(keys, bounded)], "search")
+    assert bounded.attributes == {"note": MASKED}
+
+
 def _derived_edge(to: str, values: list[str], end: tuple[str, str] | None) -> GraphEdge:
     edge = GraphEdge(
         from_="c/1",
@@ -1125,18 +1165,25 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
 # Every knowledge op a viewer or a writer calls that returns content either masks, refuses
 # where a class is hidden from the caller, or is named in the limits; so does each op of
 # another plane that serves knowledge items: the analysis of the documents table and of
-# document sets, a file read's documents part, and the titles of the documents the
-# labelled lists and a declassification's dry run name.
+# document sets, a file read's documents part, the titles of the documents the labelled
+# lists and a declassification's dry run name, the knowledge entries of a stack and of a
+# context pack's, and the passages of a run's reliance record.
 KNOWLEDGE_READS_ELSEWHERE = {
     "insights.query",
     "memory.for_file",
     "governance.labelled_list",
     "governance.declassify",
+    "memory.stack",
+    "context.pack",
+    "run.reliance",
 }
 MASKING_OPS = {
     "memory.for_file",
     "governance.labelled_list",
     "governance.declassify",
+    "memory.stack",
+    "context.pack",
+    "run.reliance",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",

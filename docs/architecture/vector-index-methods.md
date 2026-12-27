@@ -28,10 +28,11 @@ aggregate function included):
 | `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
 | `other`         | `categories.embedding`, `query_nodes.embedding`                                                                                                                                |
 
-Excluded: the graph tables `chunk_vectors`, `memory_vectors` and each class's
-`<class>_hnsw`, and their staging tables (copies of a class's column), `embedding_cache`
-(provider embeddings kept by text, which no search ranks), `vector_centroids.centroid`
-(the means of a clustered copy's vectors, read whole into the process to route a query),
+Excluded: the graph tables `chunk_vectors` (with `chunk_vectors_2` to `_4`),
+`memory_vectors` and each class's `<class>_hnsw`, and their staging tables (copies of a
+class's column), `embedding_cache` (provider embeddings kept by text, which no search
+ranks), `vector_centroids.centroid` (the means of a clustered copy's vectors, read whole
+into the process to route a query),
 `knowledge_catalog_index.embedding` (catalogue card lines, compared whole),
 `events.embedding` (the request telemetry stream, whose rows record that a call ran; no
 writer fills the column and no search ranks it), and lists of scores or confidences that
@@ -277,9 +278,9 @@ build fills its partition: the clear queues nothing, and its dry run states that
 costs (`methods.Switch.namespace_graph`).
 
 The graph of the documents whole-namespace scope lives in that scope's partitions of
-`chunk_vectors`, which the index build drops when its graph is no longer asked for: the
-method row turns to a scan, or a namespace with no override holds a build row that is
-no graph's, the class default moves off `hnsw`, or a process below
+one of the document graph tables, which the index build drops when its graph is no
+longer asked for: the method row turns to a scan, or a namespace with no override holds
+a build row that is no graph's, the class default moves off `hnsw`, or a process below
 `domain.DEFAULT_GRAPH_MIGRATION` is live (it writes the `build` row `off`).
 
 ## Moves to a scan or to clusters
@@ -320,13 +321,13 @@ check reads the row again before it writes, and writes nothing over a row that i
 longer the move it checked (another target, a later start, or another method serving),
 so a set made while it read the copy stands.
 
-While a move keeps a graph serving, the writers keep writing its rows
-(`domain.indexed_namespaces`), the budget counts it (`budget.loads_graph`), and the
+While a move keeps a graph serving, the writers keep writing its rows into its graph
+table (`domain.copy_tables`), the budget counts it (`budget.loads_graph`), and the
 graph's turn vouches for it as for a build (`build.advance`) until an audit period after
 the move began; a graph of another reset, model or width, a process below the migration
 live since the move began or since a pass last vouched for the graph (the stamp the row
 kept, which may predate the move), or every index turned off stops it serving at once. Once a
-move is `ready` the index build drops the namespace's partitions of `chunk_vectors` and
+move is `ready` the index build drops the namespace's partitions of every graph table and
 writes the row `off` once every writer and search has read it (`build.end_move`); an
 `ivf` build begins only from no `build` row, `off` or its own. A failed move's
 partitions are dropped once its graph stopped serving, and its row stays `failed`,

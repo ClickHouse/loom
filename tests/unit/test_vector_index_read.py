@@ -342,7 +342,8 @@ def _slots(*states: vi.IndexState) -> index_state._State:
         for slot, value in (("method", s.method), ("build", s.build))
     ]
     asked = frozenset(s.namespace for s in states if s.asks_graph())
-    return index_state._State(rows, frozenset(s.namespace for s in states), WIDTH, asked)
+    namespaces = frozenset(s.namespace for s in states)
+    return index_state._State(DOCUMENT_INDEX, rows, namespaces, WIDTH, asked)
 
 
 def _hold(
@@ -379,7 +380,7 @@ def _hold_clustered(
     _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (
         math.inf,
-        index_state._State([*held.rows, *rows], held.indexed, WIDTH),
+        index_state._State(DOCUMENT_INDEX, [*held.rows, *rows], held.indexed, WIDTH),
     )
 
 
@@ -2155,7 +2156,7 @@ def _hold_copied(
     _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (
         math.inf,
-        index_state._State([*held.rows, *rows], held.indexed, WIDTH),
+        index_state._State(DOCUMENT_INDEX, [*held.rows, *rows], held.indexed, WIDTH),
     )
 
 
