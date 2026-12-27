@@ -650,17 +650,22 @@ def _distinct_sites(text: str) -> bool:
     sites: set[str] = set()
     for clause in _CLAUSE_GAP.split(text):
         statement = clause.rstrip(".!?")
-        field = _READING_FIELD.search(statement)
+        field = _CHANGE_FROM.search(statement) or _READING_FIELD.search(statement)
+        if field:
+            before = _TRAILING_SITE.search(statement[: field.start()].rstrip())
+            if before:
+                sites.add(_service_name(before["site"]))
         if field and (reading := _SERVICE_VALUE.match(statement, field.end())):
-            site = _TRAILING_SITE.search(statement, reading.end()) or _TRAILING_SITE.search(
-                statement[: field.start()].rstrip()
-            )
+            site = _TRAILING_SITE.search(statement, reading.end())
         elif _VALUE_RE.search(statement):
             site = _TRAILING_SITE.search(statement)
         else:
-            continue
+            site = None
         if site:
             sites.add(_service_name(site["site"]))
+        # In “In production, the delay is 1ms” the comma ends the site clause.
+        if leading := _LEADING_SITE.match(statement):
+            sites.add(_service_name(leading[0]))
     return len(sites) > 1
 
 
@@ -849,6 +854,7 @@ def current_claims(a: str, b: str) -> tuple[str, str]:
         return a, b
     left, _ = _stated_values(a, b)
     right, _ = _stated_values(b, a)
+    left, right = _without_repeated_limit(left), _without_repeated_limit(right)
     if (left, right) == (a, b):
         return a, b
 
@@ -879,11 +885,7 @@ def restates_current(a: str, b: str) -> bool:
     if left == right:
         return False
     old, new = current_claims(left, right)
-    return (
-        old == new
-        or reading_change(old, new) == "same_current_value"
-        or _same_limit_with_summary(old, new)
-    )
+    return old == new or reading_change(old, new) == "same_current_value"
 
 
 def quotes_old_value(written: str, current: str, other: str) -> bool:
@@ -1069,24 +1071,22 @@ def _repeats_limit(limit: str, reading: tuple[Decimal | str, str]) -> bool:
     }
 
 
-_LIMIT_SUMMARY = re.compile(rf"\.\s+(?:the\s+)?(?:new|current)\s+limit\s+is\s+({_RATE})\.?", re.I)
+_LIMIT_SUMMARY = re.compile(rf"\.\s+(?:the\s+)?(?:new|current)\s+limit\s+is\s+({_RATE})\.?\Z", re.I)
 
 
-def _same_limit_with_summary(a: str, b: str) -> bool:
-    """A note can repeat its final limit without repeating the denominator."""
-    if len(a) > len(b):
-        a, b = b, a
-    a = a.removesuffix(".")
-    if not b.startswith(a) or not (summary := _LIMIT_SUMMARY.fullmatch(b, len(a))):
-        return False
-    clause, _ = _inline_target(_CLAUSE_GAP.split(a)[-1])
-    field = _READING_FIELD.search(clause)
-    if not field or not _LIMIT_TERM.search(clause[: field.start()]):
-        return False
-    if not (amount := _MEASURED_VALUE.fullmatch(clause, field.end())):
-        return False
+def _without_repeated_limit(text: str) -> str:
+    """Keep the full rate and its scope when a closing sentence repeats it."""
+    if not (summary := _LIMIT_SUMMARY.search(text)):
+        return text
+    statement = text[: summary.start()]
+    clause = _CLAUSE_GAP.split(statement)[-1]
+    amount = _QUALIFIED_MEASURE.search(clause)
+    if not amount or not _LIMIT_TERM.search(clause[: amount.start()]):
+        return text
     value = summary[1]
-    return _repeats_limit(amount[0], (_amount_number(value), _unit(value)))
+    if _repeats_limit(amount["value"], (_amount_number(value), _unit(value))):
+        return statement
+    return text
 
 
 def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]] | None:
@@ -1095,6 +1095,10 @@ def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]] | N
     limit = ""
     for clause in _CLAUSE_GAP.split(text):
         previous, limit = limit, ""
+        # An earlier sentence can have its own history. Read each later
+        # change before comparing its amount with the next sentence.
+        if _CHANGE_FROM.search(clause):
+            clause, _ = _stated_values(clause)
         field = _READING_FIELD.search(clause)
         if not field or not (match := _SERVICE_VALUE.match(clause, field.end())):
             continue
@@ -1199,6 +1203,7 @@ _SERVICE_SITE = (
     rf"(?:\s+(?!(?:for|to|and|but)\b){_SERVICE_WORD}){{1,8}})"
 )
 _TRAILING_SITE = re.compile(rf"{_SERVICE_SITE}\Z", re.I)
+_LEADING_SITE = re.compile(rf"(?:in|at|on)\s+{_SERVICE_WORD}(?:\s+[0-9]+)?\Z", re.I)
 # Match the entire span once. In “1ms at station 1 for billing”, the
 # station number must not start a second match without the location.
 _SERVICE_AFTER_VALUE = re.compile(
@@ -2005,6 +2010,15 @@ def reading_change(a: str, b: str) -> _Reading | None:
             return "different_values"
         a, b = _comparable_claims(a, b)
         reading = _compare_amounts(a, b, allow_history=False)
+        # Two equal readings can both use different notation. A shared
+        # measurement can establish agreement, never authorize retirement.
+        if reading == "different_targets" and _SENTENCE_GAP.search(a):
+            left, right = _after_intro(a, b, for_review=True)
+            if (
+                left != a
+                and _compare_amounts(left, right, allow_history=False) == "same_current_value"
+            ):
+                return "same_current_value"
     if not reading and (change := _symbol_change(a, b)):
         return change
     if compact:

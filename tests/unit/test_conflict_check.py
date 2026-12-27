@@ -1846,21 +1846,32 @@ def test_a_repeated_limit_adds_no_second_change(follow_up: str, separate: bool) 
     ],
 )
 @pytest.mark.parametrize(
-    "subject",
+    ("subject", "amount", "site"),
     [
-        "The maximum retry count",
-        "The max retry count",
-        "The retry limit for billing",
-        "The request cap for billing in production",
-        "The timeout is 1 ms. The retry limit for billing",
-        "The timeout is 1 ms. The request cap for billing in production",
+        ("The maximum retry count", "40", ""),
+        ("The maximum retry count", "40.0", ""),
+        ("The maximum retry count", "40", " in production"),
+        ("The timeout is 1 ms, down from 2 ms. The maximum retry count", "40.0", " in production"),
+        ("The max retry count", "40", ""),
+        ("The retry limit for billing", "40", ""),
+        ("The request cap for billing in production", "40", ""),
+        ("The timeout is 1 ms. The retry limit for billing", "40", ""),
+        ("The timeout is 1 ms. The request cap for billing in production", "40", ""),
     ],
 )
 async def test_a_second_limit_must_agree_with_the_first(
-    env: NS, reverse: bool, policy: str, subject: str, short: str, repeat: bool
+    env: NS,
+    reverse: bool,
+    policy: str,
+    subject: str,
+    amount: str,
+    site: str,
+    short: str,
+    repeat: bool,
 ) -> None:
-    old = f"{subject} changed from 9 to 40 attempts per batch."
-    new = f"{subject} changed from 12 to 40 attempts per batch. The new limit is {short}"
+    old = f"{subject} changed from 9 to {amount} attempts per batch{site}."
+    revised = subject.replace("1 ms, down from 2 ms", "1ms, down from 3ms")
+    new = f"{revised} changed from 12 to 40 attempts per batch{site}. The new limit is {short}"
     first, second = (new, old) if reverse else (old, new)
     assert conflict_rules.same_content_words(first, second) is repeat
     assert conflict_rules.several_changes(first, second) is not repeat

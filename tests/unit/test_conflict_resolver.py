@@ -2623,6 +2623,26 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry delay is 2ms in prod.east and the retry delay is 3ms in prod.west.",
         ),
         (
+            "The retry delay in production changed from 4ms to 1ms. The retry delay in staging is 3ms.",
+            "The retry delay in production changed from 4ms to 2ms. The retry delay in staging is 3ms.",
+        ),
+        (
+            "In production, the retry delay is 1ms. In staging, the retry delay is 3ms.",
+            "In production, the retry delay is 2ms. In staging, the retry delay is 3ms.",
+        ),
+        (
+            "On node 1, the retry delay is 1ms. On node 2, the retry delay is 3ms.",
+            "On node 1, the retry delay is 2ms. On node 2, the retry delay is 3ms.",
+        ),
+        (
+            "The retry delay in prod.east changed from 4ms to 1ms. The retry delay in prod.west is 3ms.",
+            "The retry delay in prod.east changed from 4ms to 2ms. The retry delay in prod.west is 3ms.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The timeout is 1ms, down from 3ms. The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 41 attempts.",
+        ),
+        (
             "The maximum retry count changed from 9 to 40 attempts per batch.",
             "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 41 attempts.",
         ),
@@ -2727,6 +2747,29 @@ async def test_a_change_naming_two_targets_needs_a_person(
     await _resolve("newest_wins")
     assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if verdict == "update" else [])
     assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "contradiction"])
+@pytest.mark.parametrize("site", ["", " in production"])
+@pytest.mark.parametrize(
+    ("intro", "prior"),
+    [
+        ("", ""),
+        ("The timeout is 1 ms. ", "The timeout is 1ms. "),
+        ("The timeout is 1 ms, down from 2 ms. ", "The timeout is 1ms, down from 3ms. "),
+    ],
+)
+async def test_a_repeated_current_limit_cannot_trigger_a_flag_or_retirement(
+    row_env: NS, reverse: bool, verdict: str, site: str, intro: str, prior: str
+) -> None:
+    first = f"{intro}The maximum retry count changed from 9 to 40.0 attempts per batch{site}."
+    second = f"{prior}The maximum retry count changed from 12 to 40 attempts per batch{site}. The new limit is 40 attempts."
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == "same_current_value"
 
 
 @pytest.mark.parametrize("reverse", [True, False])
