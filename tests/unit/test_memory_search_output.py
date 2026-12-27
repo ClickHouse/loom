@@ -491,6 +491,7 @@ def _stale_key(
 @pytest.mark.parametrize("paging", [True, False])
 @pytest.mark.parametrize("cap", [0, 1, 2])
 @pytest.mark.parametrize("stale", ["obsolete", "guide"])
+@pytest.mark.parametrize("same_text", [True, False])
 async def test_a_name_refill_counts_surviving_sessions_of_each_key(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -498,6 +499,7 @@ async def test_a_name_refill_counts_surviving_sessions_of_each_key(
     paging: bool,
     cap: int,
     stale: str,
+    same_text: bool,
 ) -> None:
     monkeypatch.setattr(settings, "memory_search_per_key_cap", cap)
     _hold(world, obsolete=(HERE,), guide=(HERE,), other=(HERE,), fallback=(HERE,))
@@ -512,7 +514,12 @@ async def test_a_name_refill_counts_surviving_sessions_of_each_key(
             session_id="s2",
             content_excerpt="AccountSweep shows the monthly reconciliation report.",
         ),
-        replace(fallback, content_excerpt="Read the reconciliation guide."),
+        replace(
+            fallback,
+            content_excerpt="AccountSweep shows the monthly reconciliation report."
+            if same_text
+            else "Read the reconciliation guide.",
+        ),
     ]
     world.hits_by_ns["ns"] = [replace(hit, status="active") for hit in rows]
     target = ("a", "-", "-", stale)
@@ -536,11 +543,51 @@ async def test_a_name_refill_counts_surviving_sessions_of_each_key(
 
 
 @pytest.mark.usefixtures("pages")
-@pytest.mark.parametrize("chosen", [True, False])
-@pytest.mark.parametrize("size", [2, 3])
-async def test_a_replaced_answer_survives_the_page_boundary_at_the_default_floor(
-    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, chosen: bool, size: int
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("paging", [True, False])
+@pytest.mark.parametrize("cap", [0, 1, 2])
+async def test_a_surviving_name_counts_when_an_ordinary_row_goes_stale(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    paging: bool,
+    cap: int,
 ) -> None:
+    monkeypatch.setattr(settings, "memory_search_per_key_cap", cap)
+    _hold(world, guide=(HERE,), obsolete=(HERE,), fallback=(HERE,), second=(HERE,))
+    guide, obsolete, fallback, second = world.hits_by_ns["ns"]
+    rows = [
+        replace(guide, content_excerpt="AccountSweep opens the bank ledger."),
+        replace(obsolete, content_excerpt="Obsolete instructions for cross-country transfers."),
+        replace(fallback, content_excerpt="Read the reconciliation guide."),
+        replace(
+            second,
+            memory_key="guide",
+            identity=("a", "-", "s2"),
+            session_id="s2",
+            content_excerpt="AccountSweep shows the monthly reconciliation report.",
+        ),
+    ]
+    world.hits_by_ns["ns"] = [replace(hit, status="active") for hit in rows]
+    world.heads["obsolete"] = {"version": 2, "content_sha256": "changed"}
+    if postgres:
+        _stale_key(monkeypatch, "obsolete", session="")
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query="AccountSweep",
+            top_k=2,
+            retrieval_budget="deep",
+            key_match_mode="always",
+            paging=paging,
+        )
+    )
+    assert _keys(out) == ["guide", "fallback" if cap == 1 else "guide"]
+    if cap != 1:
+        assert out.results[1].session_id == "s2"
+
+
+@pytest.fixture
+def decision_versions(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.store.dedup import SupersededSuccessor
 
     async def successors(org: str, rows: list[Any], *, scope: Any) -> list[SupersededSuccessor]:
@@ -556,6 +603,124 @@ async def test_a_replaced_answer_survives_the_page_boundary_at_the_default_floor
     monkeypatch.setattr(settings, "memory_search_min_similarity", 0.25)
     monkeypatch.setattr(store, "superseded_successors", successors)
     _hold(world, first=(HERE,), new=(HERE,), old=(HERE,))
+
+
+@pytest.mark.usefixtures("pages", "decision_versions")
+@pytest.mark.parametrize("size", [1, 2, 3])
+@pytest.mark.parametrize("qualifies", [True, False])
+async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, size: int, qualifies: bool
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from tests.unit._search_plan import plan_of
+
+    async def empty(self: Any, *args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0 if qualifies else 0.6)
+    monkeypatch.setattr(PageStore, "query_all", empty, raising=False)
+    world.heads["old"] = {"status": "superseded"}
+    first, new, old = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(
+            first,
+            status="active",
+            memory_type="decision",
+            distance=0.19,
+            rank_score=0.81,
+            content_excerpt="AccountSweep stores invoices for twelve months.",
+        ),
+        replace(
+            new,
+            status="active",
+            memory_type="decision",
+            distance=0.11 if qualifies else 0.65,
+            content_excerpt="The active engine uses new embedded stores.",
+        ),
+        replace(
+            old,
+            status="superseded",
+            memory_type="decision",
+            distance=0.9,
+            rank_score=0.1,
+            content_excerpt="The previous store was centralized.",
+        ),
+    ]
+    page = ""
+    found, shown = [], []
+    for _ in range(3):
+        plan = plan_of(
+            SearchInput(
+                org="o",
+                namespace="ns",
+                query="AccountSweep",
+                top_k=size,
+                include_superseded=True,
+                page=page,
+            )
+        )
+        out = await handle_memory_search(fanout._memory_input(plan))
+        found.extend(_keys(out))
+        served = fanout._served_memory(plan, fanout._searched("memory", out))
+        payload = {"memory": served.section}
+        fanout.answer_first(
+            payload, "ns", named=served.named, moved=served.moved, earlier=served.earlier
+        )
+        assert "_page_successors" not in out.model_dump()
+        if page and "old" in _keys(out):
+            assert bool(served.earlier) is qualifies
+        shown.extend(row["memory_key"] for row in payload["memory"]["results"])
+        if not out.next_page:
+            break
+        page = out.next_page
+    assert found == ["first", "new", "old"]
+    assert shown == (found if qualifies else ["first"])
+
+
+@pytest.mark.parametrize("first_page", [True, False])
+@pytest.mark.parametrize("allowed", ["same", "label", "namespace", "different_user", "not_yet"])
+def test_a_page_only_counts_earlier_answers_the_reader_can_see(
+    first_page: bool,
+    allowed: str,
+) -> None:
+    from server.memory.app.search.output import _earlier_successors
+
+    successor = {"namespace": "ns", "memory_key": "new", "row_identity": ["a", "author", "s"]}
+    previous = [successor] if first_page else []
+    payload = {
+        "first_page_scope": previous,
+        "hits": [] if first_page else [successor],
+        "answer_positions": [0],
+    }
+    earlier = _earlier_successors(
+        payload,
+        0 if first_page or allowed == "not_yet" else 1,
+        set() if allowed == "namespace" else {"ns"},
+        {0} if allowed == "label" else set(),
+    )
+    old = {
+        "namespace": "ns",
+        "memory_key": "old",
+        "status": "superseded",
+        "user_id": "reader" if allowed == "different_user" else "author",
+        "superseded_by": "new",
+        "similarity": 0.1,
+        "below_threshold": True,
+    }
+    lead = {"namespace": "ns", "memory_key": "other", "source": "fact", "similarity": 0.95}
+    section = fanout.drop_flagged_hits({"results": [lead, old]}, beside=earlier)
+    fanout.answer_first({"memory": section}, "ns", earlier=earlier)
+    expected = allowed == "same" or (first_page and allowed == "not_yet")
+    assert (old in section["results"]) is expected
+    assert ("below_threshold" not in old) is expected
+
+
+@pytest.mark.usefixtures("pages", "decision_versions")
+@pytest.mark.parametrize("chosen", [True, False])
+@pytest.mark.parametrize("size", [2, 3])
+async def test_a_replaced_answer_survives_the_page_boundary_at_the_default_floor(
+    world: SimpleNamespace, chosen: bool, size: int
+) -> None:
     first, new, old = world.hits_by_ns["ns"]
     world.hits_by_ns["ns"] = [
         replace(first, status="active", memory_type="decision"),

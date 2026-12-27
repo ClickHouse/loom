@@ -303,7 +303,10 @@ def floor_mode() -> _FloorMode:
 
 
 def drop_flagged_hits(
-    memory: dict[str, Any], *, named: frozenset[int] = frozenset()
+    memory: dict[str, Any],
+    *,
+    named: frozenset[int] = frozenset(),
+    beside: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """The memory section without the rows the calibration flagged `below_threshold`,
     when at least one row is not flagged. The floor (`floor_mode`) and the abstain
@@ -323,11 +326,13 @@ def drop_flagged_hits(
     kept = [
         h for h in hits if id(h) in named or not (isinstance(h, dict) and h.get("below_threshold"))
     ]
-    if not kept or len(kept) == len(hits):
+    if len(kept) == len(hits) or (not kept and not beside):
         return memory
-    replaced = replaced_facts(hits, kept)
+    replaced = replaced_facts(hits, kept, beside)
     for h in replaced:
         del h["below_threshold"]  # in place: `_served_models` finds a row's model by its id
+    if not kept:
+        return memory
     kept += replaced
     return {**memory, "results": kept, "below_threshold_dropped": len(hits) - len(kept)}
 
@@ -1358,6 +1363,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             explain=plan.input.explain,
             named=memory.named,
             moved=memory.moved,
+            earlier=memory.earlier,
             keep_conversations=None if _exact_text(plan) else TURNS_BESIDE_A_LEAD,
         )
         held: dict[str, dict[str, int]] = payload.pop(HELD_BACK, {})
@@ -1440,6 +1446,7 @@ class _ServedMemory(NamedTuple):
     settled: MemorySearchInput | None
     moved: frozenset[int]
     named: frozenset[int]
+    earlier: tuple[dict[str, Any], ...] = ()
 
 
 async def cut_memory(
@@ -1506,7 +1513,15 @@ def _served_memory(plan: SearchPlan, result: SectionResult | None) -> _ServedMem
             if m.score_components.get("named_match") and not m._code_settled
         )
         named = named_facts(section, matches, moved, query.strip(), memory_home(plan))
-    return _ServedMemory(drop_flagged_hits(section, named=named), models, settled, moved, named)
+    earlier = found._page_successors
+    return _ServedMemory(
+        drop_flagged_hits(section, named=named, beside=earlier),
+        models,
+        settled,
+        moved,
+        named,
+        earlier,
+    )
 
 
 def memory_section(

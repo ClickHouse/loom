@@ -163,6 +163,59 @@ def page_expired_output() -> MemorySearchOutput:
     )
 
 
+def _successor_positions(
+    input: MemorySearchInput, first_page: list[_MemorySearchHit], tail: list[_MemorySearchHit]
+) -> dict[str, list[int]]:
+    """Keep the positions of qualifying answers for historical hits on later pages.
+    The parked scope rows already hold their keys and identities.
+    """
+    check = input._answer_candidate
+    if not input.include_superseded or check is None:
+        return {}
+    needed = {(h.namespace, h.superseded_by) for h in tail if h.superseded_by}
+    if not needed:
+        return {}
+    positions = []
+    for index, hit in enumerate((*first_page, *tail)):
+        if (hit.namespace, hit.memory_key) not in needed:
+            continue
+        named = bool(hit.score_components.get("named_match")) and not (
+            hit._code_settled or code_change.moved_for_stale_code(hit)
+        )
+        if hit.governed or check(hit, 1.0 if hit.below_threshold else 0.0, named):
+            positions.append(index)
+    return {"answer_positions": positions}
+
+
+def _earlier_successors(
+    payload: dict[str, Any],
+    offset: int,
+    readable: set[str],
+    denied: set[int],
+) -> tuple[dict[str, Any], ...]:
+    """A readable answer on an earlier page can explain a low-scoring predecessor.
+    Recheck scope and labels before counting it. Keep no earlier text.
+    """
+    first = payload.get("first_page_scope") or []
+    tail = payload.get("hits") or []
+    out = []
+    for index in payload.get("answer_positions") or ():
+        if index in denied or not 0 <= index < len(first) + min(offset, len(tail)):
+            continue
+        row = first[index] if index < len(first) else tail[index - len(first)]
+        identity = row.get("row_identity")
+        if (
+            row["namespace"] not in readable
+            or not identity
+            or not hit_in_read_scope(identity, allow_unidentified=False)
+        ):
+            continue
+        out.append(
+            {"namespace": row["namespace"], "memory_key": row["memory_key"], "user_id": identity[1]}
+        )
+    return tuple(out)
+
+
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     """`page=<handle>` serves the next slice of a ranked tail an
     earlier call parked. No retrieval runs; the list is read by (org,
@@ -203,13 +256,13 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     same_scope = _same_parked_scope(payload)
     # A row the reader's label condition leaves out is withheld, not stale: neither count
     # tells the reader how many rows it cannot read.
-    label_denied, tail_denied = await _label_withheld_rows(
+    denied, tail_denied = await _label_withheld_rows(
         input, first_page, payload.get("hits") or [], readable, same_scope
     )
     hits, nxt, stale_dropped = await _parked_slice(
         input, payload, offset, readable, label_denied=tail_denied
     )
-    withheld = label_denied + sum(
+    withheld = len(denied) + sum(
         1
         for row in parked_rows
         if row.get("namespace", "") not in readable
@@ -251,6 +304,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters.from_payload(payload)
     out._page_query = str(payload.get("query") or "")
+    if any(h.superseded_by for h in hits):
+        out._page_successors = _earlier_successors(payload, offset, readable, denied)
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
     out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
@@ -378,8 +433,8 @@ async def _label_withheld_rows(
     tail: Sequence[dict[str, Any]],
     readable: set[str],
     same_scope: bool,
-) -> tuple[int, set[int]]:
-    """How many rows of a parked page's first page and tail the reading caller's label
+) -> tuple[set[int], set[int]]:
+    """Which rows of a parked page's first page and tail the reading caller's label
     condition leaves out (`guidance.label_withheld`), among those of a namespace it still
     reads and inside its read scope, and the indexes in `tail` of the tail's. Each row is
     tested as stored (`search_pages.label_row`), with no hit built: the page tests every
@@ -399,7 +454,8 @@ async def _label_withheld_rows(
             ):
                 tested.append((in_tail, i, hit))
     denied = [tested[k] for k in await label_withheld(input, [hit for _, _, hit in tested])]
-    return len(denied), {i for in_tail, i, _ in denied if in_tail}
+    indexes = {len(first_page) + i if in_tail else i for in_tail, i, _ in denied}
+    return indexes, {i for in_tail, i, _ in denied if in_tail}
 
 
 def _same_parked_scope(payload: dict[str, Any]) -> bool:
@@ -1099,6 +1155,7 @@ async def _finish_search_output(
                     type_check=_output._pass_type_check,
                     demote_tags=input.demote_tags,
                     counted_notes=_output._counted_notes,
+                    extra=_successor_positions(input, _output.results, tail),
                 )
                 _blob_key = await _pages.store_page(
                     get_client(), **_pages.page_owner(input), content=_content

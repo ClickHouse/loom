@@ -253,6 +253,33 @@ def restore_name_order(ctx: SearchContext, hits: list[_MemorySearchHit]) -> None
                 hits[i] = others.pop()
 
 
+def _fill(
+    ctx: SearchContext,
+    own: list[_MemorySearchHit],
+    eligible: list[_MemorySearchHit],
+    count: int,
+) -> list[_MemorySearchHit]:
+    """Use the same order and limits to confirm a name and to fill a place."""
+    restore_name_order(ctx, eligible)
+    eligible.sort(
+        key=lambda h: (
+            code_change.below_the_floor(h),
+            tag_demoted(ctx.input, h),
+            code_change.marked_down(h),
+        )
+    )
+    if not count:
+        return []
+    return fill_places(
+        ctx.input,
+        own,
+        eligible,
+        count,
+        session_cap=_diversify_session_cap(ctx.input, ctx.query_shape),
+        per_key_cap=rows_per_key(ctx.query_shape),
+    )
+
+
 def put_back(
     ctx: SearchContext,
     hits: list[_MemorySearchHit],
@@ -270,29 +297,8 @@ def put_back(
     admitted: set[int] = set()
     if vacancies or named:
         eligible = [h for h in hits if id(h) in taken]
-        restore_name_order(ctx, eligible)
-        # Prefer strong, current answers. A demotion lowers a result without
-        # excluding it when nothing else can fill a vacant place.
-        eligible.sort(
-            key=lambda h: (
-                code_change.below_the_floor(h),
-                tag_demoted(input, h),
-                code_change.marked_down(h),
-            )
-        )
+        fill = _fill(ctx, own, eligible, vacancies)
         places = max(named, settings.memory_search_code_changed_places)
-        fill = (
-            fill_places(
-                input,
-                own,
-                eligible,
-                vacancies,
-                session_cap=_diversify_session_cap(input, ctx.query_shape),
-                per_key_cap=rows_per_key(ctx.query_shape),
-            )
-            if vacancies
-            else []
-        )
         # Only a vacancy admits a transcript or digest. A move past a
         # marked memory still takes another memory.
         admitted = {id(h) for h in fill}
@@ -390,7 +396,7 @@ def check_names(
         and can_promote(ctx.input, h, by_name=True, abstain=threshold)
         and (ctx.input._serve_line is None or not may_be_undecided(h))
     }
-    gone = {id(h) for h in (*named, *rows) if id(h) not in kept}
+    gone = {id(h) for h in (*window, *rows) if id(h) not in kept}
     gone.update(
         id(h)
         for h in (*rows, *replacements)
@@ -402,6 +408,13 @@ def check_names(
             filling=True,
         )
     )
+    # A name outside the limits cannot suppress a different key with the
+    # same excerpt. Keep the alternatives until the candidate can take a place.
+    if confirmed and rows:
+        own = [h for h in window if id(h) not in gone]
+        eligible = [h for h in rows if id(h) not in gone]
+        admitted = _fill(ctx, own, eligible, len(eligible))
+        confirmed.intersection_update(id(h) for h in (*own, *admitted))
     if confirmed:
         gone.update(
             repeats_of_named(

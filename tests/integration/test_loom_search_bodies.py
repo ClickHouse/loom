@@ -319,6 +319,69 @@ async def test_an_agent_at_home_can_follow_the_next_page_of_a_team_search(
         assert keys and keys <= records.keys() and first["results"][0]["memory_key"] not in keys
 
 
+@pytest.mark.parametrize("transport", ["http", "coding"])
+@pytest.mark.parametrize("bodies", ["none", "full"])
+async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    transport: str,
+    bodies: str,
+) -> None:
+    """Only the new decision mentions the alert. The old one can be below the
+    precision floor, including when it is alone on the next page."""
+    at, writer = _identity(mint_test_token, "decision-pages")
+    reader = mint_test_token(
+        org=at["org"], namespaces=[at["namespace"]], subject="team@loom.test", roles=["viewer"]
+    )
+    query = "AccountSweep"
+    async with _client(control_plane_url, writer) as c:
+
+        async def record(scenario: str, outcome: str, **fields: Any) -> str:
+            body = {
+                **at,
+                "agent": "writer",
+                "category": "storage",
+                "scenario": scenario,
+                "outcome": outcome,
+                "reasoning": "It fits.",
+                **fields,
+            }
+            return str((await _call(c, "decision.record", body))["memory_key"])
+
+        old = await record("An older database choice", "Brambledock")
+        new = await record(query, "Use AccountSweep to store ledger entries.", supersedes=[old])
+
+    async with _client(control_plane_url, reader) as c:
+        args = dict(query=query, sections=["memory"], bodies=bodies)
+
+        async def search(fields: dict[str, Any]) -> dict[str, Any]:
+            answer = (
+                await _call(c, "search.query", {**at, **fields})
+                if transport == "http"
+                else await _mcp(c, transport, fields)
+            )
+            return dict(answer["memory"])
+
+        async def pair() -> dict[str, Any] | None:
+            result = await search({**args, "top_k": 3, "include_superseded": True})
+            return result if len(result["results"]) == 2 else None
+
+        together = await eventually(pair, description="the current and superseded decisions")
+        assert [h["memory_key"] for h in together["results"]] == [new, old]
+        current = await search({**args, "top_k": 3})
+        assert [h["memory_key"] for h in current["results"]] == [new]
+        first = await search({**args, "top_k": 1, "include_superseded": True})
+        follow = first["cut"]["next"]["arguments"]
+        assert follow["include_superseded"] is True and follow["top_k"] == 1
+        second = await search(follow)
+        (active,), (prior,) = first["results"], second["results"]
+        assert [active["memory_key"], prior["memory_key"]] == [new, old]
+        assert prior["status"] == "superseded" and prior["superseded_by"] == new
+        assert not prior.get("below_threshold") and not second.get("cut")
+        for hit in (active, prior):
+            assert bool(hit.get("content_excerpt")) == (bodies == "full")
+
+
 async def test_a_teammate_can_find_an_approved_runbook_by_its_exact_symptom(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:

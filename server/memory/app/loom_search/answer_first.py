@@ -257,10 +257,10 @@ def apply_precision_floor(
     """Withhold memory hits whose similarity is below the precision floor —
     a hit from another namespace below the floor plus
     `mcp_loom_search_foreign_margin` — and return the number withheld. A hit
-    without a similarity (a pinned or structural row) is kept, and so are a hit of a
-    search at another time with no measured similarity (`similarity_unmeasured`) and a
-    replaced fact whose successor is kept or among `beside`, the governed definitions,
-    after the others (`replaced_facts`). Pure apart from reading the settings."""
+    without a similarity (a pinned or structural row) is kept. So are hits at another
+    time with no measured similarity and replaced facts whose successor also passed
+    or appears in `beside` (governed definitions and earlier answers). The latter
+    follow the other hits. Pure apart from reading the settings."""
     mem = payload.get("memory")
     if not isinstance(mem, dict) or not isinstance(mem.get("results"), list):
         return 0
@@ -345,6 +345,7 @@ def answer_first(
     *,
     explain: bool = False,
     named: frozenset[int] = frozenset(),
+    earlier: Sequence[dict[str, Any]] = (),
     margin: float = 0.03,
     home_margin: float = HOME_MARGIN,
     moved: frozenset[int] = frozenset(),
@@ -374,6 +375,7 @@ def answer_first(
             home_margin=home_margin,
             moved=moved,
             named=named,
+            earlier=earlier,
             keep_conversations=keep_conversations,
         )
         if lead.row is not None:
@@ -392,7 +394,7 @@ def answer_first(
         moved=moved,
         named=named,
         keep_conversations=keep_conversations,
-        governed=governed,
+        beside=(*governed, *earlier),
     )
     _restore_governed(payload, governed)
     return Lead(row)
@@ -441,9 +443,9 @@ def _answer_first(
     moved: frozenset[int],
     named: frozenset[int],
     keep_conversations: int | None,
-    governed: Sequence[dict[str, Any]],
+    beside: Sequence[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    _below = apply_precision_floor(payload, home_ns, beside=governed, named=named)
+    _below = apply_precision_floor(payload, home_ns, beside=beside, named=named)
     # A name settles which row to keep. Its cosine cannot tell us that
     # another fact, a document or a conversation is redundant.
     if _defect_answer(payload) or named:
@@ -475,7 +477,7 @@ def _answer_first(
             >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
         )
     ]
-    kept += replaced_facts(hits, kept, governed)
+    kept += replaced_facts(hits, kept, beside)
     _hold(payload, "memory", "home_fact_leads", len(hits) - len(kept))
     mem["results"] = kept
     know = payload.get("knowledge")

@@ -1194,6 +1194,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     _pass_type_check: TypeCheck | None = None
     # Only the original query can establish a key match on a later page.
     _page_query: str = ""
+    # Identities of earlier answers that explain a requested historical result.
+    # A later page uses them only for ranking. They stay off the wire.
+    _page_successors: tuple[dict[str, Any], ...] = ()
     # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
     # as served (False for a search or a page of its ranked tail). Private, never on the wire.
     _reply_cut: bool = False
