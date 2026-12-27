@@ -827,10 +827,10 @@ def _mask_each(walk: _Walk | None, answers: Sequence[tuple[Item, BaseModel]], su
 async def mask_joint_answers(
     org: str, answers: Sequence[tuple[Sequence[Item], BaseModel]], surface: str
 ) -> None:
-    """`mask_answers` for answers that each carry the text of several items (a link a
-    search serves on a hit: its edge holds the attributes of every item that asserts
-    it): each is masked once, under the maskings of its items joined (`_Walk.joined`),
-    in one values read."""
+    """`mask_answers` for answers that are each masked under several items (a link a
+    search serves on a hit: its edge names no item, and holds the attributes that one
+    of the items asserting it stored): each is masked once, under the maskings of its
+    items joined (`_Walk.joined`), in one values read."""
     walk = await _page(org, [(key, m) for keys, m in answers for key in keys])
     if walk is None:
         return

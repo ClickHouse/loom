@@ -2397,9 +2397,9 @@ async def expand(
     field class hidden from the request (`field_masking.mask_joint_answers`, in one
     values read): the node by its own item, and the edge once, by the values of the item
     the hit was placed at, where that item is stored, and of every item that asserts its
-    link, whose attributes it carries, taken together. The answer retains the proof of
-    every mirrored copy the expansion rests on: each seed's and those its served links
-    rest on (`_admitted`)."""
+    link, one of which stored its attributes, taken together. The answer retains the
+    proof of every mirrored copy the expansion rests on: each seed's and those its
+    served links rest on (`_admitted`)."""
     followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
     if not followed:
         return [_UNEXPANDED] * len(hits)
@@ -2446,10 +2446,11 @@ async def expand(
         for link, item in zip(read[seed].links[:limit], built[at].linked, strict=True)
     ]
     await _with_entities(scope.org, linked)
-    # An edge names no item. It carries the attributes of the items that assert its link
-    # and is listed under the item its links were read from, where the hit was placed,
-    # which a hit placed at a shadow or a copy does not show. It is masked once under all
-    # of them: a pass per item would split a value of one that holds a value of another.
+    # An edge names no item. It carries attributes that one of the items asserting its
+    # link stored and is listed under the item its links were read from, where the hit
+    # was placed, which a hit placed at a shadow or a copy does not show. It is masked
+    # once under all of them: a pass per item would split a value of one that holds a
+    # value of another.
     items = [item for at in seeds for item in built[at].linked]
     await field_masking.mask_joint_answers(
         scope.org,
