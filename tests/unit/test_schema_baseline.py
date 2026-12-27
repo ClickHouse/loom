@@ -575,7 +575,7 @@ def test_the_journal_files() -> None:
         "463_per_item_write_gate.sql",
         "464_decision_removals_gate.sql",
         "465_parser_declarations.sql",
-        "464_memory_scope_builds.sql",
+        "466_memory_scope_builds.sql",
     ]
 
 
