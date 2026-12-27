@@ -431,7 +431,10 @@ def test_a_projection_keeps_the_label_of_a_labelled_row(
     assert "value" in labelled and "tags" not in labelled
     # The lean shape drops the empty list and the null, never a false.
     assert lean_results.lean(labelled)["label"] == {
-        key: value for key, value in _HR_LABEL.items() if value not in ([], None)
+        "namespaces": ["hr"],
+        "person_only": False,
+        "can_disclose": False,
+        "can_share": False,
     }
     assert "label" not in served(None)
 
