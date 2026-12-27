@@ -334,12 +334,22 @@ _MEASURED_VALUE = re.compile(_RATE, re.I)
 _SERVICE_VALUE = re.compile(rf"(?:{_RATE}|{_STATE.pattern})", re.I)
 _CURRENT_VALUE = re.compile(_OLD_VALUE, re.I)
 _VALUE_END = re.compile(r"(?:\s+again)?[.!?]*\s*\Z", re.I)
-_HISTORY_END = re.compile(
+_CLOCK = r"\d{1,2}:\d\d(?:\s*(?:am|pm))?"
+_HISTORY_LINK = (
     r"(?:,\s*(?:(?:up|down)\s+from"
     r"|(?P<attribute>previously|formerly|(?:who\s+)?took\s+over\s+from))|(?P<alternative>(?<!\s)\s+instead\s+of)"
     r"|\.\s+it\s+(?:(?P<movement>moved|changed|switched)\s+from|(?P<was>was)))"
-    rf"\s+(?P<previous>{_OLD_VALUE})(?P<day>\s+on\s+{_CALENDAR_DAY})?\.?\s*$",
+)
+_HISTORY_END = re.compile(
+    _HISTORY_LINK + rf"\s+(?P<previous>{_OLD_VALUE})(?P<day>\s+on\s+{_CALENDAR_DAY})?\.?\s*$",
     re.IGNORECASE,
+)
+_DATED_HISTORY = re.compile(
+    _HISTORY_LINK
+    + rf"\s+(?P<previous>{_OLD_VALUE})\s+(?:{_ON_DAY.pattern}|"
+    + rf"at\s+(?:{_CLOCK}|noon|midnight)\b|(?:until|before|after|during|by)\s+\S|"
+    + r"on\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day\b)",
+    re.I,
 )
 
 
@@ -363,7 +373,6 @@ _PRESENT_VALUE = re.compile(
     rf"\b(?:is|are)\s+(?:(?:now|currently)\s+)?(?P<current>{_OLD_VALUE})$", re.I
 )
 _TIME = re.compile(r":|(?<=\d)\s*(?:am|pm)$|^(?:[01]\d|2[0-3])[0-5]\dZ$", re.I)
-_CLOCK = r"\d{1,2}:\d\d(?:\s*(?:am|pm))?"
 _MEASURE_VERB = (
     r"\b(?:(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?"
     rf"|(?:was|were|used\s+to\s+be)\s+at\s+(?={_CLOCK}\b))"
@@ -759,6 +768,13 @@ def _located_reading(sentence: str) -> str:
 def multiple_targets(text: str) -> bool:
     """A decision about one reading or service cannot retire a whole record."""
     if _CHANGE_WORD.search(text) and _QUALIFIER.search(text):
+        # “It was 2ms on Tuesday” dates the old reading. “10:00
+        # instead of 09:00 on Tuesday” keeps the meeting on Tuesday.
+        if any(
+            not (m["alternative"] and _TIME.search(m["previous"]))
+            for m in _DATED_HISTORY.finditer(text)
+        ):
+            return True
         text = " ".join(_located_reading(sentence) for sentence in _READING_GAP.split(text))
     if _compound_site(text) or _distinct_sites(text):
         return True

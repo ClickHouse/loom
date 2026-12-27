@@ -1553,7 +1553,20 @@ async def test_a_qualifier_after_the_new_reading_is_not_a_unit(
     row_env.answer = _answer(_entry("p1", verdict, 1.0))
     counts = await _resolve("newest_wins")
     assert not counts.retired
-    assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked and verdict == "unrelated" else [])
+    # In “40s, previously 12s before shutdown” the time can describe
+    # the old delay alone. A review must settle which one it qualifies.
+    if change.startswith("is ") and qualifier in {
+        "during import",
+        "after startup",
+        "before shutdown",
+        "until midnight",
+    }:
+        assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if verdict == "update" else [])
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+    else:
+        assert row_env.acted == (
+            [(cr.CLEAR, "m1", "m2")] if linked and verdict == "unrelated" else []
+        )
 
 
 @pytest.mark.parametrize("reverse", [True, False])
@@ -2886,6 +2899,19 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry delay is 4ms in production for billing.",
             "The retry delay was 2ms in production for billing, now 1ms in production for shipping.",
         ),
+        (
+            "The retry delay is 1ms. It was 2ms on March 12.",
+            "The retry delay changed on March 12 from 4ms to 1ms.",
+        ),
+        (
+            "The timeout is 3ms. The retry delay is 1ms, previously 2ms until Monday.",
+            "The timeout is 3ms. The retry delay was 4ms, now 1ms until Monday.",
+        ),
+        (
+            "The retry policy is enabled. It was disabled on March 12.",
+            "The retry policy is enabled on March 12.",
+        ),
+        ("The owner is Alice. It was Bob on March 12.", "The owner is Alice on March 12."),
     ],
 )
 async def test_a_change_naming_two_targets_needs_a_person(

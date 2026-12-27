@@ -44,13 +44,15 @@ async def _agent(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[
     ) as agent:
         # fake-ngram-1024 puts the two texts about 0.27 apart: a threshold of 0.60 judges
         # them close with any embedder the suite runs.
-        await agent.namespaces.register(owner_email="itest@loom", conflict_threshold=0.60)
+        await agent.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
         yield agent
 
 
 async def _searchable(agent: Any, key: str) -> None:
     async def found() -> bool:
-        hits = await agent.memory.search("2-space indentation", memory_type="semantic", top_k=5)
+        hits = await agent.memory.search(
+            "2-space indentation", memory_type="semantic", top_k=5, auto_touch=False
+        )
         return any(h.memory_key == key for h in hits)
 
     await eventually(found, max_wait=30.0, description=f"{key!r} to be searchable")
@@ -61,7 +63,9 @@ async def test_a_new_key_answers_pending_and_reads_back_at_once(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     async with _agent(control_plane_url, mint_test_token) as a:
-        written = await a.memory.set("style", FIRST, memory_type="semantic", tags=["team"])
+        written = await a.memory.set(
+            "style", FIRST, memory_type="semantic", labels=[], tags=["team"]
+        )
         stored = await a.memory.get("style")
         await _searchable(a, "style")
     assert (written["conflict_verdict"], written["peers"], written["next"]) == ("pending", [], "")
@@ -86,12 +90,25 @@ async def test_a_new_key_stores_the_row_a_write_that_waits_stores(
         _agent(control_plane_url, mint_test_token) as a,
         _agent(control_plane_url, mint_test_token) as b,
     ):
-        await a.memory.set("style", FIRST, memory_type="semantic", tags=["team"])
+        await a.memory.set("style", FIRST, memory_type="semantic", labels=[], tags=["team"])
         await b.memory.set(
-            "style", FIRST, memory_type="semantic", tags=["team"], wait_for_verdict=True
+            "style", FIRST, memory_type="semantic", labels=[], tags=["team"], wait_for_verdict=True
         )
         await _searchable(a, "style")
-        stored, waited = await a.memory.get("style"), await b.memory.get("style")
+
+        # Compare every field after both reads have checked for upstream changes.
+        async def complete_reads() -> tuple[dict[str, Any], dict[str, Any]] | None:
+            stored, waited = await a.memory.get("style"), await b.memory.get("style")
+            assert stored and waited
+            if stored.get("degraded") or waited.get("degraded"):
+                return None
+            return stored, waited
+
+        reads = await eventually(
+            complete_reads, description="both reads to finish without warnings"
+        )
+        assert reads is not None
+        stored, waited = reads
     assert (stored["actor"], stored["source_class"]) == (waited["actor"], "asserted")
     assert stored["actor"]
     assert {k: v for k, v in stored.items() if k not in _OWN} == {
@@ -104,9 +121,9 @@ async def test_a_close_write_answered_pending_is_flagged_after_the_answer(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     async with _agent(control_plane_url, mint_test_token) as a:
-        first = await a.memory.set("style", FIRST, memory_type="semantic")
+        first = await a.memory.set("style", FIRST, memory_type="semantic", labels=[])
         await _searchable(a, "style")
-        second = await a.memory.set("style_v2", CLOSE, memory_type="semantic")
+        second = await a.memory.set("style_v2", CLOSE, memory_type="semantic", labels=[])
 
         async def flagged() -> list[dict[str, Any]]:
             rows = (await a.conflicts.list())["rows"]
@@ -135,9 +152,9 @@ async def test_a_duplicate_found_after_the_answer_points_at_the_row_it_repeats(
     """The verdict lands on the row after the answer, and its hash-only audit row records it
     under the receipt's actor."""
     async with _agent(control_plane_url, mint_test_token) as a:
-        first = await a.memory.set("style", FIRST, memory_type="semantic")
+        first = await a.memory.set("style", FIRST, memory_type="semantic", labels=[])
         await _searchable(a, "style")
-        again = await a.memory.set("style_again", FIRST, memory_type="semantic")
+        again = await a.memory.set("style_again", FIRST, memory_type="semantic", labels=[])
 
         async def marked() -> dict[str, Any] | None:
             row = await a.memory.get("style_again")
@@ -170,10 +187,10 @@ async def test_wait_for_verdict_answers_the_verdict(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     async with _agent(control_plane_url, mint_test_token) as a:
-        first = await a.memory.set("style", FIRST, memory_type="semantic")
+        first = await a.memory.set("style", FIRST, memory_type="semantic", labels=[])
         await _searchable(a, "style")
         second = await a.memory.set(
-            "style_v2", CLOSE, memory_type="semantic", wait_for_verdict=True
+            "style_v2", CLOSE, memory_type="semantic", labels=[], wait_for_verdict=True
         )
         stored = await a.memory.get("style_v2")
     assert (second["conflict_verdict"], second["status"]) == ("conflict", "conflicted")
@@ -190,13 +207,16 @@ async def test_a_save_over_mcp_answers_the_verdict(
         _agent(control_plane_url, mint_test_token) as a,
         httpx.AsyncClient(base_url=control_plane_url) as client,
     ):
-        first = await a.memory.set("style", FIRST, memory_type="semantic")
+        first = await a.memory.set("style", FIRST, memory_type="semantic", labels=[])
         await _searchable(a, "style")
         token = mint_test_token(org=ORG, namespaces=[a.namespace], roles=["writer"])
 
         async def save(key: str, **more: Any) -> dict[str, Any]:
             body = {"namespace": a.namespace, "agent": "t", "memory_key": key, "value": CLOSE}
-            tool, arguments = "loom_memory_set", {**body, "memory_type": "semantic", **more}
+            tool, arguments = (
+                "loom_memory_set",
+                {**body, "memory_type": "semantic", "labels": [], **more},
+            )
             if routed:
                 tool, arguments = "loom_op", {"op": "memory.set", "arguments": arguments}
             return dict(await _catalog.mcp(client, token, tool, arguments, "?toolset=core"))
@@ -215,8 +235,10 @@ async def test_a_value_replaced_after_the_answer_can_be_restored(
     """The answer cannot name the restore, since nothing is retired yet; the record the
     restore reads is written when the verdict lands."""
     async with _agent(control_plane_url, mint_test_token) as a:
-        await a.namespaces.register(owner_email="itest@loom", default_conflict_policy="newest_wins")
-        old = await a.memory.set("deploy_day", "The deploy day is Tuesday", memory_type="semantic")
+        await a.namespaces.register(owner_email="test-suite", default_conflict_policy="newest_wins")
+        old = await a.memory.set(
+            "deploy_day", "The deploy day is Tuesday", memory_type="semantic", labels=[]
+        )
 
         async def found() -> bool:
             hits = await a.memory.search("deploy day", memory_type="semantic", top_k=5)
@@ -224,7 +246,7 @@ async def test_a_value_replaced_after_the_answer_can_be_restored(
 
         await eventually(found, max_wait=30.0, description="the first value to be searchable")
         new = await a.memory.set(
-            "release_day", "The deploy day is Thursday", memory_type="semantic"
+            "release_day", "The deploy day is Thursday", memory_type="semantic", labels=[]
         )
 
         async def retired() -> bool:
@@ -246,11 +268,16 @@ async def test_a_memory_past_its_end_is_no_peer_of_the_late_check(
     async with _agent(control_plane_url, mint_test_token) as a:
         over = datetime(2020, 1, 1, tzinfo=UTC)
         await a.memory.set(
-            "style_2020", FIRST, memory_type="semantic", valid_to=over, wait_for_verdict=True
+            "style_2020",
+            FIRST,
+            memory_type="semantic",
+            labels=[],
+            valid_to=over,
+            wait_for_verdict=True,
         )
-        second = await a.memory.set("style", FIRST, memory_type="semantic")
+        second = await a.memory.set("style", FIRST, memory_type="semantic", labels=[])
         await _searchable(a, "style")
-        third = await a.memory.set("style_again", FIRST, memory_type="semantic")
+        third = await a.memory.set("style_again", FIRST, memory_type="semantic", labels=[])
 
         async def marked() -> dict[str, Any] | None:
             row = await a.memory.get("style_again")
@@ -270,9 +297,9 @@ async def test_a_new_key_close_to_a_pinned_row_is_flagged_and_the_pin_kept(
     """The write that waits is refused 409; one answered `pending` is stored, and its check
     flags it conflicted with the pinned row, which stays as it is."""
     async with _agent(control_plane_url, mint_test_token) as a:
-        rule = await a.memory.pin("style", FIRST, memory_type="semantic")
+        rule = await a.memory.pin("style", FIRST, memory_type="semantic", labels=[])
         await _searchable(a, "style")
-        close = await a.memory.set("style_v2", CLOSE, memory_type="semantic")
+        close = await a.memory.set("style_v2", CLOSE, memory_type="semantic", labels=[])
 
         async def flagged() -> list[dict[str, Any]]:
             rows = (await a.conflicts.list())["rows"]
@@ -302,7 +329,7 @@ async def test_history_names_no_pinned_row_its_reader_cannot_read(
     from loom import Agent
 
     async with _agent(control_plane_url, mint_test_token) as a:
-        rule = await a.memory.pin("style", FIRST, memory_type="semantic", user_id="bob")
+        rule = await a.memory.pin("style", FIRST, memory_type="semantic", labels=[], user_id="bob")
         await _searchable(a, "style")
         tok = mint_test_token(
             org=ORG,
@@ -315,7 +342,7 @@ async def test_history_names_no_pinned_row_its_reader_cannot_read(
             org=ORG, namespace=a.namespace, agent="t", base_url=control_plane_url, api_key=tok
         ) as alice:
             close = await alice.memory.set(
-                "style_v2", CLOSE, memory_type="semantic", user_id="alice"
+                "style_v2", CLOSE, memory_type="semantic", labels=[], user_id="alice"
             )
 
             async def flagged() -> list[dict[str, Any]]:
@@ -359,7 +386,6 @@ async def test_an_op_that_found_no_document_reaches_the_one_stored_after_it(
     read of the row and its insert, or a withdrawal between the insert's own read of the row
     and its rows. The document stored is flagged reviewed, or none is live. memory.delete
     waits for an insert in flight, so it never lands there."""
-    from server.core.ch import get_client
     from server.memory.api.models_crud import (
         MemoryDeleteVersionInput,
         MemorySetInput,
@@ -370,36 +396,36 @@ async def test_an_op_that_found_no_document_reaches_the_one_stored_after_it(
     from server.memory.app.verify import handle_memory_verify
     from server.memory.app.write import handle_memory_set
     from server.memory.store.embeddings import live_embedding_rows_for_key
+    from tests.integration import _in_process
 
-    ch = get_client()
-    await ch.connect()
-    ns = f"after-{uuid.uuid4().hex[:6]}"
-    key = {"org": ORG, "namespace": ns, "agent": "t", "memory_key": "style"}
-    same_key_mark, insert = conflicts.same_key_mark, ch.insert
-    ran: list[Any] = []
+    async with _in_process.stores() as ch:
+        ns = f"after-{uuid.uuid4().hex[:6]}"
+        key = {"org": ORG, "namespace": ns, "agent": "t", "memory_key": "style"}
+        same_key_mark, insert = conflicts.same_key_mark, ch.insert
+        ran: list[Any] = []
 
-    async def verified_first(*args: Any, **kwargs: Any) -> Any:
-        ran.append(await handle_memory_verify(MemoryVerifyInput(**key, actor="process:ci")))
-        return await same_key_mark(*args, **kwargs)
+        async def verified_first(*args: Any, **kwargs: Any) -> Any:
+            ran.append(await handle_memory_verify(MemoryVerifyInput(**key, actor="process:ci")))
+            return await same_key_mark(*args, **kwargs)
 
-    async def withdrawn_first(table: str, *args: Any, **kwargs: Any) -> Any:
-        if table == "loom.memory_embeddings" and not ran:
-            ran.append(None)  # the withdrawal's own inserts pass
-            withdrawal = handle_memory_delete_version(
-                MemoryDeleteVersionInput(**key, version=out.version, withdraw_version=True)
-            )
-            # Another request's: it takes fences of its own beside the insert's.
-            ran[0] = await asyncio.create_task(withdrawal, context=Context())
-        return await insert(table, *args, **kwargs)
+        async def withdrawn_first(table: str, *args: Any, **kwargs: Any) -> Any:
+            if table == "loom.memory_embeddings" and not ran:
+                ran.append(None)  # the withdrawal's own inserts pass
+                withdrawal = handle_memory_delete_version(
+                    MemoryDeleteVersionInput(**key, version=out.version, withdraw_version=True)
+                )
+                # Another request's: it takes fences of its own beside the insert's.
+                ran[0] = await asyncio.create_task(withdrawal, context=Context())
+            return await insert(table, *args, **kwargs)
 
-    if op == "verify":
-        monkeypatch.setattr(conflicts, "same_key_mark", verified_first)
-    else:
-        monkeypatch.setattr(ch, "insert", withdrawn_first)
-    out = await handle_memory_set(MemorySetInput(**key, value=value))
-    assert out.conflict_verdict == "pending"
-    await after_write.drain()
-    [answer] = ran
-    assert answer.changed if op == "verify" else answer.tombstoned
-    documents = await live_embedding_rows_for_key(ch, **key, user_id="-", session_id="-")
-    assert [d["verified"] for d in documents] == ([1] if op == "verify" else [])
+        if op == "verify":
+            monkeypatch.setattr(conflicts, "same_key_mark", verified_first)
+        else:
+            monkeypatch.setattr(ch, "insert", withdrawn_first)
+        out = await handle_memory_set(MemorySetInput(**key, value=value))
+        assert out.conflict_verdict == "pending"
+        await after_write.drain(timeout_s=30)
+        [answer] = ran
+        assert answer.changed if op == "verify" else answer.tombstoned
+        documents = await live_embedding_rows_for_key(ch, **key, user_id="-", session_id="-")
+        assert [d["verified"] for d in documents] == ([1] if op == "verify" else [])

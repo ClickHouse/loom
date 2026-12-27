@@ -1264,6 +1264,25 @@ async def test_a_date_on_a_change_survives_a_followup(
     assert same_content_words(first, report(peer, "March 12"))
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize(
+    "history", [". It was", ", previously", ", formerly", ", down from", " instead of"]
+)
+@pytest.mark.parametrize("when", ["until Monday", "at 10:00", "on March 12", "on 2025-03-12"])
+@pytest.mark.parametrize("peer", ["is 1ms", "changed from 4ms to 1ms", "was 4ms, now 1ms"])
+async def test_a_date_on_a_past_reading_does_not_date_the_present(
+    env: NS, reverse: bool, threshold: float, history: str, when: str, peer: str
+) -> None:
+    await _expect_dispute(
+        env,
+        reverse,
+        threshold,
+        f"The retry delay is 1ms{history} 2ms {when}.",
+        f"The retry delay {peer} {when}.",
+    )
+
+
 async def _expect_dispute(
     env: NS, reverse: bool, threshold: float, changed: str, note: str
 ) -> None:
