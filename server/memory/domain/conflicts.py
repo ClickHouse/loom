@@ -296,17 +296,30 @@ _MONTH = (
 _CALENDAR_DAY = (
     rf"(?:\d{{4}}-\d\d-\d\d|(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH})(?:,?\s+\d{{4}})?)"
 )
-_WEEKDAY = r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+_WEEKDAY = (
+    r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:s|nesday)?|thu(?:r(?:s(?:day)?)?)?|"
+    r"fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+)
+_ORDINAL = r"\d{1,2}(?:st|nd|rd|th)"
+# Time on a previous reading is local to it. Match whole words so a number
+# in a name such as billing-2025 or api.v2 cannot make it a date.
+_NUMERIC_PERIOD = (
+    rf"(?:{_ORDINAL}|(?:19|20)\d{{2}}(?:[./-]\d{{1,2}}){{0,2}}|"
+    r"\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}\.\d{1,2}\.\d{2,4}|"
+    r"\d{1,2}(?::\d\d(?:\s*[ap]m)?|\s*[ap]m)|"
+    r"(?:\d+(?:\.\d+)?\s*(?:ms|s|secs?|m|mins?|h|hrs?|d|w|wks?|yrs?)){1,4})"
+)
 _HISTORY_PERIOD = re.compile(
-    rf"\b(?:{_MONTH}|{_WEEKDAY}|"
+    rf"(?<!\S)(?:{_MONTH}|{_WEEKDAY}|{_NUMERIC_PERIOD}|"
     r"today|yesterday|tomorrow|tonight|noon|midnight|now|q[1-4]|"
+    r"spring|summer|autumn|fall|winter|"
     r"(?:morning|afternoon|evening|night|millisecond|second|minute|hour|day|"
-    r"weekend|week|month|quarter|year)s?)\b",
+    r"weekend|week|fortnight|month|quarter|year)s?)(?!\S)",
     re.I,
 )
 _ON_DAY = re.compile(rf"\bon\s+{_CALENDAR_DAY}\b", re.I)
 # Identifying a service does not require knowing which day “3/12” denotes.
-_DATE_PART = rf"(?:{_MONTH}|{_WEEKDAY}|(?:the\s+)?\d{{1,2}}(?:st|nd|rd|th)?|\d{{4}})"
+_DATE_PART = rf"(?:{_MONTH}|{_WEEKDAY}|(?:the\s+)?(?:{_ORDINAL}|\d{{1,2}})|\d{{4}})"
 _SERVICE_DAY = re.compile(
     rf"\s+on\s+{_DATE_PART}\b(?:(?:\s+(?:of\s+)?|,\s*|\.\s+|[./-]){_DATE_PART}\b){{0,3}}",
     re.I,
@@ -807,6 +820,10 @@ def _qualified_history(text: str) -> bool:
     # belongs to that amount just as it does in a trailing “It was …”.
     if _FOR_WORD.search(text):
         for amount in _VALUE_SERVICE.finditer(text):
+            # In “node 1 for billing changed from 4ms”, 1 names the
+            # node and 4ms is the earlier delay.
+            if _SERVICE_BEFORE_VALUE.match(text, amount.start("service")):
+                continue
             if _HISTORY_PERIOD.search(amount["scope"]) and (
                 _TO.match(text, amount.end()) or _NOW.match(text, amount.end())
             ):
@@ -1554,7 +1571,7 @@ _CONTEXT = re.compile(
 _SERVICE_WORD = r"[\w-]+(?:[./:][\w-]+)*"
 _FOR_SERVICE = (
     rf"\s+for\s+(?P<scope>(?=[^\W\d_]){_SERVICE_WORD}"
-    rf"(?:\s+(?!(?:to|is|are|for|instead\s+of)\b){_SERVICE_WORD}){{0,7}})"
+    rf"(?:\s+(?!(?:to|is|are|was|were|for|instead\s+of|used\s+to\s+be)\b){_SERVICE_WORD}){{0,7}})"
 )
 _FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
 _FOR_WORD = re.compile(r"\bfor\b", re.I)
@@ -1582,7 +1599,7 @@ _VALUE_SERVICE = re.compile(
     re.I,
 )
 _SERVICE_BEFORE_VALUE = re.compile(
-    rf"{_FOR_SERVICE}(?=\s+(?:{_MEASURE_VERB}|{_CHANGE_PREFIX}|(?:was|were)\s+)"
+    rf"{_FOR_SERVICE}(?=\s+(?:{_MEASURE_VERB}|{_CHANGE_PREFIX}|(?:was|were|used\s+to\s+be)\s+)"
     rf"{_SERVICE_VALUE.pattern}{_SERVICE_SITE}?)",
     re.I,
 )

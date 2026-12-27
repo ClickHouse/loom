@@ -2916,6 +2916,14 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry delay was 4ms, now 1ms for two weeks.",
         ),
         (
+            "The retry delay was 2ms for the 12th, now 1ms.",
+            "The retry delay changed from 4ms to 1ms for the 12th.",
+        ),
+        (
+            "The retry delay is 1ms. It was 2ms for the 3/12/2025 window.",
+            "The retry delay changed from 4ms to 1ms for the 3/12/2025 window.",
+        ),
+        (
             "The retry delay is 1ms. It was 2ms for March 12.",
             "The retry delay changed from 4ms to 1ms for March 12.",
         ),
@@ -3283,6 +3291,11 @@ async def test_a_date_on_a_repeated_site_qualifies_the_current_amount(
         "12-03-2025",
         "2025.03.12",
         "Wednesday",
+        "Wed",
+        "Wed, Mar. 12th, 2025",
+        "Weds 12th",
+        "the 3rd",
+        "2025-3-12",
         "Wednesday, March 12, 2025",
         "the 12th",
         "March 2025",

@@ -1173,7 +1173,22 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("threshold", [0.85, 0.97])
-@pytest.mark.parametrize("period", ["March 12", "two weeks", "Monday", "the first month"])
+@pytest.mark.parametrize(
+    "period",
+    [
+        "March 12",
+        "two weeks",
+        "Monday",
+        "the first month",
+        "the 12th",
+        "the 3/12/2025 window",
+        "the 2025-03-12 outage",
+        "the 08:30 run",
+        "the next 12h",
+        "the 6pm run",
+        "Wed 12th",
+    ],
+)
 @pytest.mark.parametrize(
     "change",
     [
@@ -1183,6 +1198,8 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
         "changed from 2ms for {period} to 1ms",
         "changed from 2ms in production for {period} to 1ms",
         "was 2ms for {period} in production, now 1ms",
+        "is 1ms. It was 2ms for {period}",
+        "is 1ms, previously 2ms for {period}",
     ],
 )
 @pytest.mark.parametrize("peer", ["is 1ms", "changed from 4ms to 1ms", "was 4ms, now 1ms"])
@@ -1193,6 +1210,21 @@ async def test_a_period_on_the_first_amount_does_not_move_with_a_change(
     site = " in production" if "in production" in change else ""
     note = f"The retry delay {peer}{site} for {period}."
     await _expect_dispute(env, reverse, threshold, changed, note)
+
+
+@pytest.mark.parametrize("service", ["billing-2025", "api.v2", "node 12", "billing/v2", "api-12th"])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_numbered_service_stays_the_same_across_a_change(
+    env: NS, service: str, reverse: bool
+) -> None:
+    change = f"The retry delay was 2ms for {service}, now 1ms."
+    note = f"The retry delay is 1ms for {service}."
+    old, new = (note, change) if reverse else (change, note)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.08)]
+    result = await _check(
+        json.dumps(new), memory_key="records/next", resolved_duplicate_threshold=0.85
+    )
+    assert result.verdict == "duplicate"
 
 
 @pytest.mark.parametrize("reverse", [False, True])

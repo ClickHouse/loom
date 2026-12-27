@@ -35,6 +35,12 @@ TRAIN = (
         "For billing, the retry delay was 4ms, now 1ms {site}.",
         "The retry delay {site} is 1ms. This applies to billing.",
         "The retry delay {site} for billing changed from 4ms to 1ms.",
+        "The retry delay {site} for billing was 4ms, now 1ms.",
+        "The retry delay {site} for billing used to be 4ms, now 1ms.",
+        "The retry delay {site} for billing was reduced from 4ms to 1ms.",
+        "The retry delay {site} for billing was changed from 4ms to 1ms.",
+        "The retry delay {site} for billing went from 4ms to 1ms.",
+        "The retry delay {site} for billing increased from 4ms to 1ms.",
         "The retry delay for billing was 4ms, now 1ms {site}.",
     ],
 )
