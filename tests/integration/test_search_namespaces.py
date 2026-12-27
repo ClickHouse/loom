@@ -41,7 +41,9 @@ def _answered(out: dict[str, Any]) -> dict[str, Any]:
         for name in ("memory", "knowledge", "profile", "conversations")
         if (section := (out.get(name) or {}).get("results"))
     }
-    legs = [{k: v for k, v in leg.items() if k != "ms"} for leg in out["coverage"]["legs"]]
+    # `tier` is a time too: `cold` once a statement of the leg took long enough.
+    timed = ("ms", "tier")
+    legs = [{k: v for k, v in leg.items() if k not in timed} for leg in out["coverage"]["legs"]]
     return {
         "hits": hits,
         "legs": legs,
