@@ -590,7 +590,7 @@ def test_the_journal_files() -> None:
         "478_oauth_state_consent.sql",
         "479_discussion_turn_kind.sql",
         "480_code_repo_entry_settings.sql",
-        "479_chunk_vector_tables.sql",
+        "481_chunk_vector_tables.sql",
     ]
 
 
