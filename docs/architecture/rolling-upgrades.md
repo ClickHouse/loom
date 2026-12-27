@@ -23345,8 +23345,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      N-1's next write of such a record publishes its versions without them. `tests/unit/test_pg_records.py` checks N's side;
      the mixed-version gate does not check this rule.
 
-941. **A public client gets a rotating refresh token once every process can find one**
-     (`470_oauth_state_consent.sql`, a new column; `oauth.PUBLIC_REFRESH_MIGRATION`). N
+953. **A public client gets a rotating refresh token once every process can find one**
+     (`477_oauth_state_consent.sql`, a new column; `oauth.PUBLIC_REFRESH_MIGRATION`). N
      saves a public client's refresh grant under the record type
      `public_delegation_refresh`, never `session_refresh`, with the consent it was issued
      under in the `consent_id` column the migration adds to `loom.oauth_state`
@@ -23356,7 +23356,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      before anything is spent, and its logout and its replay check would find no grant and
      end nothing, leaving the session refreshing on N. So N's code grant answers a public
      client the access token alone, naming no session, as N-1 does, until
-     `instances.fleet_at_cached` says every live process runs migration 470, and the client
+     `instances.fleet_at_cached` says every live process runs migration 477, and the client
      authorizes again for each token meanwhile. N's refresh of such a grant answers 503
      `temporarily_unavailable` with `Retry-After: 30`, spending nothing, whenever that
      check fails again, as while an N-1 replica serves during a rollback. N refuses a
