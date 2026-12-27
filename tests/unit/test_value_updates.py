@@ -371,6 +371,41 @@ def test_matching_values_across_days_keeps_each_services_history(
             False,
         ),
         (
+            "The retry delay is 1 ms for MB records.",
+            "The retry delay changed from 2 ms to 1 ms for Mb records.",
+            False,
+        ),
+        (
+            "The retry delay was 2ms, now 1ms for MB records.",
+            "The retry delay was 3ms, now 4ms for Mb records.",
+            False,
+        ),
+        (
+            "The retry delay was 2 ms, now 1 ms. This applies to MB records.",
+            "The retry delay was 3 ms, now 4 ms. This applies to Mb records.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in Mb.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. The delay is 5 ms. Measure transfer sizes in Mb.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. The delay is 5.0 ms. Measure transfer sizes in Mb.",
+            False,
+        ),
+        (
+            "The retry delay is 14 ms for version 2 in MB mode.",
+            "The retry delay is 12 ms for version 2 in Mb mode.",
+            False,
+        ),
+        (
             "The timeout is 1 ms. Measure transfer sizes in MB.",
             "The timeout is 1.0 ms. Measure transfer sizes in Mb.",
             False,

@@ -412,6 +412,10 @@ def test_a_change_is_not_a_restatement_of_its_previous_value(old: str, new: str)
             "The retry limit is 40 instead of 12 for billing.",
         ),
         ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
+        (
+            "The temperature at station 1 is 5 degrees, up from 4 degrees.",
+            "The temperature at station 1 is 5 degrees.",
+        ),
         ("The timer is 40 seconds.", "The timer was 20 seconds. It is now 40 seconds."),
         (
             "The temperature at station 5 is -5 degrees.",
@@ -552,6 +556,10 @@ async def test_a_signed_value_at_the_same_location_can_still_conflict(env: NS, t
         (
             "The temperature at latitude -45 changed from 10 to 15 degrees.",
             "The temperature at latitude 45 is 15 degrees.",
+        ),
+        (
+            "The temperature at station 1 is 5 degrees, up from 4 degrees.",
+            "The temperature at station 2 is 5 degrees.",
         ),
         (
             "The minimum storage temperature changed from 2 to 4 degrees.",
@@ -786,6 +794,10 @@ async def test_a_weak_match_against_the_prior_limit_still_owes_a_judgement(env: 
             "The retry limit is 40 instead of 12 for billing.",
         ),
         ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
+        (
+            "The temperature at station 1 is 5 degrees, up from 4 degrees.",
+            "The temperature at station 1 is 5 degrees.",
+        ),
         ("The timer is 40 seconds.", "The timer was 20 seconds. It is now 40 seconds."),
         (
             "The temperature at station 5 is -5 degrees.",
@@ -2040,6 +2052,41 @@ async def test_a_policy_with_the_opposite_state_is_never_a_duplicate(
         (
             "The gate is off but the temperature is 5 degrees at station 1.",
             "The gate is on but the temperature is 5 degrees at station 2.",
+            True,
+        ),
+        (
+            "The retry delay is 1 ms for MB records.",
+            "The retry delay changed from 2 ms to 1 ms for Mb records.",
+            True,
+        ),
+        (
+            "The retry delay was 2ms, now 1ms for MB records.",
+            "The retry delay was 3ms, now 4ms for Mb records.",
+            True,
+        ),
+        (
+            "The retry delay was 2 ms, now 1 ms. This applies to MB records.",
+            "The retry delay was 3 ms, now 4 ms. This applies to Mb records.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. The delay is 5 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. The delay is 5.0 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 14 ms for version 2 in MB mode.",
+            "The retry delay is 12 ms for version 2 in Mb mode.",
             True,
         ),
         (

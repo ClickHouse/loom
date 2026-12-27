@@ -594,7 +594,7 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
 
 
 def _service_name(scope: str) -> str:
-    return " ".join(scope.casefold().split())
+    return " ".join(_symbol_case(scope, prose=True).split())
 
 
 def multiple_targets(text: str) -> bool:
@@ -954,9 +954,9 @@ def _compound_site(text: str) -> bool:
         claim, count = _PLACE_NUMBER.subn(" ", sentence)
         if not count or not _READING.search(claim):
             continue
-        # “Station is 5 and pressure reads 10” leaves only one field after
-        # removing the site. A second value or predicate needs its own decision.
-        if len(_VALUE_RE.findall(claim)) > 1 or len(_READING_FIELD.findall(claim)) > 1:
+        # A previous reading of this station belongs to the same claim.
+        current, _ = _stated_values(claim)
+        if len(_VALUE_RE.findall(current)) > 1 or len(_READING_FIELD.findall(current)) > 1:
             return True
     return False
 
@@ -1047,7 +1047,7 @@ def _split_target(text: str) -> tuple[str, str]:
             return body, scope
     target = first_statement(match["scope"])
     body = text[: match.start()] + text[match.start("scope") + len(target) :]
-    return body, " ".join(target.rstrip(".!?").casefold().split())
+    return body, _service_name(target.rstrip(".!?"))
 
 
 def _without_shared_target(a: str, b: str) -> tuple[str, str]:
@@ -1085,7 +1085,8 @@ def different_targets(a: str, b: str) -> bool:
     a, b = _after_intro(a, b, for_review=True)
     left, old = _split_target(a)
     right, new = _split_target(b)
-    if old and new and old != new:
+    # A change from MB to Mb can need review on the same service.
+    if old and new and old.casefold() != new.casefold():
         return True
     # When both say which service, keep any narrower inline context too.
     x = "for " + old if old and not new else _value_context(left)
@@ -1782,17 +1783,15 @@ def reading_change(a: str, b: str) -> _Reading | None:
 
 
 def _context_symbol_change(a: str, b: str) -> bool:
-    left, right = (
-        _QUALIFIED_MEASURE.search(a.rstrip(".!?")),
-        _QUALIFIED_MEASURE.search(b.rstrip(".!?")),
-    )
-    if not left or not right:
-        return False
-    # A second amount has a scope of its own. Compare the complete context below.
-    if any(re.search(r"\d", m["context"]) for m in (left, right)):
-        return False
-    first = a[: left.start("value")] + left["context"]
-    second = b[: right.start("value")] + right["context"]
+    def context(text: str) -> str:
+        claim = text.rstrip(".!?")
+        if measure := _QUALIFIED_MEASURE.search(claim):
+            return claim[: measure.start("value")] + measure["context"]
+        return claim
+
+    # Equal readings can lead into an instruction with a symbol but no number.
+    a, b = _after_intro(a, b, for_review=True)
+    first, second = context(a), context(b)
     return (
         first != second
         and first.casefold() == second.casefold()

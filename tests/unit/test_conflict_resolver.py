@@ -1802,6 +1802,41 @@ async def test_an_update_verdict_needs_a_comparable_compact_measurement(
             True,
         ),
         (
+            "The retry delay is 1 ms for MB records.",
+            "The retry delay changed from 2 ms to 1 ms for Mb records.",
+            True,
+        ),
+        (
+            "The retry delay was 2ms, now 1ms for MB records.",
+            "The retry delay was 3ms, now 4ms for Mb records.",
+            True,
+        ),
+        (
+            "The retry delay was 2 ms, now 1 ms. This applies to MB records.",
+            "The retry delay was 3 ms, now 4 ms. This applies to Mb records.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. The delay is 5 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. The delay is 5.0 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 14 ms for version 2 in MB mode.",
+            "The retry delay is 12 ms for version 2 in Mb mode.",
+            True,
+        ),
+        (
             "The timeout is 1 ms. Measure transfer sizes in MB.",
             "The timeout is 1.0 ms. Measure transfer sizes in Mb.",
             True,
@@ -1981,6 +2016,7 @@ async def test_only_unsettled_inverted_bounds_can_override_a_clear_verdict(
         "The temperature is 15 degrees at latitude {}45.",
         "The temperature at latitude {}45 is 12 degrees. The sensor is active.",
         "The temperature at station {}5 is 12 degrees. Check the guide.",
+        "The temperature at station {}5 is 5 degrees, up from 4 degrees.",
         "Latitude is {}45, temperature is 15.",
         "The station ID is {}5, and the temperature is 14 degrees.",
         "Temperature: 14, station number: {}5",
@@ -2262,6 +2298,10 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The retry policy for billing was on, now off.",
         ),
         ("The current office is now Rome. It moved from Paris.", "The current office is Rome."),
+        (
+            "The temperature at station 1 is 5 degrees, up from 4 degrees.",
+            "The temperature at station 1 is 5 degrees.",
+        ),
     ],
 )
 async def test_a_restatement_of_the_current_claim_is_not_another_update(
