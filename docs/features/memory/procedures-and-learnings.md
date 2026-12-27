@@ -136,8 +136,9 @@ prompt-ready `rendered` text. With `recent_path` it marks visited transitions, s
 `failure_notes`. When `at` matches nothing, `matched=false` and `entry_nodes` say where
 to start: at most 256 ids, the first of a stored graph that holds more. The transitions
 ahead are at most 1,024 over all hops and the proven path (`dominant_next`) at most 256
-ids, cut the same way: the caps of a graph a write accepts, so a graph written through
-Loom is listed whole.
+ids, cut the same way: the caps of a graph `procedure.add` and `procedure.revise`
+accept, so a graph they wrote is listed whole, and one an earlier build's runs grew past
+1,024 edges is cut there.
 
 ### Learning from runs
 

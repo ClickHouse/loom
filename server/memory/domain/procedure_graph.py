@@ -389,8 +389,8 @@ def localize(
     context lists what a graph a write accepts can hold and no more: `MAX_NODES`
     entry ids, `MAX_NODES` ids of the proven path, and `MAX_EDGES` transitions
     over all the layers, the layer that reaches the bound cut there. That bounds
-    the `exits` and the rendered text with them, and cuts nothing of a graph a
-    write accepted."""
+    the `exits` and the rendered text with them, and cuts nothing of a graph
+    within those bounds, which `merge_run` keeps a graph a write accepted in."""
     hops = max(1, min(int(hops), 4))
     nodes = {n.id: n for n in graph.nodes}
     active = find_node(graph, at or "")

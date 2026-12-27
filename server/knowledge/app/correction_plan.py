@@ -197,31 +197,50 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     published for `item`: it carries the item's trace and the hash of the item's value.
     An update that keeps the row's text keeps the trace; the hash holds the match to the
     plan's own text. A procedure is the item's when it serves the item's graph, whoever
-    revised it to that graph. The plan read and the accept's resume read both ask it, so
-    the row an interrupted accept wrote reads as no change to the reviewer and is
-    recorded as published when the accept goes on."""
+    revised it to that graph, and holds its fields in the shape Loom writes
+    (`_in_loom_shape`): a graph no read serves is digested as an empty one and is none a
+    plan published. A proposed graph this build refuses, in a plan an older build
+    stored, is none a row serves. The plan read and the accept's resume read both ask
+    it, so the row an interrupted accept wrote reads as no change to the reviewer and
+    is recorded as published when the accept goes on."""
     if item["value"] is None:
         return False
     if item["action"] == rules.PROCEDURE:
-        return serving_digest(head) == graph_digest(proposed_graph(item))
+        try:
+            proposed = graph_digest(proposed_graph(item))
+        except ValidationError:
+            return False
+        return serving_digest(head) == proposed and _in_loom_shape(head)
     trace = correction_trace(correction_id, item["item"])
     return bool(
         head.source_trace == trace and head.content_sha256 == served_content_sha256(item["value"])
     )
 
 
+def _in_loom_shape(head: MemoryGetOutput) -> bool:
+    """Whether a write goes over the procedure `head`: its row holds no field in another
+    shape than Loom writes (`procedure.refuse_unreadable`)."""
+    from server.memory.app.procedure import refuse_unreadable
+
+    try:
+        refuse_unreadable(dict(head.value))  # type: ignore[arg-type]
+    except ValidationError:
+        return False
+    return True
+
+
 def serving_digest(head: MemoryGetOutput | None) -> str | None:
     """The digest of the graph the procedure `head` serves; None when `head` is None
     or is no procedure. A row that holds no graph, or one no read serves
-    (`procedure._stored_graph`), is digested as an empty graph."""
-    from server.memory.app.procedure import _stored_graph
+    (`procedure.served_graph`), is digested as an empty graph."""
+    from server.memory.app.procedure import served_graph
 
     value = None if head is None else head.value
     if head is None or head.memory_type != rules.PROCEDURE_TYPE:
         return None
     if not isinstance(value, dict) or "steps" not in value:
         return None
-    return graph_digest(_stored_graph(value) or ProcedureGraph())
+    return graph_digest(served_graph(value) or ProcedureGraph())
 
 
 def _bad_graph(item: str, why: object) -> ValidationError:
@@ -554,12 +573,12 @@ def _revision_write(
     run: the procedure's value with the proposed graph and the steps the revision
     serves, under the row's hash, so the blacklist and the sensitivity gate judge the
     graph's texts. The row's steps and tags are read as the revision reads them
-    (`procedure._strings`): a null holds none."""
-    from server.memory.app.procedure import _strings
+    (`procedure.served_strings`): a null holds none."""
+    from server.memory.app.procedure import served_strings
 
     graph = proposed_graph(item)
     held: dict[str, Any] = dict(row.value)  # type: ignore[arg-type]
-    steps = live_steps(reset_evidence(graph)) or _strings(held.get("steps"))
+    steps = live_steps(reset_evidence(graph)) or served_strings(held.get("steps"))
     value = {**held, "graph": graph.model_dump(), "steps": steps}
     return MemorySetInput(
         org=correction["org"],
@@ -570,7 +589,7 @@ def _revision_write(
         memory_key=item["target"]["memory_key"],
         memory_type=rules.PROCEDURE_TYPE,
         value=value,
-        tags=["procedure", *_strings(held.get("tags"))],
+        tags=["procedure", *served_strings(held.get("tags"))],
         if_match_sha256=row.content_sha256,
         dry_run=True,
     )
@@ -706,14 +725,15 @@ async def _existing(
     moved (`own_write`). What the row holds names the class the row is read by
     (`fenced_class`), so the transport fences a copied row's value, graph and steps. A
     procedure's `revision`, `steps` and `graph` are read as a procedure read serves them
-    (`procedure._revision`, `_strings`, `_stored_graph`): one the row holds in another
-    shape than Loom writes by its default, which for a graph no read serves is none."""
+    (`procedure.served_revision`, `served_strings`, `served_graph`): one the row holds in
+    another shape than Loom writes by its default, which for a graph no read serves is
+    none, and a graph through its model, which serves no key the model does not have."""
     from server.memory.app.handlers import (
         handle_memory_get_by_id,
         readable_by_id,
         readable_version,
     )
-    from server.memory.app.procedure import _revision, _stored_graph, _strings
+    from server.memory.app.procedure import served_graph, served_revision, served_strings
 
     org, namespace, target = row["org"], row["namespace"], item["target"]
     mine = partial(own_write, row["correction_id"], item)
@@ -723,9 +743,10 @@ async def _existing(
         if found is None or serving is None:
             return None, None
         held: dict[str, Any] = dict(found.value)  # type: ignore[arg-type]
-        graph = held.get("graph") if _stored_graph(held) is not None else None
-        served = {"graph": graph or {}, "revision": _revision(held)}
-        served |= {"digest": serving, "steps": _strings(held.get("steps"))}
+        graph = served_graph(held)
+        served: dict[str, Any] = {"graph": {} if graph is None else graph.model_dump()}
+        served |= {"revision": served_revision(held)}
+        served |= {"digest": serving, "steps": served_strings(held.get("steps"))}
         served["source_class"] = fenced_class(str(found.source_class or ""))
         return served, serving != target["graph_digest"] and not mine(found)
     if item["action"] == "add":

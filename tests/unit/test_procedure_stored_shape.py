@@ -68,7 +68,9 @@ _LAST_REVISION = 2**32 - 1
 # A transition whose weight is no finite number, as a stored `1e999` is read.
 _NOT_FINITE = {"src": "t", "dst": "t", "weight": float("inf")}
 # Each field a row can hold in another shape than Loom writes: the field, what the row
-# holds there, and what a match serves in its place.
+# holds there, and what a match serves in its place. A list reads `tags` alone and a
+# locate the `graph` alone, so for the other rows their cases pin that the read still
+# answers, and pass before this change.
 _SHAPES = pytest.mark.parametrize(
     ("field", "held", "default"),
     [
@@ -289,6 +291,26 @@ def test_a_run_of_a_row_whose_revision_is_no_number_is_recorded_against_revision
     out = asyncio.run(handle_procedure_record_run(asked))
     assert revisions == [recorded]
     assert out.run_stats == {"total": 8, "ok": 4, "unfolded": 0}
+
+
+def test_a_run_answers_no_count_past_the_largest_the_reads_serve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `procedure.record_run` adds the runs not folded yet past the largest
+    count a read serves: its answer would name a `total` no other answer does."""
+    _stub_row(monkeypatch, "asserted", run_stats={"total": COUNT_MAX, "ok": COUNT_MAX - 1})
+
+    async def _record(**_run: Any) -> None:
+        return None
+
+    async def _unfolded(**_k: Any) -> tuple[int, int]:
+        return 3, 2
+
+    monkeypatch.setattr(procedure_ledger, "record", _record)
+    monkeypatch.setattr(procedure_ledger, "count_since", _unfolded)
+    asked = ProcedureRecordRunInput(org="o", namespace="ns", memory_key=KEY)
+    out = asyncio.run(handle_procedure_record_run(asked))
+    assert out.run_stats == {"total": COUNT_MAX, "ok": COUNT_MAX, "unfolded": 3}
 
 
 def _a_write(

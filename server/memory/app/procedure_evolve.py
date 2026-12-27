@@ -24,18 +24,16 @@ from server.memory.app.procedure import (
     _load_procedure_value,
     _mapping,
     _procedure_memory_key,
-    _revision,
     _run_counts,
-    _strings,
     _write_back_class,
     next_revision,
-    readable_graph,
     refuse_unreadable,
     rejected_revisions,
+    served_revision,
+    served_strings,
 )
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_graph import COUNT_MAX
-from server.memory.domain.provenance import strictest_of
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 
 if TYPE_CHECKING:
@@ -87,7 +85,7 @@ def _apply_gate(
         return "none"
     if by_revision is None:
         return "undecided"  # ledger unavailable: no evidence, no verdict
-    cur_rev = _revision(value)
+    cur_rev = served_revision(value)
     baseline_revs = _baseline_revisions(pend)
     prior_rev = baseline_revs[0]
     if cost_by_revision is not None and cost_pool != baseline_revs:
@@ -205,7 +203,9 @@ def _restore_accepted(
     restored = carry_stats(current, ProcedureGraph.model_validate(pend.get("graph") or {}))
     value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
     value["graph"] = restored.model_dump()
-    value["steps"] = live_steps(restored) or list(pend.get("steps") or _strings(value.get("steps")))
+    value["steps"] = live_steps(restored) or list(
+        pend.get("steps") or served_strings(value.get("steps"))
+    )
     value["template"] = False
     value["revision"] = revision
     served = _baseline_revisions(pend)[:MAX_REVISIONS_KEPT]
@@ -292,7 +292,7 @@ async def _rmw_procedure(
             memory_key=memory_key,
             value=new_value,
             memory_type=PROCEDURAL_TYPE,
-            tags=["procedure", *_strings(new_value.get("tags"))],
+            tags=["procedure", *served_strings(new_value.get("tags"))],
             if_match_sha256=sha,
             source_class=_write_back_class(source_class),
         ).model_copy(update=stored)
@@ -351,7 +351,7 @@ def _fold_runs_into_value(value: dict[str, Any], traces: list[Any]) -> dict[str,
     pure merge_run; returns the resulting run_stats."""
     from server.memory.domain.procedure_graph import RunStats, RunTrace, merge_run
 
-    graph = readable_graph(value)
+    graph = refuse_unreadable(value)
     stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
     runs = [RunTrace.model_validate(r) for r in (value.get("runs") or []) if isinstance(r, dict)]
     for t in traces:
@@ -552,7 +552,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
                 else input.gate_min_runs
             ),
         )
-        graph = readable_graph(value)
+        graph = refuse_unreadable(value)
         stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
         evolved, changed = evolve_graph(graph, stats, min_runs=input.min_runs)
         limit = (
@@ -572,12 +572,12 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
         out["retention"] = success_retention(traces)
 
         value["graph"] = evolved.model_dump()
-        value["steps"] = live_steps(evolved) or _strings(value.get("steps"))
+        value["steps"] = live_steps(evolved) or served_strings(value.get("steps"))
         value["template"] = template
         # Flag changes are statistics, not topology edits: they do not open a
         # new revision (a revision is what the gate judges; see revise()).
-        value["revision"] = _revision(value)
-        tags = _strings(value.get("tags"))
+        value["revision"] = served_revision(value)
+        tags = served_strings(value.get("tags"))
         if template and "template" not in tags:
             value["tags"] = [*tags, "template"]
 
@@ -656,7 +656,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         current = ProcedureGraph.model_validate(value.get("graph") or {})
         if graph_digest(current) == digest:
             raise ValidationError("proposed graph is identical to the current topology")
-        cur_rev = _revision(value)
+        cur_rev = served_revision(value)
         new_rev = next_revision(cur_rev)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
         if withdrawing is not None:
@@ -696,7 +696,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         )
         value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
         value["graph"] = new_graph.model_dump()
-        value["steps"] = live_steps(new_graph) or _strings(value.get("steps"))
+        value["steps"] = live_steps(new_graph) or served_strings(value.get("steps"))
         value["template"] = False  # must re-prove itself
         value["revision"] = new_rev
         out["revision"] = new_rev
@@ -752,7 +752,7 @@ def _fresh_baseline(value: dict[str, Any], graph: dict[str, Any], cur_rev: int) 
     baseline: dict[str, Any] = {
         "prior_revision": cur_rev,
         "graph": graph,
-        "steps": _strings(value.get("steps")),
+        "steps": served_strings(value.get("steps")),
     }
     if isinstance(restored, dict) and restored.get("serving") == cur_rev:
         baseline["same_graph_revisions"] = [int(r) for r in restored.get("revisions") or []]
@@ -859,12 +859,14 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         )
 
     graph = reset_evidence(src_graph)
-    tags = [t for t in _strings(source.get("tags")) if t not in ("template", "mined", "forked")]
+    tags = [
+        t for t in served_strings(source.get("tags")) if t not in ("template", "mined", "forked")
+    ]
     forked_from = {
         "org": from_org,
         "namespace": input.from_namespace,
         "memory_key": input.memory_key,
-        "revision": _revision(source),
+        "revision": served_revision(source),
         "digest": graph_digest(src_graph),
         "template": bool(source.get("template", False)),
         "run_stats": _run_counts(source.get("run_stats")),
@@ -875,7 +877,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     value: dict[str, Any] = {
         "situation": str(source.get("situation") or ""),
         "name": name,
-        "steps": _strings(source.get("steps")),
+        "steps": served_strings(source.get("steps")),
         "tags": [*tags, "forked"],
         "metadata": _mapping(source.get("metadata")),
         "graph": graph.model_dump(),
@@ -907,7 +909,5 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         name=name,
         steps=list(value["steps"]),
         forked_from=forked_from,
-        source_class=(
-            read.source_class if declared is None else strictest_of(read.source_class, declared)
-        ),
+        source_class=declared or read.source_class,
     )

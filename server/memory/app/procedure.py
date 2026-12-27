@@ -120,7 +120,7 @@ _REVISION_MAX = 2**32 - 1
 def next_revision(revision: int) -> int:
     """The revision a write stores after `revision`: the next number, and `revision`
     itself at the largest the run ledger stores (`_REVISION_MAX`), so a revision a write
-    stores is one every read serves as the row holds it (`_revision`)."""
+    stores is one every read serves as the row holds it (`served_revision`)."""
     return min(_REVISION_MAX, revision + 1)
 
 
@@ -131,7 +131,7 @@ def _integer(held: Any, least: int, most: int) -> int:
     return held if whole and least <= held <= most else least
 
 
-def _strings(held: Any) -> list[str]:
+def served_strings(held: Any) -> list[str]:
     """The strings of the list `held` is, and none for anything that is no list."""
     return [s for s in held if isinstance(s, str)] if isinstance(held, list) else []
 
@@ -149,7 +149,7 @@ def _run_counts(stats: Any) -> dict[str, int]:
     return {k: _integer(held.get(k), 0, COUNT_MAX) for k in ("total", "ok")}
 
 
-def _revision(value: dict[str, Any]) -> int:
+def served_revision(value: dict[str, Any]) -> int:
     """The revision a procedure's `value` serves under: the integer it holds, from 1 to
     the largest the run ledger stores (`_REVISION_MAX`), and 1 for anything else."""
     return _integer(value.get("revision"), 1, _REVISION_MAX)
@@ -217,7 +217,7 @@ def _rejected_revision(held: dict[str, Any]) -> dict[str, Any]:
         **_own_fields(held, _REJECTED_FIELDS),
         "before": _run_counts(held.get("before")),
         "after": _run_counts(held.get("after")),
-        "steps": _strings(held.get("steps")),
+        "steps": served_strings(held.get("steps")),
     }
 
 
@@ -229,7 +229,7 @@ def rejected_revisions(value: dict[str, Any]) -> list[dict[str, Any]]:
     return [_rejected_revision(r) for r in entries if isinstance(r, dict)]
 
 
-def _stored_graph(value: dict[str, Any]) -> ProcedureGraph | None:
+def served_graph(value: dict[str, Any]) -> ProcedureGraph | None:
     """The graph a procedure's `value` holds, read through the graph's model, or none for
     a value that holds no graph, one the model refuses, or one with a number no answer
     serves, which a write refuses in a caller's graph too (`check_counts`)."""
@@ -243,13 +243,13 @@ def _stored_graph(value: dict[str, Any]) -> ProcedureGraph | None:
 
 def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
     """The graph `procedure.locate` and a write over the row walk: the one a procedure's
-    `value` holds (`_stored_graph`) and, for a value that holds none, the linear graph of
+    `value` holds (`served_graph`) and, for a value that holds none, the linear graph of
     its steps. None where the graph it holds cannot be read, or where the graph's model
     refuses its steps (one longer than a node's text)."""
     if value.get("graph") is not None:
-        return _stored_graph(value)
+        return served_graph(value)
     try:
-        return steps_to_graph(_strings(value.get("steps")))
+        return steps_to_graph(served_strings(value.get("steps")))
     except pydantic.ValidationError:
         return None
 
@@ -262,9 +262,9 @@ def _unread_fields(value: dict[str, Any], walked: ProcedureGraph | None) -> list
     the value, is none), the `graph` the row holds or the `steps` of a row that holds
     none. Each field is named once."""
     reads: dict[str, Any] = {
-        "revision": _revision(value),
-        "steps": _strings(value.get("steps")),
-        "tags": _strings(value.get("tags")),
+        "revision": served_revision(value),
+        "steps": served_strings(value.get("steps")),
+        "tags": served_strings(value.get("tags")),
         "metadata": _mapping(value.get("metadata")),
     }
     fields = [
@@ -302,15 +302,6 @@ def refuse_unreadable(value: dict[str, Any]) -> ProcedureGraph:
     if walked is None or fields:
         raise _unreadable(fields)
     return walked
-
-
-def readable_graph(value: dict[str, Any]) -> ProcedureGraph:
-    """The graph a write over a procedure's `value` walks (`_walked_graph`), refused as
-    `refuse_unreadable` refuses where there is none."""
-    graph = _walked_graph(value)
-    if graph is None:
-        raise _unreadable(["graph"])
-    return graph
 
 
 def _procedure_memory_key(name: str) -> str:
@@ -606,7 +597,7 @@ async def _matched(
         # The row's fields are served in Loom's own shape: the graph through its model,
         # of the other objects the fields Loom writes there, and the default of a field
         # the row holds in another shape.
-        graph = _stored_graph(value)
+        graph = served_graph(value)
         nodes = graph.nodes if graph is not None else []
         fail_prone_steps = [n.text or n.id for n in nodes if n.fail_prone]
         overlap = 0.0
@@ -627,8 +618,8 @@ async def _matched(
             _ProcedureMatch(
                 name=str(value.get("name", hit.memory_key.replace(_PROCEDURE_KEY_PREFIX, ""))),
                 situation=str(value.get("situation", "")),
-                steps=_strings(value.get("steps")),
-                tags=_strings(value.get("tags")),
+                steps=served_strings(value.get("steps")),
+                tags=served_strings(value.get("tags")),
                 metadata=_mapping(value.get("metadata")),
                 similarity=hit.similarity,
                 memory_key=hit.memory_key,
@@ -641,7 +632,7 @@ async def _matched(
                     _own_fields(mark, _QUARANTINE_FIELDS) if isinstance(mark, dict) else None
                 ),
                 fail_prone_steps=fail_prone_steps,
-                revision=_revision(value),
+                revision=served_revision(value),
                 tool_overlap=round(overlap, 4),
                 utility=utility,
                 goal_similarity=goal_sim,
@@ -746,7 +737,7 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
             _ProcedureSummary(
                 name=str(value.get("name", row.memory_key.replace(_PROCEDURE_KEY_PREFIX, ""))),
                 situation=str(value.get("situation", "")),
-                tags=_strings(value["tags"]) if "tags" in value else row_tags,
+                tags=served_strings(value["tags"]) if "tags" in value else row_tags,
                 memory_key=row.memory_key,
                 created_at=row.created_at,
                 source_class=strictest_of(*map(_row_class, rows_read)),
@@ -829,7 +820,7 @@ async def handle_procedure_record_run(
             input.memory_key,
         )
     ).value
-    revision = _revision(value)
+    revision = served_revision(value)
     await procedure_ledger.record(
         org=input.org,
         namespace=input.namespace,
@@ -862,8 +853,8 @@ async def handle_procedure_record_run(
         memory_key=input.memory_key,
         version=0,
         run_stats={
-            "total": folded["total"] + pending_total,
-            "ok": folded["ok"] + pending_ok,
+            "total": min(COUNT_MAX, folded["total"] + pending_total),
+            "ok": min(COUNT_MAX, folded["ok"] + pending_ok),
             "unfolded": pending_total,
         },
     )
