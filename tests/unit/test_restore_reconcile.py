@@ -6729,8 +6729,8 @@ def test_a_requeue_over_a_row_left_to_a_reconcile_writes_its_checkpoint_again(
 ) -> None:
     """The restored row a reconcile left waiting reads `failed`, neither completed nor
     abandoned: a requeue after a ClickHouse restore writes one `in_progress` checkpoint
-    over it, with the Postgres steps the ledger names as done, then reopens its ledger
-    row under the Postgres authority (`pg_ledger.reopen`)."""
+    over it, with the Postgres steps the ledger names as done, then calls
+    `pg_ledger.reopen` for its ledger row under the Postgres authority."""
     from server.erasure.store import ledger, pg_ledger
 
     calls: list[tuple[Any, ...]] = []
