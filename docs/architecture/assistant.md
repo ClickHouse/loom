@@ -510,13 +510,14 @@ it is read as the version of its decision whose `memory_versions` list it
 (`decision_versions`). Its quote is the source of that version's `lineage`, of a known
 origin, that stated it (stance `states`, `changes`, or none from an earlier build), else
 the one that said it again: a restatement can come after a later version was said. Of
-those, one the reader can open (with an address or a link) ranks first, then the one said
-last, one with no said time last of all. Its origin is that source's, `recorded` when it
-lists none, and its `valid_at` the version's said time. It names no people: a version
-serves none, and the row's value is the decision's statement. A history row of a key
-that lists no decision versions carries no `decision`. The fields are read off every read
-the answer made that holds the cited version
-(`server/assistant/domain/decision_citations.py`), each empty where none carried it:
+those, one the reader can open (with an address or a link) ranks first, then, of those
+that open alike, the one said last, one with no said time below one with a time. Its
+origin is that source's, `recorded` when it lists none, and its `valid_at` the version's
+said time. It names no people: a version serves none, and the row's value is the
+decision's statement. A history row of a key that lists no decision versions carries
+no `decision`. The fields are read off every read the answer made that holds the cited
+version (`server/assistant/domain/decision_citations.py`), each empty where none
+carried it:
 
 - `origin`: meeting, chat, email, issue, document or recorded; that of the read the
   quote is from, so a history version's is its quoted source's.
@@ -526,10 +527,9 @@ the answer made that holds the cited version
   and said time. A quote that names neither says nothing of its source, so only its own
   title counts.
 - `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
-  for a meeting recorded in several files. A `search.query` hit serves no file count, so
-  a quote only such a hit gives reads 0 for the first file. A history source serves no
-  recording file, so its `recording_file` is 0 and the line's offset names no file. With
-  no quote time, `said_at` is the decision version's said time, else the row's
+  for a meeting recorded in several files. A `search.query` hit and a `memory.history`
+  source serve no file count, so a quote only such a read gives reads 0 for the first
+  file. With no quote time, `said_at` is the decision version's said time, else the row's
   `valid_at`: when the decision was made.
 - `decision_maker` and `owner`, each with its basis (`decision_maker_basis`,
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision

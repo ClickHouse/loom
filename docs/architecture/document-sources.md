@@ -950,11 +950,12 @@ option is a column of the source's controls row
 unfurls nothing and blocks nothing else of the source. A sync turn's writes apply it
 from the turn's gate (`Gate.unfurl`), a worker's put and put batch from the controls the
 turn reads once for its secret policy; a put batch unfurls the entries it is about to
-write under one deadline for the call, and an entry whose fetches would end past it
-answers `not_attempted` with every entry after it. A put of text, of an original or of a
-transcript, and the media job that writes the transcript of a worker's audio or video
-original, quote through the one copy write (`source_worker_turns.write_copy`), which
-leaves alone the links in the passages an extracted file hid. A put that writes an
+write, its issue threads included, under one deadline for the call, taken at its first
+fetch, and an entry whose fetches would end past it answers `not_attempted` with every
+entry after it. A put of text, of an original, of a transcript or of an issue thread,
+and the media job that writes the transcript of a worker's audio or video original,
+quote through the one copy write (`source_worker_turns.write_copy`), which leaves alone
+the links in the passages an extracted file hid. A put that writes an
 original's copy again under a new title or tags sends the item's own text, the part
 before the pages, and quotes its links again as a text put's are. Every path checks the
 item's own text first: a sync turn runs the keep-out over it before any fetch, and under
@@ -1365,10 +1366,13 @@ commit says `done` with `listing: complete` or `partial`, `held` when the turn k
 checkpoint for such a document ([a held cursor](source-mapping.md#the-engines-turn)),
 which has the next turn start a minute later, and, when the turn failed, one error code.
 
-**What a turn uploads.** `put` carries one document: its `document_id` and `revision`
-on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
-`text/markdown`), an optional `modified_at` (when the host last changed the document,
-ISO 8601 with an offset), an optional `created_at` (when the host created it, in the
+**What a turn uploads.** `put` carries one document: its `document_id`
+and `revision` on the host, a `title`, a `source_link`, a `mime_type`
+(`text/plain`, `text/markdown`, or an issue thread's record,
+`application/vnd.loom.issue-thread+json`, which Loom composes as a native
+tracker's issue: [shapes](../guides/document-worker-as-a-service.md#shapes)),
+an optional `modified_at` (when the host last changed the document, ISO 8601
+with an offset), an optional `created_at` (when the host created it, in the
 same form) and `source_author` (who created it, a display name of at most 512
 characters), optional `tags` (at most 32, each 1 to 64 characters), the text as
 `payload` and the text's `text_sha256`. A payload is the text itself or, with
@@ -1403,6 +1407,7 @@ by any tag. A copy keeps the tags of the upload that wrote it, so an upload answ
 | `over_cap`       | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
 | `over_budget`    | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
 | `access_missing` | A mirrored source's upload carries no access list, or one the server does not store (`reason`); nothing is written.                                                                                                                              |
+| `invalid_format` | The issue thread's record breaks its format; `reason` is the dotted path of the first key it refused. Nothing is written.                                                                                                                        |
 
 Loom decides `unchanged` from the stored row: the hash the row builder would write for
 the upload's title and text, and a copy that has live chunks. The hash is of the title
@@ -1456,80 +1461,89 @@ file bound a source's sync reads (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`) i
 a file past it answers `too_large`. Its copy stores the extractor's Markdown and the
 bytes' hash as `source_bytes_sha256`, and an entry whose copy holds the same bytes,
 revision, title and list answers `unchanged` without an extraction, so a batch sent
-again costs the extractor nothing. A document id appears once a call, and the call is
+again costs the extractor nothing. An issue thread's record
+([shapes](../guides/document-worker-as-a-service.md#shapes)), at most 20 of them a call,
+is written alone, in its place, after the entries before it, as its `put` writes it: the
+bulk write stores no turn map. A document id appears once a call, and the call is
 refused with 422 otherwise.
 
 Each entry answers one of `put`'s statuses, `stored`, `unchanged`, `too_large`,
-`over_cap`, `over_budget` or `access_missing`, and for a document type `no_extractor`
-(no extractor of the deployment converts it, or the one it goes to refuses the server's
-credential) or `extraction_failed` (the extractor's code is the `reason`). It is decided
-as a `put` of it alone would be, with one difference: a batch never rewrites a copy's
-row alone. A new revision of a copy's text, or a list due a refresh at the same
-revision, is written whole and answers `stored`, where `put` rewrites the row and
-answers `unchanged`; its vectors are reused from the copy's chunks, so it costs no
-embedding call. The entries are taken in order and the call stops at the first that
-fails: that entry answers `failed` with the `error_code`, `reason` and `retry_after_s` a
-`put` of it would have been refused with (`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`,
-`VALIDATION_FAILED` with the reason `secret_refused`, and so on), and every later entry
-answers `not_attempted` and is not written. The failed entry's `category` and
-`retryable` are the class the HTTP body of a `put_batch` call refused with that error
-carries ([the error envelope](../reference/errors.md#the-error-envelope-over-http)),
-except that a dependency that cannot answer now is `dependency` and retryable whatever
-its code, and that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no
-class. An entry is written whole or not at all. On a mirrored source whose namespace has
-no mirror yet, the first entry whose list the call accepts makes the mirror, as a `put`
-of it would; a batch with no such entry, or one that ends before it, makes none.
+`over_cap`, `over_budget`, `access_missing` or, for an issue thread, `invalid_format`,
+and for a document type `no_extractor` (no extractor of the deployment converts it, or
+the one it goes to refuses the server's credential) or `extraction_failed` (the
+extractor's code is the `reason`). It is decided as a `put` of it alone would be, with
+one difference: a batch never rewrites a copy's row alone, but for an issue thread,
+which it writes as its `put` does. A new revision of a copy's text, or a list due a
+refresh at the same revision, is written whole and answers `stored`, where `put`
+rewrites the row and answers `unchanged`; its vectors are reused from the copy's chunks,
+so it costs no embedding call. The entries are taken in order and the call stops at the
+first that fails: that entry answers `failed` with the `error_code`, `reason` and
+`retry_after_s` a `put` of it would have been refused with
+(`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason
+`secret_refused`, and so on), and every later entry answers `not_attempted` and is not
+written. The failed entry's `category` and `retryable` are the class the HTTP body of a
+`put_batch` call refused with that error carries
+([the error envelope](../reference/errors.md#the-error-envelope-over-http)), except that
+a dependency that cannot answer now is `dependency` and retryable whatever its code, and
+that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no class. An entry is
+written whole or not at all. On a mirrored source whose namespace has no mirror yet, the
+first entry whose list the call accepts makes the mirror, as a `put` of it would; a
+batch with no such entry, or one that ends before it, makes none.
 
-The call decides the whole batch before it writes: one keyed read of the copies at the
-entries' addresses, the exclusion list and the card's tags once, each entry's access
-list, a text's payload before its fields and a document type's bytes after them, a
-document type extracted once no other writer holds its address and the source's cap
-admits its copy, or may once the keep-out read retires a copy of the batch (a `put` of
-the original checks both before its extraction), one read of the person erasures'
-keep-out entries, one screen of every text, and then, entry by entry, the address
-another writer holds, the source's cap (each new copy of the call counted, the turn's
-access probe never, as for `put`), the `unchanged` rule and the entry's label. A copy
-a person erasure's keep-out holds is retired when the keep-out entries are read, as a
-`put` retires it before its screen, and stays retired when an earlier entry then ends
-the batch: its entry answers `not_attempted`, and `unchanged` when the worker sends it
-again. The call holds its texts until its write, and inflating a text costs it the same
-whether or not it is written, so the texts of its entries, inflated or extracted, an
-entry's answered without a write (such as `unchanged` or `too_large`) included, hold at
-most 32,000,000 bytes: the entry past that answers `failed` with `BATCH_SPLIT`, and the
-worker sends it and the rest in smaller batches. The entries left are written on the
-bulk write path: one embedding pass, one chunks insert and one documents commit under
-the turn's proof, as `put` writes its copy. A failure of that write as a whole (the turn
-ended, a store, the provider) writes none of them and ends the batch at its first. When
-the provider refuses a window of several entries as too long without naming it, the
-first answers `failed` with `BATCH_SPLIT`, and the worker sends them again in smaller
-batches. When the model gateway refuses the embedding call, nothing is written and each
-entry to write answers `over_budget`, as its `put` would, up to an entry the write's own
-checks refused, such as one a required suite holds, which answers its own `failed` code
-and ends the batch. An embedding call not sent for its endpoint writes nothing and ends
-the batch at its first entry to write, which answers `failed` with
-`MODEL_ENDPOINT_INSECURE`. A dependency that cannot answer now, the extractor, the
+The call decides the whole batch before it writes, up to its first issue thread: one
+keyed read of the copies at the entries' addresses, the exclusion list and the card's
+tags once, each entry's access list, a text's payload before its fields and a document
+type's bytes after them, a document type extracted once no other writer holds its
+address and the source's cap admits its copy, or may once the keep-out read retires a
+copy of the batch (a `put` of the original checks both before its extraction), one read
+of the person erasures' keep-out entries, one screen of every text, and then, entry by
+entry, the address another writer holds, the source's cap (each new copy of the call
+counted, the turn's access probe never, as for `put`), the `unchanged` rule and the
+entry's label. Each run of entries after a thread takes its own keep-out read and
+screen. A copy a person erasure's keep-out holds is retired when the keep-out entries
+are read, as a `put` retires it before its screen, and stays retired when an earlier
+entry then ends the batch: its entry answers `not_attempted`, and `unchanged` when the
+worker sends it again. The call holds its texts until its write, and inflating a text
+costs it the same whether or not it is written, so the texts of its entries, inflated or
+extracted, an entry's answered without a write (such as `unchanged` or `too_large`)
+included, hold at most 32,000,000 bytes: the entry past that answers `failed` with
+`BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The entries left
+are written on the bulk write path: one embedding pass, one chunks insert and one
+documents commit under the turn's proof, as `put` writes its copy. A failure of that
+write as a whole (the turn ended, a store, the provider) writes none of them and ends the
+batch at its first. When the provider refuses a window of several entries as too long
+without naming it, the first answers `failed` with `BATCH_SPLIT`, and the worker sends
+them again in smaller batches. When the model gateway refuses the embedding call, nothing
+is written and each entry to write answers `over_budget`, as its `put` would, up to an
+entry the write's own checks refused, such as one a required suite holds, which answers
+its own `failed` code and ends the batch. An embedding call not sent for its endpoint
+writes nothing and ends the batch at its first entry to write, which answers `failed`
+with `MODEL_ENDPOINT_INSECURE`. A dependency that cannot answer now, the extractor, the
 embedding provider or a store, answers its code, such as `EXTRACTOR_UNAVAILABLE` or
 `PROVIDER_UNAVAILABLE`, with the wait it asked for in `retry_after_s`, or 30 seconds. A
 claim that does not hold before any entry is answered refuses the call (409
 `CLAIM_LOST`); after that it is the `failed` code of the entry it stopped at. The worker
 sends each call with an [idempotency key](../reference/http-api.md#idempotency) that
 names one batch of one turn, so a batch sent again answers what the first answered and
-writes nothing. One audit row records the call: the source, the number of copies stored,
-the writer rule, and by the hash of its address the label of each of the first 200
-copies whose label is not computed from the writer's reads alone.
+writes nothing. One audit row records each bulk write of the call: the source, the
+number of copies stored, the writer rule, and by the hash of its address the label of
+each of the first 200 copies whose label is not computed from the writer's reads alone.
+An issue thread's copy is labelled, counted and audited under `put_batch` too, in a row
+of its own that holds what its `put`'s row would: the source, its address by its hash
+and its label.
 
 **How the worker batches.** The sync engine of the source worker, run as the
 `loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's
 uploads while the claim answer lists `put_batch` and sends them before each commit, so a
 checkpoint never passes an upload that was not answered: up to `batch_entries` uploads
-(500) and 16 MiB a call, half the default request cap, or the host channel's cap, and a
-document id that is already queued sends the queue first. The queue is also sent with
-the turn's first upload to an id with no copy and with its first past the claim's
-`remaining_documents`, so `over_budget` at the claim and `over_cap` stop the fetches of
-such documents as early as when each went by `put`; an embedding refusal that starts
-partway through a turn can still cost up to a batch of fetches more. When the queued
-uploads reach the turn's upload bound, the queue is sent and the bound read again, so a
-mirrored refresh spends none of it, as by `put`. A turn that sends batches stops
+(500), 20 issue threads and 16 MiB a call, half the default request cap, or the host
+channel's cap, and a document id that is already queued sends the queue first. The queue
+is also sent with the turn's first upload to an id with no copy and with its first past
+the claim's `remaining_documents`, so `over_budget` at the claim and `over_cap` stop the
+fetches of such documents as early as when each went by `put`; an embedding refusal that
+starts partway through a turn can still cost up to a batch of fetches more. When the
+queued uploads reach the turn's upload bound, the queue is sent and the bound read again,
+so a mirrored refresh spends none of it, as by `put`. A turn that sends batches stops
 listing and fetching sooner than a turn of puts, by the 180 s a batch may take or by
 half its reading time when that is less, the time the batch its deadline cuts has to
 answer before the last commit's 30 s: a claim of 390 s or more keeps the whole 180 s,

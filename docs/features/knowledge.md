@@ -1712,8 +1712,8 @@ assigned source. Every other caller gets none of the three keys:
   because the worker read none, the server refused the one uploaded, or the worker found
   the list older than the source's lag and sent nothing of the document (`acl_stale` in
   its turn's counts).
-- `withheld_n1`: documents the worker kept back because the server stored no lists or
-  took no files.
+- `withheld_n1`: documents the worker kept back because the server stored no lists,
+  took no files or composed no issue threads.
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both
 `access_missing` and `access_stale`: once that list passes the bound, the copy is
@@ -1999,7 +1999,9 @@ whose time ended inside the absence check of its complete listing, and empty oth
 `sync.failed_reasons` says why the last turn's `failed` documents failed, documents by
 reason: the fetch's code (`protocol`, `denied`, `not_found`, `upstream_unavailable`,
 `timeout`), `follow_up_failed` when a follow-up call of the fetch failed, `invalid_text`
-for a text that is not UTF-8, or Loom's refusal of the upload (`checks_required`,
+for a text that is not UTF-8, an issue thread's record the reader could not build
+(`shape_record_incomplete`, `shape_column_invalid`) or Loom's format refused
+(`invalid_format`), or Loom's refusal of the upload (`checks_required`,
 `source_address_taken`, `validation_failed`). It is empty for a worker that does not
 report reasons and for a mirrored source, whose counts are shown to none. A document
 whose fetch, or a follow-up call of it, failed with `upstream_unavailable` or `timeout`
@@ -2549,7 +2551,8 @@ without it, as its own text allows.
 Changing the option leaves stored quotes in place until the source rewrites the item.
 A sync that skips an unchanged item makes no page requests. If the source sends a new
 revision with the same text and tags, a single upload can keep the existing chunks and
-quotes. A batch rewrites the item and fetches its links under the current option.
+quotes. A batch rewrites the item and fetches its links under the current option,
+except an issue thread, which it keeps as a single upload does.
 With the option off, or its link gone, the rewritten item has no quote from that link.
 In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
 under the same heading. Only the imported item carries `synced_from`.

@@ -86,7 +86,7 @@ Memory's write-time conflict check reads `method_for` to pick its candidate read
 memory search's vector leg (`memory_vector_leg.plan_leg`) to pick its read of a scope.
 The document read plan (`vector_index_read.plan`) reads the org's slots once and ranks
 each namespace of a search by `method_from` over them. A build begins only for a
-namespace whose graph is asked for (`state.indexed_namespaces`) or whose `method` row
+namespace whose graph is asked for (`domain.indexed_namespaces`) or whose `method` row
 says `ivf`, so both rank a scope whose `ivf` is the class default, or whose default
 `hnsw` no build is asked for, by its scan.
 """
@@ -248,7 +248,7 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
     """The slot name of (kind, class, scope). The namespace-wide scope keeps the bare
     names (`method`, `build`, `reset`, ...), in the class's own state table; every other
     scope is `<kind>/<class>/<scope>`; `table`, `copy`, `upgrade` and `discovery` are
-    `<kind>/<class>`."""
+    `<kind>/<class>`. The graph slot is `domain.graph_slot`'s."""
     if kind in _CLASS_KINDS:
         return f"{kind}/{cls}"
     if not scope:
@@ -406,7 +406,7 @@ class MethodState:
     source: Source
     # Why `serving` differs from what the stored row asked for; None when it does not.
     reason: Reason | None
-    # The graph table a scope serving `hnsw` reads; None otherwise.
+    # The graph table a scope serving `hnsw` reads (`_graph_table`); None otherwise.
     table: str | None = None
     # The centroid generation an `ivf` scope reads, or a graph scope's `copy` fallback
     # reads through; 0 otherwise, and for a copy read as one cluster.
@@ -543,18 +543,23 @@ def method_from(
         phase=phase,
         source=source,
         reason=reason,
-        table=_graph_table(cls, scope) if serving == "hnsw" else None,
+        table=_graph_table(cls, scope, values.get((ns, vi.graph_slot(cls)), ""))
+        if serving == "hnsw"
+        else None,
         generation=generation,
         fallback=fallback_of(cls, values.get((ns, slot("fallback", cls, scope)), "")),
     )
 
 
-def _graph_table(cls: VectorClass, scope: str) -> str:
-    """The graph table a scope serving `hnsw` reads: that of the scope's base table
-    (`_SCOPE_BASES`), else of the class's first."""
+def _graph_table(cls: VectorClass, scope: str, placed: str) -> str:
+    """The graph table a scope serving `hnsw` reads: of the graph tables of the scope's
+    base table (`_SCOPE_BASES`, else the class's first), the one the namespace's graph
+    slot names (`placed`, '' with no row), else the first, where an index with no slot
+    row is."""
     tables = CLASS_TABLES[cls]
     base = _SCOPE_BASES.get((cls, scope), tables[0].base)
-    return next(t.graph[0] for t in tables if t.base == base)
+    graph = next(t.graph for t in tables if t.base == base)
+    return placed if placed in graph else graph[0]
 
 
 def configured(raw: str, cls: VectorClass) -> Method:
