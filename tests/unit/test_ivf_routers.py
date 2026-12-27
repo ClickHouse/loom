@@ -167,7 +167,7 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     assert cents is not None and cents.generation == 2
     assert loads == ["2:a1"]
     loads.clear()
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
     # So does one that follows the class default, `hnsw`, once the build's discovery
     # asked for its graph; with none asked for, it routes by none (above).
@@ -178,7 +178,7 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     assert loads == ["2:a1"]
     graphs.clear()
     loads.clear()
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
     # A move to `ivf` whose check has not passed: what it moves from serves.
     values[(NS, vi.METHOD)], values[(NS, vi.BUILD)] = vi.IVF, vi.QUEUED
