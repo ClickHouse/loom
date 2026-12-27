@@ -277,6 +277,44 @@ async def test_a_key_outside_the_vector_pool_still_beats_references_to_it(
             assert more["results"] and all(not r["content_excerpt"] for r in more["results"])
 
 
+@pytest.mark.parametrize("target", ["rota/draft", "rota/approved"])
+async def test_a_long_promoted_memory_is_found_only_under_its_shared_key(
+    control_plane_url: str, mint_test_token: Callable[..., str], target: str
+) -> None:
+    at, writer = _identity(mint_test_token, "passages")
+    reader = mint_test_token(
+        org=at["org"], namespaces=[at["namespace"]], roles=["viewer"], subject="pilot@loom.test"
+    )
+    value = _text(_ROTA, 1900)
+    source = dict(at, agent="port", memory_key="rota/draft")
+    async with _client(control_plane_url, writer) as c:
+        await _call(
+            c,
+            "memory.set",
+            dict(
+                source,
+                value=value,
+                memory_type="semantic",
+                classify=False,
+                wait_for_verdict=True,
+                labels=[],
+            ),
+        )
+        row = await _call(c, "memory.get", source)
+        await _call(
+            c,
+            "memory.promote",
+            dict(source, target_key=target, approved_sha256=row["content_sha256"]),
+        )
+
+    async with _client(control_plane_url, reader) as c:
+        request = dict(at, agent="pilot", query=ROTA_QUERY, top_k=5, scope="shared", bodies="unit")
+        answer, hit = await _hit(lambda: _call(c, "memory.search", request), target)
+        assert [h["memory_key"] for h in answer["results"]] == [target]
+        assert hit["content_excerpt"] == value
+        assert hit["memory_type"] == "semantic"
+
+
 @pytest.mark.parametrize("bodies", ["none", "full"])
 async def test_an_agent_at_home_can_follow_the_next_page_of_a_team_search(
     control_plane_url: str, mint_test_token: Callable[..., str], bodies: str
