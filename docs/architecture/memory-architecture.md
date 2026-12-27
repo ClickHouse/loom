@@ -2205,7 +2205,8 @@ Nothing is stored between the preview and the apply: the request carries the clu
 the hash binds it, so a rotated secret makes every earlier preview read as `changed`. A
 cluster whose summary is stored, at the previewed key or the cluster's own, with the
 previewed text and `source_trace` `memory.consolidate`, is `already_applied` once its
-other members are gone; members still as previewed are retired and no second summary is
+other members are gone. Members still as previewed are retired only when they and the
+stored summary remain compatible. Otherwise the cluster is `changed`. No second summary is
 written. The members that are gone are read in one read over every row
 (`memory_repo.heads_by_ids_for_write`): a write must see each member whatever its labels,
 and one that is live and not as previewed makes the cluster `changed`. A member that is itself
