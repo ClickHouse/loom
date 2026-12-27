@@ -1,7 +1,7 @@
 """`item_links_write.assert_exact`: a writer that owns single keys, such as one person's
 confirmation of an owner's link, writes and retracts its own keys and no other row, even
-where another asserter's name starts with its own, over the in-memory store of
-test_item_links_write."""
+where another asserter's name starts with its own, unless it asks to relabel the owner's
+rows, over the in-memory store of test_item_links_write."""
 
 from __future__ import annotations
 
@@ -121,3 +121,35 @@ def test_before_the_link_store_opens_it_refuses_and_writes_nothing(
         {"retry_after_s": 30, "reason": "rollout_incomplete"},
     )
     assert links.calls == []
+
+
+def test_relabel_writes_every_other_row_again_under_the_items_label_columns(
+    links: Store,
+) -> None:
+    """Fails when a row an equal assertion leaves keeps the label columns it was written
+    under. Without `relabel` nothing else is written; with it every other row of the owner,
+    a tombstone too, is written again at a new version with the item's, its writer and
+    payload kept, counted nowhere, and a row already under them is not written again."""
+    al, alice, bo = (person_asserter(p) for p in ("al", "alice", "bo"))
+    old = ItemRef(ORG, NS, OWNER, 0, reach_removed=("ops#1:everyone",))
+    asyncio.run(
+        assert_exact(old, [confirmation(al), confirmation(alice), confirmation(bo)], writer=WRITER)
+    )
+    asyncio.run(assert_exact(old, (), retract=[key_of(links, bo)], writer=WRITER))
+    before = {r["asserter"]: r for r in links.newest_links().values()}
+    calls = len(links.calls)
+
+    asyncio.run(assert_exact(ITEM, [confirmation(al)], writer=WRITER))
+    assert len(links.calls) == calls
+    counts = asyncio.run(assert_exact(ITEM, [confirmation(al)], writer=WRITER, relabel=True))
+
+    assert (counts.written, counts.retracted) == (0, 0)
+    after = {r["asserter"]: r for r in links.newest_links().values()}
+    kept = ("actor", "user_id", "from_address", "basis", "authority", "removed")
+    for a in (al, alice, bo):
+        assert after[a]["reach_removed"] == [] and after[a]["version"] > before[a]["version"]
+        assert [after[a][c] for c in kept] == [before[a][c] for c in kept]
+    assert after[bo]["removed"]
+    calls = len(links.calls)
+    asyncio.run(assert_exact(ITEM, [confirmation(al)], writer=WRITER, relabel=True))
+    assert len(links.calls) == calls

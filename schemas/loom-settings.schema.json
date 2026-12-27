@@ -6126,7 +6126,7 @@
         "mcp_toolset": {
           "default": "core",
           "type": "string",
-          "description": "Which tools `tools/list` shows when a connection names no `?toolset=` (a request that names one gets that one instead). Rosters are the frozensets in server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on \"assistant\", nor where \"coding\" lists the code tools alone); on every toolset but \"assistant\" this is visibility only and every op stays callable by name over MCP and /v1/*, except that loom_op on \"readonly\" and \"context\" routes read ops only, and \"context\" refuses a direct call of any other op too. \"core\"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). \"coding\"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. A connection bound to a repository lists the code tools alone when its URL carries `schema_profile=compact`. \"tracker\", \"tasks\" — the tracker plane and the task inbox rosters. \"atomic\"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS), policy-shaped descriptions. \"readonly\"  — the \"all\" listing without the tools whose readOnlyHint is false; loom_op routes read ops only. \"context\"   — the typed read tools loom_search, loom_fetch and loom_query, each with its fixed set of options, and loom_op, which routes read ops only. It joins any curated roster: \"core+context\" and \"coding+context\" keep their other part's tools and route writes by role. \"assistant\" — MCP_ASSISTANT_OPS only, and only those are callable on a connection that resolves to it. Not a server-wide read-only switch: a request naming another toolset gets it, and the token is the boundary. \"all\"       — the stable ops plus the experimental ops the core or atomic roster lists; the other experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops under mcp_code_upload_tools aside. An unknown value is \"core\". A 2026-07-28 connection's listen stream says when the change reaches its listing."
+          "description": "Which tools `tools/list` shows when a connection names no `?toolset=` (a request that names one gets that one instead). See server/operations/toolsets.py for the rosters. \"assistant\" and \"recall\" limit calls to their own reads. Both list loom_search from the registry and omit loom_activate and loom_op. \"readonly\" and \"context\" route reads only through loom_op. \"context\" also refuses direct calls to other ops. The toolset does not affect /v1/*. \"core\"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). \"coding\"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. A connection bound to a repository lists the code tools alone when its URL carries `schema_profile=compact`. \"tracker\", \"tasks\" — the tracker plane and the task inbox rosters. \"atomic\"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS), policy-shaped descriptions. \"readonly\"  — the \"all\" listing without the tools whose readOnlyHint is false; loom_op routes read ops only. \"context\"   — the typed read tools loom_search, loom_fetch and loom_query, each with its fixed set of options, and loom_op, which routes read ops only. It joins any curated roster: \"core+context\" and \"coding+context\" keep their other part's tools and route writes by role. \"recall\"    — only loom_memory_get and loom_search. No startup memories or profile. \"assistant\" — MCP_ASSISTANT_OPS only, and only those are callable on a connection that resolves to it. Not a server-wide read-only switch: a request naming another toolset gets it, and the token is the boundary. \"all\"       — the stable ops plus the experimental ops the core or atomic roster lists; the other experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops under mcp_code_upload_tools aside. An unknown value is \"core\". A 2026-07-28 connection's listen stream says when the change reaches its listing."
         },
         "memory_ask_aggregational_window": {
           "default": 40,
@@ -10660,6 +10660,15 @@
           "type": "number",
           "description": "Share of a namespace's graph rows, above 0 and at most 1, that a search's filters and the label removals it does not hold must leave for the graph to serve it; a smaller share is ranked by the namespace's scan."
         },
+        "vector_graph_fallback": {
+          "default": "copy",
+          "enum": [
+            "copy",
+            "exact"
+          ],
+          "type": "string",
+          "description": "What ranks a document namespace whose graph is asked for, set to `hnsw` or built by default, while that graph cannot serve a search: `copy`, its coded copy (through its clusters once they are verified), or `exact`, a full-precision scan. A namespace's own choice (`knowledge.vector_search_set`) wins."
+        },
         "vector_hnsw_ef_search": {
           "default": 256,
           "maximum": 10000,
@@ -10679,7 +10688,7 @@
           "maximum": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot."
+          "description": "Builds of a vector index that has never been ready, or of a coded copy's clusters, running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot."
         },
         "vector_index_builds_in_flight_per_org": {
           "default": 1,
@@ -10727,7 +10736,7 @@
           "maximum": 5000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace scans for 30 seconds in this process."
+          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace reads its fallback for 30 seconds in this process (`vector_graph_fallback`)."
         },
         "vector_ivf_codes_multiplier": {
           "default": 50,
@@ -10841,7 +10850,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it; also the most rows of the coded copies one search reads whole."
+          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its coded copy is clustered, set to `ivf` or with its graph asked for (set to `hnsw` or built by default), and a graph that did not serve when its first clusters build was queued serves only once they pass their recall check; an `ivf` read's probes are cut to it, and it is the most rows of the coded copies one search reads whole."
         },
         "vector_method_threshold_entities": {
           "default": 1070000,

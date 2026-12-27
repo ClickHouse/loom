@@ -41,17 +41,16 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.budget import clusters_in_flight
 from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
     BUILD,
-    CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
     IVF,
     METHOD,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
-    VERIFYING,
     IndexSpec,
 )
 from server.erasure.app import label_reach
@@ -1882,15 +1881,21 @@ async def _clustered_of(
     org: str, user_id: str, state: vector_copy_state.ClusterState
 ) -> tuple[list[str], list[str]]:
     """Of the org's namespaces, in its `state`, where the user wrote a document: those
-    whose `ivf` build is under way, whose generation goes with the user's erasure, since
-    a training it ran may have sampled the vectors of the user's chunk rows not copied
-    yet, and the build trains again (a build where the user wrote nothing keeps its
-    progress); and those that serve a generation, whose every cluster the erasure moves,
-    since a centroid may hold the vector of a row of the user's the copy's retention TTL
-    took."""
+    whose `ivf` build, or the clusters build of a namespace whose graph is asked for (its
+    `clusters` row, `IndexState.asks_graph`), is under way, whose generation goes with the
+    user's erasure, since a training it ran may have sampled the vectors of the user's
+    chunk rows not copied yet, and the build trains again (a build where the user wrote
+    nothing keeps its progress); and those that serve a generation, whose every cluster
+    the erasure moves, since a centroid may hold the vector of a row of the user's the
+    copy's retention TTL took."""
     states, rows = state
-    building = {
-        s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
+    graphs = {s.namespace for s in states if s.asks_graph()}
+    building = {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)} | {
+        str(r["namespace"])
+        for r in rows
+        if r["slot"] == methods.CLUSTERS_SLOT
+        and clusters_in_flight(str(r["value"]))
+        and r["namespace"] in graphs
     }
     serving = {
         str(r["namespace"])

@@ -233,13 +233,6 @@ def _ranges(value: Any) -> tuple[ShardRange, ...]:
 # -- routing to a shard -------------------------------------------------------------------
 
 
-def statement_settings() -> dict[str, Any]:
-    """What every content-shard statement here and in `content_placement` sends: the
-    condition cache off and sequential consistency, since what it reads decides what a read
-    may serve."""
-    return {**ch.decision_settings(), "select_sequential_consistency": 1}
-
-
 def _endpoint(name: str) -> tuple[str, int] | None:
     host, sep, port = name.rpartition(":")
     if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
@@ -272,12 +265,10 @@ _HELD = (
 )
 
 
-async def held(c: Any, org_id: int, ns_ids: Sequence[int]) -> bool:
+async def held(c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int]) -> bool:
     """Whether the shard behind client `c` holds a `placement` row of any of `ns_ids`, or of
     `org_id` (0 for none)."""
-    found = await c.query_all(
-        _HELD, {"org_id": org_id, "ns_ids": list(ns_ids)}, settings=statement_settings()
-    )
+    found = await c.query_all(_HELD, {"org_id": org_id, "ns_ids": list(ns_ids)})
     return bool(found and int(found[0]["n"]))
 
 
