@@ -263,6 +263,22 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
         local.catalog = catalog
 
 
+def test_a_rival_declaration_leaves_the_choice_to_the_source_passage() -> None:
+    sources = {
+        "src/shipping.py": "def shipping(order):\n    return worker.compress_invoice(order)\n",
+        "src/worker.py": (
+            "def compress_invoice(shipping):\n    return encode(shipping.expired_payloads)\n"
+        ),
+    }
+    query = "Where does shipping compress expired invoice payloads?"
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    local = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/worker.py",)
+
+
 @pytest.mark.parametrize(
     "query",
     [

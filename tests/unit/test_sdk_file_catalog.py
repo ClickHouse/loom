@@ -502,6 +502,26 @@ def test_a_declaration_can_support_the_subject_even_if_the_filename_comes_later(
     assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("pkg/ledger.py",)
 
 
+@pytest.mark.parametrize(
+    ("name", "others", "expected"),
+    [
+        ("gallery", ("resize_thumbnails",), ()),
+        ("gallery", ("resizeCachedThumbnails",), ()),
+        ("gallery", ("resize", "thumbnails"), ("pkg/gallery.py",)),
+        ("gallery", ("resize_resize",), ("pkg/gallery.py",)),
+        ("gallery", ("where_resize",), ("pkg/gallery.py",)),
+        ("gallery", ("does_resize",), ("pkg/gallery.py",)),
+        ("gallery_cache", ("resize_thumbnails",), ("pkg/gallery.py",)),
+    ],
+)
+def test_one_rival_declaration_can_explain_the_action(name, others, expected) -> None:
+    subject = _file("pkg/gallery.py", _symbol(name))
+    worker = _file("pkg/worker.py", *(_symbol(other) for other in others))
+    question = "Where does the gallery resize thumbnails in the cache?"
+    for files in ((subject, worker), (worker, subject)):
+        assert _catalog(*files).shortlist(question, expected_commit=_HEAD) == expected
+
+
 def test_another_filename_or_directory_can_be_the_more_specific_topic():
     parse = _file("lib/_paths.py", _symbol("Path"))
     for name in ("lib/pathparse.py", "lib/paths/util.py"):

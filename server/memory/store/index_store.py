@@ -182,11 +182,11 @@ async def warm(
         )
 
 
-async def indexed(sql: str, ch: _CHClient | None) -> dict[tuple[str, str], bool]:
-    """Every (org, namespace) `sql` returns, in order, and whether it holds a `method`
-    row (`named`)."""
+async def indexed(sql: str, table: str, ch: _CHClient | None) -> list[tuple[str, str, str, bool]]:
+    """Each (org, namespace) `sql` returns of the graph table `table`, in order, as
+    (`table`, org, namespace, whether a `method` row names it (`named`))."""
     rows = await (ch or _default_client()).query_all(sql)
-    return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}
+    return [(table, str(r["org"]), str(r["namespace"]), bool(r["named"])) for r in rows]
 
 
 # --- A search's counts ---

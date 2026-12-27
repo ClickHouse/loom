@@ -61,8 +61,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     from server.knowledge.store import blobs
     from server.knowledge.store import vector_copy as copy_repo
 
-    async def _no_index(spec: object, org: str) -> frozenset[str]:
-        return frozenset()
+    async def _no_index(spec: object, org: str) -> dict[str, str]:
+        return {}
 
     async def _no_copy_rows(*args: object, **kwargs: object) -> None:
         return None
@@ -81,7 +81,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(blobs, "put", s.put)
     monkeypatch.setattr(blobs, "delete", s.delete)
     # A chunk insert asks which namespaces have a vector index: none here.
-    monkeypatch.setattr(index_state, "indexed_namespaces", _no_index)
+    monkeypatch.setattr(index_state, "copy_tables", _no_index)
     # A write reads the stored vectors it can reuse: none here.
     monkeypatch.setattr(copy_repo, "vectors_by_input", _no_stored)
     # A chunk insert writes its copy rows first, each in the cluster of its namespace's
