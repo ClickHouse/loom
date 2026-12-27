@@ -181,6 +181,7 @@ _labels_per_item_checks: Any = None
 _labels_per_item_check_capped: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
+_write_derived_from_mirror: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -1149,7 +1150,8 @@ def _init_lineage_instruments(meter: Any) -> None:
         name="loom.decision.lineage",
         description="Mined decisions placed among the extractor's decisions of their scope, "
         "by outcome: restated (a lineage edge), version, history, proposal, new (written "
-        "under its own key) or deferred (left for the next mining)",
+        "under its own key) or deferred (left for the next mining); linked counts a link "
+        "to a decision of another link scope, once in the set sent",
         unit="1",
     )
 
@@ -1304,6 +1306,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
     global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
+    global _write_derived_from_mirror
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1452,6 +1455,18 @@ def _init_run_instruments(meter: Any) -> None:
     _write_derivation_declared_complete = meter.create_counter(
         name="loom.write.derivation_declared_complete",
         description="Writes labelled from their declarations alone, by op",
+        unit="1",
+    )
+    # Writes drawn from per-item reads, by outcome (`labelled`, `kept`, `withheld`,
+    # `refused`) and writer kind: a rising `kept` share means writers draw on items their
+    # targets' readers may not open. A write is counted as its item set is stored, before
+    # the checks after it (a precondition, a quota, a conflict), so one those refuse counts.
+    _write_derived_from_mirror = meter.create_counter(
+        name="loom.write.derived_from_mirror",
+        description=(
+            "Writes drawn from per-item reads, by outcome and writer kind, counted as the "
+            "item set is stored, a write a later check refuses included"
+        ),
         unit="1",
     )
 
@@ -2036,12 +2051,15 @@ def _init_live_instruments(meter: Any) -> None:
     )
     # A rising share of `skipped` beside `kept` says cited statements leave no record:
     # their answers read live results not every reader of the namespace reads, their
-    # askers may not write the namespace, their sources are gone or not ClickHouse, or
-    # their records cannot be stored.
+    # askers may not write the namespace or the labels of their writes name a person or
+    # a namespace, their sources are gone or not ClickHouse, or their records cannot be
+    # stored. A rising `unproposable` says shapes past the promotion thresholds hold no
+    # operation a spec takes.
     _live_proven = meter.create_counter(
         name="loom.live.proven",
         description="Proven queries, by result: a cited statement kept as a record (kept) or "
-        "not (skipped), or a record a refused statement was offered (returned)",
+        "not (skipped), a record a refused statement was offered (returned), or a statement "
+        "shape proposed as a named operation (proposed) or not (unproposable)",
         unit="1",
     )
     # Every `fresh.verify` outside private work. A rising share of `unavailable` or
@@ -3447,8 +3465,9 @@ def record_live_owner_notice(*, kind: str) -> None:
 
 @public_only
 def record_live_proven(*, result: str, n: int = 1) -> None:
-    """`n` ticks of `loom.live.proven`: `kept`, `skipped` or `returned`, outside private
-    work, such as a refusal inside a mirrored answer. Never raises."""
+    """`n` ticks of `loom.live.proven`: `kept`, `skipped`, `returned`, `proposed` or
+    `unproposable`, outside private work, such as a refusal inside a mirrored answer.
+    Never raises."""
     if _live_proven is None:
         return
     try:
@@ -4242,7 +4261,8 @@ def record_decision_cascade(action: str, n: int) -> None:
 
 
 def record_decision_lineage(outcome: str) -> None:
-    """Count one mined decision placed with `outcome`. Never raises."""
+    """Count one mined decision placed with `outcome`, or (`linked`) one scope link sent.
+    Never raises."""
     if _decision_lineage is None:
         return
     try:
@@ -4598,6 +4618,19 @@ def count_labels_derivation_skipped(worker: str, n: int) -> None:
         return
     try:
         _labels_derivation_skipped.add(n, attributes={"worker": worker})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_derived_from_mirror(outcome: str, writer_kind: str) -> None:
+    """Count one write drawn from per-item reads, by its outcome and writer kind."""
+    if _write_derived_from_mirror is None:
+        return
+    try:
+        _write_derived_from_mirror.add(
+            1, attributes={"outcome": outcome, "writer_kind": writer_kind}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

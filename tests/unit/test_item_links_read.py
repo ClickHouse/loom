@@ -42,6 +42,9 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import documents
 from server.knowledge.store import item_links as store
+from server.memory.app.decision_ends import resolve as RESOLVE_DECISIONS
+from server.memory.domain.lineage import EXTRACTOR_WRITER
+from server.memory.store.records import DecisionRecord
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
@@ -309,15 +312,40 @@ async def test_a_link_to_a_relation_listing_a_decision_inverse_reads_under_its_o
 # --- what the reader may read -----------------------------------------------------------
 
 
-async def test_a_decisions_lineage_link_is_not_served_and_counts_nowhere(
+async def test_a_decisions_lineage_link_is_served_as_a_decision_titled_with_its_outcome(
     world: LinkWorld,
 ) -> None:
+    """Fails when a source's `decided_in` link to a decision the reader reads is left out,
+    or its end is not a decision node titled with the outcome."""
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md", relation="fixes")
+    decision = decision_address("pub", "db-choice")
+    world.decisions[decision] = ("pub", "Use the column store")
+    world.link(decision, SEED, decision, relation="decided_in", asserter=LINEAGE_ASSERTER)
+
+    for authority in ("all", "strong"):
+        graph = await world.get(SEED, authority=authority)
+        assert targets(graph) == sorted(["docs/a.md", decision])
+        node = next(n for n in graph["nodes"] if n["address"] == decision)
+        assert (node["kind"], node["title"]) == ("decision", "Use the column store")
+    assert targets(await world.get(SEED, relations=["decided_in"])) == [decision]
+
+
+async def test_a_lineage_link_to_a_decision_the_reader_cannot_read_counts_nowhere(
+    world: LinkWorld,
+) -> None:
+    """Fails when a link to a decision that holds nothing, or one stored in a namespace the
+    reader does not read, is served or counted in a degree."""
     world.doc("docs/a.md")
     world.link(SEED, SEED, "docs/a.md", relation="fixes")
     before = await world.get(SEED, authority="all")
-    decision = decision_address("pub", "db-choice")
-    world.link(decision, SEED, decision, relation="decided_in", asserter=LINEAGE_ASSERTER)
-    world.link(decision, decision_address("pub", "db-choice", "v2"), decision_address(
+    absent = decision_address("pub", "db-choice")
+    hidden = decision_address("restricted", "db-choice")
+    world.decisions[hidden] = ("restricted", "Use the column store")
+    world.link(absent, SEED, absent, relation="decided_in", asserter=LINEAGE_ASSERTER)
+    world.link(hidden, SEED, hidden, ns="restricted", relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
+    world.link(absent, decision_address("pub", "db-choice", "v2"), decision_address(
         "pub", "db-choice", "v1"), relation="supersedes", asserter=LINEAGE_ASSERTER)  # fmt: skip
 
     for authority in ("all", "strong"):
@@ -326,6 +354,43 @@ async def test_a_decisions_lineage_link_is_not_served_and_counts_nowhere(
         assert graph["nodes"][0]["degree"] == 1
     assert await world.get(SEED, authority="all") == before
     assert targets(await world.get(SEED, relations=["decided_in"])) == []
+
+
+async def test_a_decision_marked_wrong_shows_no_link_and_a_high_one_no_outcome(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the decision resolver itself, its reads stood in: fails when a `decided_in`
+    link to a decision marked wrong, whose record stays active, is served, or when a
+    `high` decision's outcome is its node's title, which no list shows."""
+    from server.memory.app import decision_ends
+
+    heads = {"db-choice": {"sensitivity": "high"}, "cache": {"status": "rejected"}}
+
+    async def active(org: str, ns: str, keys: list[str], **kw: Any) -> list[DecisionRecord]:
+        body = json.dumps({"outcome": "Use the column store"})
+        return [
+            DecisionRecord(k, body, AT, False, "v1", EXTRACTOR_WRITER, None, "derived")
+            for k in keys
+        ]
+
+    async def guidance(idents: list[Any]) -> dict[Any, dict[str, Any]]:
+        served = {"status": "active", "sensitivity": "", "tombstoned_at": None}
+        return {i: served | heads[i[-1]] for i in idents}
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", RESOLVE_DECISIONS)
+    monkeypatch.setattr(decision_ends, "active_decision_records", active)
+    monkeypatch.setattr(decision_ends, "guidance_heads", guidance)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    high, wrong = decision_address("pub", "db-choice"), decision_address("pub", "cache")
+    world.link(high, SEED, high, relation="decided_in", asserter=LINEAGE_ASSERTER)
+    world.link(wrong, SEED, wrong, relation="decided_in", asserter=LINEAGE_ASSERTER)
+
+    for authority in ("all", "strong"):
+        graph = await world.get(SEED, authority=authority)
+        assert targets(graph) == [high]
+        node = next(n for n in graph["nodes"] if n["address"] == high)
+        assert (node["kind"], node["title"], node["state"]) == ("decision", "", "live")
+        assert "column store" not in json.dumps(graph)
 
 
 async def test_a_link_is_served_only_to_a_reader_of_its_owner_and_both_ends(

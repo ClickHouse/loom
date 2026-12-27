@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
 from server.assistant.domain.feedback import (
@@ -36,6 +36,7 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_trust import Origin
 from server.memory.domain.decision_schema import Basis
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
@@ -160,9 +161,9 @@ class AskOptions(BaseModel):
     live: bool | None = Field(
         default=None,
         description=(
-            "Live data in this answer: null offers the named live operations of the "
-            "namespaces it reads, when they hold any; true also has its searches read their "
-            "live sources; false does neither."
+            "Live data in this answer: null offers the named live operations and approved "
+            "composite reads of the namespaces it reads, when they hold any; true also has "
+            "its searches read their live sources; false does neither."
         ),
     )
     charts: bool = Field(
@@ -186,6 +187,13 @@ class AskOptions(BaseModel):
             "quote; false by default."
         ),
     )
+    clarify: bool = Field(
+        default=False,
+        description=(
+            "Let the answer ask the person to choose between up to three readings of an "
+            "ambiguous question instead of answering."
+        ),
+    )
 
 
 # The options of a request that sets none; shared, so never mutated.
@@ -195,7 +203,10 @@ NO_OPTIONS: Final = AskOptions()
 class _AskFields(PerItemInput, AudienceInput):
     org: str
     namespace: str
-    question: str = Field(
+    # The question and the history are withheld from the ledger row: an answer can keep the
+    # ad hoc statements it cited as memory rows (`live_proven.keep`), whose literals the
+    # model may take from them.
+    question: Annotated[str, LEDGER_WITHHELD] = Field(
         ...,
         min_length=1,
         max_length=MAX_MESSAGE_CHARS,
@@ -203,7 +214,7 @@ class _AskFields(PerItemInput, AudienceInput):
             "The question about this namespace, answered as the caller, at most 20,000 characters."
         ),
     )
-    history: list[AssistantMessage] = Field(
+    history: Annotated[list[AssistantMessage], LEDGER_WITHHELD] = Field(
         default_factory=list,
         max_length=MAX_HISTORY,
         description=(
@@ -484,7 +495,10 @@ class AssistantCitation(BaseModel):
     # against: what the rows answered, never the rows.
     operation: str = Field(
         default="",
-        description="For live: the operation, as <namespace>/<live source>/<operation>.",
+        description=(
+            "For live: the operation, as <namespace>/<live source>/<operation>; for a part of "
+            "a composite read, <namespace>/composite/<name>#<part>."
+        ),
     )
     operation_title: str = Field(
         default="",
@@ -493,7 +507,11 @@ class AssistantCitation(BaseModel):
         ),
     )
     parameter_digest: str = Field(
-        default="", description="For live: the digest of the operation and its bound parameters."
+        default="",
+        description=(
+            "For live: the digest of the operation and its bound parameters; for a part of a "
+            "composite read, the composite's approved digest, which covers no parameters."
+        ),
     )
     fetched_at: datetime | None = Field(
         default=None, description="For live: when the live source read the rows."
@@ -707,6 +725,57 @@ class ChartDropped(BaseModel):
 ScreenWithheld = Literal["", "block", "unavailable"]
 
 
+# The wire bounds of a clarification's question, of a choice's label (the button's text)
+# and value (the question the choice asks), and of its choices.
+CLARIFY_QUESTION_MAX: Final = 300  # not a setting: the tool's schema, the same on every turn
+CHOICE_LABEL_MAX: Final = 60  # not a setting: the tool's schema, the same on every turn
+CHOICE_VALUE_MAX: Final = 300  # not a setting: the tool's schema, the same on every turn
+CHOICES_MAX: Final = 3  # not a setting: the tool's schema, the same on every turn
+
+
+class ClarificationChoice(BaseModel):
+    """One reading of an ambiguous question, shown as one button."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    label: Annotated[str, CONTENT] = Field(
+        min_length=1, max_length=CHOICE_LABEL_MAX, description="The choice's short label."
+    )
+    value: Annotated[str, CONTENT] = Field(
+        min_length=1,
+        max_length=CHOICE_VALUE_MAX,
+        description="The whole question this choice asks, sent as the next question.",
+    )
+
+
+class Clarification(BaseModel):
+    """What an answer asks in place of answering a question with two or more readings."""
+
+    # Its texts are stripped before their checks: a blank one is refused, and two labels or
+    # values that differ only in outer spaces are the same.
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    question: Annotated[str, CONTENT] = Field(
+        min_length=1, max_length=CLARIFY_QUESTION_MAX, description="The question to the person."
+    )
+    choices: list[ClarificationChoice] = Field(
+        min_length=2, max_length=CHOICES_MAX, description="Two or three readings, in order."
+    )
+    recommended: int = Field(
+        ge=0, le=CHOICES_MAX - 1, description="The index of the recommended choice."
+    )
+
+    @model_validator(mode="after")
+    def _shape(self) -> Self:
+        if self.recommended >= len(self.choices):
+            raise ValueError("recommended must be the index of a choice")
+        if len({c.label.casefold() for c in self.choices}) < len(self.choices):
+            raise ValueError("each choice needs a label of its own")
+        if len({c.value for c in self.choices}) < len(self.choices):
+            raise ValueError("each choice needs a question of its own")
+        return self
+
+
 class AssistantAskOutput(AudienceEcho):
     mirrored: bool = Field(
         default=False,
@@ -771,6 +840,23 @@ class AssistantAskOutput(AudienceEcho):
     charts_dropped: list[ChartDropped] = Field(
         default_factory=list,
         description="The charts it declared and left out, each once, with why.",
+    )
+    clarification: Clarification | None = Field(
+        default=None,
+        description=(
+            "What the answer asks in place of answering, under the clarify option: a "
+            "question, its choices and the recommended one; null for an answer."
+        ),
+        examples=[
+            {
+                "question": "Which deploys do you mean?",
+                "choices": [
+                    {"label": "Production", "value": "When do production deploys freeze?"},
+                    {"label": "Staging", "value": "When do staging deploys freeze?"},
+                ],
+                "recommended": 0,
+            }
+        ],
     )
     completion: AssistantCompletion | None = Field(
         default=None,
