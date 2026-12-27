@@ -4620,10 +4620,14 @@ of a scope's users goes on, a Notion workspace's pages as its traversal handles 
 first time in a generation, a Slack source's channel history as its walks read it a
 stretch further down, each channel's history once, as its newest walk counted it, even
 when a full sync or a due walk starts it again. What every pass lists again, a native
-kind's documents from its own stamp and a Slack source's recent days, counts once, as
-the most one pass listed. A Slack source's listing ends only once no walk of a channel it
-reads is open, a Notion workspace's once its traversal's generation is done, and a Linear
-team or workspace source's once every team it reads issues of has had them read whole.
+kind's documents from its own stamp and a Slack source's recent days, counts once, as the
+most one pass listed. A Linear or GitHub pass also reads again what changed in a team or
+repository the listing has already read, and the whole of a repository whose next full
+listing comes due within it: those documents count again, so `documents_done` can pass
+the source's size by what changed during the backfill. A Slack source's listing ends only
+once no walk of a channel it reads is open, a Notion workspace's once its traversal's
+generation is done, and a Linear team or workspace source's once every team it reads
+issues of has had them read whole.
 
 Only a pass that lists the source from its start begins a listing: a full pass, a pass
 that starts a Slack channel's walk or a Notion workspace's generation, the first pass of
@@ -4631,24 +4635,27 @@ a GitHub source or of a Linear team or workspace source, a source worker registr
 pass that reads every resource it selects, and a worker pass that starts from no
 checkpoint, as one after the assignment changed, or that is full. A full pass of a Linear
 team or workspace source lists ids alone, and one of a registration reads only the
-resources that are due, so neither begins a listing. A pass that starts reading a team a
-Linear source gained goes on with the listing that ended, which reads `so far` again
-until that team is read whole. Every other pass lists only what changed since: it leaves
-a record and counts toward the write rate, and a source past its backfill keeps showing
+resources that are due, so neither begins a listing, and a GitHub source lists each
+repository whole at its own times, so a full sync of it begins none either. A pass that
+starts reading a team a Linear source gained, or a repository a GitHub source gained,
+goes on with the listing that ended, which reads `so far` again until that team or
+repository is read whole. Every other pass lists only what changed since: it leaves a
+record and counts toward the write rate, and a source past its backfill keeps showing
 its last complete listing. A source synced before the build that keeps listings shows no
-listing until a pass lists it from its start. A native pass that listed nothing and did
+listing until a pass lists it from its start, which a GitHub source or a Linear team or
+workspace source does only at its first pass. A native pass that listed nothing and did
 not end `ok` leaves the listing as it was. `knowledge.source.list` and
 `knowledge.source.inspect` answer it as `progress`:
 
-| Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                               |
-| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin whose request is not narrowed to an audience; otherwise `admitted`, with every other figure null                                                                                                                                                                      |
-| `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                              |
-| `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                      |
-| `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                            |
-| `items_done`, `items_total`                  | Of `items_total` items, the `items_done` read whole, as the last pass left them: a Slack source's channels whose walk finished with none open since, of the channels its walks read; a Linear team or workspace source's teams whose issues were read whole, of the teams it reads issues of; a Notion source's listed pages and databases, and a Linear project source's projects, that its last pass read whole; null for any other kind |
-| `listing_started_at`, `listing_ended_at`     | When the listing started, and when it ended (`''` while it runs)                                                                                                                                                                                                                                                                                                                                                                           |
+| Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin whose request is not narrowed to an audience; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                   |
+| `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                                                                                                                                           |
+| `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                                                                                                                                   |
+| `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `items_done`, `items_total`                  | Of `items_total` items, the `items_done` read whole, as the last pass left them: a Slack source's channels whose walk finished with none open since, of the channels its walks read; a Linear team or workspace source's teams whose issues were read whole, of the teams it reads issues of; a Notion workspace source's one item, its workspace, done while no generation of its traversal runs; any other Notion source's listed pages and databases, and a Linear project source's projects, that its last pass read whole; null for any other kind |
+| `listing_started_at`, `listing_ended_at`     | When the listing started, and when it ended (`''` while it runs)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `last_good_pass` lists the source's newest pass of the last seven days that ended `ok`,
 one per engine, with its counts, to a caller shown the source's `sync`; where `progress`
@@ -7287,14 +7294,15 @@ what it names:
   `reason` `limit_exceeded`, with `field` `linked_to`, the `setting` and its `limit`.
   Name relations or a direction, or ask a platform admin to raise the setting.
 - **Documents holding a link.** `not_linked` reads its candidates, the documents of the
-  namespaces searched and the mirrored copies of the sources registered there that pass
-  the search's sources, kinds, tags, `uri_prefix` and dates, and leaves out at most
-  `knowledge_links_traverse_max_nodes` of them. More answers `limit_exceeded` with
-  `field` `not_linked`: narrow the search by kinds, sources, tags, `uri_prefix` or
-  dates.
+  namespaces searched and the mirrored copies of the sources registered there that a
+  search shows you, that pass the search's sources, kinds, tags, `uri_prefix` and dates,
+  and leaves out at most `knowledge_links_traverse_max_nodes` of them. More answers
+  `limit_exceeded` with `field` `not_linked`: narrow the search by kinds, sources, tags,
+  `uri_prefix` or dates.
 - **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
   answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
-  read.
+  read. Mirrored copies are read within the time one read may run, and a search whose
+  copies take longer answers the same reason.
 
 When the finding records cannot be read, a link with a finding at an end or owned by one
 counts for neither filter, and the answer's `degraded` names
@@ -8206,10 +8214,10 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
 `history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
-with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
-answer whose `fields` leave out `content` covers the whole span in one page, and a
-`cut.next` carries the call's `fields`.
+(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), a
+labelled document's `label`, and with `links` the `graph`, `applied`, `ignored_args` and
+`namespaces_unread_count`. An answer whose `fields` leave out `content` covers the whole
+span in one page, and a `cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 
@@ -9811,12 +9819,12 @@ document's record is parsed again
 
 `knowledge.citations.check` takes up to 50 citations, each a reference to a document and
 the words quoted from it, and answers for each one whether those words are in the
-revision it cites. It calls no model and no embedder, stores nothing and returns no
-document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
-over MCP through `loom_op`. In the dashboard, a document's preview on the Documents page has
-**Check a quote**, which sends one quote for the document shown and shows the sentence
-of the extracted text a found quote stands in. Citations of code go to
-`code.verify_citations`.
+revision it cites. It calls no model and no embedder and returns no document text; a
+`found` citation records a credit of its document, with no text. It is called by name:
+over HTTP, through the SDKs and `loom call`, and over MCP through `loom_op`. In the
+dashboard, a document's preview on the Documents page has **Check a quote**, which sends
+one quote for the document shown and shows the sentence of the extracted text a found
+quote stands in. Citations of code go to `code.verify_citations`.
 
 A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
 `version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
@@ -9927,10 +9935,14 @@ is counted as an ingested file. From a checkout,
 `pytest tests/unit/test_citation_check_fixtures.py -q` asserts these counts, and with
 `-s` it prints them by format and write path.
 
-**What a verdict does.** The op stores nothing and changes nothing, and a record that
-acts on a verdict says so where it is described: the curator's
-[draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
-when each quote it rests on reads `found`, and its
+**What a verdict does.** The op changes nothing. Each `found` citation records one
+citation credit of its document against the caller's run (the run bound to the request:
+the `X-Loom-Run-Id` header, or an MCP session's run; else `req:<request id>`): the
+document, the cited revision and the caller, never the quote
+([citation credits](../architecture/read-receipts.md#citation-credits)). No answer
+carries a credit. A record that acts on a verdict says so where it is described: the
+curator's [draft step](../architecture/curator.md#the-draft-step) writes a drafted
+answer only when each quote it rests on reads `found`, and its
 [correction step](../architecture/curator.md#prepared-corrections) submits a plan only
 when each quote of the plan does.
 
@@ -10010,7 +10022,10 @@ stand in the draft:
 
 A marker stays on one line. An address, a section, a memory key and a path hold no
 square bracket, so a marker left open is not a citation and the next marker is found on
-its own. A bare link ends at the first space, quote, square or angle bracket,
+its own. An address or a section never runs on into a `| "` that opens a quote, so a
+marker whose quote holds a double quote or runs past 2,000 characters is not a citation,
+nor is a `[help:...]` marker with a quote; a link inside such a marker reads as a bare
+link. A bare link ends at the first space, quote, square or angle bracket,
 parenthesis or backtick, at a character no URL holds (`{`, `}`, `|`, `\`, `^`), and at a
 typographic quote or a full-width punctuation mark or bracket, such as `”` or `。`. So a
 link in a code span, in emphasis or before a full-width full stop reads as the bare
@@ -10132,7 +10147,9 @@ the namespace's document heads. The text read is the one `knowledge.get` uses: u
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
 confirms that with one more read and leaves the document out of its answer, as it does
 for every caller; it writes nothing to Postgres. For its documents a call leaves only
-its ledger row and the audit rows above, and no
+its ledger row, the audit rows above and one
+[citation credit](../architecture/read-receipts.md#citation-credits) per document a
+`found` citation cites (no text), and no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
 part of the document. Each `memory.get` read a draft's memory citations ask for leaves
 the decision row of a history policy rule that judges it and, once admitted, the read

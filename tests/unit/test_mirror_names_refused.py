@@ -20,7 +20,7 @@ from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_scope
 from server.core.naming import is_mirror_name, not_reserved_sql
-from server.core.paths import MIGRATIONS_DIR
+from server.core.paths import MIGRATIONS_DIR, SCHEMA_SQL
 from server.core.schema import migrate, prechecks
 from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotOutput
 from server.identity.app import namespace_snapshot
@@ -181,6 +181,13 @@ def test_the_reserved_names_include_the_mirror_form() -> None:
     with pytest.raises(ValidationError, match="reserved for mirrors"):
         refuse_unwritable_name(MIRROR)
     refuse_unwritable_name(NOT_MIRRORS[0])
+
+
+def test_every_table_that_refuses_reserved_names_refuses_each_of_them() -> None:
+    """Each `ordinary_namespaces_only` check of the dump is `not_reserved_sql`, so a
+    reserved form `naming` gains reaches every table that refuses the others."""
+    checks = re.findall(r"CONSTRAINT ordinary_namespaces_only CHECK (.+)", SCHEMA_SQL.read_text())
+    assert checks and set(checks) == {not_reserved_sql()}
 
 
 async def test_restore_refuses_a_mirror_as_its_target() -> None:

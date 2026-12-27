@@ -269,10 +269,10 @@ def served(decl: dom.Declaration) -> dom.Declaration:
     out, as a source card leaves out such a text (`catalog_admin.summary_for`)."""
     names, said = catalog_admin.registry_names(), catalog_admin.phrases()
     caught = [
-        field
-        for field, text, most in dom.card_texts(decl)
+        at
+        for at, text, most in dom.card_texts(decl)
         if catalog_card.caught_at_read(
-            text, field=field, max_chars=most, registry_names=names, phrases=said
+            text, field=at, max_chars=most, registry_names=names, phrases=said
         )
     ]
     return dom.without_texts(decl, caught) if caught else decl
@@ -323,11 +323,12 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     `next`: the parts' results are read by calling again with a larger budget. Each result
     is measured once, alone, and the entry again only when the results left out should
     cover what it is over. An entry still over `budget` with every result left out is
-    refused `reply_budget_too_small`, as a call whose first row does not fit is, keeping
-    the stats of the parts that ran, with the `reply_chars` that serves it sent alone
-    (`query.alone_chars`): the entry is measured with every time it names at its widest,
-    since the call sent again takes its own. No budget, or an entry that fits, is returned
-    as it is. `live.query` places the entry in its reply as it comes and never cuts it."""
+    refused `reply_budget_too_small`, as a call whose first row does not fit is, with the
+    `reply_chars` that serves it sent alone (`query.alone_chars`): the entry is measured
+    with every time it names at its widest, since the call sent again takes its own. The
+    refusal keeps the entry's `stats`: its parts ran. No budget, or an entry that fits, is
+    returned as it is. `live.query` places the entry in its reply as it comes and never
+    cuts it."""
     if budget.chars is None or not entry.parts:
         return entry
     over = _measure(entry, budget) - budget.chars

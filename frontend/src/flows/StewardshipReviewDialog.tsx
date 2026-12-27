@@ -23,7 +23,7 @@ import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { formatValue, listTimeTitle } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
-import { isOpAbsent, isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import {
   ABSENT,
   coverageLine,
@@ -275,7 +275,7 @@ export function StewardshipReviewDialog({
         setChoice("");
         setAgain((n) => n + 1);
       } else if (reported) setFailure(isOpAbsent(e) ? ABSENT : errorLine(e));
-      else if (isOpAbsentNotMissing(e)) setNoReports(true);
+      else if (isOpAbsent(e)) setNoReports(true);
       else setFailure(errorLine(e));
     } finally {
       if (mounted.current) setBusy(false);

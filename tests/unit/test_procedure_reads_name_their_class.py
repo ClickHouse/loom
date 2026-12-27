@@ -504,7 +504,9 @@ def test_a_located_procedure_names_the_class_its_row_is_read_by(
     """`procedure.locate` serves the procedure's name, the node the agent is at, the
     transitions ahead, the notes on them and one text of them all: a copied procedure's
     are fenced, and the ids and the tool name a call sends back to name a node are left
-    as they are."""
+    as they are. Of a failed run's note the fence wraps the note, the agent that
+    reported it and the step the run came from, which its recorder wrote, and leaves the
+    node it ended on and the server's time."""
     _stub_row(monkeypatch, stored)
 
     async def _notes(**_k: Any) -> list[dict[str, Any]]:
@@ -531,7 +533,15 @@ def test_a_located_procedure_names_the_class_its_row_is_read_by(
     for field in ("condition", "guidance", "pitfalls"):
         assert hop[field] == _fenced(field, SAID)
     assert (hop["src"], hop["dst"], fenced["dominant_next"]) == ("t", "d", ["d"])
-    assert fenced["failure_notes"][0]["note"] == _fenced("note", SAID)
+    assert fenced["failure_notes"] == [
+        {
+            "src": _fenced("src", "t"),
+            "dst": "d",
+            "note": _fenced("note", SAID),
+            "agent": _fenced("agent", "a"),
+            "ts": "2026-05-17",
+        }
+    ]
 
 
 def test_a_located_procedure_serves_the_calling_agent_s_two_run_counts_alone(

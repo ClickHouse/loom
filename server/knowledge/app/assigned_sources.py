@@ -65,7 +65,7 @@ import logging
 import uuid
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
 
 import pydantic
 
@@ -452,14 +452,20 @@ def _request(input: WorkerAssignFields) -> _Request:
     )
 
 
-async def _planned(request: _Request) -> _Plan:
+async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
     """The checks an assignment and its preview make against what is stored, in one
-    order, and what the assignment then writes. It writes nothing itself."""
+    order, and what the assignment then writes. It writes nothing itself. An assignment
+    `over_mcp`, under the sources lease, reads the held source as its person check did
+    (`_require_bound_over_mcp`)."""
     row = request.row
+    held: KnowledgeSource | None
     with sequential_reads():
         await _require_place(row.org, row.namespace, row.worker_subject, request.trust)
         await _require_fleet()
-        held = await store.get_source(row.org, row.namespace, request.name)
+        if over_mcp:
+            held = await _require_bound_over_mcp(request)
+        else:
+            held = await store.get_source(row.org, row.namespace, request.name)
     assigned = held if held is not None and domain.is_assigned(held) else None
     if assigned is not None and not request.access_sent:
         row = _kept(request, assigned)
@@ -636,7 +642,7 @@ async def _owner_card(plan: _Plan, sent: Mapping[str, Any]) -> CardRow | None:
     return await catalog_admin.stored_card(plan.row)
 
 
-def _bound_on(held: KnowledgeSource | None, digest: str) -> bool:
+def _bound_on(held: KnowledgeSource | None, digest: str) -> TypeGuard[KnowledgeSource]:
     """Whether `held` is an assignment of the worker profile `digest`."""
     return (
         held is not None
@@ -715,8 +721,7 @@ async def handle_knowledge_source_worker_assign(
     async with source_ops.sources_lease(input.org, input.namespace):
         # Under the lease nothing else writes this namespace's sources, and an agent's
         # share waits for it, so the checks hold until the insert.
-        await _require_bound_over_mcp(request)
-        plan = await _planned(request)
+        plan = await _planned(request, over_mcp=call_transport() == "mcp")
         await _require_confirmed(plan, input.preview_sha256)
         stored = await _owner_card(plan, {**owner, **sent})
         # Before any write: a refused mailbox writes nothing.
@@ -788,20 +793,19 @@ async def handle_knowledge_source_worker_assign(
     )
 
 
-async def _require_bound_over_mcp(request: _Request) -> None:
-    """Over MCP, refuse under the lease an assignment that binds the source to another
-    digest than the one it holds now. MCP's person check (`assign_person_fields`)
-    admitted the call on the source it read before the lease, and a person may have
-    rebound or removed the source since: writing the call then would put back the digest
-    that person moved away from. It runs before the plan, whose checks of a new digest's
-    revision would otherwise answer for a field MCP never serves. Its read is a decision
-    statement, as the person check's is."""
-    if call_transport() != "mcp":
-        return
+async def _require_bound_over_mcp(request: _Request) -> KnowledgeSource:
+    """The source an assignment over MCP changes, read under the lease; refused when it
+    is no longer bound to the digest the call sends. MCP's person check
+    (`assign_person_fields`) admitted the call on the source it read before the lease,
+    and a person may have rebound or removed the source since: writing the call then
+    would put back the digest that person moved away from. The plan reads the source
+    from here, before its checks of a new digest's revision, which would otherwise
+    answer for a field MCP never serves. Its read is a decision statement, as the person
+    check's is."""
     with sequential_reads(), ch.decision_reads():
         held = await store.get_source(request.row.org, request.row.namespace, request.name)
     if _bound_on(held, request.config.profile_digest):
-        return
+        return held
     # The MCP transport adds the `instead` text its own person-field check answers
     # (`person_field_instead`).
     raise AuthInsufficientError(

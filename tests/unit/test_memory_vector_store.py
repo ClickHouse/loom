@@ -9,8 +9,9 @@ no longer holds) counted live, or a live head counted dead; a recall check that 
 the vector's own key or reads across the scopes' partitions; partition rows not
 told apart by scope; a key row for a head whose key vector has another width, a key row
 that carries the value vector, a recall check that mixes the legs, a spread that leaves
-the smaller leg out, and a search's candidates that read another scope or return a key
-once per row.
+the smaller leg out, a search's candidates that read another scope or return a key
+once per row, and a write's rows that fold a key's legs, or a count of its writer's rows
+that counts key rows or another user's.
 """
 
 from __future__ import annotations
@@ -315,3 +316,28 @@ def test_a_searchs_candidates_are_one_scopes_keys_once_each(tmp_path: Path) -> N
     query = [1.0] + [0.0] * (WIDTH - 1)
     rows = ch.run(repo.CANDIDATES, org="o", ns="n", model="m", scope="private", q=query, c=10)
     assert [(r["memory_key"], int(r["n"])) for r in rows] == [("both", 2), ("value", 1)]
+
+
+@needs_clickhouse
+def test_a_writes_rows_are_one_scopes_rows_each_with_its_leg_and_its_writers_count_apart(
+    tmp_path: Path,
+) -> None:
+    """A conflict read's rows are one scope's index rows, nearest first, each with its
+    leg and none folded, so the read can weigh value rows alone; the scope's value rows
+    count apart from its key rows, under a writer's user term or none."""
+    ch = _Local(tmp_path)
+    ch.row("both", 1, axis=1, kdim=WIDTH, kaxis=0, kturn=0.2)
+    ch.row("value", 1, turn=0.5)
+    ch.row("shared", 1, agent="_shared", scope="shared")
+    ch.run(repo.FILL, **_params("", _all()["upto"]), rows=9)
+    query = [1.0] + [0.0] * (WIDTH - 1)
+    of = {"org": "o", "ns": "n", "model": "m", "scope": "private"}
+    rows = ch.run(repo.LEG_ROWS, **of, q=query, c=10)
+    assert [(r["memory_key"], r["leg_name"]) for r in rows] == [
+        ("both", "key"),
+        ("value", "value"),
+        ("both", "value"),
+    ]
+    writer = repo._scope_rows(["user_id = {scope_uid:String}"])
+    assert int(ch.run(repo._scope_rows(), **of)[0]["n"]) == 2
+    assert [int(ch.run(writer, **of, scope_uid=u)[0]["n"]) for u in ("u", "v")] == [2, 0]

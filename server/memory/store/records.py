@@ -210,7 +210,7 @@ KIND_RECORD_HISTORY_PER_WRITER = 200
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id, source_class,
+  identity_agent, user_id, session_id, source_class, version,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
@@ -235,10 +235,13 @@ WHERE org = {org:String}
 LIMIT 1000"""
 
 # Under Postgres, the versions the pairs name that no head holds, from the history: each
-# record id's newest version (the row FINAL would keep), while it is active or superseded
-# and not tombstoned. No FINAL: the sort key (org, namespace, schema_name, memory_key,
-# record_id, version) bounds the read to the pairs. The newest version's columns travel in
-# one tuple, so a NULL among them is kept.
+# record id's newest version, while it is active or superseded and not tombstoned. No
+# FINAL: the sort key (org, namespace, schema_name, memory_key, record_id, version) bounds
+# the read to the pairs. A version `loom reconcile` sent again with its writer's label is
+# two rows with different label columns until a merge, and argMax takes either, so the
+# label condition may judge the record by the copy sent first, as it did before the
+# reconcile. The newest version's columns travel in one tuple, so a NULL among them is
+# kept.
 _DECISION_HISTORY_VERSIONS = """
 SELECT rid, memory_key, v.1 AS record_json, v.2 AS valid_at, v.3 AS created_at,
   v.4 AS identity_agent, v.5 AS user_id, v.6 AS session_id, v.9 AS source_class
@@ -361,9 +364,12 @@ LIMIT {lim:UInt32}"""
 # latest (its stated time, else its write time), then the one first written latest; its
 # version is the one it was first written at, so a rewrite in place never moves it. The
 # ordinal is the highest `revision` a record stores, else the record ids written at the
-# key (one per decision.record or decision.outcome write). No FINAL: a version read twice
-# is the same (record_id, version). No Nullable column is an argMax argument: argMax skips
-# a NULL one. The names alone prune the versions (`/*key*/`); the label condition applies
+# key (one per decision.record or decision.outcome write). No FINAL: an exact replay of a
+# version reads the same; a version `loom reconcile` sent again with its writer's label is
+# two rows with different label columns until a merge, and an argMax over the tied
+# versions takes either, so the label condition may judge the key by the copy sent first,
+# as it did before the reconcile. No Nullable column is an argMax argument: argMax skips a
+# NULL one. The names alone prune the versions (`/*key*/`); the label condition applies
 # to the newest record's label columns once the key is resolved (`/*label*/`), so a hidden
 # newest record hides the key and never brings back the record before it. Each level
 # selects those columns only while the condition reads them (`/*newest_label*/`).
@@ -477,6 +483,9 @@ class DecisionRecord(NamedTuple):
     # The class the record stores; '' for a record an older build wrote. A decision whose
     # writer's row is absent is read by it.
     source_class: str = ""
+    # The record row's stored version, which an in-place rewrite of it is conditioned on
+    # (`RecordChange.read_version`); 0 from a read that does not take it.
+    version: int = 0
 
     @property
     def made_at(self) -> datetime:
@@ -867,7 +876,9 @@ async def kind_record_history(
 _KEY_VERSIONS_MAX = 200_000
 # The version each record of the keys was first written at, read from the record-time
 # history on its sort-key prefix (org, namespace, schema_name, memory_key). Each version is
-# a row of its own, read under the request's label condition.
+# a row of its own, read under the request's label condition; a version `loom reconcile`
+# sent again with its writer's label is two rows until a merge, and the copy sent first
+# still counts under its own label columns, as it did before the reconcile.
 _FIRST_VERSIONS = """
 SELECT toString(record_id) AS rid, min(version) AS first_version
 FROM loom.memory_record_versions
@@ -940,8 +951,8 @@ async def active_decision_records(
     *,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The active decision records under `keys`, the keys bound a slice at a time; under
-    Postgres the keys' heads."""
+    """The active decision records under `keys`, each with its stored version, the keys
+    bound a slice at a time; under Postgres the keys' heads."""
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -965,6 +976,7 @@ async def active_decision_records(
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
             r["valid_at"],
             str(r.get("source_class") or ""),
+            int(r.get("version") or 0),
         )
         for r in rows
     ]

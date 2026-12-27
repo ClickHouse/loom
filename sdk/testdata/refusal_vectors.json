@@ -475,7 +475,7 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: description_lint",
           "reason": "description_lint",
-          "finding": "x",
+          "findings": "x",
           "category": "input",
           "retryable": false,
           "next_step": "Remove the named text or link, then save again."

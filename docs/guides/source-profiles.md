@@ -610,13 +610,14 @@ group `n`, each as `backport_rule_invalid` with `field` naming the rule and its 
 (`profile.backports[2].title`). A change that does not send them leaves the stored rules
 unchecked, so a rule only a later version compiles does not hold back the source's other
 edits. Backport rules on a source of another kind are refused either way
-(`backports_kind`). An apply or a dry run that changes the backport rules, unless it
-removes them all, waits until every server runs a version that derives them (503
-`rollout_incomplete`, retried after 30 seconds).
+(`backports_kind`). An add that stores backport rules, and an apply or an update's dry
+run that changes them to a non-empty list, wait until every server runs a version that
+derives them (503 `rollout_incomplete`, retried after 30 seconds). An add's dry run does
+not wait.
 
 ## Preview, then apply
 
-A dry run checks the change and previews it on a stable sample of up to 200 of the
+A dry run checks the change and previews it on a sample of no more than 200 of the
 source's stored items that you can read, with nothing written: the rule ids it adds,
 removes and changes, the links each item would gain, keep with a new authority, trust
 entry or attributes, and lose (up to 50 items and 20 links of each), and the counts of
@@ -646,10 +647,12 @@ change still strips text and reads blocks over the whole stored text, so the pre
 list fewer strips and blocks than a write under the change gives, such as a block
 written as an HTML comment, with the links and facet values that block gives. A range
 check in a preview reads the highest number among the sampled items you can read. Of a
-mirrored source, the sample holds only the copies search and listing show you. A dry run
-leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as a
-read of the item would. Each listed item names its `source_class`, and over MCP what the
-preview quotes of a copied item (its title, matches and the text around them, keys,
+mirrored source, the sample is the first 200 copies your listing of the source shows
+you, newest written first; of any other source, a stable sample of up to 200 items you
+can read. An item written again or deleted while the dry run plans it is left out. A dry
+run leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as
+a read of the item would. Each listed item names its `source_class`, and over MCP what
+the preview quotes of a copied item (its title, matches and the text around them, keys,
 facet values, stripped passages and block authors) is fenced as the item's own text is
 ([provenance](../features/provenance.md#copied-text-reaching-a-model)). A writer of the
 namespace may preview a change, and a namespace administrator applies it. A refused rule

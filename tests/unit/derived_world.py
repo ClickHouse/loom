@@ -375,7 +375,7 @@ class DerivedWorld:
             return len(held)
 
         def erasing(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-            return [r for r in rows if r["scope_type"] == waits_store.DERIVED_SCOPES[0]]
+            return [r for r in rows if r["scope_type"] == waits_store.DERIVED_ERASE]
 
         async def derived_wait_counts(
             org: str, erasure_ids: Sequence[str], *, kept: str, per_item: str, **kw: Any

@@ -304,7 +304,7 @@ def _patch_mentor_reads(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> Non
     )
 
     async def agent_read(identity: tuple[str, str, str], window_seconds: int, scope: Any) -> Any:
-        key = (*identity, window_seconds, mentor._scope_key(scope))
+        key = (*identity, window_seconds, None if scope is None else mentor._scope_key(scope))
         read = mentor._AgentRead(profile, set(), key)
         mentor._reads.put(key, read)
         return read

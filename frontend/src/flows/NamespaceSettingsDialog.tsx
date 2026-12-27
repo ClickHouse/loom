@@ -13,10 +13,10 @@ import {
 } from "../api";
 import { type PrefixEdit, prefixesAfter } from "../api/documentRules";
 import { useStore } from "../lib/state";
-import { isNamespaceAdmin } from "../lib/role";
-import { canUpdateNamespace, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
+import { isNamespaceAdmin, rowRole } from "../lib/role";
+import { restrictedMisses, restrictedReason, roleOnRepository } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
-import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
+import { holdsDirectRow, loadingLine, manageLine, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
@@ -120,28 +120,35 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // wants the grant even under an admin claim). Null until read, and on a failed read.
   const grants = useGrantRows(org, open);
   const rows = grants.rows;
+  // Repository mode: a code index shows only what applies to read-only source —
+  // description, the join rule, danger zone.
+  const isRepo = ns?.kind === "code";
+  // A repository's settings and its Delete go by the repository's own role, as its Access
+  // tab reads it: an org or platform admin's own reach covers no repository, and neither
+  // namespace.register nor namespace.delete is an op that administers access. A role not
+  // known there is not admin.
+  const repositoryAdmin = isRepo && roleOnRepository(whoami, rows, namespace, org) === "admin";
   // The restricted gate (`restrictedMisses`) decides both settings and Delete on a restricted
   // row; elsewhere namespace.register's update path also admits the owner of an
   // auto-registered row, and namespace.delete needs ADMIN on the namespace.
   const restricted = ns?.classification === "restricted";
   const misses = restricted ? restrictedMisses(whoami, rows, { org, namespace }) : [];
-  const canManage = restricted ? misses.length === 0 : canUpdateNamespace(whoami, rows, { org, namespace }, ns);
   // An admin of the namespace: it deletes the namespace, and alone reads and changes its
   // attribution opt-out list, which the owner completing the registration does not.
-  const admin = restricted ? misses.length === 0 : isNamespaceAdmin(whoami, rows, namespace);
+  const admin = restricted ? misses.length === 0 : isRepo ? repositoryAdmin : isNamespaceAdmin(whoami, rows, namespace);
+  // The server's answer for the owner a first write named, which ends once someone joins.
+  const canManage = admin || (!restricted && !!ns?.completes_registration);
 
-  // Repository mode: a code index shows only what applies to read-only source —
-  // description, the join rule, danger zone.
-  const isRepo = ns?.kind === "code";
   // A repository's admins are its maintainers, and it is named by its label.
   const name = isRepo ? (label ?? namespace) : namespace;
   const adminWord = isRepo ? "maintainer" : "admin";
+  const row = rows?.find((r) => r.namespace === namespace);
   const needsAdmin = manageLine(
     whoami,
     holdsDirectRow(rows, namespace),
     isRepo,
     name,
-    rows?.find((r) => r.namespace === namespace)?.token_role,
+    whoami && rows && row ? rowRole(whoami, row, rows) : null,
   );
 
   // Why the fields are locked. While the grants or whoami are unread (or the read failed),
@@ -152,7 +159,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const lockedReason = restricted
     ? restrictedReason(grants, whoami, { org, namespace }, { name, adminWord, what: "its settings" })
     : unread
-      ? unreadLine(grants.loading || !whoami, name)
+      ? grants.loading || !whoami
+        ? loadingLine(name, namespace)
+        : unreadLine(false, name)
       : needsAdmin;
 
   // The answer, or null for a save that failed and was said. A control that saves a field

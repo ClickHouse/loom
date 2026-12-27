@@ -165,6 +165,7 @@ LITE_IT_ARGS = tests/integration -q -n auto \
 	--ignore=tests/integration/test_mirror_checked_list_http.py \
 	--ignore=tests/integration/test_per_item_reads.py \
 	--ignore=tests/integration/test_collection_per_item_limits.py \
+	--ignore=tests/integration/test_sdk_per_item_recall.py \
 	--ignore=tests/integration/test_cross_principal_leakage.py \
 	--ignore=tests/integration/test_read_scope_isolation.py
 test-integration-lite:
@@ -183,7 +184,7 @@ SDK_ADAPTERS_RESOLUTION ?= highest
 # The adapters typed through structural twins need no extra: every venv checks them too.
 SDK_ADAPTERS_NO_EXTRA = $(addprefix sdk/python/loom/integrations/,__init__.py langgraph.py strands.py)
 test-sdk-adapters: $(addprefix test-sdk-adapter-,$(SDK_ADAPTER_EXTRAS))
-.PHONY: test-sdk-mastra-memory test-sdk-mastra-memory-live
+.PHONY: test-sdk-mastra-memory test-sdk-mastra-memory-live test-sdk-stores-live
 test-sdk-mastra-memory:
 	npm --prefix sdk/typescript run test -- src/integrations/mastra-memory.test.ts
 
@@ -191,6 +192,12 @@ test-sdk-mastra-memory-live:
 	@test -n "$(LOOM_BASE_URL)" || (echo "LOOM_BASE_URL must name the task's Loom server"; exit 1)
 	@test -n "$(LOOM_API_KEY)" || (echo "LOOM_API_KEY must authorize the test namespace"; exit 1)
 	npm --prefix sdk/typescript run test:integ -- test/integ/mastra-memory.test.ts
+
+# The TypeScript stores' reads of their own rows; a session turns conversation recording on.
+test-sdk-stores-live:
+	@test -n "$(LOOM_BASE_URL)" || (echo "LOOM_BASE_URL must name the task's Loom server"; exit 1)
+	@test -n "$(LOOM_API_KEY)" || (echo "LOOM_API_KEY must administer the test namespace"; exit 1)
+	npm --prefix sdk/typescript run test:integ -- test/integ/store-per-item.test.ts
 
 test-sdk-adapter-%: PY = $(abspath $(SDK_ADAPTERS_VENV))/$*/bin/python
 test-sdk-adapter-%: MODULE = $(subst -,_,$*)

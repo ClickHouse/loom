@@ -652,7 +652,11 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "supersedes": _A_KEY,
         "tags": _A_LABEL,
     },
-    "decision.review": {"memory_id": _A_KEY},
+    "decision.review": {
+        "audience": _A_SCOPE,
+        "memory_id": _A_KEY,
+        "proposed_revision_id": _A_KEY,
+    },
     "experiment.record": {
         "audience": _A_SCOPE,
         "depends_on": _A_KEY,
