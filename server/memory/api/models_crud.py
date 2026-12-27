@@ -149,10 +149,10 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # without a time field.
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`,
-    # `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience`
-    # and what marks a private note when set. A labelled row's answer also keeps its
-    # `label`. With a time field it also keeps `verdict`, `coverage`, `withheld` and
-    # `since`. An unknown name is a 422. Empty (the default) = every field.
+    # `unchanged`, `coverage` and `source_class`, and `resolved_from`, `next`, `searched`,
+    # `audience` and what marks a private note when set. A labelled row's answer also keeps
+    # its `label`. With a time field it also keeps `verdict`, `withheld` and `since`. An
+    # unknown name is a 422. Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
     # points to (its `duplicate_of`, same org and namespace, up to three
@@ -1054,7 +1054,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied):
 
 class MemoryDeleteInput(_Identity):
     # The key to delete: tried under this identity, then the same user's row under
-    # any agent.
+    # any agent. A person's token also deletes its own row of the key kept for that person
+    # under this agent and session, whatever user it is filed under.
     memory_key: str
 
 

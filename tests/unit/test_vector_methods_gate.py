@@ -13,7 +13,8 @@ threshold said to want clusters; a `clusters` row's mark not read from either st
 a fallback read for another class than documents, or a namespace's own choice not winning
 over the deployment's; a graph the documents default asks for served past the threshold
 with no verified generation, or not read as a graph whose clusters build and fallback
-apply, and one of the default with no graph asked for read as one, or given a generation.
+apply, and one of the default with no graph asked for read as one, or given a generation;
+a memory graph scope given the generation an earlier `ivf` method left.
 """
 
 from __future__ import annotations
@@ -169,6 +170,23 @@ def test_a_large_graph_with_a_verified_generation_serves_its_graph() -> None:
     assert (got.serving, got.phase, got.reason) == (vi.HNSW, "ready", None)
     # The generation the fallback reads through.
     assert got.generation == 3
+
+
+def test_a_memory_graph_scope_reads_no_generation() -> None:
+    """Memory builds no clusters for a graph and its fallback reads its exact path: a scope
+    set to `hnsw` reads generation 0, whatever the namespace-wide `generation` row an
+    earlier `ivf` method left names."""
+    left = methods.generation_value(4, "5e7f9a01")
+    values = state.SlotValues(
+        {
+            (NS, "method"): vi.HNSW,
+            (NS, "build"): vi.READY,
+            (NS, methods.slot("generation", "memory")): left,
+        }
+    )
+    for scope in ("", "private", "shared"):
+        got = methods.method_from(values, NS, "memory", scope)
+        assert (got.serving, got.generation) == (vi.HNSW, 0)
 
 
 def test_a_large_graph_the_class_default_asks_for_waits_for_its_clusters_too() -> None:
