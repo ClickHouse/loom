@@ -242,7 +242,7 @@ FROM {table}"""
 # journal row it points at, each document delivery not yet published, which holds its own
 # copy of the row, and every working-memory block, which ClickHouse never receives. One
 # pass over each: the delivery queues hold only what is still owed, not every head. Row
-# metadata alone; the suffix is a constant, as `_pg_reads` binds no parameters.
+# metadata alone; the suffix, a constant, is written into the statement.
 _PG_SHADOW = f"right(namespace, {len(naming.SHADOW_SUFFIX)}) = '{naming.SHADOW_SUFFIX}'"
 _PG_REMOVED = "coalesce({row}->'reach_removed', '[]'::jsonb) <> '[]'::jsonb"
 _PG_LABELLED_STATE = f"""

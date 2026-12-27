@@ -350,10 +350,12 @@ async def _disclosed_set(input: MemorySetInput, sent: Disclosure) -> MemorySetOu
     sent without `preview_sha256`, or with `dry_run`, it answers `disclosure_preview` from
     memory.set's dry run and stores nothing; a confirm stores the copy of the items its
     record names, then the write in its namespace without the items or a kept entry
-    (`disclosure.settled`), then audits and journals it. A confirm that merged into a row
-    the namespace already states stored nothing: refused 409 `already_stated`, with
-    nothing recorded, as a kept row's copy is. Sent with `proposed`, which no reader is
-    served until an admin accepts it, it is refused 422 before anything is read."""
+    (`disclosure.settled`), then audits and journals it. Its receipt names none of the
+    `derived_from` references sent. A confirm that merged into a row the namespace already
+    states stored nothing: refused 409 `already_stated`, with nothing recorded, as a kept
+    row's copy is. Sent with `proposed`, which no reader is served until an admin accepts
+    it, it is refused 422 before anything is read; one the namespace's review rule would
+    hold as a proposal is refused 403 `review_required` (`_review_outcome`)."""
     if input.proposed:
         raise ValidationError(disclosure.PROPOSED_TEXT, field="proposed")
     input.dry_run = input.dry_run or input.preview_sha256 is None
@@ -373,7 +375,9 @@ async def _disclosed_set(input: MemorySetInput, sent: Disclosure) -> MemorySetOu
     )
     if preview is None:
         subject = await disclosure.with_item_set(subject)
-    input._label = label
+    # The write's receipt is served to every reader of the target: it keeps none of the
+    # references sent, any of which can name an item or a row those readers are not served.
+    input._label = dataclasses.replace(label, derived_from=())
     input._disclosed = subject.items
     out = await handle_memory_set(input)
     if preview is not None:
@@ -1410,7 +1414,8 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> str:
     row is never one the commit check judges. A write stored apart (`_stored_in` of the
     label it stores) is never held for review, since no reviewer of the target may read
     what it was derived from: one that sends `proposed`, or that the rule would hold, is
-    refused 403 `review_required`."""
+    refused 403 `review_required`. So is a disclosure the rule would hold, before it stores
+    a row: it publishes its write, and its record would name a row no reader is served."""
     input = w.input
     apart = _stored_in(input, w.label) != input.namespace
     if apart and input.proposed:
@@ -1429,6 +1434,8 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> str:
         return ""
     if apart:
         raise _held_apart()
+    if input._disclosed is not None:
+        raise AuthInsufficientError(disclosure.HELD_TEXT, reason="review_required")
     w.input = input.model_copy(update={"proposed": True})
     return rule
 

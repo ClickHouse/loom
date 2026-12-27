@@ -3270,7 +3270,10 @@ The confirm then writes:
   merges into a row the target already states stores nothing, and its confirm is refused
   409 `already_stated` as a copy's is. A write sent with `proposed` is refused 422
   (`field: proposed`) before anything is read: no reader is served a proposal until an
-  admin accepts it.
+  admin accepts it. A write the target's review rule would hold as a proposal is refused
+  403 `review_required` before its row is stored. The write's own `memory.set` receipt
+  keeps none of the `derived_from` references sent, which can name an item or a row the
+  target's readers are not served.
 
 A write's disclosure (`memory.set`, and the copy of a kept row) is decided once, before
 the write takes a lock, over the items of the write's own label and of the version of its

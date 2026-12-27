@@ -4,7 +4,8 @@ keeps the label sets and removal entries its labelled writes stored there. Each 
 its table, which is not partitioned, copies every row as it is into Postgres, a removed set
 and a cleared entry too, leaves out the rows an unfinished erasure reaches and a key
 Postgres cannot store, and keeps the ClickHouse rows. A page of label sets copies the item
-sets they carry before them, and the last one the copies of items the disclosures name."""
+sets they carry before them, and the pages past the walk the copies of items the
+disclosures name."""
 
 from __future__ import annotations
 
@@ -197,57 +198,86 @@ def test_a_page_of_sets_copies_the_item_sets_they_carry_before_them(
 
 class DisclosedCH(ItemsCH):
     """`ItemsCH`, also answering the read of the item sets the disclosures' audit rows name
-    from `named`."""
+    from `named`, counted in `audits`."""
 
     def __init__(self, rows: list[dict[str, Any]], named: list[tuple[str, int]]) -> None:
         super().__init__(rows)
         self.named = named
+        self.audits = 0
 
     async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
         if "FROM loom.audit_log" in sql:
             assert "'memory.disclosed'" in sql
+            self.audits += 1
             return [{"org": org, "item_set": set_id} for org, set_id in self.named]
         return await super().query_all(sql, params, **kw)
 
 
-def test_the_last_page_of_sets_copies_the_items_the_disclosures_name(
+def test_the_sets_copy_then_copies_the_items_the_disclosures_name_by_pages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the copy of its items a disclosure's audit row names, which no label set
-    carries, stays in ClickHouse alone: under the Postgres authority the Disclosures list
-    would count its items as erased. The last page copies it in its transaction, before
-    the sets; an item of a mirror an unfinished erasure reaches is left out, as from any
-    item set. A page before the last reads none (the other cases' clients refuse it)."""
+    carries, stays in ClickHouse alone (under the Postgres authority the Disclosures list
+    would count its items as erased), or when one page copies every disclosure's items.
+    The walk's last page copies its sets and reads no audit row; the pages past it copy
+    `boot_copies.PAGE` disclosed sets each in (org, set id) order, from one audit read a
+    run, and the last ends the step. A run resumed past a set copies the rest. An item of
+    a mirror an unfinished erasure reaches is left out, as from any item set."""
     kept, gone = "acl-" + "a" * 24, "acl-" + "b" * 24
     ledger = [{"org": "acme", "scope_type": "namespace", "scope_value": gone}]
     ch = DisclosedCH(
         [
             _item(BIG, kept, "https://docs.example.com/a"),
             _item(BIG, gone, "https://docs.example.com/c"),
+            _item(5, kept, "https://docs.example.com/e"),
         ],
-        [("acme", BIG), ("acme", 0)],
+        [("acme", BIG), ("acme", 0), ("acme", 5)],
     )
 
     async def walk(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], None]:
         return [_set()], None
 
     monkeypatch.setattr(boot_copies, "walk", walk)
-    step = boot.MODE_STEPS[label_state_boot.SETS](ch, unfinished(ledger))
-    conn = Conn()
+    monkeypatch.setattr(boot_copies, "PAGE", 1)
 
-    async def run() -> int:
-        page = await step.page('["after"]')
-        assert page.insert is not None and page.last is None
-        return await page.insert(conn)
+    def run(after: str) -> tuple[Any, list[tuple[str, tuple[Any, ...]]]]:
+        step = boot.MODE_STEPS[label_state_boot.SETS](ch, unfinished(ledger))
+        conn = Conn()
+        pages: list[Any] = []
 
-    inserted = asyncio.run(run())
-    assert ch.asked == [[("acme", BIG)]]
-    (items_sql, items), (sets_sql, sets) = conn.sent
-    assert "loom.label_item_sets" in items_sql and "loom.label_sets" in sets_sql
-    _, ids, mirrors, uris, _ = items
-    assert [u64(i) for i in ids] == [BIG]
-    assert list(zip(mirrors, uris, strict=True)) == [(kept, "https://docs.example.com/a")]
-    assert inserted == len(sets[0]) == 1
+        async def pages_from(cursor: Any) -> None:
+            while True:
+                page = await step.page(cursor)
+                assert page.insert is not None
+                await page.insert(conn)
+                pages.append(page.last)
+                if page.last is None:
+                    return
+                cursor = page.last
+
+        asyncio.run(pages_from(after))
+        return pages, conn.sent
+
+    def copied(sent: tuple[str, tuple[Any, ...]]) -> list[tuple[int, str]]:
+        sql, (_, ids, _, uris, _) = sent
+        assert "loom.label_item_sets" in sql
+        return [(u64(i), u) for i, u in zip(ids, uris, strict=True)]
+
+    pages, sent = run('["after"]')
+    assert [json.loads(p) if p else p for p in pages] == [
+        {"disclosed": []},
+        {"disclosed": ["acme", 5]},
+        None,
+    ]
+    (sets_sql, sets), five, big = sent
+    assert "loom.label_sets" in sets_sql and len(sets[0]) == 1
+    assert copied(five) == [(5, "https://docs.example.com/e")]
+    assert copied(big) == [(BIG, "https://docs.example.com/a")]
+    assert ch.audits == 1 and ch.asked == [[("acme", 5)], [("acme", BIG)]]
+
+    pages, sent = run(json.dumps({"disclosed": ["acme", 5]}))
+    assert pages == [None] and [copied(s) for s in sent] == [[(BIG, "https://docs.example.com/a")]]
+    assert ch.audits == 2
 
 
 def test_the_removals_copy_keeps_a_cleared_entry_and_its_estimate(

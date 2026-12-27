@@ -527,6 +527,7 @@ class NewWrite:
     preview: DisclosurePreview | None = None
     out: Any = None
     steps: list[str] = field(default_factory=list)
+    written: Any = None
 
     def send(self, **fields: Any) -> Any:
         from server.memory.api.models_crud import MemorySetInput
@@ -565,6 +566,7 @@ def new_write(monkeypatch: pytest.MonkeyPatch) -> NewWrite:
 
     async def set_(input: Any) -> Any:
         w.steps.append("dry run" if input.dry_run else "written")
+        w.written = input
         return w.out
 
     async def record(subject: Any, published: Any) -> None:
@@ -590,6 +592,31 @@ def test_a_new_write_that_merges_is_refused_with_nothing_recorded(new_write: New
     assert refused.value.extra["reason"] == "already_stated"
     assert refused.value.extra["memory_key"] == "deploy-day"
     assert new_write.steps == ["stored", "written"]
+
+
+# Fails when a new write's receipt names a `derived_from` reference: the receipt of the
+# published row carries no label, so every reader of the target lists it, a viewer the
+# item's list leaves out too. The write keeps its label otherwise.
+def test_a_new_writes_receipt_names_no_reference(
+    new_write: NewWrite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from server.memory.api.models_crud import MemorySetOutput
+    from server.memory.app import labels, write
+
+    sent = (IDS[0], "memory:eng/plan")
+
+    async def label(input: Any, op: str) -> Any:
+        return replace(_label("eng"), derived_from=sent)
+
+    monkeypatch.setattr(write, "_write_label", label)
+    new_write.out = MemorySetOutput(version=1)
+    new_write.send(preview_sha256="0" * 64, derived_from=list(sent))
+    receipt = labels.audit_fields(new_write.written._label)
+    assert "derived_from" not in receipt
+    assert new_write.written._label == _label("eng")
+    assert new_write.steps == ["stored", "written", "recorded"]
 
 
 # Fails when a new write's preview stores the copy of its items, which no record would
@@ -624,3 +651,51 @@ def test_a_proposal_is_refused_with_nothing_read_or_recorded(
         new_write.send(proposed=True, **fields)
     assert refused.value.extra["field"] == "proposed"
     assert new_write.steps == []
+
+
+# Fails when a disclosure the namespace's review rule holds is stored as a proposal: no
+# reader is served it, yet its record would name it as published. A person who is no admin
+# of a namespace whose writers propose is refused, the preview too, and the write is not
+# made a proposal; an admin of it, and a namespace with no rule, are not held.
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_disclosure_the_review_rule_would_hold_is_refused(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+    from server.memory.domain import review_policy
+    from server.memory.store import review_gate
+
+    rules = {"eng": review_policy.NamespaceRules(writer_proposals="required")}
+    admin = False
+
+    async def read(_ch: Any, org: str, namespaces: Any) -> dict[str, Any]:
+        return {n: rules.get(n, review_policy.NamespaceRules()) for n in namespaces}
+
+    async def own_admin(org: str, namespace: str) -> bool:
+        return admin
+
+    monkeypatch.setattr(review_gate, "_writer", lambda: "human:ana@acme.example")
+    monkeypatch.setattr(review_gate, "_own_admin", own_admin)
+    monkeypatch.setattr(review_gate, "read", read)
+
+    def w() -> Any:
+        sent = MemorySetInput(
+            org="acme", namespace="eng", agent="a", memory_key="deploy", value="v", dry_run=dry_run
+        )
+        sent._disclosed = (P,)
+        return SimpleNamespace(input=sent, existing=None, restated=False, label=None)
+
+    held = w()
+    with pytest.raises(AuthInsufficientError) as refused:
+        asyncio.run(write._review_outcome(held, None))
+    assert refused.value.extra["reason"] == "review_required"
+    assert refused.value.message == disclosure.HELD_TEXT
+    assert held.input.proposed is False
+    admin = True
+    assert asyncio.run(write._review_outcome(w(), None)) == ""
+    admin = False
+    rules.clear()
+    assert asyncio.run(write._review_outcome(w(), None)) == ""

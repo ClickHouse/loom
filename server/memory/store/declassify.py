@@ -676,7 +676,8 @@ async def disclosed_sets(client: Any) -> set[tuple[str, int]]:
     """The (org, item set id) of the copy of its items each disclosure's audit row names,
     read by `client`: sets no label set carries (`labels.record_opaque_item_set`), which the
     first boot under the Postgres memory authority copies beside the label sets."""
-    rows = await client.query_all(_DISCLOSED_SETS_SQL, params={})
+    with ch.query_step_tag("memory.disclosed_sets"):
+        rows = await client.query_all(_DISCLOSED_SETS_SQL, params={})
     return {(str(r["org"]), int(r["item_set"])) for r in rows if int(r["item_set"])}
 
 

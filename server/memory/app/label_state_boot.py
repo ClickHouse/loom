@@ -10,10 +10,11 @@ removal entry the summary lacks would reach the readers the removal keeps it fro
 copies its table a page at a time in its key order (`boot_copies.walk`), every row as it is,
 a removed set and a cleared entry too, so an entry stored again keeps its estimate. A page of
 label sets brings the rows of the item sets its sets carry (`loom.label_item_sets`) in the
-same transaction: a set copied without them would load short and be read by no one. The last
-page also brings the copy of its items each disclosure's audit row names, which no label set
-carries (`labels.record_opaque_item_set`): the Disclosures list reads a disclosure's items
-through it, and would count them as erased without it.
+same transaction: a set copied without them would load short and be read by no one. Once the
+label sets are copied, the step copies the item set each disclosure's audit row names, which
+no label set carries (`labels.record_opaque_item_set`), as many sets a page as a page of
+label sets carries at most: the Disclosures list reads a disclosure's items through it, and
+would count them as erased without it.
 
 A row of a namespace an unfinished erasure will erase is left out: a namespace erasure
 names each target's shadow too, so a label set goes by its shadow's target. So is a label
@@ -31,6 +32,8 @@ Postgres restore to a point before a step passed runs it again from them.
 
 from __future__ import annotations
 
+import bisect
+import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
@@ -135,10 +138,23 @@ async def _item_rows(
     return storable
 
 
+# The key of a cursor past the walk of the label sets: the last disclosed (org, set id) the
+# step copied, [] before the first.
+_DISCLOSED = "disclosed"
+
+
+def _disclosed_cursor(last: Sequence[Any]) -> str:
+    """The cursor past the disclosed item set `last`, as JSON text, which escapes a NUL in an
+    org as the walk's cursor does."""
+    return json.dumps({_DISCLOSED: list(last)})
+
+
 def sets_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
-    """`heads_copied:label_sets`, with the item sets the copied sets carry, and on its last
-    page the copies of items the disclosures name (`declassify_store.disclosed_sets`)."""
-    step = _step(
+    """`heads_copied:label_sets`, with the item sets the copied sets carry, then the item
+    sets the disclosures name (`declassify_store.disclosed_sets`, read once a run),
+    `boot_copies.PAGE` sets a page in (org, set id) order. A page of those keeps the last
+    one it copied in its cursor, a JSON object that no cursor of the walk is."""
+    walk = _step(
         ch,
         unfinished,
         "loom.label_sets",
@@ -149,18 +165,25 @@ def sets_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         label_sets_pg.copy_sets,
         lambda sets: _carried_items(ch, unfinished, sets),
     )
+    disclosed: list[tuple[str, int]] | None = None
 
     async def page(after: Any) -> mode_steps.Page:
-        sets = await step.page(after)
-        if sets.last is not None:
-            return sets
-        disclosed = await _item_rows(ch, unfinished, await declassify_store.disclosed_sets(ch))
+        nonlocal disclosed
+        cursor = json.loads(after) if after is not None else None
+        if not isinstance(cursor, dict):
+            sets = await walk.page(after)
+            return sets if sets.last is not None else sets._replace(last=_disclosed_cursor(()))
+        if disclosed is None:
+            disclosed = sorted(await declassify_store.disclosed_sets(ch))
+        start = bisect.bisect_right(disclosed, tuple(cursor[_DISCLOSED]))
+        part = disclosed[start : start + boot_copies.PAGE]
+        rows = await _item_rows(ch, unfinished, set(part))
 
         async def insert(conn: Any) -> int:
-            await label_item_sets_pg.copy_rows(conn, disclosed)
-            return await sets.insert(conn) if sets.insert is not None else 0
+            return await label_item_sets_pg.copy_rows(conn, rows)
 
-        return mode_steps.Page(insert, None)
+        done = start + len(part) >= len(disclosed)
+        return mode_steps.Page(insert, None if done else _disclosed_cursor(part[-1]))
 
     return mode_steps.Step(page)
 

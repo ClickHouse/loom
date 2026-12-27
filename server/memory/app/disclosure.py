@@ -28,7 +28,10 @@ label and of the version of its key it is served; the write then stores its labe
 the items or a kept entry once that label is settled over the version it revises
 (`settled`), and a confirm whose version brought another item since is refused (409
 `preview_changed`). A write sent as a proposal is refused before anything is read (422,
-`field: proposed`): no reader is served a proposal until an admin accepts it.
+`field: proposed`): no reader is served a proposal until an admin accepts it. So is one the
+namespace's review rule would hold as a proposal, before its row is stored (403
+`review_required`). The write's own receipt keeps none of the `derived_from` references
+it sent: it is served to every reader of the target.
 
 A confirm stores a copy of its items under a random id before its write
 (`with_item_set`). Once the row is published, it writes one `memory.disclosed` audit row,
@@ -101,6 +104,11 @@ PROPOSED_TEXT: Final = (
     "A disclosure publishes the write to every reader of its namespace, and a proposal is "
     "served to none until an admin accepts it: send the write without proposed, or propose "
     "it without a disclosure."
+)
+HELD_TEXT: Final = (
+    "A disclosure publishes the write to every reader of its namespace, and this namespace "
+    "holds your writes as proposals until an admin accepts them: ask an admin of the "
+    "namespace to publish it, or propose it without a disclosure."
 )
 
 
