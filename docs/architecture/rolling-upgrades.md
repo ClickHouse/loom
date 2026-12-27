@@ -23160,6 +23160,23 @@ in ClickHouse as before.
      `tests/unit/test_mirror_names_refused.py` check N's side; the mixed-version gate does
      not check this rule.
 
+946. **An agent's mentor read under a label scope that is not plain is stored for the
+     deployment** (migration `473_scoped_advice.sql`; no wire field added or removed). N
+     stores such a read in `loom.scoped_advice` under the digest of the scope
+     (`LabelScope.digest`, the same in every process) and serves a reader only the row
+     stored under its own scope's digest; a read under a plain scope is in
+     `loom.stored_advice`, under the key and lease name N-1 uses, and N writes no other
+     row there. N-1's mentor neither reads nor writes the new table and reads
+     `loom.stored_advice` as before, so neither build serves a read counted under another
+     reader's scope, and no write waits for the fleet. During the upgrade an N-1 process
+     reads such a scope for itself, as before. A rollback below 473 needs no step and no
+     wait: N-1's mentor never reads the table, an org's deletion reaches it under either
+     build (`org_scope.org_tables` lists the live schema's org tables), and its rows,
+     counts with no memory content (`NO_MEMORY_CONTENT`), expire 7 days after they were
+     computed. `tests/unit/test_mentor.py`, `tests/unit/test_stored_advice.py` and
+     `tests/unit/test_label_scope.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

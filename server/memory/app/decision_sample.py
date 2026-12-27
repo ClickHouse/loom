@@ -13,11 +13,13 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Final
 
+from server.core.ch import decision_reads
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import served_content_sha256
 from server.memory.app.decision_trust import row_facts
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import People, read_people
-from server.memory.domain.lineage import EXTRACTOR_AGENT, quotes_from_json
+from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER, quotes_from_json
 from server.memory.domain.review_state import (
     ReviewOutcome,
     ReviewRecord,
@@ -26,6 +28,7 @@ from server.memory.domain.review_state import (
     live_reviews,
     standing_reject,
 )
+from server.memory.domain.sensitive_retention import lapsed
 from server.memory.store import decision_reviews, records
 from server.memory.store.decision_sample import edges_on_items
 from server.memory.store.decision_sample import mined_candidates as mined_candidates
@@ -137,13 +140,31 @@ async def mined_on_items(
     return out
 
 
-async def records_read(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
-    """The `keys` of `namespace` whose active decision record the request's label
-    condition keeps: a sampled decision's lineage is named only with its record read under
-    the reader's scope. No key, no read."""
-    if not keys:
+async def served_decisions(
+    org: str, namespace: str, refs: Iterable[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The `(memory_key, memory_id)` pairs of `refs`, each a decision the extractor mined
+    (`mined_candidates`), whose row the request reads in `namespace` as `memory.get_by_id`
+    serves it: the extractor's live row at the key holds that id, the request's label
+    scope admits that row (`heads_by_ids`), and it is not a `high` row past its retention
+    (`lapsed`). A sampled decision's id, key and lineage are named only while the
+    decision is served to the reader, so one purged or deleted is not read, whichever
+    writer's record holds its key, nor one whose key the extractor holds under a new id,
+    nor one whose row carries a removal the reader does not hold. The read decides
+    whether an item is listed or its claim released, so its statements are decision
+    statements. No ref, no read."""
+    asked = set(refs)
+    if not asked:
         return set()
-    return {r.memory_key for r in await records.active_decision_records(org, namespace, list(keys))}
+    with decision_reads():
+        heads = await heads_by_ids(org, namespace, sorted({mid for _, mid in asked}))
+    now = naive_utc_now()
+    return {
+        (head.memory_key, memory_id)
+        for memory_id, head in heads.items()
+        if (head.agent, head.user_id, head.session_id) == EXTRACTOR_WRITER
+        and not lapsed(head.sensitivity, head.expires_at, now)
+    } & asked
 
 
 async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
@@ -219,6 +240,6 @@ __all__ = [
     "mined_candidates",
     "mined_on_items",
     "people_stated",
-    "records_read",
     "reviews",
+    "served_decisions",
 ]

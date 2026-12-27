@@ -309,6 +309,8 @@ async def _derive_edges(
 
             edges, misses = await off_loop(script_calls, pf, edges, misses)
         parser_count = len(edges)
+        if pf.lang == "go" and lane_context:
+            edges.extend(lane_context.get("go_range_reads", ()))
         if names.member_sites:
             edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))
         if pf.lang == "shell":
@@ -678,6 +680,68 @@ def _go_receiver_rows(
     return by_id, list(named.values())
 
 
+async def _go_rows(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    table: dict[str, list[tuple[str, str, str]]],
+    wanted: list[tuple[str, str]],
+) -> tuple[list[dict[str, Any]], dict[tuple[int, str], str], list[Edge]]:
+    """Check additional Go method paths in one bounded batch, preserving earlier reads."""
+    from server.code.domain.extract.go_range_fields import (
+        range_candidates,
+        range_elements,
+        range_owner,
+    )
+    from server.code.domain.extract.go_receivers import factory_receivers, verified_method_keys
+
+    factories = await off_loop(factory_receivers, pf, table) if b")." in pf.source else {}
+    extra: list[tuple[str, str]] = []
+    if factories and len(wanted) < 500:
+        known = set(wanted) | verified_method_keys(pf, [])
+        extra = list(dict.fromkeys(k for _, k in factories.values() if k not in known))[
+            : 500 - len(wanted)
+        ]
+    lookup = None
+    if wanted and len(wanted) + len(extra) < 500 and b"range" in pf.source:
+        try:
+            candidate = await off_loop(range_candidates, pf, table, wanted)
+            if candidate:
+                combined = list(dict.fromkeys(extra + candidate.extra))
+                if len(wanted) + len(combined) <= 500:
+                    lookup = candidate
+                    extra = combined
+        except Exception as exc:  # noqa: BLE001 — optional range analysis cannot drop ordinary edges
+            logger.warning("code ingest: Go range analysis failed for %s: %s", pf.path, exc)
+    keys = wanted[:500] + extra
+    if extra:
+        rows = await repo.symbols_by_keys(org, ns, keys, independent=extra)
+    else:
+        rows = await repo.symbols_by_keys(org, ns, keys) if keys else []
+    verified = verified_method_keys(pf, rows) if factories or lookup else set()
+    sites = {site: t for site, (t, k) in factories.items() if k in verified}
+    reads: list[Edge] = []
+    if lookup:
+        try:
+            request = await off_loop(range_owner, pf, lookup, rows, verified)
+            if request:
+                row, targets = request
+                cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
+                text = await _git_text(org, ns, row["path"], cap)
+                if text:
+                    found, reads = await off_loop(
+                        range_elements, row, lookup.sites, text, table, targets, pf
+                    )
+                    sites.update(found)
+        except Exception as exc:  # noqa: BLE001 — sibling failure must preserve the caller's edges
+            logger.warning("code ingest: Go range declarations failed for %s: %s", pf.path, exc)
+    if extra:
+        original = set(wanted[:500])
+        rows = [r for r in rows if (r["qualified_name"], r["symbol_id"]) in original]
+    return rows, sites, reads
+
+
 async def _go_lane_context(
     repo: CodeRepo,
     org: str,
@@ -718,9 +782,10 @@ async def _go_lane_context(
             "go",
         )
     wanted = candidate_method_keys(pf, name_table)
+    rows, sites, reads = await _go_rows(repo, org, ns, pf, name_table, wanted)
+    if reads:
+        lane_context["go_range_reads"] = reads
     if wanted:
-        # At most 500 keys a file, so one file's read stays bounded
-        rows = await repo.symbols_by_keys(org, ns, wanted[:500])
         own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
         lane_context["go_method_sigs"], rows = _go_receiver_rows(pf, name_table, rows, own)
         # The types each bound struct embeds, from its row
@@ -750,6 +815,8 @@ async def _go_lane_context(
             for r in rows
             if r.get("kind") == "type" and type_alias_target(str(r.get("signature") or ""))
         }
+    if sites:
+        lane_context.setdefault("go_type_elems", {}).update(sites)
     return lane_context
 
 
