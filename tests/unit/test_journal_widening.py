@@ -1328,7 +1328,10 @@ def test_the_label_settings_report_names_the_changes_an_admin_can_redo(
     [change] = run.report.widening
     assert change.members == {"default_label": ["vault"], "working_for": ["triage"]}
     assert "`namespace.register`" in change.redo and "`collection.settings_set`" in change.redo
-    assert "Governance tab" in change.redo
+    # Both places it sends the admin to are the tab the settings show under that name.
+    tabs = (ROOT / "frontend/src/flows/namespaceSettings/tabs.ts").read_text()
+    [title] = re.findall(r'^  governance: "([^"]+)",$', tabs, re.MULTILINE)
+    assert change.redo.count(f"on the {title} tab of the") == 2
 
 
 def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> None:

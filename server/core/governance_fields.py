@@ -1197,7 +1197,9 @@ class Redo:
     audit event names it to the people who read it."""
 
     label: str  # the change in plain words, which the dashboard prints for it
-    control: str  # the dashboard page, then its tab, that makes it; NO_CONTROL where none does
+    # the dashboard page, then its tab, that makes it; NO_CONTROL where no page of the
+    # sidebar does
+    control: str
     how: str  # who makes it again, and how
     self_service: bool = False  # the person the change served makes it again
 
