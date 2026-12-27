@@ -142,6 +142,8 @@ from server.memory.store.lookups import (
 from server.memory.store.reads import (
     CONTAINS_PREDICATE,
     EvidenceMarks,
+    HiddenKeys,
+    WriterKey,
     actors_by_key,
     clickhouse_head_versions,
     copy_hashes,
@@ -157,6 +159,7 @@ from server.memory.store.reads import (
     head_versions_by_keys,
     heads_by_ids,
     heads_by_ids_for_write,
+    hidden_keys,
     high_memory_ids,
     identity_tally,
     kept_row_count,
@@ -187,6 +190,7 @@ from server.memory.store.reads import (
     versions_above,
     versions_by_ids,
     whole_rows,
+    withheld_writer_keys,
 )
 from server.memory.store.records import (
     ActiveRecord,
@@ -393,8 +397,12 @@ __all__ = [
     "rows_at_keys",
     "whole_rows",
     "with_parent_classes",
+    "withheld_writer_keys",
+    "WriterKey",
     "evidence_marks",
     "EvidenceMarks",
+    "hidden_keys",
+    "HiddenKeys",
     "high_memory_ids",
     "identity_tally",
     "list_by_namespace",

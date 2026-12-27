@@ -687,6 +687,43 @@ withholds. `reads.rows_at_keys` takes its scope as an argument: a read that serv
 the request's, and a write passes the plain filter of the namespace it rewrites
 (`label_scope.every_row`).
 
+An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
+request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
+beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
+lists a link the same way. A page reads on past the items it leaves out until it holds
+`limit` items or the listing ends, and its cursor names the last item it serves, so neither
+a short page that says more follow nor the cursor, which any client can decode, tells of an
+item left out. A page still short after its scan budget refuses rather than answer short.
+Each list of links of `memory.backlinks`, newest first, reads on the same way
+(`filled_pages.filled`), so it holds `limit` links while the caller reads that many.
+A link with an end at a key the caller reads no row of is left out, and a chunk's links
+name only the keys the caller reads a row of (`reads.hidden_keys`). A chunk is cut from
+its parent key's row at the chunk's writer `(agent, user_id)`, in a session the chunk does
+not always name, so it is left out when the caller reads no row of that key, or does not
+read one of its writer's rows of it (`reads.withheld_writer_keys`). Both reads take every
+row of those keys in the namespace and its shadow under the plain filter, a deleted one
+included, and judge a key, or a writer's key, by its live rows, else by its newest deleted
+one (`label_scope.judged_rows`), each tested with `admits`. A tombstone carries the label
+of the row it replaced, so a link or a chunk that names a deleted row stays hidden from a
+caller who could not read it, and a key no row holds hides nothing. A link with an end at
+a session's digest key (`summary:<session>`) that no live row holds is also left out
+unless the session's latest digest is proved from rows the caller reads, since the link
+names the session and its place in the chain of digests (`link_ends.unserved_ends`). The
+`high` guard judges a chunk by every row it is linked to before those links are dropped,
+and the audit row of a chunk it would have held back names only the keys it serves.
+`memory.backlinks` checks the asked key before any other read, and when the caller is not
+served it, answers as for a key nothing names: `found` false, and nothing listed or counted.
+
+A session digest is served only while its source rows are, as [derived rows](#derived-rows)
+describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
+`memory.backlinks`, the search's session leg and a context pack's `runs` section) passes
+the request's scope to `summary_sources.current_summary_sources`, which takes it with no
+default, so each call names a scope or `None`. A count of every live digest would tell of
+those left out, so for a caller whose label scope leaves out rows of the namespace
+`memory.outline` counts the digests that caller reads, to one past its page, in
+`sessions_total`. For such a caller the search's session leg reads a shortlist twice as
+long, so the digests it leaves out do not crowd out readable ones ranked below them.
+
 The other labelled tables follow the same placement:
 
 - `conversations` is append-only, so a turn's condition applies to each row. A turn the
