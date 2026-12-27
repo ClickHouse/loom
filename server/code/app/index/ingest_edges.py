@@ -309,6 +309,8 @@ async def _derive_edges(
 
             edges, misses = await off_loop(script_calls, pf, edges, misses)
         parser_count = len(edges)
+        if pf.lang == "go" and lane_context:
+            edges.extend(lane_context.get("go_range_reads", ()))
         if names.member_sites:
             edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))
         if pf.lang == "shell":
@@ -633,7 +635,7 @@ async def _go_rows(
     pf: ParsedFile,
     table: dict[str, list[tuple[str, str, str]]],
     wanted: list[tuple[str, str]],
-) -> tuple[list[dict[str, Any]], dict[tuple[int, str], str]]:
+) -> tuple[list[dict[str, Any]], dict[tuple[int, str], str], list[Edge]]:
     """Check additional Go method paths in one bounded batch, preserving earlier reads."""
     from server.code.domain.extract.go_range_fields import (
         range_candidates,
@@ -667,6 +669,7 @@ async def _go_rows(
         rows = await repo.symbols_by_keys(org, ns, keys) if keys else []
     verified = verified_method_keys(pf, rows) if factories or lookup else set()
     sites = {site: t for site, (t, k) in factories.items() if k in verified}
+    reads: list[Edge] = []
     if lookup:
         try:
             request = await off_loop(range_owner, pf, lookup, rows, verified)
@@ -675,15 +678,16 @@ async def _go_rows(
                 cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
                 text = await _git_text(org, ns, row["path"], cap)
                 if text:
-                    sites.update(
-                        await off_loop(range_elements, row, lookup.sites, text, table, targets, pf)
+                    found, reads = await off_loop(
+                        range_elements, row, lookup.sites, text, table, targets, pf
                     )
+                    sites.update(found)
         except Exception as exc:  # noqa: BLE001 — sibling failure must preserve the caller's edges
             logger.warning("code ingest: Go range declarations failed for %s: %s", pf.path, exc)
     if extra:
         original = set(wanted[:500])
         rows = [r for r in rows if (r["qualified_name"], r["symbol_id"]) in original]
-    return rows, sites
+    return rows, sites, reads
 
 
 async def _go_lane_context(
@@ -726,7 +730,9 @@ async def _go_lane_context(
             "go",
         )
     wanted = candidate_method_keys(pf, name_table)
-    rows, sites = await _go_rows(repo, org, ns, pf, name_table, wanted)
+    rows, sites, reads = await _go_rows(repo, org, ns, pf, name_table, wanted)
+    if reads:
+        lane_context["go_range_reads"] = reads
     if wanted:
         lane_context["go_method_sigs"] = {
             str(r["symbol_id"]): str(r.get("signature") or "") for r in rows

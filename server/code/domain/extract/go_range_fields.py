@@ -11,17 +11,28 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from server.code.domain.extract.edges_treesitter import Edge
 from server.code.domain.extract.go_receivers import (
     _local_type,
+    _method_receiver,
     _package_path,
     unique_local_method_at,
 )
 from server.code.domain.extract.lang_go import go_build_constraint, parse_go
+from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import ParsedFile, node_text
 from server.code.domain.index.overlay_merge import build_constrained
 
-_Sites = dict[tuple[int, str], tuple[str, str]]
+
+@dataclass(frozen=True)
+class _Call:
+    field: str
+    method: str
+    field_line: int
+
+
+_Sites = dict[tuple[int, str], _Call]
 _Table = dict[str, list[tuple[str, str, str]]]
 
 
@@ -56,7 +67,9 @@ def _range_calls(loop: Any, src: bytes, params: dict[str, str]) -> tuple[str, _S
     name = node_text(left.named_children[1], src)
     if name in ("_", node_text(left.named_children[0], src)):
         return "", {}
-    field = node_text(right.child_by_field_name("field"), src)
+    field = right.child_by_field_name("field")
+    if field is None:
+        return "", {}
     sites: _Sites = {}
     # A new declaration, assignment or capture can shadow the range value.
     # Require every use to be a direct method call on its own line in the body.
@@ -74,7 +87,11 @@ def _range_calls(loop: Any, src: bytes, params: dict[str, str]) -> tuple[str, _S
             or (line + 1, name) in sites
         ):
             return "", {}
-        sites[line + 1, name] = field, node_text(sel.child_by_field_name("field"), src)
+        sites[line + 1, name] = _Call(
+            node_text(field, src),
+            node_text(sel.child_by_field_name("field"), src),
+            field.start_point[0] + 1,
+        )
     return owner, sites
 
 
@@ -84,6 +101,9 @@ def _loops(pf: ParsedFile) -> Iterator[tuple[str, _Sites]]:
         if fn.type not in ("function_declaration", "method_declaration") or fn.child_by_field_name(
             "type_parameters"
         ):
+            continue
+        # A generic receiver can declare a type parameter with the owner's name.
+        if fn.type == "method_declaration" and not _method_receiver(fn, pf.source)[1]:
             continue
         body = fn.child_by_field_name("body")
         if not body:
@@ -129,9 +149,9 @@ def range_candidates(
     sites: _Sites = {}
     owners: set[str] = set()
     for owner, calls in _loops(pf):
-        for key, (field, method) in calls.items():
-            if methods[method] > 1:
-                sites[key] = field, method
+        for key, call in calls.items():
+            if methods[call.method] > 1:
+                sites[key] = call
                 owners.add(owner)
     if len(owners) != 1:
         return None
@@ -142,7 +162,7 @@ def range_candidates(
         return None
     candidates = [
         (target, sid)
-        for method in {m for _, m in sites.values()}
+        for method in {call.method for call in sites.values()}
         for sid, target, kind in table[method]
         if kind == "function" and target.startswith(own + "::") and target.count("::") == 2
     ]
@@ -209,7 +229,7 @@ def range_elements(
     table: _Table,
     targets: dict[str, str],
     caller: ParsedFile,
-) -> dict[tuple[int, str], str]:
+) -> tuple[dict[tuple[int, str], str], list[Edge]]:
     """The named element of a direct slice or map, only at a proven call site."""
     pf = parse_go(row["path"], text.encode())
     qn = row["qualified_name"]
@@ -222,7 +242,7 @@ def range_elements(
         or structs[0].start_line != row.get("start_line")
         or structs[0].end_line != row.get("end_line")
     ):
-        return {}
+        return {}, []
     fields = _elements(pf, row["name"])
     # A type alias may point into another package. Require a unique local struct.
     counts = Counter(s.name for s in pf.symbols if s.qualified_name.count("::") == 1)
@@ -234,10 +254,32 @@ def range_elements(
         elif kinds and kinds != ["struct"]:
             local.discard(name)
     direct = unique_local_method_at(caller)
-    return {
-        site: t
-        for site, (field, method) in sites.items()
-        if (t := fields.get(field, "")) in local
-        and (method_qn := f"{own}::{t}::{method}") in targets
-        and not direct(site[0], (method_qn, targets[method_qn]))
-    }
+    caller_at = last_span_at(
+        [(s.start_line, s.end_line, s) for s in caller.symbols if s.kind == "function"]
+    )
+    declared = {s.qualified_name: s for s in pf.symbols if s.kind == "field"}
+    types = {}
+    reads = {}
+    for site, call in sites.items():
+        element = fields.get(call.field, "")
+        key = f"{own}::{element}::{call.method}"
+        if element not in local or key not in targets or direct(site[0], (key, targets[key])):
+            continue
+        field = declared.get(f"{qn}::{call.field}")
+        fn = caller_at(call.field_line)
+        if not field or not fn:
+            continue
+        types[site] = element
+        # A changed element type retires the field ID. Its readers must be
+        # re-derived even if the caller and both method IDs are unchanged.
+        reads[call.field_line] = Edge(
+            "reads",
+            fn.id,
+            field.id,
+            fn.qualified_name,
+            field.qualified_name,
+            caller.path,
+            call.field_line,
+            0.9,
+        )
+    return types, list(reads.values())

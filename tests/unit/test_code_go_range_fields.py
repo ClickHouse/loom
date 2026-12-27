@@ -42,6 +42,7 @@ async def _resolve(
     method_change=None,
     check_keys=None,
     extra=None,
+    full=False,
 ):
     files = {
         caller_path: caller,
@@ -65,6 +66,15 @@ async def _resolve(
     asked = []
 
     class Repo:
+        async def live_paths_present(self, org, ns, wanted):
+            return set(files).intersection(wanted)
+
+        async def name_candidates(self, org, ns, names):
+            return {name: table[name] for name in names if name in table}
+
+        async def return_types_for_qualified(self, org, ns, names):
+            return {}
+
         async def symbols_by_keys(self, org, ns, keys, *, independent=()):
             asked.append(keys)
             rows = []
@@ -99,6 +109,11 @@ async def _resolve(
 
     monkeypatch.setattr(ingest_edges, "_go_module_index", module_index)
     monkeypatch.setattr(ingest_edges, "_git_text", git)
+    if full:
+        stats = ingest_edges.FileIngestStats(caller_path)
+        edges, _ = await ingest_edges._derive_edges(Repo(), "o", "n", pf, caller_path, stats)
+        assert not stats.error
+        return edges
     ctx = await ingest_edges._go_lane_context(Repo(), "o", "n", pf, table)
     for org, ns, path, cap in reads:
         assert (org, ns, path) == ("o", "n", owner_path)
@@ -453,3 +468,57 @@ func (d *Deck) Play() { d.Next().Play() }
         (4, "a.audio::Track::Play", 0.9),
         (8, "a.audio::Track::Play", 0.9),
     ]
+
+
+@pytest.mark.parametrize("receiver", ["Mixer[Deck]", "*Mixer[Deck]"])
+async def test_generic_method_parameter_can_shadow_the_struct(monkeypatch, receiver):
+    caller = """package audio
+type Source interface { tracks(func(int, Clip) bool) }
+type Mixer[T Source] struct{}
+func (m MixerType) Mix(d Deck) {
+    for _, t := range d.tracks {
+        t.Play()
+    }
+}
+""".replace("MixerType", receiver)
+    assert await _resolve(monkeypatch, caller=caller) == ([], [])
+
+
+async def test_a_changed_field_queues_the_untouched_loop_for_repair(monkeypatch):
+    from server.code.app.index.dependent_pages import Scan
+
+    methods = _METHODS.replace("type Clip struct{}", "")
+    owner = _OWNER + "type Clip struct{}\n"
+    caller = _CALLER.replace("t.Play()", "t.Play()\n        t.Play()")
+
+    async def derive(text):
+        return await _resolve(monkeypatch, caller=caller, owner=text, methods=methods, full=True)
+
+    before = await derive(owner)
+    after = await derive(owner.replace("[]*Track", "[]*Clip"))
+
+    def check(edges, element):
+        assert [(e.line, e.to_qualified_name) for e in edges if e.edge_kind == "calls"] == [
+            (n, "a.audio::" + element + "::Play") for n in (4, 5)
+        ]
+        (read,) = [e for e in edges if e.edge_kind == "reads"]
+        assert (read.line, read.from_qualified_name, read.to_qualified_name) == (
+            3,
+            "a.audio::Mix",
+            "a.audio::Deck::tracks",
+        )
+        return read.to_symbol_id
+
+    retired = check(before, "Track")
+    assert retired != check(after, "Clip")
+
+    class Repo:
+        async def live_edges_to_symbols(self, org, ns, ids, *, edge_kinds, **kwargs):
+            return [
+                dict(path=e.path)
+                for e in before
+                if e.to_symbol_id in ids and e.edge_kind in edge_kinds
+            ]
+
+    (page,) = await Scan("retired", (retired,)).read(Repo(), "o", "n", 8)
+    assert page.paths == ["a/mix.go"]
