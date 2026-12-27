@@ -1411,13 +1411,10 @@ async def test_each_ops_list_holds_the_leg_and_its_page_restates_it(
 ) -> None:
     """The three searches park through one parker and their pages share one coverage.
     Fails when the list of one of them holds no leg for the section its answer left
-    partly searched, holds a leg of a section it parked no hit of, keeps the first
-    answer's hit count, or its page answers that section searched."""
+    partly searched, keeps the first answer's hit count, or its page answers that
+    section searched."""
     input, answer = _cut_search(op, reply_chars=900)
-    served = _partly_searched(section, "fanout_limit", hits=7)
-    # A leg of a section the cut parks no hit of is the first answer's alone.
-    served.legs.append(LegCoverage(leg="profile", state="partial", reason="fanout_limit"))
-    answer.coverage = served
+    answer.coverage = _partly_searched(section, "fanout_limit", hits=7)
     with parked.ref_book():
         _note_documents()
         call = await parked.park(
@@ -1437,7 +1434,67 @@ async def test_each_ops_list_holds_the_leg_and_its_page_restates_it(
     cov = parked.page_coverage(page, view="full")
     [leg] = [leg for leg in _legs(cov) if leg[0] == section]
     assert leg == (section, "partial", "fanout_limit", _UNREAD, len(page.hits(section)))
-    assert cov.complete is False and "profile" not in {leg.leg for leg in cov.legs}
+    assert cov.complete is False
+
+
+async def test_a_page_restates_every_leg_its_first_answer_did_not_search_whole(
+    monkeypatch: pytest.MonkeyPatch, parked_blobs: list[dict[str, Any]]
+) -> None:
+    """A page is no more complete than the answer it continues, whichever hits the cut
+    left out. Fails when a search whose vector search of the question ended at a tier,
+    cut after its memory hits, parks no memory leg; when its page, which reads documents
+    alone, lists no memory leg, counts a memory hit or answers complete; when the leg of
+    something no page reads, here the profile, is not listed again; or when a leg the
+    request narrowed away is."""
+    input = SearchInput(org=ORG, namespace=NS, query="launch plan", reply_chars=900)
+    memory = [_memory_hit("kept")]
+    served = present_coverage(
+        [
+            fanout_leg("memory", [], hits=1, ended_before=_UNREAD),
+            fanout_leg("knowledge", [], hits=2),
+            LegCoverage(leg="profile", state="cut_off", reason="deadline", hits=0),
+            LegCoverage(leg="conversations", state="skipped", reason="no_query"),
+        ],
+        empty=False,
+        view="full",
+    )
+    answer = SearchOutput.model_validate(
+        {
+            "memory": {"results": [h.model_dump(mode="json") for h in memory]},
+            "knowledge": {
+                "results": [_document("doc-ref-1", "doc://a"), _document("doc-ref-2", "doc://b")]
+            },
+            "coverage": served,
+        }
+    )
+    answer._memory_hits, answer._memory_home = memory, NS
+    with parked.ref_book():
+        _note_documents()
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=2
+        )
+    assert call is not None
+    blob = parked_blobs[-1]["blob"]
+    assert {ref["section"] for ref in blob["refs"]} == {"knowledge"}
+    assert blob.get("legs") == {
+        "memory": _parked_leg("tier_stop"),
+        "profile": {"state": "cut_off", "reason": "deadline"},
+    }
+
+    async def serve(name: str, asked: Any, blob: Any, refs: Any) -> Any:
+        return [(i, {"key": i}) for i, _ in refs], 0, []
+
+    monkeypatch.setattr(parked, "_serve_section", serve)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    page = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+    assert page is not None and page.hits("memory") == [] and len(page.hits("knowledge")) == 2
+    cov = parked.page_coverage(page, view="full")
+    assert _legs(cov) == [
+        ("memory", "partial", "tier_stop", _UNREAD, 0),
+        ("knowledge", "searched", None, None, 2),
+        ("profile", "cut_off", "deadline", None, 0),
+    ]
+    assert cov.complete is False
 
 
 async def test_a_page_under_an_audience_words_no_leg_read_partly_for_it(
