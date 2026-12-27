@@ -12,7 +12,9 @@
  * applied shown to be skipped, the sentence for a file that changes nothing, a viewer's
  * preview, and the status line's sentence. Prune asked again when a re-plan retires more,
  * or when it is ticked again after a failed plan without it, and closed once the dialog
- * has gone, Apply busy through the plan a no to Prune starts, an earlier version removed
+ * has gone, Apply busy through the plan a no to Prune starts, a plan whose retiring was
+ * refused never shown or sent, Apply sending the request of the plan the table shows after
+ * a re-plan that failed, an earlier version removed
  * with the focus on the picker that replaces it, the controls that change what Apply sends
  * disabled through a running apply, and Cancel, Close and Escape once it is sent, a plan
  * that lost its connection said as a read, and at the org scope the reach above the table,
@@ -20,8 +22,9 @@
  * that reach is read, a failed or stalled reach plan said as a read that applied nothing, a
  * lost connection after the apply was sent said as a write that may have landed, Apply and
  * Skip refused held while a re-plan runs, a refused apply's moved term keeping its previewed
- * reach, Cancel, Close and Escape closing the dialog while that reach is read, which ends the
- * read and opens no confirm, and the scope named as "org acme".
+ * reach, the moved terms' sentence and the last failure kept through a cancelled reach
+ * confirm, Cancel, Close and Escape closing the dialog while that reach is read, which ends
+ * the read and opens no confirm, and the scope named as "org acme".
  */
 import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
@@ -642,9 +645,11 @@ describe("ApplyFileDialog", () => {
     await screen.findByRole("table");
     await userEvent.click(screen.getByRole("checkbox", { name: "Also retire terms not in the file" }));
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(3));
-    expect(screen.getByRole("button", { name: "Apply 2 changes" })).toHaveAttribute("aria-busy", "true");
+    // The table keeps the plan before the refused one.
+    const apply = screen.getByRole("button", { name: "Apply 1 change" });
+    expect(apply).toHaveAttribute("aria-busy", "true");
     await act(async () => unpruned(plan([ADD])));
-    expect(screen.getByRole("button", { name: "Apply 1 change" })).not.toHaveAttribute("aria-busy");
+    expect(apply).not.toHaveAttribute("aria-busy");
   });
 
   // Fails when a plan sent without Prune that fails leaves the earlier count agreed, so
@@ -728,6 +733,56 @@ describe("ApplyFileDialog", () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
     expect(confirm.mock.calls[1][0].title).toBe("Retire 2 terms not in the file?");
     expect(confirm.mock.calls[1][0].message).toContain("With no earlier version to compare with");
+  });
+
+  // Fails when Apply, after a re-plan that failed, sends the controls' new values with the
+  // `expect` of the plan the table still shows, which drops Loom's side of a term the
+  // earlier version merged, or when the table then offers Keep Loom's, which a plan with a
+  // base does not.
+  it("sends the plan the table shows when the plan without the earlier version fails", async () => {
+    const base = "format: loom-ontology/1\nterms: []\n";
+    const compared = plan([ADD, CHANGE]);
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(compared)
+      .mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL" }));
+    vi.mocked(applyOntology).mockResolvedValue({ ...compared, applied: { written: 2, skipped: [] } });
+    show();
+    await upload();
+    await screen.findByRole("table");
+    const input = screen.getByLabelText("Compare with an earlier version of the file", { selector: "input" });
+    await userEvent.upload(input, new File([base], "base.yaml"));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove the earlier version base.yaml" }));
+    expect(await screen.findByText("Could not check the file.")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Keep Loom's customer" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Apply 2 changes" }));
+    await waitFor(() => expect(applyOntology).toHaveBeenCalled());
+    const [, sent, expected] = vi.mocked(applyOntology).mock.calls[0];
+    expect(sent).toMatchObject({ document: DOCUMENT, base, prune: false });
+    expect(expected).toEqual(compared.expect);
+  });
+
+  // Fails when the plan a no to Prune refused is shown, or sent, once the plan without Prune
+  // fails: Apply would retire the terms the person said no to.
+  it("never shows or sends a plan whose retiring was refused, when the plan without Prune fails", async () => {
+    const first = plan([ADD]);
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(plan([ADD, row("deal", "retire")]))
+      .mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL" }));
+    vi.mocked(applyOntology).mockResolvedValue({ ...first, applied: { written: 1, skipped: [] } });
+    vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(false);
+    show();
+    await upload();
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Also retire terms not in the file" }));
+    expect(await screen.findByText("Could not check the file.")).toBeInTheDocument();
+    expect(screen.queryByRole("cell", { name: "deal" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Apply 1 change" }));
+    await waitFor(() => expect(applyOntology).toHaveBeenCalled());
+    const [, sent, expected] = vi.mocked(applyOntology).mock.calls[0];
+    expect(sent.prune).toBe(false);
+    expect(expected).toEqual(first.expect);
   });
 
   // Fails when Cancel, Close or Escape closes the dialog while the apply runs, so its answer
@@ -1041,7 +1096,42 @@ describe("ApplyFileDialog", () => {
       const confirm = await screen.findByRole("dialog", { name: "Apply 2 changes for 14 namespaces?" });
       await userEvent.click(within(confirm).getByRole("button", { name: "Apply 2 changes" }));
       await waitFor(() => expect(applyOntology).toHaveBeenCalled());
-      expect(vi.mocked(applyOntology).mock.calls[0][1].keepLoom).toEqual([]);
+      // Both send the request of the plan the table shows, not the Prune ticked since.
+      expect(vi.mocked(planOntology).mock.calls[2][1].prune).toBe(false);
+      expect(vi.mocked(applyOntology).mock.calls[0][1]).toMatchObject({ prune: false, keepLoom: [] });
+    });
+
+    // Fails when Apply clears the moved terms' sentence or the previous failure before the
+    // reach confirm answers: a Cancel there sends nothing, and the moved rows are still listed.
+    it("keeps the moved terms' sentence and the previous failure when the reach confirm is cancelled", async () => {
+      vi.mocked(planOntology).mockResolvedValue(orgPlan());
+      const moved = { ...CHANGE, action: "conflict" as const, cause: "changed_since_preview" };
+      vi.mocked(applyOntology)
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockRejectedValueOnce(new ApiError({ status: 422, detail: { reason: "plan_refused", rows: [moved] } }));
+      vi.spyOn(ConfirmDialog, "confirmAction")
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+      show(null, ORG);
+      await upload();
+      const apply = await screen.findByRole("button", { name: "Apply 2 changes" });
+      await userEvent.click(apply);
+      expect(await screen.findByText("Could not apply the file.")).toBeInTheDocument();
+      await userEvent.click(apply);
+      await waitFor(() => expect(apply).not.toHaveAttribute("aria-busy"));
+      expect(screen.getByText("Could not apply the file.")).toBeInTheDocument();
+      // A sent apply clears it; its refusal lists the moved term.
+      await userEvent.click(apply);
+      expect(await screen.findByText(/1 term changed in Loom after this preview/)).toBeInTheDocument();
+      expect(screen.queryByText("Could not apply the file.")).toBeNull();
+      const group = screen.getByRole("radiogroup", { name: "customer: usage_notes" });
+      await userEvent.click(within(group).getByRole("radio", { name: "Use the file's" }));
+      await userEvent.click(apply);
+      await waitFor(() => expect(apply).not.toHaveAttribute("aria-busy"));
+      expect(screen.getByText(/1 term changed in Loom after this preview/)).toBeInTheDocument();
+      expect(applyOntology).toHaveBeenCalledTimes(2);
     });
 
     // Fails when Cancel, Close or Escape cannot close the dialog while the reach of an org

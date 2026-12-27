@@ -17,7 +17,8 @@
  * sent, and at the org scope the reach stands above the table, Add confirms with the reach
  * of the ticked terms first, the status line says while that reach is read, a failed reach
  * plan is said as a read that added nothing, a lost connection after the terms were sent is
- * said as a write that may have landed, Cancel, Close and Escape close the dialog while
+ * said as a write that may have landed, the last failure stays through a cancelled reach
+ * confirm, Cancel, Close and Escape close the dialog while
  * that reach is read, which ends the read and opens no confirm, and every sentence names
  * the scope as "org acme".
  */
@@ -734,6 +735,25 @@ describe("StarterDialog", () => {
       expect(alert).toHaveTextContent("Could not add the starter vocabulary.");
       expect(alert).toHaveTextContent(LOST_CONNECTION);
       expect(alert).not.toHaveTextContent("Nothing was added.");
+      expect(applyOntology).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails when Add clears the previous failure before the reach confirm answers: a Cancel
+    // there sends nothing.
+    it("keeps the previous failure when the reach confirm is cancelled", async () => {
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add")], { reach: REACH }));
+      vi.mocked(applyOntology).mockRejectedValue(new TypeError("Failed to fetch"));
+      vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      show(null, [], ORG);
+      await pick(/^Engineering/);
+      const add = screen.getByRole("button", { name: "Add 1 term" });
+      await userEvent.click(add);
+      expect(await screen.findByText("Could not add the starter vocabulary.")).toBeInTheDocument();
+      await userEvent.click(add);
+      await waitFor(() => expect(ConfirmDialog.confirmAction).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-busy"));
+      expect(screen.getByText("Could not add the starter vocabulary.")).toBeInTheDocument();
       expect(applyOntology).toHaveBeenCalledTimes(1);
     });
 

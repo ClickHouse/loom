@@ -71,19 +71,21 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
 /**
  * Apply file, from the toolbar's More menu or the first-run block: a loom-ontology/1 file
  * planned against the namespace (`namespace.plan_ontology`) and shown in the review table,
- * then applied with the plan's `expect` (`namespace.apply_ontology`), so it writes exactly
- * what the table shows. Mode, Prune, a base and Apply to this namespace anyway re-plan; a
- * resolution, Keep Loom's and Skip refused are sent with Apply. A viewer previews: Apply is
- * unavailable with the apply op's role reason. No `source` is sent: a file record is for a
- * file a repository keeps, which the CI workflow applies. A busy server is tried once more
- * after its wait while planning; an apply that meets another save's claim on the
- * vocabulary is sent once more after 1 s. An apply refused for terms changed since the
- * preview, or refused now, shows those terms as the server planned them now, to be chosen
- * again or skipped, and the next apply expects them as Loom holds them now. A plan with no
- * row to review says the file changes nothing. The earlier version is read in the
- * file's format: a file picked in the other format drops it. A document fault shows the
- * faulty line in the document that holds it. At the org scope Apply first confirms where
- * what it sends reaches; a sent apply holds the dialog open until it answers.
+ * then applied as that plan's request with its `expect` (`namespace.apply_ontology`), so it
+ * writes exactly what the table shows, also after a re-plan that failed. Mode, Prune, a base
+ * and Apply to this namespace anyway re-plan; a resolution, Keep Loom's and Skip refused are
+ * sent with Apply. A viewer previews: Apply is unavailable with the apply op's role reason.
+ * No `source` is sent: a file record is for a file a repository keeps, which the CI
+ * workflow applies. A busy server is tried once more after its wait while planning; an
+ * apply that meets another save's claim on the vocabulary is sent once more after 1 s. A
+ * plan that retires more terms with Prune ticked is asked before it is shown. An apply
+ * refused for terms changed since the preview, or refused now, shows those terms as the
+ * server planned them now, to be chosen again or skipped, and the next apply expects them
+ * as Loom holds them now. A plan with no row to review says the file changes nothing. The
+ * earlier version is read in the file's format: a file picked in the other format drops
+ * it. A document fault shows the faulty line in the document that holds it. At the org
+ * scope Apply first confirms where what it sends reaches; a sent apply holds the dialog
+ * open until it answers.
  */
 export function ApplyFileDialog({
   scope,
@@ -104,6 +106,9 @@ export function ApplyFileDialog({
   const [prune, setPrune] = useState(false);
   const [retarget, setRetarget] = useState(false);
   const [plan, setPlan] = useState<OntologyPlan | null>(null);
+  // The request `plan` answered, which Apply sends: a re-plan that failed leaves the controls
+  // on values no shown plan answered, and the table's `expect` covers only this request.
+  const [shown, setShown] = useState<PlanRequest | null>(null);
   const [choices, setChoices] = useState<Choices>(() => new Map());
   const [filter, setFilter] = useState<PlanAction | null>(null);
   const [status, setStatus] = useState("");
@@ -114,8 +119,8 @@ export function ApplyFileDialog({
   // While the org apply's reach is read. The status line says so: a screen reader hears the
   // dialog's status region, not the app's, which the modal hides.
   const [checking, setChecking] = useState(false);
-  // How many plans run. Each may replace the table, so Apply and Skip refused wait for them:
-  // a press meanwhile would send the new request with the old table's `expect` and count.
+  // How many plans run. Apply and Skip refused wait for them: a plan that answers while an
+  // apply runs replaces the table that apply answers for.
   const [planning, setPlanning] = useState(0);
   const [changedSince, setChangedSince] = useState(0);
   // The retire count of the plan shown with Prune ticked, which the person agreed to.
@@ -159,18 +164,22 @@ export function ApplyFileDialog({
     try {
       const answer = await planOntology(scope, r);
       if (!mounted.current) return null;
+      // Asked before the plan is shown, as Apply sends the shown plan: a no unticks Prune,
+      // and the table keeps its plan while the plan without Prune runs.
+      if (!(await pruneAgreed(r, answer))) {
+        if (!mounted.current) return null;
+        setPrune(false);
+        return replan({ ...r, prune: false }, name);
+      }
       // Choices stay for the terms the new plan still lists: one now same or kept is there
       // again when a Mode change brings the change back.
       setChoices((c) => new Map([...c].filter(([key]) => answer.rows.some((row) => termKey(row) === key))));
       setPlan(answer);
+      setShown(r);
       setStatus(
         reviewable(answer) ? planSummary(answer) : docsText("ui.structure.review.nothing", { namespace: where }),
       );
-      if (await pruneAgreed(r, answer)) return answer;
-      if (!mounted.current) return null;
-      // A no to the terms Prune retires unticks it.
-      setPrune(false);
-      return replan({ ...r, prune: false }, name);
+      return answer;
     } catch (err) {
       if (!mounted.current) return null;
       const s = fileBusySeconds(err);
@@ -252,12 +261,11 @@ export function ApplyFileDialog({
   };
 
   const apply = async (skipRefused: boolean) => {
-    const r = request({ ...chosenFields(), onRefusal: skipRefused ? "skip" : "stop" });
-    if (!r || !plan) return;
+    if (!shown || !plan) return;
+    const r: PlanRequest = { ...shown, ...chosen(plan, choices), onRefusal: skipRefused ? "skip" : "stop" };
     setBusy(true);
-    setApplyError(null);
-    setChangedSince(0);
-    // Until the apply is sent, only the reach plan has run: its failure applied nothing.
+    // Until the apply is sent, only the reach plan has run: its failure applied nothing, and
+    // a Cancel in its confirm leaves the status line and the last failure as they were.
     let sent = false;
     try {
       // An org apply writes every namespace that follows the org: confirm its reach first.
@@ -266,6 +274,8 @@ export function ApplyFileDialog({
       if (!mounted.current) return;
       if (!ok) return setBusy(false);
       sent = true;
+      setApplyError(null);
+      setChangedSince(0);
       const answer = await applyRetried(scope, r, plan.expect);
       if (!mounted.current) return;
       onApplied(appliedWords(answer, where));
@@ -292,7 +302,6 @@ export function ApplyFileDialog({
       primary.current?.focus();
     }
   };
-  const chosenFields = () => (plan ? chosen(plan, choices) : {});
 
   const { conflicts, refused } = plan ? blockers(plan, choices, false) : { conflicts: [], refused: [] };
   const sending = plan ? plan.rows.filter((r) => writes(r, choices)).length : 0;
@@ -467,7 +476,7 @@ export function ApplyFileDialog({
         {plan && reviewable(plan) && (
           <ReviewTable
             plan={plan}
-            base={base !== null}
+            base={shown?.base !== undefined}
             choices={choices}
             onChoices={setChoices}
             filter={filter}

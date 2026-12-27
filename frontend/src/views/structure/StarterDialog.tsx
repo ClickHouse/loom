@@ -227,8 +227,8 @@ export function StarterDialog({
       .map(({ kind, name }) => ({ kind, name }));
     const request = { starter: label(picked), status: addAs, only };
     setBusy(true);
-    setApplyError(null);
-    // Until the apply is sent, only the reach plan has run: its failure added nothing.
+    // Until the apply is sent, only the reach plan has run: its failure added nothing, and a
+    // Cancel in its confirm leaves the last failure shown.
     let sent = false;
     try {
       // An org Add writes every namespace that follows the org: confirm its reach first.
@@ -237,6 +237,7 @@ export function StarterDialog({
       if (!mounted.current) return;
       if (!ok) return setBusy(false);
       sent = true;
+      setApplyError(null);
       const answer = await applyRetried(scope, request, plan.expect);
       if (!mounted.current) return;
       onApplied(addedWords(answer, label(picked), addAs, where));
