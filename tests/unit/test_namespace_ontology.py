@@ -53,6 +53,7 @@ from server.identity.store import ontology_files as files_store
 from server.memory.domain.graph_quality import lemma_relation
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._ontology_rows import stored_row
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.claims_fake import memory_claims
 from tests.unit.ontology_refs_fake import RefsTable
@@ -83,6 +84,11 @@ def _selected(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{k: v for k, v in r.items() if k in named} for r in rows]
 
 
+def _org_fp(rows: list[dict[str, Any]]) -> int:
+    """The org layer's fingerprint over `rows`: their keys, statuses and update times."""
+    return hash(frozenset((r["kind"], r["name"], r["status"], r["updated_at"]) for r in rows))
+
+
 class Ontology:
     """loom.namespace_ontology over RecordingCH: each key answers its newest
     `updated_at`, the later insert on a tie, as FINAL does, with the columns each read
@@ -93,8 +99,9 @@ class Ontology:
         self.verb_reads: list[bool] = []
         self.ch.on("AND name = {name:String}", self._entry)
         self.ch.on("IN {keys:Array(Tuple(String, String))}", self._layers)
+        self.ch.on("OVER () AS org_fp", self._org_rows)
+        self.ch.on("kind = 'relation_verb' UNION ALL", self._verbs)
         self.ch.on("leftUTF8(description", self._snapshot)
-        self.ch.on("kind = 'relation_verb' ORDER BY namespace", self._verbs)
         self.ch.on("FROM loom.namespace_ontology FINAL", self._entries)
         self.ch.on("FROM loom.ontology_files FINAL", self._files)
         self.ch.install(monkeypatch, "server.identity.app.namespace_ontology")
@@ -139,10 +146,12 @@ class Ontology:
 
     def _verbs(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """The relation verbs of the namespaces a list parameter (`namespaces`,
-        `namespaces_1`, ...) names, each with its namespace; `verb_reads` notes whether
-        each read was sequential."""
+        `namespaces_1`, ...) names, each with its namespace, and the org layer's stamp;
+        `verb_reads` notes whether each read was sequential."""
         self.verb_reads.append(sequential_reads_active())
         names = {ns for k, v in params.items() if k.startswith("namespaces") for ns in v}
+        org = self._org(params)
+        stamp = {"kind": "", "org_fp": _org_fp(org), "org_rows": len(org)}
         return _selected(
             sql,
             [
@@ -152,11 +161,28 @@ class Ontology:
                 and r["namespace"] in names
                 and r["kind"] == "relation_verb"
             ],
-        )
+        ) + [stamp]
+
+    def _org(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [r for r in self.final() if (r["org"], r["namespace"]) == (params["org"], "_org")]
+
+    def _org_rows(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """Every row of the org layer, each with the layer's fingerprint."""
+        org = self._org(params)
+        return _selected(sql, [r | {"org_fp": _org_fp(org)} for r in org])
 
     def _layers(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         keys = {tuple(k) for k in params["keys"]}
         cut = params["chars"]
+        # a read with the org layer takes every row of it, text whole: at the org layer
+        # every row of the scope
+        org = [
+            r
+            for r in self.final()
+            if "namespace = '_org'" in sql and (r["org"], r["namespace"]) == (params["org"], "_org")
+        ]
+        if params["ns"] == "_org" and org:
+            return _selected(sql, org)
         return _selected(
             sql,
             [
@@ -172,7 +198,8 @@ class Ontology:
                 if r["status"] in ("accepted", "pending")
                 or r["kind"] == "relation_verb"
                 or (r["kind"], r["name"]) in keys
-            ],
+            ]
+            + org,
         )
 
     def _files(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -190,12 +217,20 @@ class Ontology:
         return _selected(sql, rows[: params["limit"]])
 
     def _entries(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # `with_org`: every row of the org layer, and the namespace's rows over its keys
+        org = [
+            r
+            for r in self.final()
+            if "namespace = '_org'" in sql and (r["org"], r["namespace"]) == (params["org"], "_org")
+        ]
+        org_keys = {(r["kind"], r["name"]) for r in org}
         return _selected(
             sql,
             [
                 r
                 for r in self._scoped(params)
                 if (r["kind"], r["status"]) == ("entity_type", "accepted")
+                or (r["kind"], r["name"]) in org_keys
                 or (
                     params.get("kind", r["kind"]) == r["kind"]
                     and (
@@ -203,7 +238,8 @@ class Ontology:
                         or params.get("status", r["status"]) == r["status"]
                     )
                 )
-            ],
+            ]
+            + org,
         )
 
 
@@ -276,17 +312,24 @@ def admin(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _register(**fields: Any) -> Any:
+async def _register(**fields: Any) -> Any:
+    """namespace.register_ontology in acme/eng; in the org layer the core the org op runs,
+    as the namespace handler refuses `_org`."""
     body = {"org": "acme", "namespace": "eng", "kind": "relation_verb", **fields}
-    return onto.handle_namespace_register_ontology(NamespaceRegisterOntologyInput(**body))
+    inp = NamespaceRegisterOntologyInput(**body)
+    if inp.namespace == ontology_layers.ORG_LAYER:
+        return (await onto.register(inp)).answer
+    return await onto.handle_namespace_register_ontology(inp)
 
 
-def _inherited(action: str, **fields: Any) -> Any:
-    """namespace.set_inherited_ontology of a seed relation in acme/eng."""
+async def _inherited(action: str, **fields: Any) -> Any:
+    """namespace.set_inherited_ontology of a seed relation in acme/eng; in the org layer
+    the core the org op runs."""
     body = {"org": "acme", "namespace": "eng", "kind": "relation_verb", "action": action}
-    return ontology_inherited.handle_namespace_set_inherited_ontology(
-        NamespaceSetInheritedOntologyInput(**{**body, **fields})
-    )
+    inp = NamespaceSetInheritedOntologyInput(**{**body, **fields})
+    if inp.namespace == ontology_layers.ORG_LAYER:
+        return await ontology_inherited.set_inherited(inp)
+    return await ontology_inherited.handle_namespace_set_inherited_ontology(inp)
 
 
 async def _list(**fields: Any) -> list[Any]:
@@ -595,6 +638,56 @@ async def test_a_seed_spelling_a_seed_relation_holds_names_its_hide(
     assert (await _register(name="caused_by", description="Ours.", status="pending")).written
 
 
+async def test_a_seed_spelling_an_org_relation_holds_names_its_hide(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the refusal of a spelling an org relation holds in stored form names its
+    retire, which only the org can do, or says the namespace holds it: a hide in eng frees
+    it. Memory facts use the org's `causing`, stored as caused_by's inverse `causes` is."""
+    await _register(namespace=ontology_layers.ORG_LAYER, name="causing")
+    clock[0] += timedelta(seconds=5)
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="caused_by", description="Ours.", status="pending")
+    assert refused.value.message == (
+        "Not registered: caused_by takes the inverse causes from the seed, and causes would be "
+        "stored as the same verb as the relation causing; hide causing, or give caused_by "
+        f"{_BARE}."
+    )
+    extra = refused.value.extra
+    assert (extra["other"], extra["other_origin"]) == ("causing", "org")
+
+
+async def test_a_namespace_rule_over_an_org_rule_follows_it_only_while_the_path_is_the_orgs(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a namespace's other path over an org rule is stored as a follow, which
+    drops the path and goes on serving the org's, or when the org's later path is not the
+    one the copy's inherited fields show."""
+    out_path = {"path": [{"relation": "fixes", "direction": "out"}], "project": ""}
+    in_path = {"path": [{"relation": "fixes", "direction": "in"}], "project": ""}
+    await _register(namespace=ontology_layers.ORG_LAYER, name="fix_chain", derived=out_path)
+    org_rule = table.final()[0]["derived_json"]
+    clock[0] += timedelta(seconds=5)
+    # the org's path sent back: a follow, which stores no rule of its own
+    out = await _register(name="fix_chain", derived=out_path)
+    assert (out.entry.origin, out.entry.copy_of, out.layer_effect) == ("org", None, "follows")
+    eng = [r for r in table.final() if r["namespace"] == "eng"]
+    assert [(r["status"], r["derived_json"]) for r in eng] == [("follows", "")]
+    clock[0] += timedelta(seconds=5)
+    out = await _register(name="fix_chain", derived=in_path)
+    assert (out.entry.origin, out.entry.copy_of, out.layer_effect) == ("org", "org", "copies")
+    assert out.entry.derived is not None and out.entry.derived.path[0].direction == "in"
+    [copy] = [r for r in table.final() if r["namespace"] == "eng"]
+    assert copy["status"] == "accepted" and copy["derived_json"] != org_rule
+    assert json.loads(copy["derived_json"])["path"][0]["direction"] == "in"
+    clock[0] += timedelta(seconds=5)
+    two_steps = {"path": [*out_path["path"], *out_path["path"]], "project": ""}
+    await _register(namespace=ontology_layers.ORG_LAYER, name="fix_chain", derived=two_steps)
+    [entry] = await _list(names=["fix_chain"])
+    assert entry.copy_of == "org" and entry.inherited is not None
+    assert len(entry.inherited["derived"]["path"]) == 2
+
+
 async def test_a_seed_inverse_sent_empty_with_no_other_field_is_refused_again(
     table: Ontology, fleet: list[int]
 ) -> None:
@@ -716,6 +809,22 @@ async def test_a_new_live_term_past_the_entries_limit_is_refused_but_an_edit_is_
     assert (await _register(kind="attribute", name="tier")).registered
 
 
+async def test_a_show_at_the_org_layer_past_the_entries_limit_names_the_org(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal names the reserved `_org` namespace, which no person reads,
+    in place of the org."""
+    await _register(namespace=ontology_layers.ORG_LAYER, kind="entity_type", name="customer")
+    await _inherited("hide", namespace=ontology_layers.ORG_LAYER, name="blocks")
+    monkeypatch.setattr(settings, "namespace_ontology_entries_max", 1)
+    clock[0] += timedelta(seconds=5)
+    with pytest.raises(ValidationError) as refused:
+        await _inherited("show", namespace=ontology_layers.ORG_LAYER, name="blocks")
+    assert refused.value.extra["reason"] == "ontology_entries_max"
+    assert refused.value.message.startswith("Not saved: org acme holds ")
+    assert "_org" not in refused.value.message
+
+
 async def test_a_register_reaches_load_relations_at_once(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -744,6 +853,40 @@ async def test_the_registries_of_many_namespaces_read_in_one_statement_as_each_a
     assert many["eng"].spellings["shuts"] == ("closes", False)
     assert (rel := many["eng"].get("tracks")) is not None and rel.status == "tombstoned"
     assert many["ops"] == relations.index(())
+
+
+async def test_the_registries_of_many_namespaces_lay_their_verbs_over_the_org_layer(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `load_relations_of` lays a namespace's verbs over the seed alone: a
+    tracker binding or a link expansion then refuses an org relation every read namespace
+    inherits, and takes an org derived rule for a stored relation. Each registry is the one
+    a snapshot derives over the org layer; a code namespace inherits nothing."""
+
+    async def kinds(_org: str, **_: Any) -> dict[str, str]:
+        return {"repo": "code"}
+
+    monkeypatch.setattr(onto.namespace_kinds, "kind_map", kinds)
+    rule = '{"path":[{"direction":"out","optional":false,"relation":"fixes"}],"project":""}'
+    org_rows = [
+        _stored("depends_on", namespace="_org", aliases=["needs"]),
+        _stored("blocked_chain", namespace="_org", derived_json=rule),
+    ]
+    # eng hides the org's depends_on and registers a relation of its own
+    own = [_stored("closes", aliases=["shuts"]), _stored("depends_on", status="tombstoned_follows")]
+    await table.ch.insert("loom.namespace_ontology", [*org_rows, *own])
+
+    many = await onto.load_relations_of("acme", ["eng", "ops", "repo"])
+
+    base = ontology_layers.build_base(org_rows)
+    assert many["eng"] == ontology_layers.derive(base, own).relations
+    assert many["eng"].spellings["shuts"] == ("closes", False)
+    assert (hidden := many["eng"].get("depends_on")) is not None
+    assert hidden.status == "tombstoned"
+    assert many["ops"] == base.shared.relations
+    assert many["ops"].spellings["needs"] == ("depends_on", False)
+    assert many["ops"].derived_names == ("blocked_chain",)
+    assert many["repo"] == relations.index(())
 
 
 async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
@@ -3944,3 +4087,80 @@ async def test_a_collision_stored_before_the_check_blocks_no_edit_and_a_restore_
     await _register(name="depends_on", status="pending")
     with pytest.raises(ValidationError):
         await _register(name="depend_on")
+
+
+async def test_a_list_over_a_large_org_layer_builds_off_the_loop_and_once_per_version(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a list builds its org base again on every call, or merges a large org
+    layer on the event loop, which stalls every other request the process serves."""
+
+    async def memory(_org: str, **_: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(onto.namespace_kinds, "kind_map", memory)
+    monkeypatch.setattr(onto, "_OFF_LOOP_ROWS", 1)
+    threaded: list[str] = []
+    real = asyncio.to_thread
+
+    async def to_thread(fn: Any, *args: Any) -> Any:
+        threaded.append(getattr(fn, "func", fn).__name__)
+        return await real(fn, *args)
+
+    monkeypatch.setattr(onto.asyncio, "to_thread", to_thread)
+    at = {"created_at": T0, "updated_at": T0, "created_by": "", "source": ""}
+    org_row = {
+        **stored_row("entity_type", "invoice", description="A bill."),
+        "org": "acme",
+        "namespace": "_org",
+        **at,
+    }
+    await table.ch.insert("loom.namespace_ontology", [org_row])
+    await _register(kind="entity_type", name="customer")
+    # the register built the org base and folded it for writes; the list derives over it
+    assert threaded == ["build_base", "fold"]
+    for _ in range(2):
+        names = {e.name for e in await _list(kind="entity_type")}
+        assert names == {"customer", "invoice"}
+    assert threaded == ["build_base", "fold", "derive", "derive"]
+
+
+async def test_writes_over_a_large_org_layer_fold_its_rows_once_off_the_loop(
+    table: Ontology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each write over an org layer merges and folds every org row again on the
+    event loop, or when a write laid over the folded base misses an org term's spelling: a
+    namespace's write lays its own rows over a base folded once per org version, and the
+    org's own writes share one view of its rows, each built in a worker thread past
+    `_OFF_LOOP_ROWS`."""
+
+    async def memory(_org: str, **_: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(onto.namespace_kinds, "kind_map", memory)
+    monkeypatch.setattr(onto, "_OFF_LOOP_ROWS", 1)
+    threaded: list[str] = []
+    real = asyncio.to_thread
+
+    async def to_thread(fn: Any, *args: Any) -> Any:
+        threaded.append(getattr(fn, "func", fn).__name__)
+        return await real(fn, *args)
+
+    monkeypatch.setattr(onto.asyncio, "to_thread", to_thread)
+    at = {"created_at": T0, "updated_at": T0, "created_by": "", "source": ""}
+    org_row = {
+        **stored_row("entity_type", "invoice", description="A bill.", aliases=["bill"]),
+        "org": "acme",
+        "namespace": ontology_layers.ORG_LAYER,
+        **at,
+    }
+    await table.ch.insert("loom.namespace_ontology", [org_row])
+    await _register(kind="entity_type", name="customer")
+    for scope in ("eng", ontology_layers.ORG_LAYER):
+        with pytest.raises(ValidationError) as refused:
+            await _register(namespace=scope, kind="entity_type", name="vendor", aliases=["bill"])
+        assert refused.value.extra["reason"] == "alias_taken"
+        assert "invoice" in refused.value.message
+    await _register(kind="entity_type", name="vendor")
+    # one base for both namespace writes, one view of the org's rows for its own
+    assert threaded == ["build_base", "fold", "fold"]

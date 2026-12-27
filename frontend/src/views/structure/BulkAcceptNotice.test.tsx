@@ -7,7 +7,14 @@
 import { cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyOntology, exportOntology, type OntologyEntry, type PlanRow, planOntology } from "../../api/structure";
+import {
+  applyOntology,
+  exportOntology,
+  ORG_LAYER,
+  type OntologyEntry,
+  type PlanRow,
+  planOntology,
+} from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { axeViolations } from "../../test/axe";
 import { BulkAcceptNotice, pendingByStarter } from "./BulkAcceptNotice";
@@ -41,12 +48,12 @@ const ENTRIES = [
   entry("caused_by", { kind: "relation_verb", origin: "seed" }),
 ];
 
-function show(applyReason: string | null = null, entries: OntologyEntry[] = ENTRIES) {
+function show(applyReason: string | null = null, entries: OntologyEntry[] = ENTRIES, at = scope) {
   const onAccepted = vi.fn();
   const onFailed = vi.fn();
   const view = render(
     <BulkAcceptNotice
-      scope={scope}
+      scope={at}
       entries={entries}
       applyReason={applyReason}
       onAccepted={onAccepted}
@@ -198,5 +205,58 @@ describe("BulkAcceptNotice", () => {
     expect(accept).toHaveAccessibleDescription("Needs admin on billing. An admin of it can grant that.");
     await userEvent.click(accept);
     expect(confirmAction).not.toHaveBeenCalled();
+  });
+  describe("at the org scope", () => {
+    const org = { org: "acme", namespace: ORG_LAYER };
+    const ORG_ENTRIES = [
+      entry("team", { origin: "org" }),
+      entry("incident", { origin: "org" }),
+      entry("deal"),
+      entry("caused_by", { kind: "relation_verb", origin: "seed" }),
+    ];
+    const reach = {
+      namespaces: 14,
+      copied: { total: 0, names: [] },
+      hidden: { total: 1, names: [{ namespace: "payments", can_open: true }] },
+      lines: ["payments hides team."],
+    };
+
+    // Fails when the org's pending terms get no notice, or a namespace's own are counted.
+    it("counts the org's own pending terms", () => {
+      expect([...pendingByStarter(ORG_ENTRIES, "org")].map(([s, terms]) => [s, terms.map((t) => t.name)])).toEqual([
+        ["engineering@1", ["team", "incident"]],
+      ]);
+    });
+
+    // Fails when an org Accept writes before the admin saw how many namespaces it reaches.
+    it("asks with the org plan's reach before the apply", async () => {
+      const terms = ["team", "incident"].map((name) => ({ kind: "entity_type", name, status: "pending" }));
+      const plan = serves(terms, 2);
+      vi.mocked(planOntology).mockResolvedValue({ ...plan, reach });
+      const { onAccepted } = show(null, ORG_ENTRIES, org);
+      await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+      await waitFor(() => expect(onAccepted).toHaveBeenCalledWith("Accepted 2 terms from engineering@1."));
+      expect(confirmAction).toHaveBeenCalledTimes(1);
+      expect(confirmAction).toHaveBeenCalledWith({
+        title: "Accept 2 terms from engineering@1 for 14 namespaces?",
+        message: "payments hides team.",
+        confirmLabel: "Accept all 2 terms from engineering@1",
+      });
+      expect(vi.mocked(planOntology).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(confirmAction).mock.invocationCallOrder[0],
+      );
+      expect(vi.mocked(applyOntology).mock.calls[0][0]).toEqual(org);
+    });
+
+    it("applies nothing when the admin declines the reach", async () => {
+      const plan = serves([{ kind: "entity_type", name: "team", status: "pending" }], 1);
+      vi.mocked(planOntology).mockResolvedValue({ ...plan, reach });
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      const { onAccepted } = show(null, ORG_ENTRIES, org);
+      await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+      await waitFor(() => expect(confirmAction).toHaveBeenCalled());
+      expect(applyOntology).not.toHaveBeenCalled();
+      expect(onAccepted).not.toHaveBeenCalled();
+    });
   });
 });

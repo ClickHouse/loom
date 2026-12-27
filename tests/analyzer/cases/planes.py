@@ -2720,21 +2720,51 @@ async def _ontology_code_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vocabulary cache's reads: whether a namespace may hold a deliverable entry, the
-    deliverable entries a build compiles, the state of each of their code refs, and the
-    accepted entity types the type tree of their parent types is built from."""
+    deliverable entries a build compiles, and the state of each of their code refs."""
     from server.identity.store import ontology, ontology_refs
 
     await ontology.any_vocabulary(ORG, NS, ch=ch)
     await ontology.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=ch)
     await ontology_refs.delivery_states(ORG, NS, ch=ch)
-    await ontology.read_type_parents(ORG, NS, ch=ch)
+
+
+async def _ontology_snapshot(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The ontology cache's reads: a namespace's snapshot with the org layer's stamp, the
+    org layer's rows the base is built from, and the relation verbs of many namespaces
+    with that stamp."""
+    from server.identity.store import ontology
+
+    await ontology.read_snapshot(ORG, NS, chars=640, ch=ch)
+    await ontology.read_org_rows(ORG, chars=640, ch=ch)
+    await ontology.read_relation_verbs(ORG, [NS, "other"], ch=ch)
+
+
+async def _ontology_org_reach(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Where an org change reaches: the candidates' copies, hides and pinned uses, each
+    namespace's type counts, the spellings the namespaces hold, and the rows that hold a
+    hit, but a candidate's own."""
+    from server.identity.store import ontology
+
+    gone, seeds = ["code-ns"], ["blocks"]
+    cand = [("entity_type", "invoice"), ("relation_verb", "blocks")]
+    await ontology.reach_terms(ORG, gone, cand, seeds, trackers=["tracker-ns"], ch=ch)
+    await ontology.reach_namespaces(ORG, [*gone, "tracker-ns"], ["invoice"], ch=ch)
+    await ontology.reach_spellings(ORG, gone, seeds, ch=ch)
+    own = [("bill", "entity_type", "invoice")]
+    await ontology.reach_shadows(ORG, gone, seeds, ["bill", "receipt"], own=own, ch=ch)
 
 
 async def _ontology_person_kinds(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The accepted entity types of an org whose spec marks their records people."""
+    """The entity types of an org whose spec marks their records people, where each one
+    names its kind (its own type or a follow of the org's live type), the namespaces that
+    hold one kind's spec, and the next namespace the entity walk visits."""
     from server.identity.store import ontology
 
     await ontology.person_kind_specs(ORG, limit=101, ch=ch)
+    await ontology.entity_kind_namespaces(
+        ORG, "employee", limit=101, after="eng", namespaces=[NS], ch=ch
+    )
+    await ontology.next_entity_namespace(ORG, NS, ["other"], ch=ch)
 
 
 async def _entity_person_records(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -5105,6 +5135,10 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("ontology_person_kinds", "server.identity.store.ontology", _ontology_person_kinds, {})
+    )
+    out.append(Case("ontology_snapshot", "server.identity.store.ontology", _ontology_snapshot, {}))
+    out.append(
+        Case("ontology_org_reach", "server.identity.store.ontology", _ontology_org_reach, {})
     )
     out.append(
         Case(
