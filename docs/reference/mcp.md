@@ -893,8 +893,8 @@ source's setup and setting an org's sign-in connection. A call to one answers `i
 with code `OP_NOT_ON_MCP` and what to use instead; for a credential op, where the user
 sets the credential. They stay reachable over HTTP and the SDKs. On the `assistant`
 toolset `memory.search` is listed and callable, and a call to any other hidden op answers
-`UNKNOWN_OP`. On `recall`, every call outside the two listed tools answers
-`UNKNOWN_OP`. The rule for hiding an op: would a typical end user, not an operator, reach
+`UNKNOWN_OP`. The `recall` toolset accepts only its two listed reads.
+The rule for hiding an op: would a typical end user, not an operator, reach
 for it in chat? An op whose input can carry a credential is hidden whatever the answer:
 an input field marked `CREDENTIAL` keeps its op off MCP
 (`tests/unit/test_mcp_credential_ops_hidden.py`). An org's administration is hidden too:
@@ -1022,10 +1022,14 @@ memories. With automatic loading, only `loom_memory_get` asks to load up front.
 - `loom_memory_get` reads an exact key. The caller can request specific `fields`.
 - `loom_search` defaults to three memory excerpts in the connection's namespace
   (`top_k=3`, `bodies="excerpt"`, `sections=["memory"]`, `namespace_scope="this"`).
-  A `namespace` argument on a search appears in `ignored_args`. Connect with the
-  team's namespace as the default. Other search options can override the defaults.
+  On an authenticated connection, a `namespace` argument on a search appears
+  in `ignored_args`. Connect with the team's namespace as the default. Without
+  one, search uses the token's first readable namespace claim if it has one.
+  Other search options can override the defaults.
 
-Other tools, including `loom_op` and `loom_activate`, return `UNKNOWN_OP`.
+Other tools, including `loom_op` and `loom_activate`, are unavailable.
+A call that passes the initial access checks for one of those tools receives
+`UNKNOWN_OP` at dispatch.
 The selector applies to this connection. Give the reader a viewer token for the
 intended namespace. An older server can fall back to its default for an unknown
 selector. Check `tools/list` before using a deployment with mixed versions.

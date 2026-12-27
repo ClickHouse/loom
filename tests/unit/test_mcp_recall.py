@@ -76,6 +76,28 @@ def test_reader_starts_without_a_pack_or_profile(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ({"readable": ["team-a", "team-b"]}, "`loom_search` uses `team-a`"),
+        ({"names_any": True}, "connect with a default namespace"),
+        ({"crosses_orgs": True}, "Connect in the intended org"),
+        ({}, "no readable namespace"),
+    ],
+)
+def test_no_default_guides_exact_reads_and_search_separately(monkeypatch, scope, expected):
+    async def defaults(*_args):
+        return {"org": "o", "namespace": "", **scope}
+
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", defaults)
+    caller = principal(org="o", namespaces=("team-a", "team-b"))
+    text = asyncio.run(mcp_primer._initialize_instructions(caller, toolset="recall"))
+    assert expected in text
+    if scope:
+        assert "on `loom_memory_get`" in text
+    assert "name another on the call" not in text and "on each call" not in text
+
+
+@pytest.mark.parametrize(
     "name", ["loom_memory_set", "loom_activate", "loom_context_pack", "loom_op"]
 )
 def test_reader_refuses_other_tools_even_by_name(name):
