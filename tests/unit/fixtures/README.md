@@ -81,6 +81,13 @@ by `test_dedicated_commands.py`: `credential.txt`, a value that is no credential
 `spec.json`, a spec with one operation, for `--spec-file`. The scripted server never reads either; edit them only with
 those rows.
 
+## The guardrails command census input
+
+`guardrails/screen_terms.txt` is the file the `loom guardrails screen-terms set` row of
+`tests/unit/dedicated_commands.json` passes to `--file`, read by `test_dedicated_commands.py`: a comment, a term that
+takes the default action and a `<action><TAB><term>` line. The scripted server answers whatever the command sends; edit
+it only with that row.
+
 ## The headless run streams
 
 `headless/` holds what `claude --bare -p --output-format stream-json` printed, read by `test_headless_guide.py`, which
