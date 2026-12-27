@@ -405,7 +405,6 @@ def judge_context_for(m: Manifest) -> JudgeContext:
     assert plan is not None
     return JudgeContext(
         fingerprint=plan.judge_fingerprint,
-        judge_models=(plan.judge_model,),
         snapshot=m.trust_snapshot,
         gold=plan.judge_gold,
         thresholds=plan.trust_thresholds,

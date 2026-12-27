@@ -20,7 +20,7 @@ from typing import Any
 
 from server.auth import aliases, authz, context, machines, sharing
 from server.auth.directory import ClassificationUnavailable, directory, repositories_read_once
-from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.core.ch import get_client
 from server.core.ch_params import none_of
@@ -104,14 +104,10 @@ async def _admin_on(org: str, namespace: str) -> bool:
 async def _refused(gate: authz.CachedGate, names: Sequence[str], role: Role) -> set[str]:
     """Those of `names` the gate refuses the caller at `role`, as it decides a named
     namespace (`row_in_scope`, `_admin_on`), from grant maps read once each. A refusal
-    whose read failed marks the request the server's: its view is narrower than the
-    caller's reach."""
-    reset()
+    whose read failed marks the request the server's (`authz.CachedGate`): its view is
+    narrower than the caller's reach."""
     with repositories_read_once(names):
-        refused = {ns for ns in names if not await gate.admits(ns, role)}
-    if refused:
-        refused_unverified()
-    return refused
+        return {ns for ns in names if not await gate.admits(ns, role)}
 
 
 def _write_claim(auth: AuthInfo, org: str) -> list[str] | None:

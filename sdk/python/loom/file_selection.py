@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from keyword import iskeyword
 from pathlib import PurePosixPath
+from textwrap import dedent
 from typing import Any
 
-from loom.pointers import implementation_path
+from loom.file_annotations import names_annotation
+from loom.file_scopes import script_source
+from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
 
 @dataclass(frozen=True)
@@ -30,6 +35,7 @@ def definition_request(name: str) -> dict[str, Any]:
         "name": name,
         "include_body": False,
         "include_history": False,
+        "include_relationships": False,
         "include_examples": False,
         "include_lessons": False,
         "lead": False,
@@ -68,6 +74,13 @@ def looks_named(query: str) -> bool:
     )
 
 
+_PACKAGE = re.compile(r"(?:/\.)?[a-zA-Z_]\w*(?:[.-]\w+)*::[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)*")
+
+
+def _is_package_reference(name: str) -> bool:
+    return (name.startswith("/.") or "-" in name) and _PACKAGE.fullmatch(name) is not None
+
+
 def _complete(reply: Mapping[str, Any]) -> bool:
     coverage, state = reply.get("coverage", {}), reply.get("as_of", {})
     return (
@@ -79,7 +92,9 @@ def _complete(reply: Mapping[str, Any]) -> bool:
         and coverage.get("complete") is not False
         and isinstance(state, Mapping)
         and not state.get("stale")
-        and not state.get("failing_tiers")
+        and not any(
+            state.get(k) for k in ("memo_stale", "page_stale", "page_fallback", "failing_tiers")
+        )
         and state.get("status", "fresh") == "fresh"
     )
 
@@ -134,6 +149,146 @@ def _named_files(anchors: set[str], candidates: dict[str, str]) -> tuple[str, ..
     return tuple(path for path in candidates if path in owners)
 
 
+_DEFINITION_REQUEST = (
+    r"(?:where\s+is\s+({name})\s+(?:defined|declared|implemented)"
+    r"|(?:(?:which|what)\s+file\s+(?:defines|declares|implements)"
+    r"|(?:show|find|locate|where\s+is)\s+(?:the\s+)?(?:definition|declaration|implementation)\s+of)"
+    r"\s+({name}))"
+)
+_REFERENCE = r"[a-z_]\w*(?:(?:::|\.)[a-z_]\w*)*(?:\(\))?"
+_DEFINITION_QUESTION = re.compile(
+    _DEFINITION_REQUEST.format(name=rf"(?:`{_REFERENCE}`|{_REFERENCE})") + r"[.?]?", re.I
+)
+
+
+def definition_reference(query: str) -> tuple[str, bool]:
+    """Return the name and whether the question asks for an implementation."""
+    match = _DEFINITION_QUESTION.fullmatch(query)
+    if not match:
+        return query, False
+    # A qualified name can itself contain the word "implementation".
+    start, end = match.span(1 if match[1] else 2)
+    name = query[start:end].strip("`").removesuffix("()")
+    return name, "implement" in (query[:start] + query[end:]).lower()
+
+
+_EXCLUSION = re.compile(
+    r"(?<!\.)(?<!::)\b(?:without|except|excluding|but\s+not|rather\s+than|instead\s+of)\b|,\s*not\b",
+    re.I,
+)
+_SEPARATE_REQUEST = re.compile(
+    r"(?<!\.)(?<!::)\b(?:tests|test\s+(?:for|of|cases?|suites?)|fixtures?|examples?|"
+    r"docs?|documentation|documented|tutorials?|readme|unless|"
+    r"(?:and|or)\s+(?:how|why|what|which|where|who))\b",
+    re.I,
+)
+_CONDITION = re.compile(
+    r"(?<!\.)(?<!::)\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|but)\b",
+    re.I,
+)
+
+
+_QUESTION_START = re.compile(r"(?:how|why|what|which|where|who|find|show|locate)\b", re.I)
+
+
+def _separate_request(query: str) -> bool:
+    # "Message dispatch" can be one topic. "read_frame for retries" has a qualifier.
+    definition = _DEFINITION_QUESTION.match(query)
+    return bool(
+        _EXCLUSION.search(query)
+        or _SEPARATE_REQUEST.search(query)
+        or "?" in query.rstrip()[:-1]
+        or sum(bool(_QUESTION_START.match(s.strip())) for s in re.split(r"[.!;]\s+", query)) > 1
+        or (
+            definition
+            and re.match(
+                r"\s+(?:for|in|with|when|under|during|on|after|before)\b",
+                query[definition.end() :],
+                re.I,
+            )
+        )
+    )
+
+
+def _needs_context(query: str) -> bool:
+    """One matching name cannot settle a condition or identify a test or document."""
+    if query.isidentifier() or _DEFINITION_QUESTION.fullmatch(query.strip()):
+        return False
+    return _separate_request(query) or bool(_CONDITION.search(query))
+
+
+def _supports_question(query: str, rows: list[Any], path: str) -> bool:
+    """A verified opening can corroborate both sides of one condition."""
+    if not _needs_context(query):
+        return True
+    parts = _CONDITION.split(query)
+    if len(parts) != 2 or _separate_request(query):
+        return False
+    opening = next(row["body"] for row in rows if row["path"] == path)
+    common = _QUESTION_WORDS | {
+        "does",
+        "that",
+        "this",
+        "will",
+        "would",
+        "could",
+        "should",
+        "have",
+        "then",
+    }
+    words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - common
+    left, right = (words & set(re.findall("[a-z]{4,}", part.lower())) for part in parts)
+    return bool(left and right - left)
+
+
+_DESCRIBED = re.compile(
+    r"\s*(?:please\s+)?(?:find|locate|identify|show(?:\s+me)?|where\s+is)\s+"
+    r"(?:(?:the|an?)\s+)?([a-z-]+(?:\s+[a-z-]+)*?)\s+(?:that|which)\b",
+    re.I,
+)
+_WALK = re.compile(
+    r"(?:find|locate|identify|where is|which) (?:the |a )?"
+    r"((?:recursive|depth[ -]first) (?:walk|traversal|search)) (?:that |which )?"
+    r"(?:tracks|carries|passes|maintains|keeps track of) (?:the )?([a-z]+) ([a-z]+)"
+    r"(?: (?:to|in|for|when|even for) (?:a |the )?(?:nested )?([a-z]+) "
+    r"(?:is )?used as (?:a |the )?([a-z]+))?[.?]?",
+    re.ASCII | re.I,
+)
+
+
+def _mentions_stem(text: str, stem: str) -> bool:
+    key = _root(stem)
+    return any(
+        _root(word) == key or (len(stem) >= 4 and word.startswith(stem.lower()))
+        for word in re.findall("[a-z]{3,}", text.lower())
+    )
+
+
+def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = frozenset()) -> bool:
+    """A name only in the target of a later action may identify the wrong file."""
+    # In "find the batch exporter that writes to the ledger", a file named
+    # ledger needs some declaration evidence for the exporter itself.
+    if description := _DESCRIBED.match(query) or _WALK.fullmatch(query):
+        subject = _parts(description[1])
+        if (
+            len(subject) >= 2
+            and subject.isdisjoint(names)
+            and not _mentions_stem(description[1], stem)
+        ):
+            return True
+    first, *later = re.split(r"\b(?:and|or|then)\b", query, flags=re.I)
+    if not later:
+        return False
+    # In "decode a frame and save it in the ledger", the ledger can
+    # receive the result without implementing either operation.
+    subjects = [first]
+    for part in later:
+        subjects.append(
+            re.split(r"\b(?:in|into|to|for|from|on|with)\b", part, maxsplit=1, flags=re.I)[0]
+        )
+    return not _mentions_stem(" ".join(subjects), stem)
+
+
 def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
     """A file has to win on both rank and name. Check competing directories too."""
     words = _terms(query)
@@ -144,6 +299,8 @@ def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
     if not _terms(stem) <= words and not (
         len(stem) >= 4 and any(word.startswith(stem.lower()) for word in words)
     ):
+        return ()
+    if _incidental_file(query, stem, _parts(candidates[first].rsplit(".", 1)[-1])):
         return ()
     root = set(PurePosixPath(first).parent.parts)
     for other in candidates:
@@ -208,21 +365,27 @@ def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, st
     return candidates
 
 
-def _anchors(query: str) -> set[str]:
+def _ordered_anchors(query: str) -> tuple[str, ...]:
     # Check identifier continuations too. Splitting at a combining mark can
     # turn the suffix of an unrelated name into a requested declaration.
     text = "".join(c if c in ".:" or ("a" + c).isidentifier() else " " for c in query)
     names = (word.strip(".:").replace("::", ".") for word in text.split())
-    return {
-        name
-        for name in names
-        if all(part.isidentifier() for part in name.split("."))
-        and (
-            "_" in name
-            or "." in name
-            or (not name.isupper() and any(c.isupper() for c in name[1:]))
+    return tuple(
+        dict.fromkeys(
+            name
+            for name in names
+            if all(part.isidentifier() for part in name.split("."))
+            and (
+                "_" in name
+                or "." in name
+                or (not name.isupper() and any(c.isupper() for c in name[1:]))
+            )
         )
-    }
+    )
+
+
+def _anchors(query: str) -> set[str]:
+    return set(_ordered_anchors(query))
 
 
 def _declarations(
@@ -252,6 +415,13 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     if (
         preview.get("retrieval_risk") != "low"
         or preview.get("pick_confidence") == "low"
+        or preview.get("degraded")
+        or preview.get("note")
+        not in (
+            None,
+            "",
+            'Preview omits results. Use bodies="auto" to page the ranking.',
+        )
         or not _complete(preview)
         or not isinstance(state, Mapping)
         or state.get("status") != "fresh"
@@ -265,20 +435,479 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     return _preview_files(rows, namespace, commit)
 
 
+_WHERE = re.compile(
+    r"(?<!\.)(?<!::)\bwhere\s+(?:is|are|was|were|do|does|did|can|could|should|would|will|"
+    r"may|might|has|have|to)\b",
+    re.IGNORECASE,
+)
+
+
+_COUNTED_LOCATIONS = re.compile(
+    # "Which helper can find two files?" asks for the helper. Count an
+    # imperative only at a request boundary or when addressed to the reader.
+    r"(?:(?<!\.)(?<!::)\b(?:(?:which|what)(?:\s+(?:are|is))?|where\s+(?:are|is))"
+    r"|(?:(?:^|[.?!;]\s+)(?:please\s+)?|\b(?:could|can|would)\s+you\s+(?:please\s+)?)"
+    r"(?:show|find|locate|list|name|identify)(?:\s+me)?)\s+"
+    r"(?:(?:the|those|these|exactly)\s+)?"
+    r"(single|one|both|two|three|four|five|[1-9][0-9]*)\s+"
+    r"(?:(?:distinct|separate|source|implementation)\s+)?"
+    r"(files?|paths?|methods?|functions?|definitions?)\b",
+    re.I,
+)
+_LOCATION_COUNTS = {"single": "1", "one": "1", "both": "2", "two": "2", "three": "3"}
+
+
+# "Where are both paths normalized?" asks for the normalization site.
+_WHERE_TARGET = re.compile(
+    r"\s*(?:[.?!]|$|(?:for|that|which|defined|declared|located|implemented)\b)", re.I
+)
+
+
+def _requested_count(query: str) -> tuple[str, str] | None:
+    requested = None
+    for match in _COUNTED_LOCATIONS.finditer(query):
+        if match[0][:5].lower() == "where" and not _WHERE_TARGET.match(query, match.end()):
+            continue
+        if requested is not None:
+            # Separate counts can apply to different parts of the question.
+            return None
+        number, unit = match[1].lower(), match[2].lower()
+        requested = _LOCATION_COUNTS.get(number, number), unit.removesuffix("s")
+    return requested
+
+
+def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
+    """Withhold suggestions that conflict with the number of requested locations."""
+    if not paths or (len(paths) > 1 and _EXCLUSION.search(query)):
+        return ()
+    # Count only requested results. A decoder reading two files is one operation.
+    if requested := _requested_count(query):
+        expected, unit = requested
+        if unit in ("file", "path"):
+            if str(len(paths)) != expected:
+                return ()
+        elif expected != "1" and len(paths) == 1:
+            # A filename cannot establish that both declarations are in it.
+            return ()
+    # Count question phrases so a SQL keyword or Query.where cannot add a question.
+    questions = _WHERE.finditer(query)
+    for count, _ in enumerate(questions, start=1):
+        if count > len(paths):
+            return ()
+    return paths
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
+    if len(chosen) == 1 and not _supports_question(query, rows, chosen[0]):
+        return ()
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    return chosen
+    return _locations(query, chosen)
+
+
+def _root(word: str) -> str:
+    """Match a plural or gerund to the spelling in a declaration."""
+    word = word.lower()
+    # A final double s belongs to the name. Its plural adds the whole "es".
+    if word.endswith("sses"):
+        word = word[:-2]
+    elif not word.endswith("ss"):
+        word = word.removesuffix("s")
+    if len(word) > 6 and word.endswith("ing"):
+        return word[:-3]
+    return word.removesuffix("e") if len(word) > 4 else word
+
+
+def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    if not row["path"].endswith(".py") or row.get("kind") not in (
+        "function",
+        "method",
+        "class",
+        "class_skeleton",
+    ):
+        return None
+    parts = row["symbol"].split("::")
+    leaf = parts[-1]
+    if not leaf.isascii() or not leaf.isidentifier():
+        return None
+    lines = (line.partition("\t")[2] for line in row["body"].split("\n"))
+    source = next((line for line in lines if not line.lstrip().startswith("@")), "")
+    owner = parts[-2] if len(parts) > 2 else ""
+    if len(leaf) > len(source) or bool(owner) != source.startswith((" ", "\t")):
+        return None
+    if row["kind"].startswith("class"):
+        pattern = rf"class {leaf}[ \t]*[(:]"
+    else:
+        pattern = rf"(?:async )?def {leaf}[ \t]*\("
+    return (owner, leaf) if re.match(pattern, source.lstrip()) else None
+
+
+def _python_stub(lines: list[str], *, complete: bool) -> bool:
+    """Check the function's own statements after an optional docstring."""
+    try:
+        nodes = ast.parse(dedent("\n".join(lines))).body
+    except (SyntaxError, ValueError, RecursionError):
+        # A three-line preview can end inside a signature or expression.
+        return False
+    if not nodes or not isinstance(nodes[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    function = nodes[0]
+    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    if not body:
+        return complete
+    if len(body) != 1:
+        return False
+    stmt = body[0]
+    if isinstance(stmt, ast.Raise):
+        exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
+        if isinstance(exc, ast.Name):
+            return exc.id == "NotImplementedError"
+        return (
+            isinstance(exc, ast.Attribute)
+            and exc.attr == "NotImplementedError"
+            and isinstance(exc.value, ast.Name)
+            and exc.value.id == "builtins"
+        )
+    return isinstance(stmt, ast.Pass) or (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and stmt.value.value is Ellipsis
+    )
+
+
+# Only a simple signature with a visible body. A Go prototype can also be a
+# function chunk, and the brace of an anonymous return type starts no body.
+_GO_SIGNATURE = r"([A-Za-z_]\w*)[ \t]*\([\w \t,.*\[\]]*\)[ \t]*"
+_GO_TYPE = r"(?:\[\]|\*)?(?!(?:interface|struct)\b)[A-Za-z_]\w*(?:\.\w+)?"
+_GO_FUNCTION = re.compile(r"func[ \t]+" + _GO_SIGNATURE + rf"(?:{_GO_TYPE}[ \t]*)?\{{", re.ASCII)
+_GO_METHOD = re.compile(
+    r"func[ \t]+\((?:[A-Za-z_]\w*[ \t]+)?\*?([A-Za-z_]\w*)\)[ \t]+"
+    + _GO_SIGNATURE
+    + rf"(?:(?:{_GO_TYPE}|\([\w \t,.*\[\]]+\))[ \t]*)?\{{",
+    re.ASCII,
+)
+_TS_FUNCTION = re.compile(
+    r"(?:export[ \t]+(?:default[ \t]+)?)?(?:async[ \t]+)?function[ \t]+"
+    r"([A-Za-z_]\w*)[ \t]*\([\w \t,.?:<>\[\]]*\)[ \t]*"
+    r"(?::[ \t]*(?!(?:keyof|readonly)\b)[\w.]+(?:<[\w.]+>)?(?:\[\])?[ \t]*)?\{",
+    re.ASCII,
+)
+
+
+def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Match the owner and function against the source opening."""
+    if row.get("kind") not in ("function", "method"):
+        return None
+    path = row["path"]
+    scope, _, leaf = row["symbol"].partition("::")
+    number, _, source = row["body"].partition("\n")[0].partition("\t")
+    if number != str(row["start_line"]):
+        return None  # The preview can omit a long first line.
+    if path.endswith(".py"):
+        # Only the test-backed suggestion needs a complete opening. A partial
+        # declaration still competes with other matches in prose questions.
+        if scope != path[:-3].replace("/", ".") or any(
+            not name.isidentifier() or iskeyword(name) for name in leaf.split("::")
+        ):
+            return None
+        lines = [line.partition("\t")[2] for line in row["body"].removesuffix("\n").split("\n")]
+        complete = len(lines) == row["end_line"] - row["start_line"] + 1
+        while lines and lines[0].lstrip().startswith("@"):
+            if re.match(
+                r"@[ \t]*(?:\w+\.)*(?:overload|abstractmethod|abstractproperty)\b",
+                lines.pop(0).lstrip(),
+            ):
+                return None
+        if (
+            not lines
+            or not lines[0].rstrip().endswith(":")
+            or _python_stub(lines, complete=complete)
+        ):
+            return None
+        return _python_names(row)
+    if path.endswith(".go"):
+        directory, _, package = scope.rpartition(".")
+        if (
+            directory != (path.rpartition("/")[0].replace("/", ".") or "/")
+            or not package.isidentifier()
+        ):
+            return None
+        if method := _GO_METHOD.match(source):
+            return (method[1], method[2]) if leaf == f"{method[1]}::{method[2]}" else None
+        match = _GO_FUNCTION.match(source)
+    elif path.endswith((".ts", ".tsx", ".mts", ".cts")):
+        if scope != path.rsplit(".", 1)[0].replace("/", "."):
+            return None
+        match = _TS_FUNCTION.match(source)
+    else:
+        return None
+    return ("", match[1]) if row["kind"] == "function" and match and match[1] == leaf else None
+
+
+def _spelling(name: str, *, all_words: bool = False) -> tuple[str, ...]:
+    words = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
+    pattern = r"[A-Za-z]+" if all_words else r"[A-Za-z]{3,}"
+    return tuple(_root(word) for word in re.findall(pattern, words))
+
+
+def _parts(name: str) -> set[str]:
+    return set(_spelling(name))
+
+
+def _dependencies(
+    anchors: set[str], words: list[str], names: dict[str, tuple[str, str]], files: dict[str, str]
+) -> tuple[str, ...]:
+    """Keep both ends of a named dependency, even if one uses prose."""
+    if len(names) != 2 or not all(
+        sum(f".{anchor}." in f".{files[p]}." for p in names) == 1 for anchor in anchors
+    ):
+        return ()
+    terms = {_root(w) for w in words}
+    pairs = {a.lower() + b.lower() for a, b in zip(words, words[1:], strict=False)}
+    for owner, leaf in names.values():
+        if not any(
+            name in anchors
+            or name.lower() in pairs
+            or (len(parts := _parts(name)) >= 2 and parts <= terms)
+            for name in (owner, leaf)
+        ):
+            return ()
+    return tuple(names)
+
+
+def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
+    words = re.findall(r"\b[A-Za-z]{3,}\b", query)
+    names = {r["path"]: pair for r in rows if r["path"] in files and (pair := _python_names(r))}
+    if anchors := _anchors(query):
+        return _dependencies(anchors, words, names, files) if len(rows) == 2 else ()
+    if len(words) < 2:
+        return ()
+    terms = {_root(word) for word in words}
+    if not any(path.endswith(".py") for path in files):
+        # A file stem repeating one word of the function adds no evidence.
+        names = {
+            row["path"]: pair
+            for row in rows
+            if row["path"] in files
+            and (pair := _function_names(row))
+            and not pair[0]
+            and len(terms & _parts(pair[1])) >= 2
+        }
+    capitals = {_root(w) for w in words if w.isupper()}
+    explicit = []
+    matches = []
+    for path, (owner, leaf) in names.items():
+        module = PurePosixPath(path).stem.strip("_")
+        member = terms & _parts(leaf)
+        scope = terms & _parts(owner)
+        # Repeating that filename in a class or function adds no evidence.
+        if scope | member == {_root(module)} and _incidental_file(query, module):
+            continue
+        # Exact case can disambiguate two files that share a common noun.
+        if owner in words and owner[:1].isupper():
+            if path != rows[0]["path"]:
+                return ()
+            explicit.append(path)
+        elif capitals & scope and len(scope | member) > 1:
+            explicit.append(path)
+        if (
+            (
+                len(words) == 2
+                and leaf.lower().strip("_") == "".join(words).lower().removesuffix("s")
+            )
+            or (_root(module) in terms and member)
+            or (not owner and len({t for t in member if len(t) > 4}) >= 2)
+            or (scope & member and (path == rows[0]["path"] or _root(owner) in member))
+        ):
+            matches.append(path)
+    if explicit:
+        return tuple(explicit) if len(explicit) == 1 else ()
+    return tuple(matches) if len(matches) == 1 else ()
+
+
+def _specific_module(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
+    # A compound module name and its opening can corroborate a more specific topic.
+    phrase = re.match(r"([A-Za-z]{3,}) ([A-Za-z]{3,})\b", query)
+    if not phrase:
+        return ()
+    for row in rows:
+        path = row["path"]
+        if (
+            path in files
+            and path.endswith(".py")
+            and row.get("lexical_rank") == 1
+            and _root(PurePosixPath(path).stem.strip("_")) == phrase[1].lower() + _root(phrase[2])
+            and phrase[0].lower() in row["body"].lower()
+        ):
+            return (path,)
+    return ()
+
+
+_QUESTION_WORDS = frozenset("where when what which who whom whose why how from with into".split())
+
+
+def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
+    """A test can corroborate a topic when it crowds out other implementations."""
+    if len(files) != 1 or len(rows) != 3 or _anchors(query):
+        return ()
+    tokens = re.findall("[a-zA-Z]+", query)
+    if any(c in query for c in "`()") or any(word != "I" and word.istitle() for word in tokens[1:]):
+        return ()
+    words = {word.lower() for word in tokens}
+    singular = {word.removesuffix("es" if word.endswith("sses") else "s") for word in words}
+    if (
+        (words | singular) & (TEST_WORDS | DOC_WORDS)
+        or {"from", "to"} <= words
+        or "?" in query[:-1]
+    ):
+        return ()
+    if re.search(
+        r"\b(?:and|or|both|between|across|through|trace|follow|files|calls?|callers?"
+        r"|examples?|specs?|(?:re|unit|doc)?test\w*|document\w*|docstring\w*)\b",
+        query,
+        re.I,
+    ):
+        return ()
+    path = next(iter(files))
+    tests = [row for row in rows if row["path"] != path]
+    suffix = PurePosixPath(path).suffix
+    extensions = (
+        (suffix,)
+        if suffix in (".py", ".go")
+        else (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+    )
+    if any(len(r["symbol"]) > 2048 for r in rows) or any(
+        not r["path"].endswith(extensions) or not _TEST_PATH.search(r["path"]) for r in tests
+    ):
+        return ()
+    source = next(row for row in rows if row["path"] == path)
+    names = _function_names(source)
+    if not names:
+        return ()
+    terms = {_root(word) for word in words - _QUESTION_WORDS}
+    topics = {t for t in terms if len(t) >= 4} & _parts(" ".join(names)) & _parts(source["body"])
+    for test in tests:
+        caption = _parts(test["symbol"].split("::")[-1]) & _parts(test["body"])
+        filename = _parts(PurePosixPath(test["path"]).stem)
+        if test.get("via") == "both" and topics & (filename | caption):
+            return (path,)
+    return ()
+
+
+def _answers_member(query: str, row: Mapping[str, Any]) -> bool:
+    """Only an exact, explicitly scoped question can rely on this single hit."""
+    name, implementation = definition_reference(query)
+    if name == query or (
+        "::" not in name and ("." not in name or (name.islower() and "()" not in query))
+    ):
+        return False
+    scoped = name if "::" in name else name.replace(".", "::")
+    symbol = row["symbol"]
+    if not ("::" + symbol).endswith("::" + scoped):
+        return False
+    if not implementation:
+        return True
+    # A signature on a type can have exactly the requested name. The exact
+    # implementation route answers only for a nested script function.
+    path = row["path"]
+    if (
+        row.get("tier") != "treesitter"
+        or symbol.count("::") < 2
+        or not script_source(path)
+        or symbol.partition("::")[0] != path.rsplit(".", 1)[0].replace("/", ".")
+    ):
+        return False
+    label, _, opening = row["body"].partition("\t")
+    # A clipped opening can end in a parameter list. A complete
+    # declaration must show a body.
+    complete = (
+        len(opening.removesuffix("\n").split("\n")) == row["end_line"] - row["start_line"] + 1
+    )
+    if complete and ("{" not in opening or "}" not in opening):
+        return False
+    leaf = re.escape(scoped.rsplit("::", 1)[-1])
+    return label == str(row["start_line"]) and bool(
+        re.match(
+            rf"^[ \t]*(?:async[ \t]+)?function(?:[ \t]+|[ \t]*\*[ \t]*){leaf}[ \t]*(?=[(<])",
+            opening,
+        )
+    )
+
+
+def _exact_owner(
+    query: str, namespace: str, preview: Mapping[str, Any], files: dict[str, str]
+) -> tuple[str, ...]:
+    """One exact declaration in a complete preview can stand without a second lookup."""
+    rows = preview["results"]
+    work = preview.get("retrieval_work", {})
+    if (
+        preview.get("namespace") not in (None, "", namespace)
+        or preview.get("coverage")
+        or preview.get("note")
+        or preview.get("next_cursor")
+        or preview.get("has_more")
+        or preview.get("cut") is not None
+        or preview.get("ignored_args")
+        or preview.get("set_changed")
+        or preview.get("ambiguous")
+        or preview.get("resolved_by")
+        or preview.get("namespaces_unread_count")
+        or preview["as_of"]["commit"] == "0" * 40
+        or preview.get("not_covered")
+        or not isinstance(work, Mapping)
+        or work.get("preview_omitted")
+        or len(rows) != 1
+        or rows[0].get("via") != "symbol"
+        or rows[0].get("kind") != "symbol"
+    ):
+        return ()
+    row = rows[0]
+    if _is_package_reference(query):
+        return tuple(files) if row["symbol"] == query else ()
+    return tuple(files) if _answers_member(query, row) else ()
 
 
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
-    return _choices(query, preview["results"], files) if files else ()
+    if not files:
+        return ()
+    if (
+        preview.get("route") == "symbol_exact"
+        and query.isascii()
+        and len(query) <= 256
+        and (_is_package_reference(query) or _DEFINITION_QUESTION.fullmatch(query))
+    ):
+        return _exact_owner(query, namespace, preview, files)
+    rows = preview["results"]
+    choices = _choices(query, rows, files)
+    if names_annotation(query, choices):
+        return ()
+    if not query.isascii() or len(query) > 256:
+        return choices
+    if query.isidentifier():
+        candidates = [
+            r for r in rows if r["path"] in files and r["symbol"].split("::")[-1] == query
+        ]
+        if any(r.get("via") != "both" or not _python_names(r) for r in candidates):
+            return choices
+        modules = [r["path"] for r in candidates if r["symbol"].count("::") == 1]
+        return tuple(modules) if len(modules) == 1 else choices
+    if choices:
+        if len(choices) != 1 or _anchors(query):
+            return choices
+        proposed = _specific_module(query, rows, files)
+    else:
+        proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
+    if len(proposed) == 1 and not _supports_question(query, rows, proposed[0]):
+        return ()
+    if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
+        return choices
+    return () if names_annotation(query, proposed) else _locations(query, proposed or choices)
 
 
 def _first_file(

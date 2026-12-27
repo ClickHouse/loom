@@ -2138,7 +2138,10 @@ def test_statements_read_final_on_the_key_prefix(monkeypatch: pytest.MonkeyPatch
         assert st.params["tag"] == "source:d"
         assert st.params["actor"] == domain.SYNC_WORKER_ACTOR == "worker:knowledge-source-sync"
         assert "actor = {actor:String}" in st.sql
-    assert "LIMIT 200" in ch.statements("FROM loom.documents")[0].sql
+    listing = ch.statements("FROM loom.documents")[0].sql
+    assert "LIMIT 200" in listing
+    # Each document is read with the class it stores, which its inspection names.
+    assert "source_class" in listing
 
 
 def test_a_registry_write_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -6147,7 +6150,11 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
         return True
 
     async def _route(fmt: str, media_type: str = "") -> Any:
-        return SimpleNamespace(backend="local")
+        # A local route that takes media as long as the setting does, so it bounds no
+        # meeting the projection counts.
+        return SimpleNamespace(
+            backend="local", max_media_seconds=settings.knowledge_stt_max_media_seconds
+        )
 
     for k in range(9_000 - 3):
         account_store.add_user(f"s-{k}", f"staff{k}@example.com")

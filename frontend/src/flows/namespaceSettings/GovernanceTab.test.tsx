@@ -1,12 +1,15 @@
 /** The Governance tab of a namespace's and a collection's settings: the attribution opt-out
  *  list by its masked hints, additions and a removal each through a dry run and a confirm,
  *  the row read-only on a server that does not serve it, and locked with why to the owner
- *  completing a namespace's registration, who is not its admin; and the labelling of
- *  people's writes, an off-or-on choice each subject saves through its own call, read-only
- *  when the server could not read it. */
+ *  completing a namespace's registration, who is not its admin; the labelling of people's
+ *  writes, an off-or-on choice each subject saves through its own call, read-only when the
+ *  server could not read it; the decision categories, edited in place, reset to the
+ *  defaults, and locked with why to anyone but an admin; and a collection's per-item
+ *  limits, a choice among the deployment's default and three limits that only a
+ *  collection's settings show. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import type { NamespaceInfo } from "../../api";
+import type { CollectionEntry, NamespaceInfo } from "../../api";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
@@ -16,7 +19,7 @@ import { act, fireEvent, render, screen, within } from "../../test/rtl";
 import { CollectionSettingsDialog } from "../CollectionSettingsDialog";
 import { NamespaceSettingsDialog } from "../NamespaceSettingsDialog";
 import { GovernanceTab } from "./GovernanceTab";
-import type { SettingsSubject } from "./tabs";
+import { NOTHING_TO_SET, REPOSITORY_GOVERNANCE, type SettingsSubject } from "./tabs";
 
 const NOT_SERVED = "This server does not serve this setting yet.";
 const HASH = "b".repeat(64);
@@ -37,7 +40,10 @@ const INFO: NamespaceInfo = {
   archived_down_rank_factor: null,
   attribution_opt_out: [{ hint: "a•••@example.com", added_at: "2026-03-02T10:00:00Z" }],
   label_person_writes: false,
+  decision_categories: [],
   label_settings: null,
+  recall_per_item: "",
+  bulk_per_item: "",
   created_at: "",
   updated_at: "",
 };
@@ -52,7 +58,7 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
     new Response(JSON.stringify(body), { status, headers });
   if (path === "/v1/namespace.get") return json({ found: true, ...stored });
   if (path !== "/v1/namespace.register" && path !== "/v1/collection.settings_set")
-    return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+    return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   await gate;
   const next = answers.shift() ?? { registered: true, namespace: ROLE_NAMESPACE };
   return Array.isArray(next)
@@ -156,6 +162,66 @@ describe("the Governance tab", () => {
     expect(within(row).getByLabelText("Email to remove")).toBeDisabled();
     expect(within(row).getByRole("button", { name: "Add…" })).toBeDisabled();
     expect(within(row).getByRole("button", { name: "Remove…" })).toBeDisabled();
+  });
+
+  // Fails when an empty list does not say the defaults apply, a typed list is not sent as
+  // the server stores it, or Use the defaults does not send the emptied list.
+  it("edits the decision categories, and resets them to the defaults", async () => {
+    const { view } = await tab(COLLECTION);
+    const box = screen.getByLabelText("Decision categories");
+    expect(box).toHaveValue("");
+    expect(box).toHaveAttribute("placeholder", "product, engineering, operations, commercial, people, policy");
+    expect(screen.getByText(/Empty, so decisions take the defaults: product, engineering/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use the defaults" })).toBeDisabled();
+    fireEvent.change(box, { target: { value: " Billing,  data   platform, billing ," } });
+    expect(screen.queryByText(/Empty, so decisions take the defaults/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await settle();
+    expect(posted()).toEqual([
+      [
+        "/v1/collection.settings_set",
+        { org: "dev", namespace: "col-plans", decision_categories: ["billing", "data platform"] },
+      ],
+    ]);
+    view.unmount();
+
+    fetchMock.mockClear();
+    await tab(COLLECTION, { ...INFO, decision_categories: ["billing", "data platform"] });
+    const listed = screen.getByLabelText("Decision categories");
+    expect(listed).toHaveValue("billing, data platform");
+    expect(screen.queryByText(/Empty, so decisions take the defaults/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Use the defaults" }));
+    expect(listed).toHaveValue("");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await settle();
+    expect(posted()).toEqual([
+      ["/v1/collection.settings_set", { org: "dev", namespace: "col-plans", decision_categories: [] }],
+    ]);
+  });
+
+  // Fails when someone who does not administer the subject can edit the categories, or the
+  // reset says nothing of why it does nothing.
+  it("locks the decision categories for a caller who is not an admin, and says why", async () => {
+    stored = { ...INFO, decision_categories: ["billing"] };
+    render(
+      <GovernanceTab
+        subject={NAMESPACE}
+        info={stored as NamespaceInfo}
+        admin={false}
+        locked={false}
+        reread={async () => stored as NamespaceInfo}
+        hold={(run) => run()}
+      />,
+    );
+    await settle();
+    expect(screen.getByLabelText("Decision categories")).toBeDisabled();
+    expect(screen.getByLabelText("Decision categories")).toHaveValue("billing");
+    const reset = screen.getByRole("button", { name: "Use the defaults" });
+    expect(reset).toHaveAttribute("aria-disabled", "true");
+    expect(reset).toHaveAccessibleDescription("Only an admin of the namespace changes its decision categories.");
+    await userEvent.click(reset);
+    expect(screen.getByLabelText("Decision categories")).toHaveValue("billing");
+    expect(posted()).toEqual([]);
   });
 
   // Fails when an admin's list the server did not serve stops saying it could not be read.
@@ -471,5 +537,128 @@ describe("the Governance tab's labelling of people's writes", () => {
     expect(labelled()).toBeDisabled();
     expect(screen.getByText(NOT_SERVED)).toBeInTheDocument();
     expect(posted()).toEqual([]);
+  });
+});
+
+const RECALL = "Per-item content in recall, for agents, bots, tokens and the CLI";
+const BULK = "Per-item content in bulk reads, for agents, bots, tokens and the CLI";
+const LIMITED: Partial<NamespaceInfo> = { ...INFO, namespace: "col-plans", bulk_per_item: "people" };
+
+async function pickLimit(label: string, option: string) {
+  await userEvent.click(screen.getByLabelText(label));
+  await userEvent.click(within(screen.getAllByRole("dialog").at(-1) as HTMLElement).getByText(option));
+}
+
+// The collection as the list answers it to the caller the store holds: one with an org or
+// platform claim opens its settings without being its admin.
+function listedCollection(): CollectionEntry {
+  const claims = useStore.getState().whoami?.roles ?? [];
+  const claimed = claims.includes("org_admin") || claims.includes("platform_admin");
+  return { namespace: "col-plans", parent: "", personal: false, role: claimed ? "viewer" : "admin" };
+}
+
+describe("the Governance tab's per-item limits", () => {
+  // Fails when a collection's admin, or an org or platform admin who is not its admin, misses
+  // either limit, or a namespace's dialog, whose save goes through namespace.register, which
+  // does not take them, shows one.
+  it("shows both limits on a collection's settings to whoever opens them and neither on a namespace's", async () => {
+    await renderAsRoles(
+      () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />,
+      ["admin", "org_admin"],
+      async (_role, view) => {
+        stored = INFO;
+        await settle();
+        fireEvent.mouseDown(view.getByRole("tab", { name: "Governance" }));
+        const panel = view.getByRole("tabpanel", { name: "Governance" });
+        expect(within(panel).queryByLabelText(RECALL)).toBeNull();
+        expect(within(panel).queryByLabelText(BULK)).toBeNull();
+      },
+    );
+
+    stored = LIMITED;
+    await renderAsRoles(
+      () => <CollectionSettingsDialog org="dev" collection={listedCollection()} open onOpenChange={() => {}} />,
+      ["admin", "org_admin", "platform_admin"],
+      async (_role, view) => {
+        await settle();
+        fireEvent.mouseDown(view.getByRole("tab", { name: "Governance" }));
+        const panel = view.getByRole("tabpanel", { name: "Governance" });
+        expect(within(panel).getByLabelText(RECALL)).toHaveTextContent("The deployment's default");
+        expect(within(panel).getByLabelText(BULK)).toHaveTextContent("People's own calls only");
+      },
+    );
+  });
+
+  // Fails when the dialog loses what each limit binds and what neither binds, or a pick goes
+  // anywhere but collection.settings_set, carries another field, or sends the default as
+  // anything but "".
+  it("says what each limit binds, and saves a pick, the default as an empty value", async () => {
+    await tab(COLLECTION, LIMITED);
+    const recall = screen.getByText(/on the recall reads, deliberate or not/);
+    expect(recall).toHaveTextContent("unmarked reads count as deliberate: only its recall reads are bound");
+    expect(recall).toHaveTextContent("An earlier release's integration still recalls the per-item documents");
+    expect(screen.getByText(/on every bulk read, deliberate or not/)).toHaveTextContent(
+      "a person's own reads on the dashboard or a person's data export",
+    );
+    await pickLimit(RECALL, "Off");
+    await pickLimit(BULK, "The deployment's default");
+    await userEvent.click(saveChanges());
+    await settle();
+    expect(posted()).toEqual([
+      [
+        "/v1/collection.settings_set",
+        { org: "dev", namespace: "col-plans", recall_per_item: "off", bulk_per_item: "" },
+      ],
+    ]);
+  });
+
+  // Fails when a server that did not apply a limit reads as saved: a limit that is not in
+  // force would let agents read what the admin meant to keep from them.
+  it("is a failure, keeping the pick, when the server did not apply it", async () => {
+    await tab(COLLECTION, LIMITED);
+    answers = [{ ignored_args: ["recall_per_item"] }];
+    await pickLimit(RECALL, "Off");
+    await userEvent.click(saveChanges());
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent(`Not applied by this server: ${RECALL}.`);
+    expect(screen.getByLabelText(RECALL)).toHaveTextContent("Off");
+  });
+
+  // Fails when a server that does not serve the limits gets a control that sends one.
+  it("is read-only on a server that does not serve them", async () => {
+    const { recall_per_item: _recall, bulk_per_item: _bulk, ...older } = LIMITED;
+    await tab(COLLECTION, older);
+    expect(screen.getByLabelText(RECALL)).toBeDisabled();
+    expect(screen.getByLabelText(BULK)).toBeDisabled();
+    expect(posted()).toEqual([]);
+  });
+});
+
+describe("the Governance tab of a repository's namespace", () => {
+  // Fails when a repository's tab says only what a tab no setting fills yet says, draws a
+  // namespace's rows, or a namespace's tab says the repository's line.
+  it("says its own line in place of the rows, and a namespace's tab does not say it", async () => {
+    stored = INFO;
+    const view = render(
+      <GovernanceTab
+        subject={NAMESPACE}
+        info={INFO}
+        admin
+        locked={false}
+        reread={vi.fn(async () => INFO)}
+        hold={(run) => run()}
+        repository
+      />,
+    );
+    await settle();
+    expect(view.container).not.toHaveTextContent(NOTHING_TO_SET);
+    expect(view.container).toHaveTextContent(REPOSITORY_GOVERNANCE);
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(posted()).toEqual([]);
+    view.unmount();
+
+    await tab();
+    expect(screen.getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
+    expect(screen.queryByText(REPOSITORY_GOVERNANCE)).toBeNull();
   });
 });

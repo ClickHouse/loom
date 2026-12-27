@@ -268,9 +268,10 @@ checks a registration and turns a stated link into its stored form, and
 `server/identity/app/namespace_ontology.py` reads and writes the rows. Memory verbs, the
 relation words extraction is offered for a fact's triples, are `relation_verb` entries
 too. Their aliases count for declared cardinality, for a closure, for the ontology
-warnings and for the names the facts reads serve. A verb's inverse is read the other way
-round: a closure over it walks the verb's facts the other way, and the facts reads serve a
-fact stated under it under the verb's name with its ends swapped
+notes a memory write answers and for the names the facts reads serve, and a fact a write
+states under an alias is stored under the verb's own form. A verb's inverse is read the
+other way round: a closure over it walks the verb's facts the other way, and the facts
+reads serve a fact stated under it under the verb's name with its ends swapped
 ([relation names](../features/entity-graph.md#relation-names)). The other relation fields
 apply to links only.
 
@@ -413,14 +414,15 @@ lineage writes links under them, and a namespace cannot take their names over:
 - a read serves a row under one of their names or inverses only when the lineage
   asserter wrote it.
 
-`namespace.list_ontology` answers the four with `reserved: true` and never lists a
-namespace row of their names in their place; that row is listed with
-`origin: namespace`, and the register answers it as stored. `shadowed: true` marks a
-live namespace relation, one with relation fields or a derived rule, that shares a
-spelling with a decision relation: on a seed entry, the namespace's row of its name; on
-a namespace entry, a relation named as one of their inverses, or one that lists one of
-their spellings as its inverse or an alias. A plain memory verb of one of the names is
-the memory plane's alone and is not shadowed.
+`namespace.list_ontology` answers the four with `reserved: true`. A namespace row of one
+of their names is listed in the seed entry's place, with `origin: seed`, the seed's
+relation fields, which links read, and the row's status, memory-facts use and `sha256`,
+so a change sent back over it names the row it changes; the register answers the row as
+stored. `shadowed: true` marks a live namespace relation, one with relation fields or a
+derived rule, that shares a spelling with a decision relation: on a seed entry, the
+namespace's row of its name; on a namespace entry, a relation named as one of their
+inverses, or one that lists one of their spellings as its inverse or an alias. A plain
+memory verb of one of the names is the memory plane's alone and is not shadowed.
 
 A namespace that registered one of the four names, or one of their inverses, as a
 relation or a memory verb under a build that allowed it loses that name for links: its
@@ -428,21 +430,25 @@ stored links are no longer served, the next derive of each item tombstones them,
 profile or a schema that still names it is refused until it names another relation. A
 relation also loses every other spelling it lists. The way out is to register the
 relation under another name, point the profiles and schemas at it (a profile change
-derives the stored items again, so the links come back under the new name), and retire
-the old relation: from its Structure menu for a decision relation's name, with the
-row's **Retire** for an inverse. A relation that lists one of their spellings as its
-inverse or an alias keeps its name and loses that spelling: an edit gives it another,
-since an edit that keeps it is refused `relation_alias_conflict`. A retire is a
-registration with status `tombstoned`, which keeps the stored fields and is never
-refused for a decision relation's spelling.
+derives the stored items again, so the links come back under the new name), and take the
+old relation out: for a decision relation's name, with **Drop this namespace's copy** on
+its row (`namespace.set_inherited_ontology` with `follow`), which drops its relation
+fields; for an inverse, with the row's **Retire**. A relation that lists one of their
+spellings as its inverse or an alias keeps its name and loses that spelling: an edit
+gives it another, since an edit that keeps it is refused `relation_alias_conflict`. A
+retire of a relation named as one of their inverses, or of one that lists one of their
+spellings as its inverse or an alias, is a registration with status `tombstoned`, which
+keeps the stored fields and is never refused for that spelling; a register that sends
+`tombstoned` for one of the four names is refused `inherited_term`, since a namespace
+never hides one.
 
 A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
 seed's. An entry of a seed name whose seven relation fields are all at their defaults,
 such as a memory verb registered under that name, takes the seed's relation fields and
-keeps its own status, description and cardinality, so retiring `references` needs only
-its status. The first call that sets a relation field on a seed name starts from the
-seed's fields, so setting `aliases` alone keeps the seed's inverse and types. To follow
-the seed again, register the seven fields at their defaults.
+keeps its own status, description and cardinality. The first call that sets a relation
+field on a seed name starts from the seed's fields, so setting `aliases` alone keeps the
+seed's inverse and types. To follow the seed again, register the seven fields at their
+defaults.
 
 A spelling two namespace entries with relation fields claim, which two registrations
 racing can store, is dropped from the namespace's index with a warning in the server
@@ -618,9 +624,11 @@ call or an earlier one tombstoned it, is deleted with lightweight deletes, the e
 first. The deletes run inside the governance path `store.derived` ([governance
 journal](../reference/governance-journal.md)), since they finish replacing the decision's
 set; the reads that choose those keys are decision reads, and `[]` with `erase` leaves no
-row the decision owns. No Loom path calls the writer: a test holds the list of modules
-that may call it, which is empty, and checks that only the link writer passes `lineage` to
-`normalise` or `plan`.
+row the decision owns. One module calls the writer,
+`server/memory/app/decision_lineage_links.py`, on each lineage event of a mined decision
+([lineage links](decision-lineage.md#lineage-links)): a test holds the list of modules
+that may call it and checks that only the link writer passes `lineage` to the registry's
+`normalise` or to its own `normalised`, `plan` or `_checked`.
 
 ## Writing links
 
@@ -652,7 +660,7 @@ strong links first, and counts the rest as capped.
 | retraction       | every class but decision lineage, and every alias                      | when a document is deleted or retired                               |
 | a board listing  | its own board's rows (`board:<source>/<owner>/<number>`)               | a `github` source's sync turn, with `assert_batch`                  |
 | a declarer       | its own class (`person:`, `agent:`)                                    | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
-| decision lineage | a decision's lineage (`lineage:decision`)                              | `assert_lineage_links`, which no Loom path calls                    |
+| decision lineage | a decision's lineage (`lineage:decision`)                              | `assert_lineage_links`, on each lineage event of a mined decision   |
 
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
@@ -771,12 +779,20 @@ read every derivation record of the namespace, so each is cut within its lease o
 the second pass at nine tenths of what is left of the lease's block, a wave's at half of
 what is left of its claim's. A cut pass ends as a failed one does and leaves the rest of
 the block its time: the removal's is logged, and a wave's fails the wave as any of its
-failed steps does. For a day after a removal, the governance pass retracts what the
-removed source still holds ([below](#repairing-a-removed-sources-links)). A declarer's
-links survive the removal; only their item's deletion removes them. A moved item's live
-links and aliases are written again under its new address at new versions with their
-`asserted_at` kept, before the old address's tombstone retracts them (`carry_on_move`); a
-failed carry is logged and the move stands.
+failed steps does. A board listing keeps no derivation record, so neither pass reaches
+the board links a sync turn still running wrote after the first retraction: once the row
+is retired, the removal tombstones the links of the source's listing of each board its
+board state names, and a listing that writes after that reads the source retired and
+tombstones its board's links itself. For a day after a removal, the governance pass
+retracts what the removed source still holds
+([below](#repairing-a-removed-sources-links)). A declarer's links survive the removal;
+only their item's deletion removes them. A moved item's live links and aliases are
+written again under its new address at new versions with their `asserted_at` kept,
+before the old address's tombstone retracts them (`carry_on_move`); a failed carry is
+logged and the move stands. A document a declassification relabels in place writes the
+links, facet values and derivation record it owns again under its head's new label, each
+row keeping its writer (`relabel_owner`); a failure is logged and leaves them under the
+old label, which serves fewer readers.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
@@ -906,8 +922,9 @@ or the value spells it. `declared_links.stated` asserts one `references` link un
 `stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
 skipped), at most 500 (each address past them counted `urls_cut`): each address once
 over the stored forms a person may paste of the same document (`document_addresses`),
-none to the item's own address, and none to a URL that holds a contact in its user, path
-or query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
+none to the item's own address, none to a URL that names no valid address (each mention
+counted `address_invalid`), and none to a URL that holds a contact in its user, path or
+query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
 closing punctuation or Markdown emphasis mark (`**`, `~~`) is not part of a URL. Both
 test a field value or URL as it stands and percent-decoded once, since a query keeps its
 bytes and an email in a query value is most often encoded (`ada%40example.com`). The
@@ -1042,16 +1059,22 @@ stored row, as a profile change derives it, at most 2,000 copies a turn
 and the links its text states. The re-derivation's first lap derives the copies of a
 source whose turns compare none.
 
-**Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
-stored addresses that the caller's label scope admits, in a stable order (`cityHash64`),
-keeps the first 200 the caller reads, and runs the writer's plan on each with the
-candidate profile (`preview_plan`), writing nothing. It reads the heads of the sample as
-a links read does (`head_rows`), keeps an item where that read's visibility check admits
-its head, a mirrored copy only where search and listing also show it to the caller
-([who discovers a copy](access-lists.md#who-discovers-a-copy)), and reads its text only
-at the version that check read, so an item written again in between is left out; the
-answer retains the proof of each mirrored copy among the drawn items that pass these
-checks, so a copy written again, or access to one that ends, before the answer is sent
+**Preview.** A dry run (`source_profile.preview`) runs the writer's plan with the
+candidate profile (`preview_plan`) on up to 200 stored items of the source that the
+caller reads, writing nothing. Of a source that is not mirrored it samples up to 400 of
+the stored addresses that the caller's label scope admits, in a stable order
+(`cityHash64`), reads their heads as a links read does (`head_rows`) and keeps the first
+200 whose head that read's visibility check admits. Of a mirrored source it takes the
+copies the caller's listing of that source selects first (`source_listing.select`,
+newest written first, at most 200): the selection's own admission decides, so a copy is
+in the sample when its access list admits the caller, search and listing show it to them
+([who discovers a copy](access-lists.md#who-discovers-a-copy)) and its source confirms
+it where a recheck is due. It reads an item's text only at the version that check or
+selection read, so an item written again in between is left out. After each chunk's plan
+it reads the heads of the chunk's items once, and leaves out an item whose head is no
+longer the live row at that version, since the plan may have read link rows a derive of
+a newer row stored. The answer retains one proof over the selected copies of a mirrored
+source, so a copy written again, or access to one that ends, before the answer is sent
 refuses it. It answers the rule changes by key, the sums over the sample, and up to 50
 items with up to 20 links of each side: `added` (a key the item does not hold),
 `changed` (a key it holds whose authority, trust entry or attributes the change
@@ -1067,12 +1090,11 @@ gives no match, link, key, facet value or count in either, and every span is an 
 into the text a read serves. A match across the place a passage was cut gives the dry
 run the link or key it gives the write. The write reads machine blocks over the stored
 text, so a block written as an HTML comment gives the write links and facet values the
-dry run does not list. A range check reads the highest number among the drawn items the
-visibility check admits and, for a mirrored copy, search and listing show the caller,
+dry run does not list. A range check reads the highest number among the sampled items,
 never the stored highest, which would count the items hidden from the caller. The answer
 carries the titles and match context of the items it lists, so the dry run is receipted
-as a read of each listed item at the revision it read
-([read receipts](read-receipts.md#what-gets-a-receipt)).
+as a read of each listed item at the revision it read ([read
+receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved
@@ -1320,18 +1342,24 @@ namespace and name, the extractor id and version, and the link's key hashed (16 
 digits). A draw starts from 100 of the source's item addresses in hash order, read once an
 hour per source and replica: one read of the source's live documents, which took 20 to
 35 ms over 1,000,000 documents of one source in eleven parts on clickhouse-local, paid by
-the first draw of the hour. A round opens one arm for each sample still wanted, from the
-starts that have links left in turn: the first round from the start whose place is the
-number of samples the version holds, each later round past the last arm of the round
-before, so successive draws spread their samples over every start before one gives a
-second. Each arm reads up to four of the version's links past its position, in key order,
-past the samples already drawn (their ids bound once for every arm, in as many parameters
-as they fill), in one `UNION ALL` statement sorted by arm, then by key. An arm is read
-without FINAL, which would read its whole key range, so it stops once it holds its links:
-what it reads follows how densely the version asserts the namespace's links, not how many
-links the namespace holds. Where the version asserts most of them an arm reads
-about two granules of `item_links` in each part that holds its range; where it asserts one
-in a hundred, up to about thirteen; sparser links take more, read ahead on the statement's
+the first draw of the hour. A round opens an arm at each start that has links left, in
+turn, and no more arms than samples still wanted: the first round from the start whose
+place is the number of samples the version holds, each later round past the last arm of
+the round before, so successive draws spread their samples over every start before one
+gives a second. The samples still wanted are shared evenly over the round's arms, the
+first arms taking one more, so each arm's share is one while there are at least as many
+starts with links left as samples wanted, and a source with fewer starts can still give a
+call the count it asks. Each arm reads up to four of the version's links for each sample
+of the round's largest share (`PER_START`), past its position, in key order, past the
+samples already drawn (their ids bound once for every arm, in as many parameters as they
+fill), in one `UNION ALL` statement sorted by arm, then by key: a round's statement
+answers at most four links for each sample still wanted when the shares are equal, and
+fewer than eight when they differ. An arm is read without FINAL, which would read its
+whole key range, so it stops once it holds its links: what it reads follows how densely
+the version asserts the namespace's links, not how many links the namespace holds. Where
+the version asserts most of them an arm of four links reads about two granules of
+`item_links` in each part that holds its range; where it asserts one in a hundred, up to
+about thirteen; a larger share or sparser links take more, read ahead on the statement's
 threads, and the asserter's bloom filter skips the granules that hold none
 (`tests/unit/test_link_audits_index.py`). A keyed read of the found links' owners then
 keeps those whose newest version is live, as the write path reads them.
@@ -1344,12 +1372,12 @@ span counts characters in the stored title and body joined by a blank line, and 
 output is compared with the stored row as the write path stores it, its addresses in their
 stored form, its relation under its registered name and its ends swapped for an inverse
 spelling. The matching of a round's owners runs in one worker thread once their text
-passes 16,384 characters, as the derive's does. An arm keeps one sample a round and stops
-at it, and each link it examines before that moves it past the link, left out (an owner or
-end the caller cannot read, an end Loom does not store, a match no longer in the text), so
-a draw reads on for up to three rounds until it has the samples wanted, and the next draw
-reads on from there; an arm that reads to the end of the version's links is not read again
-until the positions expire. The positions are kept per replica, by owner namespace and
+passes 16,384 characters, as the derive's does. An arm keeps its share of the round's
+samples and stops at the last of them, and each link it examines moves it past the link,
+kept or left out (an owner or end the caller cannot read, an end Loom does not store, a
+match no longer in the text), so a draw reads on for up to three rounds (`DRAW_ROUNDS`)
+until it has the samples wanted, and the next draw reads on from there; an arm that reads
+to the end of the version's links is not read again until the positions expire. The positions are kept per replica, by owner namespace and
 asserter, for the hour from the draw that first moved them, however often later draws move
 them, so a link one admin's draw left out waits at most that hour for another admin. They
 move once the draw's samples are stored, so a failed insert leaves them where they were. A
@@ -1402,15 +1430,18 @@ none of them read would count 0; neither does a failed count, and the last one a
 too, so only a person takes them over HTTP (`document_rules.require_person`): an agent's
 token, and any call over MCP, is refused with 403 `person_only` and
 `refused_action: "link_audit"` before any read. `status` answers counts, the interval and
-the serving state, no item text, so any namespace admin's token reads it over HTTP.
-`sample` and `label` wait for the link writers' gate (`links_open`, 503
-`rollout_incomplete` before it) and take only the version the profile runs now (409
-`extractor_version_not_current` for an earlier one). `label` takes only a sample whose
-owner is still at the revision its span was cut at, the text the labeller was shown (409
-`audit_sample_stale` otherwise: a later `sample` cuts it again when the match is still
-there); `status` reads any version up to the current one, and an earlier inline version
-reads no label, since the apply that stopped it retired them. A version above it, or an id
-the profile does not run, answers 404.
+the serving state, no item text, so any namespace admin's token reads it over HTTP. A
+`sample` is refused with 403 `field_class_not_granted`, after that check and before any
+read, where a [field class](sharing.md#field-classes) of the source's namespace is hidden
+from the request, as it masks no title and no span; a titled end stored in another
+namespace where one is hidden is named with its title `masked`. `sample` and `label` wait
+for the link writers' gate (`links_open`, 503 `rollout_incomplete` before it) and take
+only the version the profile runs now (409 `extractor_version_not_current` for an earlier
+one). `label` takes only a sample whose owner is still at the revision its span was cut
+at, the text the labeller was shown (409 `audit_sample_stale` otherwise: a later `sample`
+cuts it again when the match is still there); `status` reads any version up to the current
+one, and an earlier inline version reads no label, since the apply that stopped it retired
+them. A version above it, or an id the profile does not run, answers 404.
 
 ## Reading links
 
@@ -1453,7 +1484,9 @@ pairs it names; every scope binds one of them. Under both, a row of a decision r
 is kept only when `lineage:decision` asserted it, so a row another writer stored under one
 of their names, such as an earlier build's, is never served. The term is one of two fixed
 SQL texts with every value bound, and it filters in the statement, before the rows are
-joined, so a strong link read with `strong` lists no lead asserter.
+joined, so a strong link read with `strong` lists no lead asserter. A read that keeps
+every row and selects no served authority, such as a decision sample's draw of linked
+documents, takes `every_row_terms`, the rows `all` keeps, and so reads no scope.
 
 ### The end read
 
@@ -1522,13 +1555,17 @@ A head is readable when the caller reaches its namespace and the address is not 
 withheld from reads (`link_targets.readable`) and its label scope admits the row
 (`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
-copy is never read. A row is kept only when its owner is live and readable and its other
-end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A decision address resolves to
-no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
-shows the namespace a reader reads an item in, a mirrored copy's registration rather than
-its mirror, and never a copy's suffix, and the kind of source that wrote it, read once for
-the seed and the nodes an answer serves.
+copy is never read. A mirrored copy the caller did not name is readable, as the other end
+of a link or as the item that asserts a link or an alias, only where search and listing
+also show it to the caller (`ReadPlan.discoverable`,
+[who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
+is found by its address, by the read check alone. A row is kept only when its owner is
+live and readable and its other end resolved, and only then is it joined into a link and
+counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
+decision address resolves to no head and its owner has none, so a lineage row is dropped
+and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
+copy's registration rather than its mirror, and never a copy's suffix, and the kind of
+source that wrote it, read once for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -1552,6 +1589,21 @@ either read fails, the finding's links are dropped and the read still answers; w
 fails, `degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept
 when its record resolves in the row's namespace, which then counts as the namespace of an
 item asserting the link the reader may read.
+
+A decision's address, and a version's, resolves the same way to the extractor's mined
+decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of
+the active decision records, one of the extractor's rows and one of the versions named,
+gathered with the findings read, and none when the batch holds no decision address. The
+decision is a live node of kind `decision` in the namespace that stores it, titled with
+the outcome of the version it names (at most 120 characters; none for a decision whose
+row is `high`), of the source class its record stores (`imported` for a record that
+stores none, so its text is fenced as copied). It resolves under the same conditions as
+a record, while the extractor's row is served (not deleted, tombstoned or marked wrong),
+the decision holds an active record and, for a version, that version is held; a decision
+whose rows live in a mirror resolves nothing. A lineage row is kept when its decision
+resolves in the row's namespace. When a read fails, the decision links are dropped and
+`degraded` names `knowledge: decisions_unread`
+([lineage links](decision-lineage.md#lineage-links)).
 
 ### Joining, order and cursors
 
@@ -1681,9 +1733,11 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   copy's mirror and suffixed address. Any other hit shows only its namespace and
   address, and its item is the first of the namespace's own document, its readable
   shadow's and each admitted source's copy that has a live head the reader may read,
-  the order `knowledge.get` of that address reads them in. A known copy is checked as
-  well, so every seed is an item the reader may read, whatever the search served at
-  its address. A hit stored nowhere carries nothing.
+  the order `knowledge.get` of that address reads them in. The first of those of every
+  hit is read first, in one head read per namespace, and the rest only of a hit it
+  leaves unplaced, so a hit whose own document the reader may read reads no mirror. A
+  known copy is checked as well, so every seed is an item the reader may read, whatever
+  the search served at its address. A hit stored nowhere carries nothing.
 - **Each hit as its own fetch.** A hit reads as `knowledge.get` on it does, in the
   namespace it is shown in: that namespace's relation registry resolves `relations` and
   renders each edge (`following`). A hit whose namespace lacks one of the names carries
@@ -1851,38 +1905,51 @@ keeps no document.
   refuses. Each live end it resolves is the copy kept, an entity end none. The item's
   namespace widens this read's scope alone, so the links `not_linked` counts do not
   depend on it.
-- `not_linked` reads all its candidates first, a page of 1,000 at a time in key order
-  (`witness_candidates`): the live documents of the namespaces searched and of the
-  mirrors holding copies of sources registered there, under the label scope, the
-  withhold bound of unverified copies (`copy_freshness.withheld`) and the filters a
-  document row answers as its chunks do. A copy whose stamps could not be read stays a
-  candidate, since a leg that reads them later may serve it. The source filter's homes
-  (`documents.source_homes_term`, the legs' term), the tag filter and the URI prefixes
-  are exact; a date bound passes a document dated by its write time, and one of the
-  kinds an unset `date` compares by creation whose creation time passes, and a creation
-  bound passes one that records no creation time, so the candidates are never fewer
-  than the legs read. A candidate past twenty pages, read by a page of one, refuses
-  before any link is read. Then each page's candidates the reader may read seed one
-  `node_links` call with `want` 0, which stops a candidate at its first whole link, each
-  keyed as a links read keys an item (`with_keys`); seeds that share an address key (two
-  copies of one address) are read in separate calls (`disjoint`), since a call gives a
-  key's rows to one seed. More holders than `knowledge_links_traverse_max_nodes`
-  refuses.
+- `not_linked` reads all its candidates first, in two reads, each a page of 1,000 at a
+  time in key order (`witness_candidates`). The first reads the live documents of the
+  namespaces searched, under the label scope, the withhold bound of unverified copies
+  (`copy_freshness.withheld`) and the filters a document row answers as its chunks do. A
+  copy whose stamps could not be read stays a candidate, since a leg that reads them
+  later may serve it. The source filter's homes (`documents.source_homes_term`, the legs'
+  term), the tag filter and the URI prefixes are exact; a date bound passes a document
+  dated by its write time, and one of the kinds an unset `date` compares by creation
+  whose creation time passes, and a creation bound passes one that records no creation
+  time, so the candidates are never fewer than the legs read. A candidate past twenty
+  pages, read by a page of one, refuses before any mirror or link is read. The second
+  reads the mirrors holding copies of sources registered there, under the same scope,
+  bound and filters and the two terms a mirror's discovery statements take: the
+  `source-id:` tags of the sources the reader's plan binds and the source filter keeps,
+  and, outside the Postgres authority, the stored keys that may admit the reader
+  (`ReadPlan.discovery_keys`). Each page of it is checked as it is read
+  (`item_links_read.visible`), and only the copies the check keeps are candidates: the
+  bound counts the documents of the first read and those copies, and the first copy kept
+  past it refuses, so the bound falls after the check. The pages of the second read run
+  within the time one caller-shaped read may run (`ch_caller_shaped_max_execution_s`,
+  else the read class timeout); a page that would start past it refuses with the same
+  reason. No mirror is read where the plan binds no such source, failed or could not be
+  read, and a plan that fails while a mirror is read leaves every mirrored copy out. Then
+  each page's candidates the reader may read seed one `node_links` call with `want` 0,
+  which stops a candidate at its first whole link, each keyed as a links read keys an
+  item (`with_keys`), the copies the second read kept with no second check; seeds that
+  share an address key (two copies of one address) are read in separate calls
+  (`disjoint`), since a call gives a key's rows to one seed. More holders than
+  `knowledge_links_traverse_max_nodes` refuses.
 
-Every refusal names the field, the bound and the narrowing to send. `search.query`
-compiles the filters before it prepares the knowledge scope (`compile_links`), so a
-refusal answers the whole request; `knowledge.search` compiles them onto its input
-before its first leg, so the glossary's pass reuses them. A later page of a filtered
-search rebuilds its input from the call's arguments, so it compiles them again for the
-parked refs of the namespaces' own documents it reads, and compiles nothing when it holds
-none: `linked_to` as the search compiles it, and `not_linked` over the documents of those
-refs alone, in their namespaces whatever the source filter selects now, with no candidate
-read and no bound, since the page's first answer kept those documents under the bounds.
-A source gone since the first answer refuses no page. A later page of a `search.query`
-listing by date also plans its knowledge section from the call's arguments
-(`_listed_on`), for the documents past its cursor, its facet counts and `set_changed`:
-that compiles both filters over the scope under their bounds, as the first page does,
-so a filter past a bound by then refuses the page, its parked refs included.
+Every refusal names the field and the narrowing to send; one past a count also names the
+count, and the setting that holds it when one does. `search.query` compiles the filters
+before it prepares the knowledge scope (`compile_links`), so a refusal answers the whole
+request; `knowledge.search` compiles them onto its input before its first leg, so the
+glossary's pass reuses them. A later page of a filtered search rebuilds its input from
+the call's arguments, so it compiles them again for the parked refs of the namespaces'
+own documents it reads, and compiles nothing when it holds none: `linked_to` as the
+search compiles it, and `not_linked` over the documents of those refs alone, in their
+namespaces whatever the source filter selects now, with no candidate read and no bound,
+since the page's first answer kept those documents under the bounds. A source gone since
+the first answer refuses no page. A later page of a `search.query` listing by date also
+plans its knowledge section from the call's arguments (`_listed_on`), for the documents
+past its cursor, its facet counts and `set_changed`: that compiles both filters over the
+scope under their bounds, as the first page does, so a filter past a bound by then
+refuses the page, its parked refs included.
 
 The terms ride on `HybridSearchQuery` beside `docset`, not in `DocSetFilter`: a list
 of documents is bound across several parameters (`ch_params.one_of`, `none_of`), and
@@ -2542,6 +2609,20 @@ caller. `holders` names at most 16 ordinary namespaces that hold the target, and
 `mirrored` says a mirror or another reserved namespace holds it, which a row never
 names.
 
+**Labels.** A check row is derived from its one link row, so it carries that row's
+removals in `reach_removed`, with `label_set_id` 0, and every read of the table takes its
+namespace condition from the label scope, as the other derived tables do
+([labels](labels.md)). The worker derives only from the link rows `labels.derivable`
+keeps: a link row in a shadow or carrying a label set derives no row, so the backfill
+leaves it out and the tail tombstones the row an earlier version of the link derived,
+each counted in `loom.labels.derivation_skipped`. The worker visits no reserved
+namespace, so it leaves none out today. A check row also records in `holder_removed` the
+removals of the rows that hold its target: a namespace where a plain row holds it adds
+none, one whose every holding row carries removals adds the union of theirs, and a mirror
+adds none. Those entries never join `reach_removed`, which hides the whole row: they only
+decide whether the link resolves for one admin ([coverage](#coverage-unresolved-references)).
+An entity record carries no removal, so a holder through one adds none.
+
 **Schemes.** A scheme is the address's lower-cased scheme, with or without `//`
 (`legacy` for `legacy://app/42` and `legacy:42`), `entity` for an entity address, and
 `https://<host>` for a web address, whichever of `http` and `https` it names, so a
@@ -2592,7 +2673,9 @@ counts none twice.
 
 **Resolved rows are not rechecked.** A target removed after its link resolved stays
 `resolved` until the link is written again: a lap over every resolved row would cost a
-lookup per link.
+lookup per link. So `holder_removed` holds the holding rows' removals as they were at the
+check: a holding row that gains removals later counts only when the link is next written,
+and until then the report resolves the link through that row for an admin it now hides.
 
 **Erasure fence.** A turn reads nothing but a fence a cut turn left (below) while an
 erasure that reaches its namespace is open: the namespace's own, any user erasure of the
@@ -2623,6 +2706,14 @@ within the turn that wrote them, or until the next turn finishes it.
 earlier build's erasure has no step for the table. A rollback to such a build leaves the
 rows unread and unerased, so the table and the worker's cursors are deleted around it
 ([upgrades](../operations/upgrades.md), [rolling upgrades](rolling-upgrades.md) rule 751).
+It also writes nothing until every live replica runs migration 475, which adds the label
+columns and `holder_removed`: an earlier build rewrites a check row without them. Each
+cursor write stores a digest of the state it writes. A cursor whose digest does not match
+was written last by an earlier build, so the namespace's links are walked once more,
+which rebuilds each row's removals, and the tail then replays from where that build left
+it, so a link it never saw retracted is tombstoned. `complete` is false from the first
+read of such a cursor until that walk ends. A rollback below migration 475 is refused
+while a check row carries a removal (`loom doctor --rollback-to`, rule 948).
 The worker reports `resolved`, `unresolved`, `unresolvable_skipped`, `rechecked`,
 `retracted`, `failed` and `namespaces` on its status row, with the namespaces an open
 erasure or an unreadable profile held back, the rows the fence withdrew and the pages
@@ -2653,6 +2744,19 @@ held only outside the admin's reach counts as unresolved, and so does one only a
 or another reserved namespace holds, since a check row never names those. The report
 names nothing of the holding item: no title, no namespace, no address but the link's own.
 
+**Labels.** The statements read through the admin's label scope. A check row whose own
+removals the admin does not hold is in no count, group or sample. A link resolves only
+through a holder the admin reads whose holding rows that scope does not hide: a row whose
+`holder_removed` names a lapsed removal the admin does not hold on a readable holder
+counts as unresolved, and while the removals cannot be read, so does any row whose
+`holder_removed` is not empty. A target held only by rows hidden from the admin therefore
+counts as unresolved, sampled by the address the admin's own link names, and the report
+never says that a row hidden at the check holds it. A removal a holding row gains after
+the check counts only at the link's next write, since resolved rows are not rechecked.
+`holder_removed` is one union across the holder namespaces, so a target held by a plain
+row in one namespace and only by hidden rows in another can count as unresolved for an
+admin who reads both: the report fails closed.
+
 **Samples.** A group lists up to `knowledge_unresolved_samples_max` distinct target
 addresses of its unresolved links (20 by default, 0 to 200, 0 for none), sorted. Five
 links to one missing item count 5 and give one sample. Each sample is an address a link
@@ -2672,11 +2776,14 @@ no namespace holds and never to one held only outside the admin's reach, so the 
 reads no row's own. The worker's first turn of a namespace rotates before it walks, over
 no check row, so that lap ends at once: until the next lap ends, at least 15 minutes
 later, `checked_at` predates every check the counts hold. The holder namespaces are cached
-a minute per namespace for every caller. The report is cached a minute per namespace, set
-of sources, set of readable namespaces, sample count, `complete` and `checked_at`, each
-read before the report: two admins with different reach never share an answer, and counts
-read before the first walk or a lap ended are never served as complete or with that lap's
-time. Lists that miss the cache with the same key at once share one read.
+a minute per namespace for every caller whose label scope hides no check row of the
+namespace. The report is cached a minute per namespace, set of sources, set of readable
+namespaces, sample count, `complete` and `checked_at`, each read before the report, for a
+caller whose scope also hides nothing on its readable holders: two admins with different
+reach never share an answer, and counts read before the first walk or a lap ended are
+never served as complete or with that lap's time. While a removal on the namespace or a
+readable holder is lapsed and unheld, or the removals cannot be read, each list reads the
+report uncached. Lists that miss the cache with the same key at once share one read.
 
 **Who sees it.** A caller who is not a namespace admin gets the plain list, with no
 `unresolved` key on any entry, and the answer's `applied` names the field
@@ -2943,12 +3050,12 @@ build writes is erased by this one.
   `take_steps`, `WalkCursor` and `walk_digest`.
 - `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`,
   `owned_row`, `live_owned`, `live_aliases`, `derivation_records`,
-  `pending_items`, `holds_items`, `retract_source_rows`, `mark_source_pending` and the
-  inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
+  `pending_items`, `holds_items`, `retract_source_rows`, `mark_source_pending`,
+  `relabel_record` and the inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
   `assert_links`, `assert_exact`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
-  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `record_move`,
-  `preview_plan`.
+  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `relabel_owner`,
+  `record_move`, `preview_plan`.
 - `server/knowledge/domain/source_profile.py`: `SourceProfile`, `LinkFieldRule`,
   `TrustEntry`, `ExtractorSpec`, `extractor_specs`, `merge`, `digest`, `class_digests`,
   `digest_current`, `encode`, `decode`.
@@ -2973,8 +3080,8 @@ build writes is erased by this one.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,
-  `with_keys`, `resolve`, `visible`, `node_links`, `read_links`, `read_item_links`,
-  `answer_graph`, `expand`.
+  `every_row_terms`, `with_keys`, `resolve`, `visible`, `node_links`, `read_links`,
+  `read_item_links`, `answer_graph`, `expand`.
 - `server/knowledge/domain/link_audits.py`: `wilson`, `Verdict`, `verdict`,
   `labels_to_promote`, `Serving`, `serving_of`.
 - `server/knowledge/store/link_audits.py`: `candidates`, `live_samples`, `sample_row`,
@@ -3015,9 +3122,12 @@ build writes is erased by this one.
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.
+- A mirrored copy its caller did not name is an owner or an end of a served link only
+  where search and listing show it to the reader.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
-- Every link read takes its authority from `authority_terms`, in the statement.
+- Every link read takes its authority from `authority_terms`, or `every_row_terms` for a
+  read that selects no served authority, in the statement.
 - An unresolved-reference report counts a target resolved only where the admin reads a
   namespace that holds it, and names nothing of the holding item.
 

@@ -658,13 +658,14 @@ def _unreadable_reason(auth: Any, cfg: Any, restricted: bool, role: str) -> str:
     buttons already speak — never more. `role` is the caller's role on the entry as the
     listing read it: its own ACTIVE grant, a delegated token's creator's, or an inheriting
     account's creator's (empty = none). A restricted entry (rule 2) is refused to its own
-    grant holder when the sign-in token does not name it: that is `token_scope`, the one
-    case the caller can fix alone (re-sign-in with a token naming the namespace)."""
+    grant holder when the token does not name it and is no sign-in of theirs, which reaches
+    it by the grant (`own_sign_in`): that is `token_scope`, the one case the caller can fix
+    alone (a sign-in, or a token naming the namespace)."""
     from server.auth.authz import names_namespace
 
     if not role:
         return "not_member"
-    if restricted and not names_namespace(auth, cfg.org, cfg.namespace):
+    if restricted and not (auth.own_sign_in or names_namespace(auth, cfg.org, cfg.namespace)):
         return "token_scope"
     return "closed"
 
@@ -898,18 +899,23 @@ async def _repo_directory_state(
             """(org, spelling) for each org the token may act in (`authz.may_act_in_org`:
             its own, every org for `*` or a platform admin), as the gate reads a grant in
             the entry's org: the login handle and the verified email are one person there,
-            so a grant under either is the caller's. Lowered, as the gate's own grant read
-            matches any case. With auth off, the subject alone in every org."""
+            so a grant under either is the caller's, and one under the reserved subject
+            `public` is not (`aliases.grant_spellings`). Lowered, as the gate's own grant
+            read matches any case. With auth off, the subject alone in every org."""
             if not subject:
                 return []
-            from server.auth.aliases import lowered, subject_aliases
+            from server.auth.aliases import grant_spellings, lowered, subject_aliases
             from server.auth.authz import may_act_in_org
 
             orgs = sorted({k[0] for k in keys if auth is None or may_act_in_org(auth, k[0])})
             if auth is None:
                 return [(o, subject.lower()) for o in orgs]
-            spelled = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
-            return [(o, s) for o, each in zip(orgs, spelled, strict=True) for s in lowered(each)]
+            tied = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
+            return [
+                (o, s)
+                for o, each in zip(orgs, tied, strict=True)
+                for s in lowered(grant_spellings(subject, each))
+            ]
 
         # The three independent reads leave together (policies, maintainers, the
         # caller's aliases); a delegated token's own aliases follow, and the grants

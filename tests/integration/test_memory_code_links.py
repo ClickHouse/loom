@@ -29,6 +29,7 @@ import pytest
 from tests.integration._indexed_repo import Repo as _Repo
 from tests.integration._indexed_repo import index_commit, registry_snapshot
 from tests.integration._resources import unique_org
+from tests.integration._session_protection import declared_request
 
 pytestmark = pytest.mark.asyncio
 
@@ -3550,8 +3551,8 @@ async def _moved_to_another_repository(
 
     from server.code.domain.index.remote import repo_tag
     from server.code.domain.index.repos import registry_repos, set_registry_repos
-    from server.memory.api.models_crud import MemorySetInput
-    from server.memory.app.write import handle_memory_set
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.app.update import handle_memory_update
     from server.memory.store import code_links as store
 
     other_remote, other_ns = "https://github.com/acme/gadgets.git", f"code-gadgets-{MEM[-6:]}"
@@ -3571,13 +3572,14 @@ async def _moved_to_another_repository(
     await _pass()
     (in_widgets,) = await store.for_memories(ORG, [mid])
     assert in_widgets["code_namespace"] == TRUNK
-    await handle_memory_set(  # now about the other repository
-        MemorySetInput(
+    # Now about the other repository alone: memory.update replaces the tags, where the same
+    # text set again with the other tag is served in both repositories.
+    await handle_memory_update(
+        MemoryUpdateInput(
             org=ORG,
             namespace=MEM,
             agent="claude-code",
             memory_key="io",
-            value="`load_rows` returns n",
             tags=[repo_tag(other_remote)],
         )
     )
@@ -4938,24 +4940,26 @@ async def test_a_manual_mcp_lesson_links_with_a_repo_tag(env, scoped, tag_kind) 
     )
     scope = set_code_scope(f"{ORG}/{TRUNK}" if scoped else None)
     try:
-        response = await _call_tool(
-            1,
-            {
-                "name": "loom_memory_set",
-                "arguments": {
-                    "org": ORG,
-                    "namespace": MEM,
-                    "agent": "manual-agent",
-                    "session_id": "coding-session",
-                    "memory_key": "reader-lesson",
-                    "value": "`Reader.read_rows` returns the requested limit",
-                    "tags": tags,
+        # `memory.set` is session content, and no request declares here.
+        with declared_request():
+            response = await _call_tool(
+                1,
+                {
+                    "name": "loom_memory_set",
+                    "arguments": {
+                        "org": ORG,
+                        "namespace": MEM,
+                        "agent": "manual-agent",
+                        "session_id": "coding-session",
+                        "memory_key": "reader-lesson",
+                        "value": "`Reader.read_rows` returns the requested limit",
+                        "tags": tags,
+                    },
                 },
-            },
-            auth=auth,
-            client_name="Claude Code",
-            toolset="coding",
-        )
+                auth=auth,
+                client_name="Claude Code",
+                toolset="coding",
+            )
     finally:
         reset_code_scope(scope)
         set_current_auth(None)

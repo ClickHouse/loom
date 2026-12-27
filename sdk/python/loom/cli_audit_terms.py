@@ -31,6 +31,7 @@ from loom import cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import EXIT_FAILED, EXIT_NEGATIVE, EXIT_OK
 from loom.cli_ontology import (
+    APPLY_OP,
     CONFIRM_OP,
     KIND_WORD,
     REGISTER_OP,
@@ -107,12 +108,12 @@ def _register_verb(before: object, after: object) -> str:
     return "Accepted" if (was, now) == ("pending", "accepted") else "Changed"
 
 
-# What a set_inherited_ontology row did to a seed relation, by action, and what its dry run
-# previewed.
+# What a set_inherited_ontology row did to an inherited term, by action, and what its dry
+# run previewed.
 _INHERITED: Final = {
     "hide": ("Hid {name} in {namespace}", "hiding {name} in {namespace}"),
     "show": ("Showed {name} again in {namespace}", "showing {name} again in {namespace}"),
-    "follow": ("Followed the seed's {name} again", "following the seed's {name} again"),
+    "follow": ("Followed {source}'s {name} again", "following {source}'s {name} again"),
     "use_for_memory_facts": (
         "Started using {name} for memory facts",
         "using {name} for memory facts",
@@ -122,14 +123,30 @@ _INHERITED: Final = {
         "stopping {name}'s use for memory facts",
     ),
     "inherit_memory_facts": (
-        "Inherited {name}'s memory-facts use from the seed again",
-        "inheriting {name}'s memory-facts use from the seed again",
+        "Inherited {name}'s memory-facts use from {chooser} again",
+        "inheriting {name}'s memory-facts use from {chooser} again",
     ),
+}
+# The org layer's events, worded as their namespace op's with "Org acme: " first.
+ORG_EVENTS: Final = {
+    "org.register_ontology": REGISTER_OP,
+    "org.set_inherited_ontology": SET_INHERITED_OP,
+    "org.apply_ontology": APPLY_OP,
 }
 
 
-def _inherited_sentence(subject: Mapping[str, Any]) -> str:
-    words = {"name": subject.get("name") or "", "namespace": subject.get("namespace") or ""}
+def _inherited_sentence(subject: Mapping[str, Any], org: str) -> str:
+    before = subject.get("before")
+    copied = isinstance(before, Mapping) and before.get("copy_of") == "org"
+    the_org = f"org {org}" if org else "the org"
+    words = {
+        "name": subject.get("name") or "",
+        "namespace": subject.get("namespace") or "",
+        "source": the_org if copied else "the seed",
+        # a row written before `inherited_from` gave the use back to the seed, then the only
+        # chooser
+        "chooser": the_org if subject.get("inherited_from") == "org" else "the seed",
+    }
     done, doing = _INHERITED.get(str(subject.get("action") or ""), ("Changed {name}", "{name}"))
     if subject.get("dry_run"):
         return f"Previewed {doing.format(**words)}"
@@ -138,11 +155,55 @@ def _inherited_sentence(subject: Mapping[str, Any]) -> str:
     return done.format(**words)
 
 
-def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
-    """What an ontology audit row says happened to its term ("Added customer (entity
-    type)"); None for a row of another event. The dashboard words the same rows alike
-    (frontend/src/views/admin/ontologyAudit.ts); tests/fixtures/ontology_audit_rows.json
-    holds the cases for both."""
+# What an apply did to one term, by its action; the others are worded as a register's.
+_APPLIED: Final = {
+    "follow": "Followed the seed's {name} again",
+    "hide": "Hid {name}",
+    "show": "Showed {name} again",
+    "retire": "Retired {term}",
+}
+
+
+def _applied_sentence(subject: Mapping[str, Any], term: str) -> str:
+    """An apply's row: a written term's, as a set_inherited or register row words what it
+    did, then its source; or the apply's summary, which names no term (kind "-")."""
+    source_class = str(subject.get("source_class") or "")
+    starter = str(subject.get("starter") or "")
+    if subject.get("kind") == "-":
+        n = int(subject.get("written") or 0)
+        terms = f"{n} term{'' if n == 1 else 's'}"
+        if source_class == "file":
+            return f"Applied a file: {terms} written"
+        if source_class == "starter":
+            return f"Added starter {starter}: {terms} written"
+        if n and subject.get("accepted") == n:
+            return f"Accepted {terms} from {starter}" if starter else f"Accepted {terms}"
+        return f"Changed {terms}"
+    action = str(subject.get("action") or "")
+    words = {"name": subject.get("name") or "", "term": term}
+    if action in _APPLIED:
+        said = _APPLIED[action].format(**words)
+    else:
+        # '' before: the apply created the term
+        before = {"status": subject["status_before"]} if subject.get("status_before") else None
+        said = f"{_register_verb(before, {'status': subject.get('status_after')})} {term}"
+    if source_class == "file":
+        commit = str(subject.get("commit") or "")
+        return f"{said} from a file" + (f" at {commit[:12]}" if commit else "")
+    if source_class == "starter":
+        return f"{said} from starter {starter}"
+    return said
+
+
+def sentence(event_type: str, subject: Mapping[str, Any], org: str = "") -> str | None:
+    """What an ontology audit row of `org` says happened to its term ("Added customer
+    (entity type)"); None for a row of another event. An org layer's row starts "Org acme:
+    ", and names every namespace where a namespace's row names its own. The dashboard words
+    the same rows alike (frontend/src/views/admin/ontologyAudit.ts);
+    tests/fixtures/ontology_audit_rows.json holds the cases for both."""
+    if event_type in ORG_EVENTS:
+        said = sentence(ORG_EVENTS[event_type], {**subject, "namespace": "every namespace"}, org)
+        return f"Org {org}: {said}"
     kind = str(subject.get("kind") or "")
     term = f"{subject.get('name') or ''} ({KIND_WORD.get(kind, kind)})"
     if event_type == CONFIRM_OP:
@@ -152,13 +213,18 @@ def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
             return f"Checked {term}: nothing was stale"
         return f"Confirmed {term} still holds"
     if event_type == REGISTER_OP:
+        # An org admin's preview (`dry_run`) saves nothing and says so.
+        if subject.get("dry_run"):
+            return f"Previewed saving {term}"
         # A save of the term as it stood writes nothing but its row; a row an earlier build
         # wrote has no `written`, and its save wrote.
         if subject.get("written") is False:
             return f"Saved {term}: nothing changed"
         return f"{_register_verb(subject.get('before'), subject.get('after'))} {term}"
     if event_type == SET_INHERITED_OP:
-        return _inherited_sentence(subject)
+        return _inherited_sentence(subject, org)
+    if event_type == APPLY_OP:
+        return _applied_sentence(subject, term)
     return None
 
 
@@ -175,7 +241,7 @@ def lines(rows: Sequence[Row], *, org_wide: bool) -> list[str]:
             cli_output.utc_minute(row.get("ts")),
             actor_text(str(row.get("actor") or "")),
             event,
-            sentence(event, cli_output.subject_of(row)) or event,
+            sentence(event, cli_output.subject_of(row), str(row.get("org") or "")) or event,
         ]
         if org_wide:
             row_cells.insert(1, row.get("namespace") or "-")

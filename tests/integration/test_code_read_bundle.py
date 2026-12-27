@@ -55,14 +55,20 @@ def _files(dirs: int, per_dir: int, functions: int) -> tuple[list[dict], list[di
 
 
 @asynccontextmanager
-async def _repo() -> AsyncIterator[CodeRepo]:
+async def _client() -> AsyncIterator[CHClient]:
     client = CHClient()
     with query_tag("integration.code_read_bundle"):
         try:
             await client.connect()
-            yield CodeRepo(client)
+            yield client
         finally:
             await client.disconnect()
+
+
+@asynccontextmanager
+async def _repo() -> AsyncIterator[CodeRepo]:
+    async with _client() as client:
+        yield CodeRepo(client)
 
 
 async def _seed(org: str, namespace: str, files: list[dict], symbols: list[dict]) -> None:
@@ -418,3 +424,205 @@ async def test_under_a_connection_budget_a_bundle_fits_itself_and_names_what_it_
         assert [f["path"] for f in json.loads(again["content"][0]["text"])["bundle"]["files"]] == [
             rest
         ]
+
+
+async def test_file_declarations_are_scoped_and_rechecked_after_a_name_repair() -> None:
+    from server.code.app import file_declarations
+
+    org, ns = unique_org("file-declarations"), "code-declarations"
+    files, symbols = _files(1, 2, 1)
+    root = {**files[0], "path": "main.py"}
+    rows = [root, files[1]]
+    await _seed(org, ns, rows, [symbols[1]])
+    await _seed(org, "code-other", rows, [{**symbols[0], "path": root["path"]}])
+    async with _repo() as repo:
+        before = await file_declarations.generation(repo, org, ns)
+        listed, total = await repo.list_files(org, ns, glob_re="^.*$", limit=500)
+        assert total == 2
+        found = await file_declarations.listing(repo, org, ns, listed, before, include_links=False)
+        assert found is not None
+        result = found.plain
+        assert found.head == HEAD and found.linked is None
+        assert result[0]["path"] == "main.py" and result[0]["declarations"] == []
+        assert result[1]["declarations"] == [
+            {
+                "name": "handler_0_1_0",
+                "qualified_name": "handler_0_1_0",
+                "kind": "function",
+                "tier": "treesitter",
+                "start_line": 1,
+                "end_line": 12,
+            }
+        ]
+        await repo.set_state(org, ns, "name_table", HEAD)
+        assert (
+            await file_declarations.listing(repo, org, ns, listed, before, include_links=False)
+            is None
+        )
+
+
+async def test_a_chunk_keeps_its_vector_when_symbol_ownership_changes() -> None:
+    await _check_retag("test")
+
+
+async def test_a_mapped_table_keeps_its_vector_when_symbol_ownership_changes(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uuid
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+    from tests.integration._resources import vector_copy_settings
+
+    async with _client() as client:
+        table = f"loom.code_chunks_owner_{uuid.uuid4().hex}"
+        await client.execute(
+            f"CREATE TABLE {table} AS loom.code_chunks", settings=vector_copy_settings(ch_client)
+        )
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(settings, "code_vector_tables", json.dumps({"mapped": table}))
+                code_tables.reset()
+                await _check_retag("mapped")
+        finally:
+            code_tables.reset()
+            await client.execute(f"DROP TABLE {table} SYNC")
+
+
+async def _check_retag(model: str) -> None:
+    import uuid
+
+    from server.code.app.index.ingest_chunks import diff_chunks, rewritten_chunks
+    from server.settings import settings
+
+    org, ns, path = unique_org("chunk-owner"), "code-owner", "src/value.py"
+    cid = str(uuid.uuid4())
+    row = build_row(
+        "code_chunks",
+        org=org,
+        namespace=ns,
+        path=path,
+        chunk_id=cid,
+        embedding_model=model,
+        kind="function",
+        scope="value",
+        content="def value(): return 0",
+        start_line=1,
+        end_line=1,
+        symbol_ids=["old"],
+        indexed_commit=HEAD,
+        embedding=[0.5] * settings.embedding_dim,
+        embedding_dim=settings.embedding_dim,
+    )
+    async with _repo() as repo:
+        await repo.insert_rows("code_chunks", [row])
+        (before,) = await repo.chunks_full_by_ids(org, ns, path, model, [cid])
+        batch = await repo.live_chunk_index_for_paths(org, ns, [path], model)
+        spans = [(cid, 1, 1, "function", [], ["new"])]
+        diff = diff_chunks(batch[path], spans, HEAD)
+        changed, gone = await rewritten_chunks(repo, org, ns, path, model, diff)
+        assert len(changed) == 1 and not gone and not diff.new
+        await repo.insert_rows("code_chunks", changed)
+
+        (after,) = await repo.chunks_full_by_ids(org, ns, path, model, [cid])
+        assert after["version"] > before["version"]
+        assert after == before | {"version": after["version"], "symbol_ids": ["new"]}
+        live = await repo.live_chunk_index_for_path(org, ns, path, model)
+        assert live[0]["symbol_ids"] == ["new"]
+        assert not diff_chunks(live, spans, HEAD).moved
+
+
+async def test_an_edit_retains_declarations_at_a_verified_revision() -> None:
+    from server.code.app import file_declarations
+    from server.code.app.index.ingest import ingest_file
+
+    org, ns = unique_org("retained-declarations"), "code-declarations"
+    path = "pkg/totals.py"
+    async with _repo() as repo:
+        for head, value in (("a" * 40, 1), (HEAD, 2)):
+            stats = await ingest_file(
+                repo,
+                org,
+                ns,
+                path=path,
+                source=f"def latest():\n    return {value}\n\ndef daily():\n    return 3\n".encode(),
+                commit_sha=head,
+                embedding_model="test",
+                embedder=None,
+            )
+            assert not stats.error and stats.symbols_new == (0 if head == HEAD else 2)
+        await repo.set_state(org, ns, "git_head", HEAD)
+        before = await file_declarations.generation(repo, org, ns)
+        listed, total = await repo.list_files(org, ns, glob_re="^.*$", limit=10)
+        assert total == 1 and listed[0]["indexed_commit"] == HEAD
+        ordinary = (await repo.file_rows_for_paths(org, ns, [path]))[path]
+        assert "content_hash" not in ordinary and "declaration_digest" not in ordinary
+        result = await file_declarations.listing(repo, org, ns, listed, before, include_links=True)
+        assert result is not None and result.head == HEAD and result.linked is None
+        assert [s["name"] for s in result.plain[0]["declarations"]] == ["latest", "daily"]
+        assert "declaration_digest" not in result.plain[0]
+
+
+async def test_file_links_check_chunk_paths_when_symbol_keys_collapse(monkeypatch) -> None:
+    import uuid
+
+    from server.code.app import file_declarations, file_links
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
+
+    org, ns = unique_org("link-owners"), "code-owners"
+    files, symbols = _files(1, 3, 1)
+    caller, target, other = symbols
+    model = served_model_label(settings.embedding_model)
+    # This checks the store's owner evidence without depending on machine load.
+    monkeypatch.setattr(file_links, "_SECONDS", 10)
+    await _seed(org, ns, files[:2], [caller, target])
+
+    def chunk(symbol: dict, namespace: str = ns) -> dict:
+        return build_row(
+            "code_chunks",
+            org=org,
+            namespace=namespace,
+            embedding_model=model,
+            path=symbol["path"],
+            chunk_id=str(uuid.uuid4()),
+            symbol_ids=[symbol["symbol_id"]],
+            indexed_commit=HEAD,
+        )
+
+    twin = {**target, "path": other["path"]}
+    async with _repo() as repo:
+        await repo.insert_rows(
+            "code_chunks",
+            [chunk(caller), chunk(target), chunk(target), chunk(twin, "code-other")],
+        )
+        edge = build_row(
+            "code_edges",
+            org=org,
+            namespace=ns,
+            path=caller["path"],
+            line=2,
+            from_symbol_id=caller["symbol_id"],
+            to_symbol_id=target["symbol_id"],
+            from_qualified_name=caller["qualified_name"],
+            to_qualified_name=target["qualified_name"],
+            indexed_commit=HEAD,
+        )
+        await repo.insert_rows("code_edges", [edge])
+
+        async def listing() -> list[dict]:
+            before = await file_declarations.generation(repo, org, ns)
+            paths, _ = await repo.list_files(org, ns, glob_re="^.*$", limit=500)
+            out = await file_declarations.listing(repo, org, ns, paths, before, include_links=True)
+            assert out is not None
+            return out.linked if out.linked is not None else out.plain
+
+        assert [f["links"] for f in await listing()] == [[[0, 1, 0, "calls"]], []]
+        # Like two platform files with the same signature, the paths share
+        # a parser id and qualified name. Only one symbol survives FINAL.
+        await _seed(org, ns, files[2:], [twin])
+        await repo.insert_rows("code_chunks", [chunk(twin)])
+        rows = await listing()
+        assert len(rows) == 3
+        assert sum(len(f["declarations"]) for f in rows) == 2
+        assert all("links" not in f for f in rows)

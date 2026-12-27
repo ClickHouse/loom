@@ -1321,11 +1321,14 @@ names the same code.
 | `permission_lag_present` | `access: namespace` with `permission_lag_s`.                                        |
 
 A profile written before the contract is refused with `contract_missing`. Add
-`contract: 1`, `access` and `deletion_mode`, keep one namespace in `namespaces`, print
-the new digest with `--check`, and assign the source again with it: `loom knowledge
-source assign` with the same name and the new `--profile-digest`. The source keeps its
-id and its copies. Choose `column` for a table that marks its deletions and may drop
-rows, and `snapshot` only for a table that holds every document.
+`contract: 1`, `access` and `deletion_mode`, and keep one namespace in `namespaces`: a
+profile that named several becomes one profile file per namespace, each naming one.
+Print each new digest with `--check`, and assign each source again with its namespace's:
+`loom knowledge source assign` with the same name and the new `--profile-digest`. The
+source keeps its id and its copies. A source still assigned the old digest is no longer
+claimed and shows no new status, and one assigned the profile of another namespace ends
+each turn `blocked` with `tool_not_allowed`. Choose `column` for a table that marks its
+deletions and may drop rows, and `snapshot` only for a table that holds every document.
 
 ### Check the table
 
@@ -1900,9 +1903,10 @@ field `put()` does not check, such as an author past its length, makes the serve
 the whole batch: the session sends the batch again in halves until that document goes
 alone, counts it `validation_failed`, or `too_large` for a request over the size cap, and
 goes on. A dependency the server reports down ends the turn: the session raises
-`PushError` with the server's code and `retry_after_s`, and never waits inside a turn.
-Run the session again after the wait; the documents it already sent are found stored. An
-embedding call Loom does not send for its endpoint ends the turn the same way, with code
+`PushError` with the server's code, `retry_after_s` and the class the server gave the
+failure (`category` and `retryable`), and never waits inside a turn. Run the session
+again after the wait; the documents it already sent are found stored. An embedding call
+Loom does not send for its endpoint ends the turn the same way, with code
 `MODEL_ENDPOINT_INSECURE`, the category `configuration` and no wait: the session fails
 again until the endpoint is fixed
 ([model endpoint posture](../architecture/security.md#model-endpoint-posture)). An
@@ -1999,6 +2003,10 @@ loom call webhook.register --org acme --namespace handbook url=https://owner.exa
   secret_ref=LOOM_WEBHOOK_SECRET_ACME__OWNER 'events:=["source.erasure_notice"]'
 loom knowledge source assign … --owner-webhook <its webhook_id> --derived true
 ```
+
+The assignment sets `max_documents` as sent, as it sets the selection and the items, so
+send the source's other flags with it: `--max-documents` left out puts the cap back to
+its default of 2,000 documents, and a new document past it is counted `over_cap`.
 
 - `--owner-webhook` names a webhook of the namespace that takes `source.erasure_notice`;
   any other id is refused `VALIDATION_FAILED` with `reason: "owner_webhook_unknown"`, and

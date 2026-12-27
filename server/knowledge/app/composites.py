@@ -173,27 +173,15 @@ def _lint(decl: dom.Declaration) -> list[catalog_card.LintFinding]:
     return found
 
 
-def _served(decl: dom.Declaration) -> dom.Declaration:
-    """The declaration as its card serves it: each text a refusing finding holds now left
-    out, as a source card leaves out such a text (`catalog_admin.summary_for`)."""
-    names, said = catalog_admin.registry_names(), catalog_admin.phrases()
-    caught = [
-        field
-        for field, text, most in dom.card_texts(decl)
-        if catalog_card.caught_at_read(
-            text, field=field, max_chars=most, registry_names=names, phrases=said
-        )
-    ]
-    return dom.without_texts(decl, caught) if caught else decl
-
-
 def _view(f: catalog_card.LintFinding) -> LintView:
     return LintView(rule=f.rule, action=f.action, field=f.field, detail=f.detail)
 
 
 @asynccontextmanager
 async def _lease(key: str) -> AsyncIterator[None]:
-    """`key`'s lease for one change: 503 `composite_busy` while another holds it."""
+    """`key`'s lease for one change: 503 `composite_busy` while another holds it. Every
+    caller takes it before it writes anything, so the refusal is resendable on an op that
+    is not idempotent too (`retryable`)."""
     async with leases.holding(
         key, ttl_s=LEASE_TTL_S, wait_s=LEASE_WAIT_S, settle_writes=True
     ) as mine:
@@ -202,6 +190,7 @@ async def _lease(key: str) -> AsyncIterator[None]:
                 mark_notes.refusal_text("composite_busy"),
                 retry_after_s=1,
                 reason="composite_busy",
+                retryable=True,
             )
         yield
 
@@ -385,7 +374,7 @@ def _entry(row: store.CompositeRow, decl: dom.Declaration, *, admin: bool) -> Co
     """The row as `admin`, a namespace admin, or another reader is shown it: an admin
     gets the texts as written, with their lint, and each part's request; another reader
     the texts as the card serves them, and each part's id and kind."""
-    shown = decl if admin else _served(decl)
+    shown = decl if admin else composite_run.served(decl)
     parts: list[PartDetail | PartSummary] = []
     for p in decl.parts:
         if not admin:
@@ -493,7 +482,7 @@ def remove_audit_subject(i: CompositeRemoveInput, response: dict[str, Any]) -> d
 
 
 def _card(row: store.CompositeRow, decl: dom.Declaration) -> CatalogCard:
-    shown = _served(decl)
+    shown = composite_run.served(decl)
     return CatalogCard(
         type=CARD_TYPE,
         name=row.name,
@@ -519,7 +508,7 @@ def _index_line(decl: dom.Declaration) -> str:
     kind = "composite read"
     if decl.params:
         kind += f" · parameters {', '.join(p.name for p in decl.params)}"
-    description = _served(decl).description or None
+    description = composite_run.served(decl).description or None
     return catalog_card.index_line(decl.name, kind, None, None, description)
 
 

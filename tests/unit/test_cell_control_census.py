@@ -232,6 +232,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
         ("_ledger", "CREATE TABLE IF NOT EXISTS", "{schema}"): 1,
+        ("_begin", "ALTER TABLE", "{schema}"): 1,
+        ("_begin", "INSERT INTO", "{schema}"): 1,
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
@@ -306,7 +308,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of an index table or its staging table (the documents'
-    # through `_from_copy`, the insert a revision's copy shares), the graph mutation of a
+    # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
+    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables, each
+    # through its own `_fill`; a vector class's through `fill_sql`), the graph mutation of a
     # staging partition and the swap of its parts into the index table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
@@ -314,6 +318,8 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/memory/store/chunk_vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/pg_memory.py": {
@@ -492,9 +498,10 @@ GENERIC_SQL_EXCLUSIONS = {
     # `retracted` (`DERIVATION_TABLE`, loom.item_derivations), and the tombstones of its
     # items' links under its asserter prefixes, of the aliases they own and of the facets
     # they hold (`LINK_TABLE`, loom.item_links; `ALIAS_TABLE`, loom.address_aliases;
-    # `FACET_TABLE`, loom.document_facets).
+    # `FACET_TABLE`, loom.document_facets). A document relabelled in place writes its
+    # derivation record again under its head's new label columns (`relabel_record`).
     "server/knowledge/store/item_links.py": {
-        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 2,
+        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 3,
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
         ("", "INSERT INTO", "{FACET_TABLE}"): 1,
@@ -560,8 +567,13 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
     # A user erasure's entity pair scrub: each newest row written again with the user
-    # replaced as its principal.
-    "server/erasure/store/steps_ledgers.py": {("", "INSERT INTO", "{_PAIRS}"): 1},
+    # replaced as its principal. The blank of task and run lines kept for the user is an
+    # `ALTER TABLE ... UPDATE` on the task and run tables `_KEPT_LINE_TEXTS` lists;
+    # `blanks` is its column assignments, not a table.
+    "server/erasure/store/steps_ledgers.py": {
+        ("", "INSERT INTO", "{_PAIRS}"): 1,
+        ("scrub_kept_lines", "UPDATE", "{blanks}"): 1,
+    },
     # Aged entity pair suggestions, each row's versions up to its own cut.
     "server/memory/store/entity_pairs.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # Entity records an origin retired before the history window, each key's versions up to
@@ -698,7 +710,16 @@ GENERIC_SQL_EXCLUSIONS = {
     # those below the serving one, and for a re-centre every other one or the one it
     # replaced.
     "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 3},
-    "server/knowledge/store/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
+    "server/core/vectors/index/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
+    # The memory coded copies' build (`COPY_TABLE`, loom.memory_ivf; `CHUNK_COPY_TABLE`,
+    # loom.memory_chunk_ivf): each copy's back-fill insert, and its deletes of the rows a
+    # rewrite moved, of dead rows by key and of a namespace that left `ivf`.
+    "server/memory/store/vector_copy.py": {
+        ("", "DELETE FROM", "{CHUNK_COPY_TABLE}"): 3,
+        ("", "DELETE FROM", "{COPY_TABLE}"): 3,
+        ("", "INSERT INTO", "{CHUNK_COPY_TABLE}"): 1,
+        ("", "INSERT INTO", "{COPY_TABLE}"): 1,
+    },
     # Account erasure deletes only the connected registry, not cell control rows.
     "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/conversations.py": {

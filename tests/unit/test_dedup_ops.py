@@ -18,6 +18,47 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["parked", "timeout", "parked_during_wait"])
+async def test_memory_dedup_list_does_not_answer_empty_before_publication(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from server.core import pg, unconfirmed
+    from server.memory import store as memory_repo
+    from server.memory.api.models_graph import MemoryDedupListInput
+    from server.memory.app.dedup import handle_memory_dedup_list
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    async def listing():
+        return None
+
+    async def barrier(*args, **kwargs):
+        if failure == "parked":
+            return pg_memory.Barrier({}, parked=True)
+        return pg_memory.Barrier({"finance": 2})
+
+    async def wait(*args, **kwargs):
+        if failure == "timeout":
+            raise ProjectionBehindError("The list is still catching up.")
+
+    async def backlog(org, namespace, through, owed, *, include_parked_history):
+        assert include_parked_history
+        return failure == "parked_during_wait"
+
+    async def clusters(*args, **kwargs):
+        pytest.fail("the list read an incomplete set of copies")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(unconfirmed, "listing", listing)
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
+    monkeypatch.setattr(pg_validation, "wait_searchable", wait)
+    monkeypatch.setattr(pg_memory, "search_backlog", backlog)
+    monkeypatch.setattr(memory_repo, "find_duplicate_clusters", clusters)
+    with pytest.raises(ProjectionBehindError):
+        await handle_memory_dedup_list(MemoryDedupListInput(org="o", namespace="finance"))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("key", "projection", "eligible"),
     [
@@ -25,7 +66,7 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
         ("k" * 257, None, False),
         ("ok", pg_memory.Barrier({}), True),
         ("rewrite", pg_memory.Barrier({"finance": 2}), False),
-        ("parked", pg_memory.Barrier({}, parked=True), False),
+        ("published", pg_memory.Barrier({"finance": 2}), True),
         ("unconfirmed", pg_memory.Barrier({}, marked=7), False),
     ],
 )
@@ -36,20 +77,42 @@ async def test_memory_dedup_list_enriches_with_canonical(
     eligible: bool,
 ) -> None:
     from server.core import ch as ch_module
-    from server.core import pg
+    from server.core import pg, unconfirmed
     from server.memory import store as memory_repo
     from server.memory.api.models_graph import MemoryDedupListInput
     from server.memory.app.dedup import handle_memory_dedup_list
+    from server.memory.app.search import pg_validation
+
+    waited = False
+
+    async def listing():
+        return None
+
+    async def wait(org, namespace, through, *, deadline, owed):
+        nonlocal waited
+        assert (org, namespace, through, owed) == ("clickhouse", "finance", 2, pg_memory.MEMORY_ROW)
+        waited = True
+
+    async def backlog(org, namespace, through, owed, *, include_parked_history):
+        assert include_parked_history
+        return False
 
     async def barrier(org, namespaces, owed, *, parked, marked):
         assert namespaces == ["finance"] and owed == pg_memory.MEMORY_ROW
         assert parked == "history" and marked
+        if waited:
+            return pg_memory.Barrier({"finance": 3} if key == "rewrite" else {})
         return projection
+
+    monkeypatch.setattr(unconfirmed, "listing", listing)
+    monkeypatch.setattr(pg_validation, "wait_searchable", wait)
+    monkeypatch.setattr(pg_memory, "search_backlog", backlog)
 
     monkeypatch.setattr(pg, "enabled", lambda: projection is not None)
     monkeypatch.setattr(pg_memory, "barrier", barrier)
 
     async def fake_clusters(*args, **kwargs):
+        assert waited == bool(projection and projection.behind)
         return [
             DuplicateCluster(
                 canonical_id="canon-uuid-1",
@@ -846,6 +909,104 @@ async def test_keep_canonical_refuses_a_duplicate_locked_since_it_was_read(
     with pytest.raises(HTTPException) as e:
         await handle_memory_dedup_resolve(_resolve_input("keep_canonical"))
     assert e.value.status_code == 423
+
+
+def _moved(
+    monkeypatch: pytest.MonkeyPatch, side: str = DUP, *, times: int = 1, **rewritten: Any
+) -> list[str]:
+    """The real delete by id over a `side` of the pair that changes, `times` over, between
+    the head it reads and its insert: the heads read hold `rewritten` from then on. Returns
+    the ids deleted."""
+    from server.memory.store import lifecycle
+
+    pair, deleted = _pair(), []
+    real = lifecycle.tombstone_by_id
+    _fake_store(monkeypatch, pair)
+    moves = 0
+
+    async def cascade(
+        _org: str, ids: list[str], *, skip: Any = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        nonlocal moves
+        head = pair[ids[0]]
+        if skip(head):
+            return []
+        if moves < times:
+            moves += 1
+            pair[side] = head.model_copy(update={"version": head.version + 2, **rewritten})
+            raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+        deleted.append(ids[0])
+        return [memory_change(head, head.version + 2)]
+
+    monkeypatch.setattr("server.memory.store.tombstone_by_id", real)
+    monkeypatch.setattr(lifecycle, "tombstone_cascade_by_ids", cascade)
+    return deleted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rewritten", "answer"),
+    [
+        ({"status": "active", "duplicate_of": "", "value": "another text"}, 404),
+        ({"lock_mode": "no_delete"}, 423),
+        ({"tags": ["touched"]}, 200),
+    ],
+    ids=["rewritten", "locked", "touched"],
+)
+async def test_keep_canonical_judges_a_duplicate_that_moved_before_its_delete_again(
+    monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], answer: int
+) -> None:
+    """Fails when a duplicate rewritten or locked between the read and the delete is
+    answered `duplicate_tombstoned` and announced, or when one that only moved is not
+    deleted."""
+    from server.memory.app import webhooks
+    from server.memory.app.dedup import handle_memory_dedup_resolve
+
+    deleted = _moved(monkeypatch, **rewritten)
+    announced: list[Any] = []
+
+    async def announce(changes: list[Any]) -> None:
+        announced.extend(changes)
+
+    monkeypatch.setattr(webhooks, "announce", announce)
+    if answer == 200:
+        out = await handle_memory_dedup_resolve(_resolve_input("keep_canonical"))
+        assert out.duplicate_tombstoned and deleted == [DUP] and len(announced) == 1
+        return
+    with pytest.raises(HTTPException) as e:
+        await handle_memory_dedup_resolve(_resolve_input("keep_canonical"))
+    assert e.value.status_code == answer and deleted == announced == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rewritten", "times", "gone"),
+    [
+        ({"value": "another text", "content_sha256": "b" * 64}, 1, False),
+        ({"tags": ["touched"]}, 1, True),
+        ({"tags": ["touched"]}, 10**6, False),
+    ],
+    ids=["rewritten", "touched", "touched_at_every_try"],
+)
+async def test_keep_duplicate_deletes_only_the_text_the_pair_was_read_with(
+    monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], times: int, gone: bool
+) -> None:
+    """Fails when a canonical rewritten while the call runs loses its new text, or when one
+    that stays is answered as deleted, or as a 503: with the flag cleared, the request sent
+    again finds no pair."""
+    from server.memory.app import webhooks
+    from server.memory.app.dedup import handle_memory_dedup_resolve
+
+    deleted = _moved(monkeypatch, CANON, times=times, **rewritten)
+    announced: list[Any] = []
+
+    async def announce(changes: list[Any]) -> None:
+        announced.extend(changes)
+
+    monkeypatch.setattr(webhooks, "announce", announce)
+    out = await handle_memory_dedup_resolve(_resolve_input("keep_duplicate"))
+    assert out.canonical_tombstoned is gone
+    assert deleted == ([CANON] if gone else []) and len(announced) == gone
 
 
 @pytest.mark.asyncio

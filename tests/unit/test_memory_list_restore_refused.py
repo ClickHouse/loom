@@ -139,7 +139,9 @@ def as_caller() -> Iterator[Any]:
 
 async def _listed(**asked: Any) -> dict[str, dict[str, Any]]:
     """The page's entries as the wire carries them, by key."""
-    out = await mq._handle_memory_list(MemoryListInput(org=ORG, namespace=NS, agent="*", **asked))
+    out = await mq._handle_memory_list(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", **asked), None
+    )
     return {e["memory_key"]: e for e in out.model_dump()["entries"]}
 
 

@@ -125,15 +125,15 @@ async def tags(org: str, key: str, agent: str = AGENT) -> list[str]:
 @contextlib.asynccontextmanager
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
     """The real operations, gates and handlers over HTTP and MCP in this process, with
-    sign-in off, as a client of the app."""
-    from fastapi import FastAPI
-
+    sign-in off, as a client of the app: the server's application, which binds the session
+    protection each request declares (`_session_protection`)."""
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", False)
-    app = FastAPI()
+    app = HTTPApplication()
     http_transport.attach(app)
     mcp_transport.attach(app)
     transport = httpx.ASGITransport(app=app)

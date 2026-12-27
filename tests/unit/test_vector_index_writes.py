@@ -9,13 +9,15 @@ hide, an index turned on by a state nobody could read, the index rows of a write
 erasure overtook left in a namespace with no index, a drop that emptied an index turned
 on meanwhile with no reset after it, a drop of an index turned off that a search may
 still read, an erased write that asks for no rebuild of an index turned off that may be
-turned on again before its drop, and a reset or an erased write's state read that misses
-a row another replica wrote. CH-free; the statements run on a real ClickHouse in
+turned on again before its drop, or that asks again for a graph of the class default no
+one asks for, and a reset or an erased write's state read that misses a row another
+replica wrote. CH-free; the statements run on a real ClickHouse in
 tests/integration/test_vector_index_writes.py.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -555,6 +557,23 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     assert ch.writes() == ["ALTER"]
 
 
+async def test_a_graph_of_the_class_default_no_one_asks_for_is_left_to_the_builds_drop(
+    install: Any,
+) -> None:
+    """A build row a pass wrote behind an erasure of the namespace's state names `hnsw`
+    with no reset beside it, so it asks for no graph: no reset is written, which would ask
+    for that graph again, and no partition is dropped, which a search that read the
+    older state may still read. The build drops them (`disable`)."""
+    detail = json.dumps({"method": vi.HNSW, "reset": 3})
+    left = {"namespace": "docs", "slot": "build", "value": vi.BUILDING, "detail": detail}
+    for state in ([left], [left, _method("docs", vi.DEFAULT)]):
+        ch = install(_CH(state))
+        ch.partitions = ["0af3"]
+        await chunk_writes.reset_after_erasure("o", "docs")
+        assert ch.writes() == [], state
+        assert not any("_partition_id" in c[1] for c in ch.calls), state
+
+
 async def test_an_overtaken_writes_rows_are_dropped_inside_the_erasure_fence_path(
     install: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -596,10 +615,11 @@ async def test_an_overtaken_writes_rows_are_dropped_inside_the_erasure_fence_pat
 async def test_an_ivf_namespace_loses_the_rows_a_write_left_from_its_graph(
     install: Any, build: str
 ) -> None:
-    """A namespace moved from `hnsw` to `ivf` (through a scan, once the build dropped the
-    graph and wrote `off`) holds no index, whatever its `ivf` build writes on the `build`
-    row: a write that still held the `hnsw` state put a row in the index table, and the
-    erasure's reset drops it at once. No other drop would ever come."""
+    """A namespace moved from `hnsw` to `ivf` holds no index once the move passed and the
+    build dropped the graph's partitions and wrote the move's row `off`, whatever its
+    `ivf` build then writes on the `build` row: a write that still held the `hnsw` state
+    put a row in the index table, and the erasure's reset drops it at once. No other
+    drop would ever come."""
     clusters = _method("docs", vi.IVF)
     ch = install(_CH([clusters, {**clusters, "slot": "build", "value": build}]))
     ch.partitions = ["0af3"]

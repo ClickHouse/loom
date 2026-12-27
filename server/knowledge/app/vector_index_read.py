@@ -11,11 +11,12 @@ named with the reason:
 
 - the request asks for brute force (`requested`: every namespace takes the exact scan),
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
-- the graph is not built (`building`);
-- neither a `ready` row nor the `graph_verified_at` of a build that keeps the graph
-  serving vouches for it in the last ten minutes (`unverified`), a source of the
-  namespace is withheld (`filtered`), or this process saw a read of it fail in the last
-  30 s (`failed`);
+- the graph is not built (`building`), or is the class default of a namespace below the
+  graph minimum, for which none is built (`below_min_size`);
+- neither a `ready` row nor the `graph_verified_at` of a build, or of a move to another
+  method, that keeps the graph serving vouches for it in the last ten minutes
+  (`unverified`), a source of the namespace is withheld (`filtered`), or this process
+  saw a read of it fail in the last 30 s (`failed`);
 - the request needs more candidates than `vector_index_candidate_ceiling` (`page_size`);
 - the label removals the request does not hold leave less than
   `vector_filter_postfilter_min_share` of the graph's rows, or their count fails
@@ -30,10 +31,14 @@ named with the reason:
   process saw a read of it pass `vector_index_read_timeout_ms` in the last 30 s
   (`cold`). So `cold` names only a scan the graph's warm-up would have spared.
 
-A namespace whose `hnsw` or `ivf` is the class default, with no `method` row, is ranked
-by its scan with no reason: a build begins only for a namespace whose `method` row names
-the method (`state.indexed_namespaces` for `hnsw`), so no graph or clusters are planned
-for it.
+A namespace whose `ivf` is the class default, with no `method` row, is ranked by its
+scan with no reason: a build of clusters begins only for a namespace whose `method` row
+names `ivf`. One whose `hnsw` is the class default is read through its graph once the
+build's discovery or a set of the class default asked for it
+(`state.indexed_namespaces`); until then its scan ranks it, named `below_min_size` below
+the graph minimum (`knowledge_vector_index_min_chunks`), with no reason past it while
+its back-fill settles or its graph would pass the memory budget. A mirror, a code store
+or a derived shadow gets no such graph, and its scan ranks it with no reason.
 
 A graph read under filters, or under removals the count says hide rows, asks for
 `vector_filter_fetch_multiplier` times its candidates, at most the ceiling; a filtered
@@ -109,12 +114,14 @@ holds a withheld copy is scanned, since only the keyed read leaves those rows ou
 failed statement, or a page short of rows the copy still held, is answered by the
 namespace's own scan, codes first where it reads so, and so are the searches of those
 namespaces for `INDEX_SKIP_SECONDS` after; each reports them skipped with `failed`.
-Every copy is complete (`vector_copy_state`), an embedding rebuild's among them, which
-publishes a copy it filled, so a statement short of its candidates holds every row of
-its copies the request may see. A namespace whose `copy/documents` row records no
-`total` of the request's model is ranked by its scan, which reads its copy too. A
-namespace read through its copy is named as the copy's scan reads, and `brute_force` in
-`vector_methods`.
+Every copy is complete (`vector_copy`: a row for each chunk row no erasure stamped, a
+retired version's too, of a model the copies are for, whose write carried a vector the
+copy can hold, though the chunk row may store it empty), an embedding rebuild's among
+them, which publishes a copy it filled, so a statement short of its candidates holds
+every row of its copies the request may see. A namespace whose `copy/documents` row
+records no `total` of the request's model is ranked by its scan, which reads its copy
+too. A namespace read through its copy is named as the copy's scan reads, and
+`brute_force` in `vector_methods`.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.

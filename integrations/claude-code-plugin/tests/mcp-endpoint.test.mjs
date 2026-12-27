@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
 import { Readable } from "node:stream";
-import { claudeEndpoint, EndpointError, parseEndpoint, parseToolset } from "../lib/mcp-endpoint.mjs";
+import { claudeEndpoint, EndpointError, INVALID_PER_ITEM, parseEndpoint, parseToolset } from "../lib/mcp-endpoint.mjs";
 import { planeEnabled, pluginMode, postBoundedResult, resolveServerUrl } from "../lib/loom-client.mjs";
 
 /** For this test, node:https answers every request 200 with `answer` and keeps the bodies sent. */
@@ -73,8 +73,32 @@ test("the endpoint trims encoded toolset part boundaries like the server", () =>
       toolset: expected,
       schemaProfile: null,
       mode: "both",
+      includePerItem: null,
     });
   }
+});
+
+test("the endpoint names what its automatic reads ask of per-item content", () => {
+  const asked = (query) => parseEndpoint(`https://loom.example/mcp?toolset=coding${query}`).includePerItem;
+  assert.equal(asked(""), null);
+  assert.equal(asked("&include_per_item=own"), "own");
+  assert.equal(asked("&include_per_item=false"), false);
+  assert.equal(asked("&include_per_item=TRUE"), true);
+  // As the server reads the URL: on, yes and 1 are true, off, no and 0 false.
+  assert.equal(asked("&include_per_item=1"), true);
+  assert.equal(asked("&include_per_item=off"), false);
+  assert.equal(asked("&include_per_item=some"), INVALID_PER_ITEM);
+  assert.equal(asked("&include_per_item="), INVALID_PER_ITEM);
+});
+
+test("the endpoint's include_per_item is trimmed as the server trims it", () => {
+  const asked = (query) => parseEndpoint(`https://loom.example/mcp?toolset=coding${query}`).includePerItem;
+  assert.equal(asked("&include_per_item=%20on%20"), true);
+  // Python's strip drops the separators and NEL, which JavaScript's trim keeps.
+  assert.equal(asked("&include_per_item=%1Cfalse"), false);
+  assert.equal(asked("&include_per_item=%C2%85own"), "own");
+  // And keeps the byte order mark, which JavaScript's trim drops: the server reads none.
+  assert.equal(asked("&include_per_item=%EF%BB%BFfalse"), INVALID_PER_ITEM);
 });
 
 test("invalid endpoints yield an actionable notice without their credentials", () => {

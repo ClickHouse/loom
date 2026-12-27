@@ -25,11 +25,10 @@ import pytest
 
 from server.core import ch as ch_mod
 from server.core import ch_stream
-from server.core.vectors.index import budget, ivf, methods
+from server.core.vectors.index import budget, copy_routers, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import ivf_routers
-from server.knowledge.store import vector_centroids
 from server.settings import settings
 
 ORG, NS, MODEL = "acme", "docs", "m1"
@@ -72,9 +71,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(budget, "switched_off", lambda: False)
     monkeypatch.setattr(ivf_routers, "serving_value", s.serving_value)
     monkeypatch.setattr(ivf_routers, "load_generation", s.load)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
     yield s
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
 
 async def test_callers_that_miss_together_share_one_load(store: _Store) -> None:
@@ -134,12 +133,14 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace set to another method keeps its `generation` row: its reads route by
-    no cluster, so its writers load and assign none."""
+    no cluster, so its writers load and assign none, but while a move from `ivf` to it
+    is still checked; a move to `ivf` routes by none until its check passed."""
     values = {(NS, methods.GENERATION_SLOT): "2:a1"}
+    moves: dict[tuple[str, str], vi.Move] = {}
     loads: list[str] = []
 
     async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
-        return index_state.SlotValues(values)
+        return index_state.SlotValues(values, moves=moves)
 
     async def load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids:
         loads.append(value)
@@ -148,17 +149,28 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch.setattr(budget, "switched_off", lambda: False)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     monkeypatch.setattr(ivf_routers, "load_generation", load)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
     for method in ("", vi.BRUTE_FORCE, vi.HNSW):
         values[(NS, vi.METHOD)] = method
         assert await ivf_routers.centroids(ORG, NS, MODEL) is None
     assert loads == []
 
-    values[(NS, vi.METHOD)] = vi.IVF
+    # A move to `ivf` whose check has not passed: what it moves from serves.
+    values[(NS, vi.METHOD)], values[(NS, vi.BUILD)] = vi.IVF, vi.QUEUED
+    moves[(NS, vi.BUILD)] = vi.Move(vi.IVF, vi.HNSW)
+    assert await ivf_routers.centroids(ORG, NS, MODEL) is None and loads == []
+
+    moves.clear()
     assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
     assert loads == ["2:a1"]
-    ivf_routers.reset_cache()
+
+    # A move from `ivf` whose check has not passed keeps its reads and writers routed.
+    copy_routers.reset_cache()
+    values[(NS, vi.METHOD)] = "exact"
+    moves[(NS, vi.BUILD)] = vi.Move("exact", vi.IVF)
+    assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
+    copy_routers.reset_cache()
 
 
 async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
@@ -196,8 +208,8 @@ async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
 async def test_a_generation_the_row_moved_on_from_keeps_the_namespace_band(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a caller whose cached state names generation 2 loads it after the row
-    moved on to 3 with band 0: its writes would file clustered rows in the shared buckets
+    """Fails when a caller whose cached state names generation 2 loads it, after the row
+    moved on to 3, with band 0: its writes would file clustered rows in the shared buckets
     instead of the namespace's band partitions, and nothing moves them back."""
     rows = {
         methods.GENERATION_SLOT: {"value": "3:b2", "detail": {"band": 72, "probes": 96}},
@@ -266,13 +278,13 @@ async def test_a_load_reads_its_generation_while_downloads_hold_every_stream_slo
     monkeypatch.setattr(ivf_routers, "serving_value", serving_value)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(vector_centroids, "get_client", lambda: client)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
     async with AsyncExitStack() as downloads:
         for _ in range(ch_mod.STREAM_SLOTS):
             await downloads.enter_async_context(client.raw_stream("SELECT data FORMAT RawBLOB"))
         cents = await ivf_routers.centroids(ORG, NS, MODEL)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
     assert cents is not None and cents.generation == 2
     assert cents.ids.tolist() == [1, 2] and cents.sizes == {1: 5, 2: 6, 0: 0}

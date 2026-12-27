@@ -20,6 +20,7 @@ from server.core.llm_free import reads_llm_free
 from server.core.shielded import to_its_end
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX, MemorySearchInput
 from server.memory.app import identity as identity_app
+from server.memory.app import type_filter
 from server.memory.app.identity import EntityIdentity
 from server.memory.app.private_notes import PrivateReach
 from server.memory.app.search import type_check
@@ -78,8 +79,9 @@ class _SearchRun:
     identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
     identity_task: asyncio.Task[_Names] | None = None
     identity_prelaunched: bool = False
-    # Under `entity_type`, where it resolved and each namespace's entity names
-    # (`type_check.settle`), read beside the embed and settled with the namespaces.
+    # Under `entity_type`, the read of the type's entity names in each namespace it resolved
+    # in (`type_check.settle`): phase 9 resolves the type and narrows `namespaces` before
+    # the embed, the read overlaps the embed, and phase 11 awaits it into `type_scope`.
     type_task: asyncio.Task[type_check.TypeScope] | None = None
     type_scope: type_check.TypeScope | None = None
     # Set once the retrieval stages ran; read by the fallback, verdict and
@@ -244,20 +246,26 @@ async def _prelaunch_canonical_lookup(
 ) -> None:
     """Phase 9 (parser gate or `entity_type`): resolve the namespace + entity scope before
     the embed and launch the identity read of the asked names, and the read of the type's
-    entity names (`type_check.settle`), so they overlap the embed RTT. Writes the scope
-    and the tasks into `run`; otherwise `run` is left untouched and the scope is resolved
-    serially after the embed."""
+    entity names (`type_check.settle`), so they overlap the embed RTT. The type resolves
+    first (`resolve_each`, its snapshots mostly cached), so a type that names an accepted
+    one nowhere is refused before any provider call, and a namespace it names none in is
+    neither searched, counted nor read for names. Writes the scope and the tasks into
+    `run`; otherwise `run` is left untouched and the scope is resolved serially after the
+    embed."""
     typed = type_check.asked(input)
     if not typed and not _enrichment_parser_gate_active(input):
         return
     await _settle_namespaces(input, run, actual_work)
     asked = _entity_filter(input, llm_query_entities)
+    if typed:
+        resolved = await type_filter.resolve_each(input.org, run.namespaces, str(input.entity_type))
+        run.namespaces = [ns for ns in run.namespaces if ns in resolved.filters]
+        actual_work["namespace_count"] = len(run.namespaces)
+        run.type_task = create_deferred_task(type_check.settle(input, resolved))
+        run.type_task.add_done_callback(_retain_task_result)
     if asked:
         run.identity_task = create_deferred_task(_search_names(input, run, asked))
         run.identity_task.add_done_callback(_retain_task_result)
-    if typed:
-        run.type_task = create_deferred_task(type_check.settle(input, list(run.namespaces)))
-        run.type_task.add_done_callback(_retain_task_result)
     run.identity_prelaunched = True
 
 
@@ -271,8 +279,8 @@ async def _resolve_entity_scope(
     — serially here, or by awaiting the read phase 9 prelaunched. A cluster above 256
     names is cut with `identity_capped`; a failed read answers names as written. Under
     `entity_type`, each namespace's names of the type, which phase 9 started reading
-    (`type_check.settle`), and a namespace whose tree names no accepted type by that
-    spelling is not searched. Writes the result into `run`."""
+    (`type_check.settle`) over the namespaces the type resolved in. Writes the result into
+    `run`."""
     names: _Names | None = None
     if not run.identity_prelaunched:
         # Default (serial) path: entity-filter build, namespace resolution and the
@@ -286,7 +294,6 @@ async def _resolve_entity_scope(
         names = await run.identity_task
     if run.type_task is not None:
         run.type_scope = await run.type_task
-        run.namespaces = [ns for ns in run.namespaces if ns in run.type_scope.names]
     if names is None:
         return
     run.identity_by_ns, run.entity_filter_by_ns = names

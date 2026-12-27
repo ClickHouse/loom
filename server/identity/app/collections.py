@@ -23,6 +23,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import validate_namespace_name
+from server.core.per_item_scope import LIMIT_NAMES
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.api.models_attribution import OptOutEntryOut
@@ -41,9 +42,11 @@ from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
     answer_defaults,
     attribution_settings,
+    decision_categories,
     facet_grouping,
     label_settings,
     namespace_lifecycle,
+    per_item_limits,
     registration,
 )
 from server.identity.app.namespace import (
@@ -537,24 +540,35 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
         return {}
 
 
-# The directory columns of a page's settings: the archive and the person grouping.
-_PAGE_SETTINGS = (*namespaces_repo.LIFECYCLE_COLUMNS, "facet_person_grouping")
+# The directory columns of a page's settings: the archive, the person grouping, the
+# decision categories and the per-item limits.
+_PAGE_SETTINGS = (
+    *namespaces_repo.LIFECYCLE_COLUMNS,
+    "facet_person_grouping",
+    decision_categories.FIELD,
+    *LIMIT_NAMES,
+)
 
 
 async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
-    """The archive and the person grouping of each of the page's collections, as the
-    caller is served them, from one directory read; none when the read fails, noted: a
-    list answers without them."""
+    """The archive, the person grouping, the decision categories and the per-item limits
+    of each of the page's collections, as the caller is served them, from one directory
+    read; none when the read fails, noted: a list answers without them."""
     try:
         with own_write_reads():  # settings set on another replica a moment ago
             rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
             lifecycles = await namespace_lifecycle.served_rows(org, rows)
     except Exception as e:  # noqa: BLE001 — the list answers without the settings
-        # One read holds both, so the archive's reason names the grouping's loss too.
+        # One read holds them all, so the archive's reason names the others' loss too.
         degradations.partial("collection.list", "lifecycle_unread", e)
         return {}
     return {
-        ns: {**lifecycle, "facet_person_grouping": facet_grouping.policy_of(rows[ns])}
+        ns: {
+            **lifecycle,
+            "facet_person_grouping": facet_grouping.policy_of(rows[ns]),
+            **decision_categories.stored(rows[ns]),
+            **per_item_limits.stored_of(rows[ns]),
+        }
         for ns, lifecycle in lifecycles.items()
     }
 

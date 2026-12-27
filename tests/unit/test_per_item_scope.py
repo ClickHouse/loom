@@ -4,13 +4,15 @@ its op's census class, the field it sent, its client build and the automatic mar
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Literal
 
 import pytest
 
 from server.core import per_item_scope
-from server.core.client_build import parse
+from server.core.client_build import EARLIER_AUTOMATIC_READS, parse
 from server.core.per_item_scope import (
     BULK_LIMIT,
     RECALL_LIMIT,
@@ -19,9 +21,14 @@ from server.core.per_item_scope import (
     PerItemScope,
     RequestFacts,
     Rows,
+    admits,
+    limit_of,
+    refusing,
     resolve,
+    served_limit,
 )
 from server.core.read_envelope import Applied
+from server.operations.content import CENSUS
 
 READ, BULK, RECALL, RENDERED = (
     CensusClass.READ,
@@ -32,6 +39,9 @@ READ, BULK, RECALL, RENDERED = (
 NONE, OWN, ADMITTED = Rows.NONE, Rows.OWN, Rows.ADMITTED
 # A deliberate read: an MCP tool call, which is never an earlier client's.
 MCP = RequestFacts(op="knowledge.search", transport="mcp")
+# A recall read and a bulk read over MCP, which a clamp binds by their class.
+PACK = RequestFacts(op="context.pack", transport="mcp")
+LIST = RequestFacts(op="memory.list", transport="mcp")
 
 
 @pytest.fixture
@@ -177,6 +187,49 @@ def test_a_counting_scope_answers_one_entry_with_each_item_left_out_once(unbound
     assert entry is not None and entry.left_out == 2
 
 
+def test_the_entry_names_the_callers_own_sections_it_served(unbound: None) -> None:
+    """Each once, sorted, and only once a read counted; nothing outside a request."""
+    per_item_scope.note_own_sections(["persona"])
+    assert per_item_scope.own_sections() == []
+    per_item_scope.bind(resolve(RECALL, "own", MCP))
+    per_item_scope.note_own_sections(["style", "persona"])
+    per_item_scope.note_own_sections(["style"])
+    assert per_item_scope.own_sections() == ["persona", "style"]
+    assert per_item_scope.applied_entry() is None
+    per_item_scope.note_left_out()
+    entry = per_item_scope.applied_entry()
+    assert entry is not None
+    assert entry.served == {"items": "none", "rows": "own", "own_sections": ["persona", "style"]}
+
+
+@pytest.mark.parametrize(
+    ("scope", "checks_rows"),
+    [
+        (resolve(RECALL, "own", PACK), True),
+        (resolve(RECALL, False, PACK), True),
+        (resolve(BULK, True, LIST), False),
+    ],
+    ids=["own", "false", "true, clamped"],
+)
+def test_a_read_that_checks_its_rows_items_checks_rows_alone_where_none_is_served(
+    scope: PerItemScope, checks_rows: bool, unbound: None
+) -> None:
+    """Every item its check admits, under no collection limit and counting nothing; a
+    request that serves documents still reads as one that serves them, and marks."""
+    sets = frozenset({("team~derived", 7)})
+    per_item_scope.bind(scope)
+    with per_item_scope.checking_rows(sets):
+        held = per_item_scope.current()
+    assert (held.items, held.rows, held.clamp, held.counts) == (
+        Items.ADMITTED,
+        scope.rows,
+        frozenset(),
+        False,
+    )
+    assert (held.checks_rows, held.checked_sets) == (checks_rows, sets)
+    assert per_item_scope.current() == scope
+
+
 def test_a_failed_count_names_no_number(unbound: None) -> None:
     """A partial count would read as exact; the next request counts afresh."""
     per_item_scope.bind(resolve(RECALL, None, MCP))
@@ -237,3 +290,122 @@ def test_a_block_binding_ends_with_the_block(unbound: None) -> None:
     with per_item_scope.bound(scope):
         assert per_item_scope.current() is scope
     assert per_item_scope.current() == per_item_scope.UNBOUND
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [("", ""), ("any", "any"), ("people", "people"), ("off", "off"), ("everyone", "off")],
+)
+def test_a_stored_limit_this_build_does_not_know_serves_as_off(stored: str, served: str) -> None:
+    assert served_limit(stored) == served
+    assert limit_of(stored, "any") == (served or "any")
+
+
+@pytest.mark.parametrize(
+    ("limit", "admitted"),
+    [
+        ("any", {"dashboard", "people", "other"}),
+        ("people", {"dashboard", "people"}),
+        ("off", {"dashboard"}),
+        ("everyone", {"dashboard"}),
+    ],
+)
+def test_each_limit_admits_its_callers(limit: str, admitted: set[str]) -> None:
+    kinds: tuple[per_item_scope.CallerKind, ...] = ("dashboard", "people", "other")
+    assert {kind for kind in kinds if admits(limit, kind)} == admitted
+
+
+def test_the_recall_limit_refuses_before_the_bulk_one_and_only_within_the_clamp() -> None:
+    automatic_bulk = resolve(
+        BULK, True, RequestFacts(op="memory.list", transport="http", automatic=True)
+    )
+    assert automatic_bulk.clamp == {RECALL_LIMIT, BULK_LIMIT}
+    both_off = {RECALL_LIMIT: "off", BULK_LIMIT: "off"}
+    assert refusing(automatic_bulk, both_off) == RECALL_LIMIT
+    assert refusing(automatic_bulk, {RECALL_LIMIT: "any", BULK_LIMIT: "off"}) == BULK_LIMIT
+    assert refusing(automatic_bulk, {RECALL_LIMIT: "any", BULK_LIMIT: "any"}) is None
+    deliberate_bulk = resolve(BULK, True, LIST)
+    assert refusing(deliberate_bulk, {RECALL_LIMIT: "off", BULK_LIMIT: "any"}) is None
+    person = resolve(
+        RECALL, True, RequestFacts(op="context.pack", transport="http", caller_kind="people")
+    )
+    assert refusing(person, {RECALL_LIMIT: "people", BULK_LIMIT: "off"}) is None
+    assert refusing(person, {RECALL_LIMIT: "off", BULK_LIMIT: "off"}) == RECALL_LIMIT
+
+
+def test_a_clamp_names_the_limit_of_its_scope_that_left_content_out(unbound: None) -> None:
+    per_item_scope.bind(resolve(RECALL, True, PACK))
+    with per_item_scope.counting():
+        per_item_scope.note_clamped(BULK_LIMIT)  # outside this scope's clamp: not named
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and (entry.reason, entry.setting) == ("left_out", None)
+    per_item_scope.note_clamped(RECALL_LIMIT)
+    assert per_item_scope.applied_entry() == Applied(
+        field="include_per_item",
+        requested=True,
+        served={"items": "admitted", "rows": "admitted"},
+        setting=RECALL_LIMIT,
+        reason="clamped",
+        left_out=0,
+    )
+
+
+def test_the_dashboard_asks_for_per_item_content_where_a_read_would_serve_less() -> None:
+    """The bulk and recall reads and the earlier clients' automatic ones, all but the
+    snapshot, whose download keeps none."""
+    source = (Path(__file__).parents[2] / "frontend" / "src" / "api.ts").read_text()
+    block = re.search(r"PER_ITEM_READS: ReadonlySet<string> = new Set\(\[(.*?)\]\)", source, re.S)
+    assert block is not None
+    sent = set(re.findall(r'"([a-z_.]+)"', block.group(1)))
+    narrower = {op for op, cls in CENSUS.items() if cls in (BULK, RECALL)}
+    assert sent == (narrower | EARLIER_AUTOMATIC_READS) - {"namespace.snapshot"}
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        # A connection that names nothing reads the caller's own rows, as `own` does.
+        (None, (Items.NONE, OWN, frozenset(), True)),
+        ("own", (Items.NONE, OWN, frozenset(), True)),
+        (False, (Items.NONE, NONE, frozenset(), True)),
+        # The server reads the profile on its own: `true` takes the recall limit.
+        (True, (Items.ADMITTED, ADMITTED, frozenset({RECALL_LIMIT}), True)),
+    ],
+)
+def test_the_primers_profile_reads_as_its_connection_asks(
+    sent: per_item_scope.Sent, expected: tuple[Items, Rows, frozenset[str], bool]
+) -> None:
+    scope = per_item_scope.primer_scope(sent, RequestFacts(op="profile.render", transport="mcp"))
+    assert (scope.items, scope.rows, scope.clamp, scope.counts) == expected
+
+
+def test_no_limit_bounds_the_primer_of_a_dashboard_session() -> None:
+    facts = RequestFacts(op="profile.render", transport="mcp", caller_kind="dashboard")
+    scope = per_item_scope.primer_scope(True, facts)
+    assert (scope.rows, scope.clamp, scope.counts) == (ADMITTED, frozenset(), False)
+
+
+@pytest.mark.parametrize(
+    ("raw", "sent"),
+    [
+        ("own", "own"),
+        (" OWN ", "own"),
+        ("true", True),
+        ("Yes", True),
+        ("on", True),
+        ("1", True),
+        ("false", False),
+        ("NO", False),
+        ("off", False),
+        ("0", False),
+        # Nothing, and a value that is none of them, read as a URL that names none.
+        (None, None),
+        ("", None),
+        ("mine", None),
+        ("2", None),
+    ],
+)
+def test_a_connections_value_reads_as_the_fields(
+    raw: str | None, sent: per_item_scope.Sent
+) -> None:
+    assert per_item_scope.connection_value(raw) == sent

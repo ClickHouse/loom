@@ -119,10 +119,11 @@ lists and fetches on its own host, so retention applies in three places:
 - **The floor.** `knowledge.source.worker.claim` answers the turn `item_floor`: the later
   of the retention cut-off and the window's start (`created_at` less `backfill_days`), as
   an ISO 8601 UTC time, or `""` when neither applies. The worker skips a listed item
-  changed before the floor that has no copy, without fetching it, and keeps it in what
-  it has seen, so it is not reported gone; its turn log counts it as `kept_out`. A
-  worker that does not know the field fetches every item, and the put keeps the item
-  out.
+  changed before the floor that has no copy, without fetching it, and one whose fetched
+  time is before the floor without sending it (a listing may give no time, or another
+  time than the upload's), and keeps it in what it has seen, so it is not reported gone;
+  its turn log counts it as `kept_out`. A worker that does not know the field fetches
+  every item, and the put keeps the item out.
 - **The gate at put.** `put` and each `put_batch` entry answer `unchanged`, storing
   nothing, for an upload whose item time is past retention, or before the window with no
   copy at its address, nor at the listed id a moved document's upload names
@@ -175,9 +176,9 @@ lists only what changed since its checkpoint, a full listing comes each full int
 and `knowledge.source.sync_now` with `full` asks for one. A push source stores them only
 when its owner pushes them again. A narrower window deletes nothing stored. A save that
 changes only the window is in force at once, even while a retention change waits its
-hour, and its answer names that change. A save that sends neither `retention_days` nor
-`follow_store` (the two fields whose saves rewrite the whole row), such as the window or
-the scope alone, to a source whose controls row does not decode answers 409
+hour, and its answer names that change. A save that sends no `retention_days` (the one
+field whose save rewrites the whole row), such as the window, the scope or either
+`follow_store` switch alone, to a source whose controls row does not decode answers 409
 `PRECONDITION_FAILED` with `reason` `retention_unreadable`, a dry run too: the defaults
 it would be saved beside would undo the retention, scope and secret policy the row
 holds, so the retention is set again first.
@@ -579,7 +580,7 @@ the lease are bounded: a confirm that deletes nothing takes at most 7, one that 
 change at most 8 (10 when it also rewrites an unreadable controls row), a cancel 7.
 Turning `follow_store` on also re-reads the store check: at most 8 when it deletes
 nothing (10 when the check found transcripts whose copies are gone already, since it
-writes `unsettled`, 2 statements), 9 when it opens a change (11 with the rewrite).
+writes `unsettled`, 2 statements), 9 when it opens a change.
 Turning it off takes at most 9, since it also writes `unsettled`; starting a check takes 5.
 Governance takes the source's turn lease first, then the sources lease, the same order a
 sync turn takes them.
@@ -628,9 +629,10 @@ counts the current extractor versions below the precision floor
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
 the pass and the release leg still runs; a failed catalogue, opt-out, floor or advice leg
-is noted and the other legs' counts stand. A pass whose only failures are the advice leg's
-waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
-advice failed is due again a day later. Five deployment-wide reads (the active sources,
+is noted and the other legs' counts stand. A pass whose only failures are the floor and
+advice legs' waits the worker's interval, not the sooner retry a failed pass gets: the
+floor's gauge keeps its last count until it ages out, and a namespace whose advice failed
+is due again a day later. Five deployment-wide reads (the active sources,
 the governance rows, the controls that can delete, the sources with an active exclusion
 rule, the due changes) decide which sources a pass takes, and why:
 
@@ -692,7 +694,8 @@ For each source, under its turn lease:
    authority, before a visit purges or settles any of them, it asks, in the read a list
    delete uses, whether an address it would settle with nothing purged has a head above
    the row it read, or a head and no row; with one the source's pass fails with 409
-   (`HeadMoved`), no purge of the visit runs and every one stays owed ([storage
+   (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that read), no
+   purge of the visit runs and every one stays owed ([storage
    authority](storage-authority.md#knowledge-documents)). A thread whose purge is
    still owed is not rewritten again until it ran, and while more than 1,000 purges are
    owed (`OWED_MAX`) the leg rewrites nothing until fewer are. The sync owes the purge
@@ -715,7 +718,8 @@ For each source, under its turn lease:
    Under the Postgres authority, before an entry whose address holds no live copy of the
    source leaves, the leg asks, in the read a list delete uses, whether that address has
    a head above the row it read, or a head and no row; with one the source's pass fails
-   with 409 (`HeadMoved`) and every entry stays
+   with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that
+   read) and every entry stays
    ([storage authority](storage-authority.md#knowledge-documents)).
 4. On a recording source that follows the store, remove what Zoom deleted: the
    candidates of an applied `store_check` change and those of its follow sweeps
@@ -1426,8 +1430,7 @@ candidate: the check stays done with its candidates, and **Review and turn on…
 the same documents until the check goes stale or is replaced. `follow_store: false` is in
 force at once. Under the lease it puts the follow id and the ids of the checks that turned
 the switch on into `unsettled`, then writes the controls; after the lease it cancels their
-candidates. Either switch, like a retention save, rewrites a controls row that does not
-decode with the defaults and clears `retention_unreadable`. A retry finds the switch off and answers unchanged, so governance finishes a
+candidates. A retry finds the switch off and answers unchanged, so governance finishes a
 cancel the op did not. A governance pass that reads the new controls removes nothing, and
 one that read the old ones stops at its next batch's version check. A held transcript that
 check found stays deferred and is removed when its hold is released
@@ -1437,6 +1440,11 @@ back on when it applies. A follow sweep reads the controls again when it ends, a
 too (its records are written before a later page or its save can fail), and cancels the
 follow id's candidates when the source no longer follows, since the op's cancel may have
 run before its records.
+
+Either switch over a controls row that does not decode, a dry run too, answers 409
+`PRECONDITION_FAILED` with `reason` `retention_unreadable` and writes nothing: saved beside
+the defaults, it would undo the row's retention, scope and secret policy, so the retention
+is set again first.
 
 ### The worker
 
@@ -1481,10 +1489,10 @@ tombstone); a live head is removed only when it still carries the source's tag a
 record names a document id, that id; any other is cancelled, since the sync writes a
 transcript again only when Zoom lists it. Under the Postgres authority, before the leg
 cancels a candidate it asks, in the read a list delete uses, whether its address has a
-head above the row it read; with one the source's pass fails with 409 (`HeadMoved`) and
-the candidate stays a candidate
-([storage authority](storage-authority.md#knowledge-documents)). A controls version that
-moved between batches stops the leg until the next pass.
+head above the row it read; with one the source's pass fails with 409 (`HeadUnpublished`,
+or `HeadMoved` for a head a write committed since that read) and the candidate stays a
+candidate ([storage authority](storage-authority.md#knowledge-documents)). A controls
+version that moved between batches stops the leg until the next pass.
 
 Each verdict counts on `loom.knowledge.store_check.checked`, by `mode` (`check` or
 `follow`) and `verdict`; the pass's public counts are `checked`, `missing` and `failed`

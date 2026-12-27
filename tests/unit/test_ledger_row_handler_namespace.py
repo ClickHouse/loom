@@ -1555,6 +1555,11 @@ _FINDS_IT_FOR = {
     ("server/assistant/app/feedback.py", "readable_answer"): {
         ("server/assistant/app/feedback.py", "handle_assistant_feedback_submit")
     },
+    # Finds the namespace of a kept row its person asks to share without a writer's grant,
+    # to refuse the share there; the caller answers any other call as for a missing row.
+    ("server/memory/app/share.py", "refuse_unwritten"): {
+        ("server/memory/app/update.py", "handle_memory_update_by_id")
+    },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
 # or lists, and notes the namespace of no row. `live.query` reading a stored page by its

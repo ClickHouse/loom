@@ -38,12 +38,17 @@ from server.assistant.api.models import (
     AssistantMessage,
     AssistantNotChecked,
     ChartDropped,
+    Clarification,
+    DecisionHistory,
+    HistoryVersion,
+    ScreenWithheld,
 )
 from server.assistant.api.models_chat import MirroredEvent
 from server.assistant.app import (
     agent,
     answer_judge,
     answer_record,
+    answer_screen,
     citation_rows,
     citations,
     completion,
@@ -54,18 +59,21 @@ from server.assistant.app import (
     turn_keys,
 )
 from server.assistant.app import answer_set as answer_set_app
-from server.assistant.domain import trail
+from server.assistant.app.tools import Receipt, reads_content
+from server.assistant.domain import decision_history, live_cites, trail
 from server.assistant.domain.answer_set import (
     AnswerSet,
     HomeLeftOut,
     assemble,
     names_to_check,
 )
+from server.assistant.domain.citations import QUOTED_KINDS
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
+from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
-from server.assistant.domain.steps import host_step, step_of
-from server.assistant.domain.support import UNCHECKED, is_abstention
-from server.auth import fail_closed, reach, sharing
+from server.assistant.domain.steps import host_step, step_of, unnamed
+from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
+from server.auth import reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import principal_of
@@ -75,6 +83,7 @@ from server.auth.directory import directory
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded, tenant_slots
+from server.core.background import create_deferred_task
 from server.core.ch import query_tag, set_query_tag
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
@@ -96,8 +105,11 @@ from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import token_read_narrowed
 from server.knowledge.app import source_access
 from server.knowledge.app.readable import readable_subset
-from server.llm.customer import ModelCallsDisabled, switched_off
+from server.live.app import proven as live_proven
+from server.live.domain.proven import cited_statements, read_addresses
+from server.llm.customer import refuse_switched_off
 from server.memory.app import run_reads
+from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
 from server.observability import inflight, invocation, metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
@@ -252,6 +264,14 @@ class Answer:
     # once its checks pass.
     charts: list[AssistantChart] = field(default_factory=list)
     charts_dropped: list[ChartDropped] = field(default_factory=list)
+    # What it asks in place of answering, under the `clarify` option; None for an answer.
+    clarification: Clarification | None = None
+    # Why the outbound screen withheld it: `block` (it found what the org keeps out of a
+    # shared audience) or `unavailable` (it could not run); '' when it did not.
+    screen_withheld: ScreenWithheld = ""
+    # The change history of each decision it cites two or more versions of, set once its
+    # checks pass (`_decision_history`).
+    decision_history: list[DecisionHistory] = field(default_factory=list)
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
@@ -464,16 +484,18 @@ def _credential(auth: AuthInfo) -> str:
 async def _gate_role(auth: AuthInfo, org: str, namespace: str) -> str:
     """The highest role the gate gives the caller here, from the cached grant maps the
     listings use: viewer already passed; `unknown` when a check was refused because a
-    read it needed failed, not for the role."""
+    read it needed failed, not for the role. The line is served either way: an unverified
+    refusal answers `unknown`, never a lower role, and marks nothing."""
     gate = CachedGate(auth, org)
     for role in (Role.ADMIN, Role.WRITER):
         try:
-            if await gate.admits(namespace, role):
-                return role.name.lower()
+            verdict = await gate.verdict(namespace, role)
         except BackendUnavailableError:  # a read the gate needs failed (a 503): role unknown
             return "unknown"
-        if fail_closed.unreadable():
+        if verdict is None:
             return "unknown"
+        if verdict:
+            return role.name.lower()
     return "viewer"
 
 
@@ -504,8 +526,7 @@ async def _afford(org: str, namespace: str) -> None:
         )
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
-    if await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
+    await refuse_switched_off(org)
     share = float(settings.assistant_budget_share)
     try:
         over = await operation_over_share(org, namespace, operation=ASSISTANT_OP, share=share)
@@ -800,9 +821,12 @@ def _event(obj: str, run_id: str, **fields: Any) -> bytes:
     ).encode()
 
 
-def _steps(answer: Answer) -> list[dict[str, Any]]:
-    """The answer's steps as its events send them: `statement` only on a step that ran one."""
+def _steps(answer: Answer, *, held: bool = False) -> list[dict[str, Any]]:
+    """The answer's steps as its events send them: `statement` only on a step that ran one;
+    for an answer `held` for the outbound screen, each step `unnamed`."""
     steps = answer.state.steps if answer.state else []
+    if held:
+        steps = [unnamed(s) for s in steps]
     return [{k: v for k, v in asdict(s).items() if k != "statement" or v} for s in steps]
 
 
@@ -810,15 +834,17 @@ def _steps(answer: Answer) -> list[dict[str, Any]]:
 class _StepEvents:
     """A streamed answer's `loom.step` events, each holding every step so far. The first is
     timed from the answer's opening (`loom.assistant.first_step_ms`); `shown` counts the
-    steps the last one held, and `writing` is set once the host's answering step is out."""
+    steps the last one held, and `writing` is set once the host's answering step is out.
+    `held`: the answer is held for the outbound screen, so its steps name nothing."""
 
     ticket: Ticket
     answer: Answer
     shown: int = 0
     writing: bool = False
+    held: bool = False
 
     def event(self) -> bytes:
-        steps = _steps(self.answer)
+        steps = _steps(self.answer, held=self.held)
         if not self.shown:
             metrics.record_assistant_first_step(request_work.ms_since(self.ticket.opened))
         self.shown = len(steps)
@@ -866,6 +892,21 @@ async def _close_owned(action: Awaitable[None], *, name: str) -> None:
     await shielded.to_its_end(bounded(), name=name)
 
 
+def _begin(ticket: Ticket, messages: list[dict[str, Any]], answer: Answer) -> agent.State:
+    """The answer's run state, its deadline counted from now: the slot is taken, so the
+    wait ends and the answer starts."""
+    state = agent.State(
+        run_id=ticket.run_id,
+        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
+    )
+    answer.state, answer.run_id = state, state.run_id
+    answer.question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+    set_ledger_run(state.run_id)
+    answer.queue_ms = request_work.ms_since(ticket.received)
+    state.started = time.perf_counter()
+    return state
+
+
 async def _stream(
     ticket: Ticket,
     messages: list[dict[str, Any]],
@@ -874,16 +915,20 @@ async def _stream(
     progress: bool,
     options: AskOptions,
 ) -> AsyncGenerator[bytes]:
-    state = agent.State(
-        run_id=ticket.run_id,
-        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
-    )
-    answer.state, answer.run_id = state, state.run_id
-    answer.question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-    set_ledger_run(state.run_id)
-    # The slot is taken: the wait ends and the answer starts.
-    answer.queue_ms = request_work.ms_since(ticket.received)
-    state.started = time.perf_counter()
+    state = _begin(ticket, messages, answer)
+
+    async def check(text: str) -> evidence.Checked:
+        """`text` checked against the reads the answer holds now (`evidence.check`)."""
+        receipts = tuple(state.receipts)
+        return evidence.check(
+            text,
+            receipts,
+            state.spans,
+            unknown_names=await citations.unknown_names(text, receipts),
+            require_quotes=options.require_quotes,
+            run_id=state.run_id,
+        )
+
     source = agent.run(
         ticket.org,
         ticket.namespace,
@@ -896,30 +941,61 @@ async def _stream(
         options=options,
         members=ticket.members,
         destination=_destination(ticket.answer_reach),
+        check=check,
     )
-    step_events = _StepEvents(ticket, answer)
+    # An answer for an audience wider than its asker is held whole for the outbound screen.
+    held = (
+        _HeldFrames()
+        if settings.outbound_screen_enabled and _narrowed(ticket.answer_reach)
+        else None
+    )
+    step_events = _StepEvents(ticket, answer, held=held is not None)
+    # What the searches covered as they ran, for the ledger row, the operator's: the
+    # outbound screen masks or clears the answer's copy for its destination
+    # (`answer_screen.screened`).
+    ran_searched: list[str] = []
+    ran_coverage: Coverage | None = None
     try:
         async with asyncio.timeout_at(state.ends):
             try:
                 async with contextlib.aclosing(source):
                     async for frame in source:
-                        for chunk in _relayed(frame, state, answer, step_events, progress=progress):
+                        for chunk in _relayed(
+                            frame, state, answer, step_events, progress=progress, held=held
+                        ):
                             yield chunk
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
-                answer.searched = searched(state.receipts)
-                answer.coverage = coverage_union(
+                ran_searched = searched(state.receipts)
+                ran_coverage = coverage_union(
                     state.receipts,
                     state.extra_legs,
                     audience_withheld=sum(r.withheld for r in state.receipts),
                     narrowed=_narrowed(ticket.answer_reach),
                 )
+                answer.searched, answer.coverage = ran_searched, ran_coverage
                 if (used := state.history_used) is not None:
                     answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
-            if progress:
-                yield _event("loom.text_done", answer.run_id)
-            checked = await _checked(ticket, answer)
+            if held is None:
+                if progress:
+                    yield _event("loom.text_done", answer.run_id)
+                await _verify(ticket, answer, require_quotes=options.require_quotes)
+            else:
+                # The text goes once screened, its citations verified first: what a
+                # destination shows of them is screened with it. The stream can run in
+                # another task than its request: its ledger row takes the screen's notes.
+                await _verify(ticket, answer, require_quotes=options.require_quotes)
+                with request_work.bind(ticket.work):
+                    text = await answer_screen.screened(ticket.org, answer)
+                for chunk in held.released(text):
+                    yield chunk
+                if progress:
+                    yield _event("loom.text_done", answer.run_id)
+            # From the citations it sends, once screened: a history names each version by
+            # its citation's number.
+            answer.decision_history = _decision_history(answer)
+            checked = _citations_event(answer, held=held is not None)
         # The deadline ends with the checks: one that fired while the turn key's marker
         # was written would fail an answer the marker says completed.
         async with contextlib.aclosing(_ended(ticket, answer, checked, progress=progress)) as ended:
@@ -930,32 +1006,27 @@ async def _stream(
             "the answer exceeded its total deadline", reason="deadline"
         ) from e
     except httpx.HTTPStatusError as e:
-        # The provider refused or failed the request: its status is what an operator acts on
-        # (the HTTP route logs the field refused, `agent_http._note_refusal`, and later
-        # requests leave out an effort whose field it refused). A 4xx but a timeout or a
-        # rate limit refuses the request itself (a parameter, a key, a model), which the same
-        # request meets again until the configuration changes.
-        status = e.response.status_code
-        refused = status < 500 and status not in (408, 429)
+        # The provider refused (`agent.provider_refused`) or failed the request: its status
+        # is what an operator acts on (the HTTP route logs the field refused,
+        # `agent_http._note_refusal`, and later requests leave out an effort whose field it
+        # refused).
         raise AssistantUpstreamError(
-            f"the model provider answered HTTP {status}",
-            reason="provider_refused" if refused else "model_failed",
+            f"the model provider answered HTTP {e.response.status_code}",
+            reason="provider_refused" if agent.provider_refused(e) else "model_failed",
         ) from e
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise AssistantUpstreamError(
             "the model provider could not be reached", reason="model_failed"
         ) from e
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
-        raise AssistantUpstreamError(
-            "the native assistant received an invalid provider response", reason="model_failed"
-        ) from e
+    except (httpx.HTTPError, *agent.INVALID_FRAME) as e:
+        raise agent.invalid_response() from e
     finally:
         ticket.release()
         ledger_facts.record(
             ticket.work,
             answer.state,
-            searched=answer.searched,
-            coverage=answer.coverage,
+            searched=ran_searched,
+            coverage=ran_coverage,
             completion=answer.completion,
             turn_key_checked=ticket.turn.checked,
             turn_key_state=ticket.turn.state,
@@ -973,14 +1044,20 @@ def _relayed(
     step_events: _StepEvents,
     *,
     progress: bool,
+    held: _HeldFrames | None = None,
 ) -> Iterator[bytes]:
     """One frame of the native runtime as the client reads it: the `loom.step` it adds
     (with `progress` only), then the frame, its text kept on `answer`. A repeat and a call
     after the wrap-up did no work, so they add no step; the wrap-up adds the host's own.
     Calls sent together keep their steps before any of their frames, so the first frame of
-    a call that did work sends them all."""
+    a call that did work sends them all. `loom.text_retry` voids the text so far: the text
+    starts again, and the output bound counts it alone. With `held`, a
+    `chat.completion.chunk` frame is kept there instead of sent, until the outbound screen
+    ran (`answer_screen.screened`) over the answer's text as it then stands."""
     kind = frame.get("object")
-    if kind in ("loom.context", "loom.tool"):
+    if kind == "loom.text_retry":
+        answer.text.clear()
+    elif kind in ("loom.context", "loom.tool"):
         grew = len(state.steps) > step_events.shown
         if progress and grew and frame.get("outcome") in ("ok", "recoverable"):
             yield step_events.event()
@@ -1002,7 +1079,41 @@ def _relayed(
     if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
         raise AssistantUpstreamError("the answer exceeded its output bound", reason="output_bound")
     answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
-    yield ("data: " + json.dumps(frame) + "\n\n").encode()
+    if held is not None and kind == "chat.completion.chunk":
+        held.keep(frame)
+        return
+    yield _frame(frame)
+
+
+def _frame(frame: dict[str, Any]) -> bytes:
+    return ("data: " + json.dumps(frame) + "\n\n").encode()
+
+
+@dataclass
+class _HeldFrames:
+    """The `chat.completion.chunk` frames of an answer held for the outbound screen: the
+    first that carried text, whose shape the one screened text frame takes, and those
+    that carried none (its finish and its usage), sent after it in order."""
+
+    first_text: dict[str, Any] | None = None
+    rest: list[dict[str, Any]] = field(default_factory=list)
+
+    def keep(self, frame: dict[str, Any]) -> None:
+        if not any(
+            isinstance((c.get("delta") or {}).get("content"), str) for c in frame["choices"]
+        ):
+            self.rest.append(frame)
+        elif self.first_text is None:
+            self.first_text = frame
+
+    def released(self, text: str) -> list[bytes]:
+        """The held frames as sent once screened: `text` in one frame, unless empty, then
+        the frames that carried none."""
+        sent = []
+        if text and self.first_text is not None:
+            choice = {"index": 0, "delta": {"content": text}}
+            sent.append(_frame({**self.first_text, "choices": [choice]}))
+        return sent + [_frame(f) for f in self.rest]
 
 
 async def _ended(
@@ -1032,18 +1143,19 @@ async def _ended(
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.
         ticket.release()
+    # Kept before anything is sent: a stream cancelled from here on still records its completion.
+    answer.completion = done
+    metrics.record_assistant_cost_status(done.cost_status)
     for chart in answer.charts:
         yield _event("loom.chart", answer.run_id, chart=chart.model_dump())
     yield checked
     recorded = await _record(ticket, answer)
-    done = done.model_copy(
+    answer.completion = done = done.model_copy(
         update={
             "feedback_recorded": recorded,
             "feedback_note_chars": settings.answer_feedback_note_chars if recorded else 0,
         }
     )
-    answer.completion = done
-    metrics.record_assistant_cost_status(done.cost_status)
     log.debug(
         "assistant answer done run=%s status=%s cost=%s",
         answer.run_id,
@@ -1051,45 +1163,133 @@ async def _ended(
         done.cost_usd,
     )
     ignored = {"ignored_args": answer.ignored_args} if answer.ignored_args else {}
+    withheld = {"screen_withheld": answer.screen_withheld} if answer.screen_withheld else {}
     # No `choices`, unlike the events before it: a client may refuse any event that
     # carries them after `loom.citations` as text arriving after the final event.
     last = {"object": "loom.done", "id": answer.run_id, "completion": done.model_dump()}
-    yield f"data: {json.dumps({**last, **ignored})}\n\n".encode()
+    yield f"data: {json.dumps({**last, **withheld, **ignored})}\n\n".encode()
     yield b"data: [DONE]\n\n"
 
 
-async def _checked(ticket: Ticket, answer: Answer) -> bytes:
-    """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support, what its searches covered (`searched`, `coverage`), whether it wrapped up and
-    what it did not check (`not_checked`), what it did with the caller's history
-    (`history_used`), the charts it left out (`charts_dropped`; its charts go out as
-    events of their own, `_ended`) and accumulated tool steps. The slot goes back once the
-    turn key ended (`_ended`), or with the stream on a failed check. A verified citation
-    carries the display fields of the item it matched, completed from its document's live
-    row (`citation_rows.fill`). A citation whose source this answer did not read, or whose
-    provider span quotes text its result does not hold, is marked with the reason, and
-    leaves the answer unsupported unless another citation verified; a name the build
-    neither serves nor documents, and that no receipt's result holds verbatim, is listed
-    and makes it unsupported. Neither withholds its text. The checks' outcome is the
-    answer's quality trail (`_note_trail`)."""
+async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> None:
+    """Take the final text's checks (`agent.State.checked`) inside the answer's slot: its
+    citations, support, the names it wrote, whether it wrapped up, what it did not check
+    (`not_checked`) and its charts. The slot goes back once the turn key ended (`_ended`),
+    or with the stream on a failed check. A verified citation carries the display fields
+    of the item it matched, completed from its document's live row (`citation_rows.fill`).
+    A citation whose source this answer did not read, whose quote is not in what it read,
+    or whose provider span quotes text its result does not hold, is marked with the
+    reason, and leaves the answer unsupported unless another citation verified; a name the
+    build neither serves nor documents, and that no receipt's result holds verbatim, is
+    listed and makes it unsupported. Neither withholds its text, except under
+    `require_quotes`: a doc, memory or live citation still unverified then refuses the
+    answer, as does an answer whose checks never ran. The checks' outcome is the answer's
+    quality trail (`_note_trail`). When the answer may keep them (`_may_keep_proven`), the
+    ad hoc statements its verified live citations name are handed on to be kept as proven
+    queries (`_keep_proven`).
+
+    A clarification (`agent.State.clarification`) is a question, not a claim: its support
+    is `none`, and it carries no citation and no chart, a chart left out included. It
+    gets no correction turn, so a citation or name in it that fails its check refuses
+    the answer (one written in a correction turn ends the answer on its first text
+    instead, `agent.run`)."""
+    checked = answer.state.checked if answer.state else None
+    if checked is None:
+        raise AssistantUpstreamError(
+            "the answer ended without its checks", reason="unverified_citation"
+        )
+    if require_quotes and any(c.kind in QUOTED_KINDS and not c.verified for c in checked.citations):
+        raise AssistantUpstreamError(
+            "the answer holds a citation without a verified quote", reason="unverified_citation"
+        )
+    answer.clarification = answer.state.clarification if answer.state else None
+    if answer.clarification is not None and not checked.ok:
+        raise AssistantUpstreamError(
+            "the clarification holds a citation or name that failed its check",
+            reason="unverified_citation" if checked.failures else "unknown_name",
+        )
     text = "".join(answer.text)
-    receipts = answer.state.receipts if answer.state else []
-    spans = answer.state.spans if answer.state else []
-    answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
-    await citation_rows.fill(ticket.org, ticket.members, answer.citations)
-    answer.unknown_names = await citations.unknown_names(text, receipts)
-    answer.support = evidence.support(
-        text, receipts, answer.citations, unknown_names=answer.unknown_names
-    )
-    _note_trail(text, answer)
+    if answer.clarification is None:
+        answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
+        await citation_rows.fill(ticket.org, ticket.members, answer.citations)
+        answer.support = evidence.support(
+            text, checked.receipts, answer.citations, unknown_names=answer.unknown_names
+        )
+    else:
+        answer.citations, answer.unknown_names, answer.support = [], [], NONE
+    _note_trail(ticket.work, text, answer)
+    if _may_keep_proven(ticket, answer.state):
+        _keep_proven(ticket, answer.run_id, checked.receipts, answer.citations)
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
-        if (charting := answer.state.charting) is not None:
+        charting = answer.state.charting
+        if charting is not None and answer.clarification is None:
             answer.charts, answer.charts_dropped = list(charting.charts), charting.dropped()
             for dropped in answer.charts_dropped:
                 metrics.record_assistant_chart_dropped(dropped.reason)
-    steps = {"steps": _steps(answer)}
+
+
+def _decision_history(answer: Answer) -> list[DecisionHistory]:
+    """The change histories of `answer`'s verified decision citations
+    (`decision_history.history_groups`), over the decision links its own `memory.chain`
+    reads served: a link read in an earlier answer is no evidence for this one."""
+    cited = [
+        decision_history.CitedVersion(
+            number, c.ref, c.namespace, d.version, d.said_at, d.state, d.line
+        )
+        for number, c in enumerate(answer.citations, 1)
+        if c.kind == "memory" and c.verified and (d := c.decision) is not None
+    ]
+    if len(cited) < 2:
+        return []
+    receipts = answer.state.receipts if answer.state else []
+    groups = decision_history.history_groups(cited, _chain_edges(receipts))
+    return [
+        DecisionHistory(
+            versions=[
+                HistoryVersion(
+                    citation=v.number,
+                    memory_key=v.memory_key,
+                    namespace=v.namespace,
+                    version=v.version,
+                    said_at=v.said_at,
+                    state=v.state,
+                    line=decision_history.version_line(position, v.state, v.line),
+                )
+                for position, v in enumerate(group, 1)
+            ]
+        )
+        for group in groups
+    ]
+
+
+def _chain_edges(receipts: Sequence[Receipt]) -> Iterator[tuple[str, str]]:
+    """The `(from_key, to_key)` of each decision link of the answer's `memory.chain` reads
+    (`CHAIN_RELATIONS`), whichever direction the chain was read in: a link reads both its
+    ends from those two keys."""
+    for receipt in receipts:
+        if receipt.op != "memory.chain":
+            continue
+        edges = receipt.result.get("edges")
+        for edge in edges if isinstance(edges, list) else ():
+            if not isinstance(edge, dict):
+                continue
+            if edge.get("relation") in CHAIN_RELATIONS:
+                start, end = edge.get("from_key"), edge.get("to_key")
+                if isinstance(start, str) and isinstance(end, str) and start and end:
+                    yield start, end
+
+
+def _citations_event(answer: Answer, *, held: bool) -> bytes:
+    """The answer's `loom.citations`: its citations, support, what its searches covered
+    (`searched`, `coverage`), whether it wrapped up and what it did not check, what it did
+    with the caller's history (`history_used`), the change history of each decision it
+    cites two or more versions of (`decision_history`), the charts it left out
+    (`charts_dropped`; its charts go out as events of their own, `_ended`), what it asks
+    in place of answering (`clarification`) and its steps, each `unnamed` for an answer
+    `held` for the outbound screen."""
+    steps = {"steps": _steps(answer, held=held)}
     return _event(
         "loom.citations",
         answer.run_id,
@@ -1101,27 +1301,34 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         wrapped_up=answer.wrapped_up,
         not_checked=[n.model_dump() for n in answer.not_checked],
         history_used=answer.history_used.model_dump(),
+        decision_history=[h.model_dump() for h in answer.decision_history],
         charts_dropped=[d.model_dump() for d in answer.charts_dropped],
+        clarification=answer.clarification.model_dump() if answer.clarification else None,
         **read_echo(answer),
         **steps,
     )
 
 
-def _note_trail(text: str, answer: Answer) -> None:
-    """Put the checked answer's quality trail on its ledger row and count it in
-    `loom.answer.support`: a citation or a name failed its check when a citation is
-    unverified or a name unknown. A mirrored answer's checks run as private work, which
-    notes and counts nothing. Never raises."""
+def _note_trail(work: request_work.RequestWork | None, text: str, answer: Answer) -> None:
+    """Put the checked answer's quality trail among the ledger facts of `work`, its
+    ticket's request work bag (`ledger_facts`), and count it in `loom.answer.support`: a
+    citation or a name failed its check when a citation is unverified or a name unknown.
+    An answer held for the outbound screen is graded as the model wrote it, as its row's
+    searches and coverage are taken before the screen; its row's outcome
+    (`completion.build`) is the answer as sent. A mirrored answer's row is marked and keeps
+    none of its facts, and its checks run as private work, which counts nothing. Never
+    raises."""
     try:
         abstained = is_abstention(text)
-        failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
-        request_work.note_answer_trail(
-            trail.trail_args(
-                text, support=answer.support, abstained=abstained, check_failed=failed_check
+        check_failed = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
+        if work is not None:
+            work.answer_facts.update(
+                trail.trail_args(
+                    text, support=answer.support, abstained=abstained, check_failed=check_failed
+                )
             )
-        )
         metrics.record_answer_support(
-            grade=answer.support, check_failed=failed_check, abstain=abstained
+            grade=answer.support, check_failed=check_failed, abstain=abstained
         )
     except Exception as e:  # noqa: BLE001 — the trail must not fail an answer
         log.warning("assistant answer: trail not recorded: %s", type(e).__name__)
@@ -1129,11 +1336,12 @@ def _note_trail(text: str, answer: Answer) -> None:
 
 async def _record(ticket: Ticket, answer: Answer) -> bool:
     """Write the record of an answer that streamed whole, so its run takes a label;
-    whether it was written. A recorded answer is offered to the online judge
-    (`_offer_to_judge`). A mirrored answer is private to its session and never recorded. A
-    record lost to an unfolded asker, a live replica below the table's migration, an
-    erasure that may have passed the answer, the time bound or a failed write is logged and
-    counted, and never fails the answer."""
+    whether it was written. A recorded answer credits the items it quoted against its run
+    (`answer_record.credit_quotes`) and is offered to the online judge (`_offer_to_judge`).
+    A mirrored answer is private to its session and never recorded. A record lost to an
+    unfolded asker, a live replica below the table's migration, an erasure that may have
+    passed the answer, the time bound or a failed write is logged and counted, and never
+    fails the answer."""
     if answer.mirrored:
         return False
     if ticket.asker_labeler is None:
@@ -1155,8 +1363,50 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
     if not recorded:
         metrics.record_answer_record_failure()
         return False
+    answer_record.credit_quotes(event, asker=ticket.asker_labeler)
     _offer_to_judge(ticket, ticket.asker_labeler, answer, event, answered_at)
     return True
+
+
+def _may_keep_proven(ticket: Ticket, state: agent.State | None) -> bool:
+    """Whether the answer may keep proven queries. A record is a shared row of its live
+    source's namespace, which every reader of the namespace recalls, so the answer read
+    nothing beyond what they read: one namespace and no mirror, for no audience narrower
+    than the asker's (`_narrowed`), whose conversation the namespace's other readers do
+    not see, no result that holds the text of another namespace or of none
+    (`State.carried`), and no stored content but its live results, whose reads
+    `live_proven.keep` checks. A memory, document or code read may serve a row of one
+    user or one audience, whose values the model could copy into a statement's
+    literals."""
+    if state is None or ticket.mirrored or len(ticket.members) != 1:
+        return False
+    if _narrowed(ticket.answer_reach):
+        return False
+    if state.carried - {(ticket.org, ticket.namespace)}:
+        return False
+    return not any(r.op != LIVE_OP and reads_content(r.op) for r in state.receipts)
+
+
+def _keep_proven(
+    ticket: Ticket,
+    run_id: str,
+    receipts: Sequence[Receipt],
+    citations: Sequence[AssistantCitation],
+) -> None:
+    """Keep the ad hoc statements the verified live `citations` name as proven queries,
+    after the answer, in the request's context so their records are the asker's
+    (`live_proven.keep`). It is handed the address each live call of `receipts` read rows
+    under: if any of them read as one person or for an operation's own audience, none is
+    kept. Never raises."""
+    try:
+        if statements := cited_statements(evidence.cited_live_calls(receipts, citations)):
+            replies = (c for r in receipts if r.op == LIVE_OP for c in live_cites.calls(r.result))
+            create_deferred_task(
+                live_proven.keep(ticket.org, run_id, statements, read_addresses(replies)),
+                name="live.proven.keep",
+            )
+    except Exception as e:  # noqa: BLE001 — a proven-query record must not fail the answer
+        log.warning("assistant answer: proven queries not kept: %s", type(e).__name__)
 
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
@@ -1192,12 +1442,13 @@ def _offer_to_judge(
     ticket: Ticket, asker: Labeler, answer: Answer, event: FinishedAnswer, answered_at: datetime
 ) -> None:
     """Queue a recorded answer of `asker` for the online judge when it samples the run.
-    The text is joined and the receipts walked only then: at the default rate 0 the answer
-    does no judge work. Never raises."""
+    The text is joined and the receipts its last check saw walked only then: at the
+    default rate 0 the answer does no judge work. Never raises."""
     if not answer_judge.wants(answer.run_id):
         return
     text = "".join(answer.text)
     state = answer.state
+    checked = state.checked if state else None
     answer_judge.offer(
         answer_judge.QueuedAnswer(
             org=ticket.org,
@@ -1210,7 +1461,7 @@ def _offer_to_judge(
             user_id=asker.user_id,
             question=answer.question,
             answer=text,
-            evidence=answer_judge.evidence_for(text, state.receipts if state else []),
+            evidence=answer_judge.evidence_for(checked) if checked else (),
         )
     )
 

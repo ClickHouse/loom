@@ -6,7 +6,6 @@ authenticated `tools/call`.
 
 from __future__ import annotations
 
-import functools
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
@@ -18,10 +17,8 @@ from server.auth.fanout import knowledge_search_reads_collections
 from server.code.app.source import resolve_code_source, unbound_connection
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
-    ORG_REFUSED,
     LoomServerError,
     UnknownBranchError,
-    WrongCellError,
     classified,
     unverified_class,
 )
@@ -275,10 +272,10 @@ async def _plane_namespace(
     async def unknown(unverified: bool, unchecked: set[str]) -> tuple[dict[str, Any] | None, bool]:
         if registry_unread():
             return None, False  # a code name not listed yet is no unknown name: refuse as before
-        named = functools.partial(authz.names_namespace, auth)
+        naming = await authz.naming_predicate(auth, org)
         names = [
             s
-            for s in nr.suggestable(org, named, trackers=not code_read)
+            for s in nr.suggestable(org, naming, trackers=not code_read)
             if s not in unchecked and s not in kept
         ]
         # A code read of a repository no index holds must not be sent to another one: it
@@ -367,18 +364,24 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     return auth
 
 
+# The methods `discovery_only` gates: a call, and a listen stream, which holds one of the
+# process's held slots for minutes.
+_GATED_ON_DISCOVERY = frozenset({"tools/call", "subscriptions/listen"})
+
+
 def _requires_auth(method: str, mode: str) -> bool:
     """Whether `method` requires a verified bearer under the given auth mode.
 
     `mode` is one of:
       - "required":       every method requires a bearer (default).
-      - "discovery_only": initialize / tools/list / ping are open; tools/call needs auth.
+      - "discovery_only": initialize / tools/list / ping are open; tools/call and
+                          subscriptions/listen need auth.
       - "open":           no method requires auth (trusted-network only).
     """
     if mode == "open":
         return False
     if mode == "discovery_only":
-        return method == "tools/call"
+        return method in _GATED_ON_DISCOVERY
     # "required" (default) — every observable method needs a bearer: the listings, the
     # handshake, `server/discover` (so it is never answered unauthenticated while
     # `initialize` is gated), the prompt and the primer resource. Only notifications,
@@ -601,7 +604,8 @@ async def _screen_tool_call(
     the gate would not let it read is refused (NAMESPACE_NOT_ACCESSIBLE) — a
     code/tracker tool's resolves to the namespace it names, rewritten into
     the arguments in place. Returns the
-    refusal response, or None to dispatch. A malformed `params` /
+    refusal response, the error a gate's 503 gets for a read the screen cannot make
+    (`mcp_call.gate_answer`), or None to dispatch. A malformed `params` /
     `arguments` passes through: `_dispatch_request` answers it. `consumer`: the one the
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
@@ -687,19 +691,17 @@ async def _screen_tool_call(
             tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
         )
         return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
-    except (WrongCellError, *ORG_REFUSED) as e:
-        # Another cell's org, or one the org registry refuses, as a tool result: escaping,
-        # it would answer a bare HTTP error with no JSON-RPC frame and lose the batch's
-        # other answers.
-        from server.transport.mcp_refusals import refusal_result
+    except LoomServerError as e:
+        # A read the check could not make past its cache (a 503): counted against the
+        # server, then answered as the error a gate's 503 gets, so a batch keeps its other
+        # answers. A 4xx (another cell's org, one the org registry refuses) is the caller's
+        # to fix, and a tool error. Escaping, either would answer a bare HTTP error with no
+        # JSON-RPC frame. A tool that is no op is named by the method, never by the
+        # caller's text.
+        from server.transport.mcp_call import gate_answer
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
-        return _ok(req.get("id"), refusal_result(e))
-    except LoomServerError as e:
-        # A read the check could not make past its cache (a 503): counted
-        # against the server, then raised.
-        _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
-        raise
+        return gate_answer(req.get("id"), op.name if op is not None else "tools/call", e)
 
 
 async def _branch_namespace(
@@ -714,15 +716,17 @@ async def _branch_namespace(
     *,
     role: Role,
 ) -> str | dict[str, Any] | None:
-    """For a code tool's `namespace` spelled `<repository>@<branch>` (as
-    `gates.with_branch_name` reads it on every transport): the namespace of that
-    branch, written into `args`; the UNKNOWN_BRANCH result, ledgered, for a branch the
-    caller cannot read; the refusal of the name given, ledgered as the server's, when
-    a read check could not run; None for any other name. `org` is the one the branch
-    resolves in, `gates.org_for_op`'s, as on HTTP."""
+    """For the `namespace` of a tool that may name a branch (`nr.names_branch`) spelled
+    `<repository>@<branch>` (as `gates.with_branch_name` reads it on every transport):
+    the namespace of that branch, written into `args`; the UNKNOWN_BRANCH result,
+    ledgered, for a branch the caller cannot read; the refusal of the name given,
+    ledgered as the server's, when a read check could not run; None for any other name.
+    `org` is the one the branch resolves in, `gates.org_for_op`'s, as on HTTP."""
     from server.transport import namespace_resolve as nr
+    from server.transport.mcp_op import TOOLS_BY_NAME
 
-    if "@" not in req_ns or not str(tool_name or "").startswith("loom_code_"):
+    op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if "@" not in req_ns or op is None or not nr.names_branch(op.name):
         return None
 
     async def readable(ns: str) -> tuple[bool, bool]:

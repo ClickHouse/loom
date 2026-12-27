@@ -26,6 +26,7 @@ from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.decision_trust import (
     GUIDANCE_WIRE,
+    ROW_PEOPLE_WIRE,
     TrustFields,
     apply_trust,
     facts_of,
@@ -119,15 +120,16 @@ async def recall_guidance_with_events(
     """`recall_guidance_for_rows`, the event flag of each row that is out of date
     (`guidance_event_flags`), the newest change of each row a memory it rests on changed
     (`upstream.row_flags`), and each decision's trust fields, read beside them, which
-    its guidance is decided with and its listed line serves. `namespace` is the one a
-    listing addresses: a definition saved for the whole of it reads its dispute too."""
+    its guidance is decided with and its listed line serves with its people fields.
+    `namespace` is the one a listing addresses: a definition saved for the whole of it
+    reads its dispute too."""
     return await _recall_guidance(
         org,
         rows,
         None,
         guidance_event_flags(org, rows),
         row_flags(org, rows, op="memory.stack"),
-        trust_fields(org, rows, want=GUIDANCE_WIRE),
+        trust_fields(org, rows, want=GUIDANCE_WIRE | ROW_PEOPLE_WIRE),
         namespace,
     )
 
@@ -586,6 +588,7 @@ def _render(
                 item.key,
                 revision=item.version or 0,
                 doc_version=int(getattr(hit, "doc_version", 0) or 0),
+                stored_at=stored,
             )
         fill.add(entry)
     return MemoryStackOutput(

@@ -339,15 +339,23 @@ class _SymbolLegs:
                 related_test_names=related_test_names,
             )
         )
-        self.documented_in = asyncio.ensure_future(
-            _staged("symbol.documented_in", _soft(documented_in_for(repo, org, ns, rows), []))
+        self.documented_in = (
+            asyncio.ensure_future(
+                _staged("symbol.documented_in", _soft(documented_in_for(repo, org, ns, rows), []))
+            )
+            if input.include_relationships
+            else None
         )
         self.block = asyncio.ensure_future(
             _staged("symbol.block", _symbol_neighbours(repo, org, ns, rows, input))
         )
         # a type's supertypes / subtypes (inherits edges); {} for functions
-        self.hierarchy = asyncio.ensure_future(
-            _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
+        self.hierarchy = (
+            asyncio.ensure_future(
+                _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
+            )
+            if input.include_relationships
+            else None
         )
         # where the first definition, a function, is registered; an edit read's when the name
         # resolved to one declaration, as its calls
@@ -369,7 +377,7 @@ class _SymbolLegs:
                     )
                 )
             )
-            if not for_edit or _uses_brief.one_declaration(head)
+            if input.include_relationships and (not for_edit or _uses_brief.one_declaration(head))
             else None
         )
 
@@ -1841,7 +1849,9 @@ async def _rank_by_fan_in(
 ) -> list[CodeUnit]:
     from server.code.app import fan_in as code_fan_in
 
-    if not units:
+    if not units or (
+        not input.include_relationships and not input.min_fan_in and input.sort_by != "fan_in"
+    ):
         return units
     with code_span("symbol.fan_in") as sp:
         span_attrs(sp, results=await code_fan_in.annotate_units(repo, org, ns, units, stats=stats))
@@ -1922,10 +1932,7 @@ async def handle_code_symbol(
 
     rows, picked_by = await _rank_symbol_rows(repo, org, ns, input, rows)
 
-    # Every read that needs only the resolved definitions starts here (the defining-chunk
-    # hashes, the uses legs, the enrichment, the citing documents and the neighbours
-    # block) and the bodies are read side by side too, so none of them waits on the
-    # bodies. Each leg stays fail-open on its own, but for the lead's `at_commit` refusal.
+    # Start independent reads before the bodies. Only the lead can refuse `at_commit`.
     head = rows if matched_members else rows[:MAX_DEFINITIONS]
     legs = _SymbolLegs(
         repo,
@@ -1961,9 +1968,8 @@ async def handle_code_symbol(
                 unit.body_hash = hashes.get(unit.unit_id, "")
         legs.drop_lead_unless_served(head, units)
         _apply_enrichment(units, await legs.enrich)  # PRs, examples, lessons
-        # the documents that cite the definition, beside it
-        documented_in = await legs.documented_in
-        hierarchy = await legs.hierarchy
+        documented_in = await legs.documented_in if legs.documented_in is not None else []
+        hierarchy = await legs.hierarchy if legs.hierarchy is not None else {}
         registered = await legs.registered()
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
@@ -2043,6 +2049,7 @@ async def handle_code_symbol(
             picked_by=picked_by or None,
             shape=shape or None,
             lead=False if not input.lead else None,
+            include_relationships=False if not input.include_relationships else None,
             lead_unread=code_lead.unread_of(lead_rows) or None,
         ),
     )

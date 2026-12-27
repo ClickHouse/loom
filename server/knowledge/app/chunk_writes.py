@@ -1,26 +1,29 @@
 """Every statement that makes a chunk live writes its vector copy row and its index row
 first.
 
-Each chunk row that carries a vector has a row in `loom.chunk_ivf`, the narrow coded
-copy of its vector (`server/knowledge/domain/vector_copy.py`), whatever its namespace's
-search method, except in a derived shadow, which a search only scans
-(`vector_copy.holds`). A namespace whose document vector search method is `hnsw` also has
-a row in `loom.chunk_vectors` for each live chunk of the serving model. A live chunk with no
-copy or index row is a chunk a read of those tables misses, so the order is fixed here,
-for the three ways a chunk becomes live: a batch insert, a copy (a move's, a re-flag's
-or a tag rewrite's) and a restore. The copy row goes in first, then the index row, and
-the failure of either is the write's failure, before `loom.chunks` holds anything. A
-chunk statement that fails after them leaves rows with no live chunk, which no read
-returns.
+Each chunk row no erasure stamped, of a model the copies are for, whose write carried a
+vector the copy can hold, though the row may store it empty, has a row in
+`loom.chunk_ivf`, the narrow coded copy of its vector
+(`server/knowledge/domain/vector_copy.py`, which says when a copy is complete), whatever
+its namespace's search method, except in a derived shadow, which a search only scans
+(`vector_copy.holds`). A namespace whose document vector search method
+is `hnsw` also has a row in `loom.chunk_vectors` for each live chunk of the serving
+model. A live chunk with no copy or index row is a chunk a read of those tables misses,
+so the order is fixed here, for the three ways a chunk becomes live: a batch insert, a
+copy (a move's, a re-flag's or a tag rewrite's) and a restore. The copy row goes in
+first, then the index row, and the failure of either is the write's failure, before
+`loom.chunks` holds anything. A chunk statement that fails after them leaves rows with no
+live chunk, which no read returns.
 
 A row of a namespace with a serving centroid generation takes its cluster, assigned by
 the process's cached centroids; any other row the fresh tier (`cid` 0), which every read
 probes, so a row is found by the first read after its write either way.
 
 Every write takes its copy rows, with no gate: the runner applies the migration
-`VECTORS_IN_COPY_MIGRATION` only once every copy is complete, and the build before this
-one, which serves beside it during a rolling upgrade, erases the copy too. A restore
-writes no copy row: the copy keeps the rows of retired versions.
+`VECTORS_IN_COPY_MIGRATION` only after it completed every copy no back-fill had
+(`vector_copy`), and the build before this one, which serves beside it during a rolling
+upgrade, erases the copy too. A restore writes no copy row: the copy keeps the rows of
+retired versions.
 
 Once every live replica of every deployment runs `VECTORS_IN_COPY_MIGRATION`
 (`vectors_dropped`), a chunk of a namespace that drops its vector
@@ -143,9 +146,9 @@ async def _assigned(rows: list[ChunkInsertRow]) -> dict[tuple[str, str, str], iv
 async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
     """Insert a chunk batch: first its copy rows, none of a derived shadow's, each with its
     cluster in a clustered namespace (`_assigned`), then the index rows of its namespaces
-    whose method is `hnsw` (the rows of the serving document model, at the width the
-    index is declared for), then the chunks, each copied one without its vector once the
-    fleet stores none (`vectors_dropped`)."""
+    whose index takes rows (`index_state.indexed_namespaces`: the rows of the serving
+    document model, at the width the index is declared for), then the chunks, each
+    copied one without its vector once the fleet stores none (`vectors_dropped`)."""
     if not rows:
         return 0
     copied = [r for r in rows if vector_copy.holds(r["namespace"])]
@@ -333,16 +336,17 @@ async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], d
 
 async def _width_of_index(org: str, namespace: str) -> int:
     """The vector width the namespace's index rows have; 0 when the namespace takes
-    none: its method is not `hnsw`, or the table holds no index."""
+    none (`index_state.indexed_namespaces`), or the table holds no index."""
     if namespace not in await index_state.indexed_namespaces(DOCUMENT_INDEX, org):
         return 0
     return await index_state.index_width(DOCUMENT_INDEX, org)
 
 
 async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]] | None:
-    """The org's state rows, read now, when they show no `hnsw` method for the
-    namespace. None when they show one or cannot be read: only a state that was read
-    says a namespace has no index."""
+    """The org's state rows, read now, when they show no index of the namespace that
+    takes rows: no graph asked for, and no `build` row that keeps a graph serving
+    (`index_domain.indexed_namespaces`). None when they show one or cannot be read:
+    only a state that was read says a namespace has no index."""
     rows = await index_state.state_rows(DOCUMENT_INDEX, org, fresh=True)
     if rows is None or namespace in index_domain.indexed_namespaces(rows):
         return None
@@ -352,19 +356,22 @@ async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]]
 async def reset_after_erasure(org: str, namespace: str) -> None:
     """Remove the vector a write that raced an erasure put in the index table, which
     the erasure's own step may have run too early to remove. The state is read now,
-    not from the cache the write used. A namespace whose method is `hnsw` is asked to
+    not from the cache the write used. A namespace whose index takes rows is asked to
     build its index again, and so is one whose state cannot be read. A namespace with
     no index (the erasure deleted its state, or its method was turned off and the
     build has dropped the index) loses its partitions of the index table: no search
     reads them, and no build would empty them. The state is read once more after that
     drop: a method turned on while it ran makes what it removed the rows of an index,
-    which is then asked to be built again. A namespace whose method was turned off and
-    whose index the build has still to drop keeps its rows for that drop: a search
-    that read the method as `hnsw` may still read the index, and the build drops it
-    once none does. It is asked to be built again all the same: a method turned on
-    again before that drop would leave the build a `ready` row to vouch for, and the
-    reset makes it begin from an empty partition. Never raises: the write it follows
-    has its own answer, and the erasure's step resets the index too."""
+    which is then asked to be built again. A namespace whose index the build has still
+    to drop keeps its rows for that drop: a search that read the graph as asked for may
+    still read the index, and the build drops it once none does. One whose method was
+    turned off is asked to be built again all the same: a method turned on again before
+    that drop would leave the build a `ready` row to vouch for, and the reset makes it
+    begin from an empty partition. One with no override is not: a reset beside the
+    build row a pass wrote behind an erasure of its state would ask for that graph
+    again, and a set or the build's discovery that asks for it writes a reset of its
+    own. Never raises: the write it follows has its own answer, and the erasure's step
+    resets the index too."""
     try:
         rows = await _state_without_index(org, namespace)
         if rows is not None and not index_domain.drop_to_come(rows, namespace):
@@ -375,6 +382,8 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
                 await saga_steps.drop_chunk_vectors_without_index(org, namespace)
             if await _state_without_index(org, namespace) is not None:
                 return
+        elif rows is not None and not index_domain.overridden(rows, namespace):
+            return  # the build drops the graph no one asks for (`disable`)
         await index_state.request_reset(
             DOCUMENT_INDEX,
             org,

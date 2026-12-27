@@ -16,8 +16,10 @@ from __future__ import annotations
 import json
 
 from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
-from server.core.audit_label import without_labels
+from server.core.audit_label import without_items, without_labels
 from server.core.errors import stored_caller_text
+from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
+from server.identity.domain.label_settings_audit import scoped_label_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
     SOURCE_NAMING_EVENTS,
@@ -85,29 +87,41 @@ def caller_audit_subject(
     *,
     readable_sources: frozenset[str] = frozenset(),
     listed_namespaces: frozenset[str] = frozenset(),
+    withhold_items: bool = False,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: without the labels of the rows it names (`audit_label.without_labels`;
-    each reader serves only the rows whose labels the caller's scope admits), an erasure's
+    each reader serves only the rows whose labels the caller's scope admits), with
+    `withhold_items` without the documents a write cited (`audit_label.without_items`),
+    for a subject that leaves the server in a file no per-item check reads, an erasure's
     failure reason cut by `shown_reason`, a copy's subject by who reads its source, a
+    label settings change's by which namespaces of its default label the caller reads, a
     repository group edit's and a trunk access change's by which of the namespaces it
     names `code.repos` lists to the caller, any other subject as stored.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
     namespace in `from_namespace` (`SOURCE_NAMING_EVENTS`). Each is answered as stored,
-    byte for byte, when its source is in `readable_sources`, the source namespaces the
-    caller reads, and a save's or a copy's also when it names none. Otherwise the fields
-    that name the source are blank (`unnamed_source`) and a run's counts are withheld
-    (`scoped_run_subject`); a run subject that is not a JSON object is withheld whole,
-    since its source cannot be read from it. A group edit's subject, and a trunk access
-    change's, names only the namespaces in `listed_namespaces` and counts the others
+    byte for byte, when its source is in `readable_sources`, the namespaces the caller
+    reads among those the answer's rows name, and a save's or a copy's also when it
+    names none. Otherwise the fields that name the source are blank (`unnamed_source`)
+    and a run's counts are withheld (`scoped_run_subject`); a run subject that is not a
+    JSON object is withheld whole, since its source cannot be read from it. A label
+    settings change's subject names in its default label, before and after, only the
+    namespaces in `readable_sources` and counts the others beside each list, and with a
+    name left out carries the hash that confirmed the change as its length alone
+    (`scoped_label_subject`). A group edit's subject, and a trunk access change's, names
+    only the namespaces in `listed_namespaces` and counts the others
     (`scoped_audit_subject`). Each default withholds."""
     subject = without_labels(subject)
+    if withhold_items:
+        subject = without_items(subject)
     if event_type in NAMING_OPS:
         return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:
         return _copy_subject(event_type, subject, readable_sources)
+    if event_type == LABEL_SETTINGS_EVENT:
+        return scoped_label_subject(subject, readable_sources)
     field = _REASON_FIELDS.get(event_type)
     if field is None:
         return subject

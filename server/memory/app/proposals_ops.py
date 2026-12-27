@@ -238,28 +238,14 @@ def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
 
 async def _admit_proposals(org: str, namespace: str) -> bool:
     """Wait for the queue's memory rows and return whether to read sequentially."""
-    from server.core import pg, unconfirmed
-    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.core import pg
     from server.memory.app.search import pg_validation
-    from server.memory.store import pg_memory
 
     if not pg.enabled():
         return False
     # A copy rule can propose into the destination's readable shadow.
     namespaces = label_scope.read_names(await label_scope.scope(org, [namespace]))
-    listing = await unconfirmed.listing()
-    owed = pg_memory.MEMORY_ROW
-    # A release makes a parked row due again. Check both states in the same snapshot.
-    seen = await pg_memory.barrier(
-        org, namespaces, owed, parked="history", marked=listing is not None
-    )
-    if seen.parked:
-        raise ProjectionBehindError(
-            "A memory delivery is parked. Ask an operator to restore publication before retrying."
-        )
-    return await pg_validation.admit_seen(
-        org, namespaces, seen, listing, None, owed, require_published_history=True
-    )
+    return await pg_validation.admit_review_rows(org, namespaces)
 
 
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:

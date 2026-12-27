@@ -222,9 +222,9 @@ STREAM_CHUNK_BYTES = 4093
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
 # The copy row of each chunk that holds a vector, but a derived shadow's, which has none:
-# where a search reads a namespace's vectors from. A fixture that stores its chunks with
-# their vectors runs `COPIED_CHUNKS` after them, or creates `COPYING_CHUNKS` before them,
-# which copies each later insert too; both on a `loom.chunk_ivf` it creates.
+# where a search's scans read a namespace's vectors from. A fixture that stores its
+# chunks with their vectors runs `COPIED_CHUNKS` after them, or creates `COPYING_CHUNKS`
+# before them, which copies each later insert too; both on a `loom.chunk_ivf` it creates.
 _CHUNK_COPIES = (
     "SELECT org, namespace, embedding_model, source_uri, chunk_idx, doc_version, hidden, "
     "agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, embedding, "

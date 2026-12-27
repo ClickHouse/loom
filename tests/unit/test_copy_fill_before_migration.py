@@ -1,14 +1,17 @@
-"""The fill of the migration from which a document chunk's vector is stored once, in its
-copy (`prechecks.copy_backfill_complete`). A namespace that holds chunk vectors of a model
-the copies are for, and has no `ready` copy of that model, has the copy rows its chunks
-lack copied inside ClickHouse, an access mirror's too and no derived shadow's, of the
-coded copy's width alone, under the decision settings and with lines of progress; a dry
-run copies nothing and reports, against a store from before the copy too. The runner
-calls it before the file, in a dry run too. On clickhouse-local against the real tables,
-the copy holds one row per chunk row no erasure stamped that carries a vector, a retired
-version's too, in the fresh tier, with the chunk's columns and vector, and a second run
-copies nothing more. Under the Postgres authority it reads the `ready` rows there, on a
-connection and a loop of its own, since boot runs it on its event loop's thread."""
+"""The fill before the migration past which, once every live replica runs it, a write
+stores a document chunk's vector once, in its copy, outside an access mirror and a
+derived shadow (`prechecks.copy_backfill_complete`). A namespace that holds chunk vectors
+of a model the copies are for, and has no `ready` copy of that model, has the copy rows
+its chunks lack copied inside ClickHouse, an access mirror's too and no derived shadow's,
+of the coded copy's width alone, under the decision settings and with lines of progress;
+a dry run copies nothing and reports, against a store from before the copy too. The
+runner calls it before the file, in a dry run too. On clickhouse-local against the real
+tables, the copy holds one row per chunk row no erasure stamped that carries a vector the
+copy can hold, of a model the copies are for, of each namespace but a derived shadow with
+no `ready` copy, a retired version's too, in the fresh tier, with the chunk's columns and
+vector, and a second run copies nothing more. Under the Postgres authority it reads the
+`ready` rows there, on a connection and a loop of its own, since boot runs it on its
+event loop's thread."""
 
 from __future__ import annotations
 
@@ -129,9 +132,11 @@ def test_the_fill_is_the_migration_that_drops_the_vectors() -> None:
     assert name not in prechecks.PRECHECKS
 
 
-# The copy's columns as migration 441 finds them, which the fill writes. A column a later
-# migration adds is not one: the fill runs before that migration creates it, so the
-# column keeps its default here and that migration fills it.
+# The copy's columns at migration 441 that the fill writes. `part_key` is not one: no
+# writer sends it, and its default puts a fill row, of `band` 0, in one of the 64
+# partitions that namespaces with no band share. A column a later migration adds is not one
+# either: the fill runs before that migration creates it, so the column keeps its default
+# here and that migration fills it.
 AT_441 = (
     "org",
     "namespace",
@@ -167,9 +172,9 @@ def test_the_fill_writes_the_columns_a_copy_row_takes_at_its_migration() -> None
 
 
 def test_a_namespace_with_no_ready_copy_is_filled_a_mirror_too() -> None:
-    """An access mirror keeps its chunks' vectors, and every read of them is its copy's
-    from this migration on: one with no `ready` copy is filled, and one with a `ready`
-    copy is left as it is."""
+    """An access mirror keeps its chunks' vectors for its per-item read, which ranks them,
+    and this build's other reads of them take them from its copy: one with no `ready`
+    copy is filled, and one with a `ready` copy is left as it is."""
     ch = _CH({"m-2": [("acme", "docs"), ("acme", MIRROR)]}, [("acme", "docs", "m-2")])
     _fill(ch)
     assert ch.filled == [("acme", MIRROR, "m-2")]
@@ -567,12 +572,13 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     capsys: pytest.CaptureFixture[str],
     rows: int,
 ) -> None:
-    """Every chunk row no erasure stamped that carries a vector and has no copy row gets
-    one, in the fresh tier with the chunk's key, identity, labels, hidden flag, stamps and
-    vector, a retired version's too: a stub, an erased chunk, a shadow's and a namespace
-    whose copy is `ready` get none, and a key held twice gets one. The run says how many
-    it copied. A second run copies nothing more, and a walk of one or two chunk rows a
-    statement, across the address's partitions, copies the same rows."""
+    """Every chunk row no erasure stamped that carries a vector of the model the `ready`
+    rows name and has no copy row gets one, in the fresh tier with the chunk's key,
+    identity, labels, hidden flag, stamps and vector, a retired version's too: a stub, an
+    erased chunk, another model's, a shadow's and a namespace whose copy is `ready` get
+    none, and a key held twice gets one. The run says how many it copied. A second run
+    copies nothing more, and a walk of one or two chunk rows a statement, across the
+    address's partitions, copies the same rows."""
     monkeypatch.setattr(prechecks, "FILL_ROWS", rows)
     ch = await _store(tmp_path, ready=True)
     runner = cast(Any, _Counted(tmp_path))

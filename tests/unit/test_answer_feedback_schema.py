@@ -1,7 +1,7 @@
 """loom.answer_feedback as the store writes it: every column a row builder sets is in the
-table, no builder sets the stamps the column defaults give, each required column is set,
-the sort key replaces one labeler's label per run, and the run's answer row is read as a
-sequential decision read."""
+table, each builder sets every column its kind holds, the answer and label rows leave the
+stamps to the column defaults, each required column is set, the sort key replaces one
+labeler's label per run, and the run's answer row is read as a sequential decision read."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from server.assistant.store import feedback as feedback_store
 from server.core import ch
 from server.core.naming import RESERVED_NAME_PATTERN
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 [MIGRATION] = (ROOT / "schemas/migrations").glob("*_answer_feedback.sql")
@@ -82,6 +83,61 @@ def test_each_row_sets_only_columns_of_the_table_and_never_the_stamps() -> None:
     assert {"ts", "version"} <= COLUMNS
 
 
+# The columns a kind never holds: every version of its row keeps their default.
+_NOT_HELD = {
+    "answer": {"criteria"},
+    "label": {"criteria"},
+    "judge": {"note", "citations", "audience", "closed_at"},
+}
+
+
+def _judge_row() -> dict[str, object]:
+    stored = {
+        "answered_at": datetime(2026, 3, 1),
+        "ts": datetime(2026, 3, 1),
+        "namespace": "support",
+        "run_id": ANSWER.run_id,
+        "answer_sha256": "a" * 64,
+        "namespaces_read": ["support", "policies"],
+        "user_id": "ada@example.com",
+        "retention_days": 90,
+    }
+    return feedback_store.judge_row(
+        "acme",
+        stored,
+        label="correct",
+        verdicts={"grounded": "pass"},
+        fingerprint="f" * 16,
+        actor="process:answer-judge",
+    )
+
+
+def test_each_row_sets_every_column_its_kind_holds() -> None:
+    """Fails when a builder leaves out a column its kind holds: the table keeps the newest
+    version of a row whole, so a column left out would take its default over the value an
+    earlier version stored. A judge row sets `ts`, the answer row's, so it is erased with
+    the answer."""
+    answer, label = _rows()
+    assert set(answer) == COLUMNS - {"ts", "version"} - _NOT_HELD["answer"]
+    assert set(label) == COLUMNS - {"ts", "version"} - _NOT_HELD["label"]
+    assert set(_judge_row()) == COLUMNS - {"version"} - _NOT_HELD["judge"]
+
+
+async def test_a_close_copies_every_column_of_the_label_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close writes `closed_row` of the row `label_of` returned: the label read selects
+    every column and hands the row on whole, so the copy keeps the label's `ts` and
+    replaces it at the next version."""
+    stored = {**dict.fromkeys(COLUMNS, ""), "kind": "label", "version": 7}
+    RecordingCH().on("FROM loom.answer_feedback", [stored]).install(monkeypatch)
+    assert feedback_store._LABEL_OF_SQL.lstrip().startswith("SELECT *\n")
+    row = await feedback_store.label_of("acme", ANSWER.run_id, "bo@example.com", retention=90)
+    assert row == stored
+    closed = feedback_store.closed_row(row)
+    assert set(closed) == COLUMNS and closed["version"] == 8
+
+
 def test_the_table_replaces_one_label_per_labeler_and_run_and_expires_by_the_row() -> None:
     assert "ENGINE = ReplacingMergeTree(version)" in DDL
     assert "ORDER BY (org, namespace, run_id, kind, labeler)" in DDL
@@ -95,11 +151,12 @@ def test_the_table_indexes_the_run_lookup_and_refuses_every_reserved_namespace()
     assert re.findall(r"^    INDEX .*$", DDL, re.M) == [
         "    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,"
     ]
+    # The dumped table's: a migration after the table's own replaces the check.
     assert re.search(
         r"CONSTRAINT ordinary_namespaces_only\s+CHECK NOT match\(namespace, '"
         + re.escape(RESERVED_NAME_PATTERN)
         + r"'\)",
-        DDL,
+        ddl("answer_feedback"),
     )
     assert "non_replicated_deduplication_window = 1000" in DDL
     assert "closed_by" not in COLUMNS
@@ -126,14 +183,27 @@ def test_every_read_keeps_a_row_within_both_retention_bounds() -> None:
 
 
 def test_a_prewhere_names_only_sort_key_columns() -> None:
-    """Fails when a statement's PREWHERE holds a column outside the sort key. PREWHERE is
-    read before FINAL merges, so a condition on a column the versions of a row differ in,
-    such as a close's `closed_at`, would let through the version a newer one replaces."""
+    """Fails when any statement of the store holds a column outside the sort key in its
+    PREWHERE, whatever compares it. PREWHERE is read before FINAL merges, so a condition on
+    a column the versions of a row differ in, such as a close's `closed_at`, would let
+    through the version a newer one replaces."""
     [key] = re.findall(r"^ORDER BY \(([^)]*)\)", DDL, re.M)
     sort_key = {c.strip() for c in key.split(",")}
-    for sql in (feedback_store._OPEN_REPORTS_FROM, feedback_store._PAGE_SELECT):
-        [prewhere] = re.findall(r"^PREWHERE (.*)$", sql, re.M)
-        columns = set(re.findall(r"\b(\w+) (?:=|IN) ", prewhere))
+    statements = [v for v in vars(feedback_store).values() if isinstance(v, str)]
+    prewheres = {
+        clause
+        for sql in statements
+        for clause in re.findall(
+            r"\bPREWHERE\s+(.*?)(?=\s+(?:WHERE|GROUP BY|ORDER BY|LIMIT|SETTINGS)\b|\Z)",
+            sql,
+            re.S,
+        )
+    }
+    assert prewheres
+    for prewhere in prewheres:
+        bare = re.sub(r"'[^']*'", "", re.sub(r"\{\w+:[^}]*\}", "", prewhere))
+        names = set(re.findall(r"\b([A-Za-z_]\w*)\b(?!\s*\()", bare))
+        columns = {n for n in names if n.upper() not in {"AND", "OR", "NOT", "IN", "IS", "NULL"}}
         assert columns and columns <= sort_key, prewhere
 
 

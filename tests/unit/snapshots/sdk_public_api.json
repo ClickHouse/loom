@@ -19,9 +19,19 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "Agent.methods": {
+    "automatic_read": [
+      "op",
+      "body",
+      "user_id",
+      "session_id",
+      "run_id",
+      "agent_id",
+      "timeout_s"
+    ],
     "call": [
       "op",
       "body",
@@ -128,7 +138,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -151,7 +162,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "clients": {
     "account": {
@@ -193,6 +205,9 @@
           "audience",
           "live",
           "charts",
+          "citation_retry",
+          "require_quotes",
+          "clarify",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -215,6 +230,9 @@
           "audience",
           "live",
           "charts",
+          "citation_retry",
+          "require_quotes",
+          "clarify",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -814,6 +832,23 @@
           "class": "ConsolidationsOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "content": {
+          "class": "ContentOps",
+          "methods": {
+            "screen": [
+              "body",
+              "options"
+            ],
+            "screen_terms_list": [
+              "body",
+              "options"
+            ],
+            "screen_terms_set": [
               "body",
               "options"
             ]
@@ -2285,6 +2320,10 @@
         "namespace": {
           "class": "NamespaceOps",
           "methods": {
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "audit": [
               "body",
               "options"
@@ -2365,11 +2404,19 @@
               "body",
               "options"
             ],
+            "list_ontology_starters": [
+              "body",
+              "options"
+            ],
             "mark_seen": [
               "body",
               "options"
             ],
             "ontology_verbs": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
               "body",
               "options"
             ],
@@ -2492,6 +2539,10 @@
               "body",
               "options"
             ],
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -2513,6 +2564,10 @@
               "options"
             ],
             "domain_verify": [
+              "body",
+              "options"
+            ],
+            "export_ontology": [
               "body",
               "options"
             ],
@@ -2540,7 +2595,19 @@
               "body",
               "options"
             ],
+            "list_ontology": [
+              "body",
+              "options"
+            ],
             "model_calls": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
+              "body",
+              "options"
+            ],
+            "register_ontology": [
               "body",
               "options"
             ],
@@ -2557,6 +2624,10 @@
               "options"
             ],
             "set_identity_source": [
+              "body",
+              "options"
+            ],
+            "set_inherited_ontology": [
               "body",
               "options"
             ],
@@ -3244,15 +3315,24 @@
           "symbol_id",
           "top_k"
         ],
+        "file_catalog": [
+          "namespace",
+          "path_prefix",
+          "extension",
+          "include_links"
+        ],
         "file_selection": [
           "query",
-          "namespace"
+          "namespace",
+          "sources"
         ],
         "files": [
           "glob",
           "stem",
           "path_prefix",
-          "limit"
+          "limit",
+          "include_declarations",
+          "include_links"
         ],
         "first_build": [
           "sha",
@@ -3388,6 +3468,7 @@
           "include_body",
           "source_mode",
           "include_history",
+          "include_relationships",
           "include_examples",
           "example_context_lines",
           "include_lessons",
@@ -3637,7 +3718,12 @@
           "category",
           "top_k",
           "with_outcome_only",
-          "namespaces"
+          "namespaces",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "record": [
           "category",
@@ -3672,11 +3758,16 @@
           "outcome",
           "reasoning",
           "alternatives",
+          "owner",
+          "due",
+          "decision_maker",
           "reason",
-          "note"
+          "note",
+          "proposed_revision_id"
         ],
         "review_queue": [
           "origin",
+          "kind",
           "source",
           "has_check_flags",
           "needs_evidence",
@@ -4604,7 +4695,12 @@
           "stated_dates_only",
           "cursor",
           "include_per_item",
-          "private_to"
+          "private_to",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "lock": [
           "memory_key",
@@ -5749,12 +5845,15 @@
     }
   },
   "loom.__all__": [
+    "AccessListDict",
     "Agent",
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantChart",
+    "AssistantChoice",
     "AssistantCitation",
+    "AssistantClarification",
     "AssistantCompletion",
     "AssistantHistoryUsed",
     "AssistantNotChecked",
@@ -5782,12 +5881,17 @@
     "LabelRefused",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
+    "LoomPerItemWarning",
     "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "PUSH_CONTRACT",
+    "PUSH_PROFILE_DIGEST",
+    "PUSH_READER",
     "PartResult",
     "PastTimeNotAnswered",
     "Postable",

@@ -8,12 +8,16 @@ loom.agent_events.
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Mapping
 from html import escape
-from typing import Any
+from typing import Any, Final
 
-from server.core import label_scope
+from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.errors import caller_text
+from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput
 from server.memory.api.models_profile import (
@@ -34,13 +38,15 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The table the render reads, which names each row's writer (`label_scope.OWN_ACTOR_COLUMNS`),
+# so a label set read on the reader's own rows alone is read on the caller's.
+_MEMORY: Final = "loom.memory"
+
 
 def _canonical_json_str(s: str) -> str:
     """The canonical-JSON form the server measures `value` against char_limit,
     mirrored here so the handler can return an accurate value_length."""
-    import json as _json
-
-    return _json.dumps(s)
+    return json.dumps(s)
 
 
 def profile_user_clause(
@@ -318,12 +324,18 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     the dashboard is visible to every MCP client connecting to that
     namespace. scope='this_agent' keeps the per-agent isolation.
 
-    Implementation uses memory_repo directly so this is one CH query +
-    one fanned hydrate, not N+1 calls through handle_memory_list +
-    handle_memory_get.
-    """
-    import json as _json
+    One statement reads every section. Under `own` and `none`, when the shadow holds a
+    label set that carries items, a read of the sets its sections carry comes first
+    (`_checked_scope`).
 
+    Sections that carry per-item content are served as the request's per-item scope says
+    (`per_item_scope.current`): the statement reads every section the caller's per-item
+    check admits (`_checked_scope`), the scope's rows mode decides which of them are served
+    (`_left_out`), and those it leaves out are counted from the same read
+    (`note_left_out`). The caller's own served sections that carry per-item entries are
+    noted by label (`note_own_sections`), and each served row for the run's record of its
+    reads (`request_work.note_served_row`).
+    """
     from fastapi import HTTPException
 
     from server.core.ch import get_client as _get_ch
@@ -360,7 +372,6 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     )
     user_clause, params = profile_user_clause(rf.scope, rf.user_id, rf.session_id)
     params["org"] = input.org
-    label = await label_scope.scope(input.org, [input.namespace])
     agent_clause = ""
     if input.scope != "namespace":
         agent_clause = "AND agent = {agent:String}"
@@ -368,13 +379,20 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     from server.core.ch import own_write_reads
     from server.memory.domain.temporal_sql import served_status_sql
 
-    with own_write_reads():  # the section a call ago appended to
+    # A render whose label scope fails names no count.
+    with per_item_scope.counting():
+        label = await _checked_scope(
+            ch, input.org, input.namespace, f"{agent_clause} {user_clause}", params
+        )
+    # The section a call ago appended to; a statement that fails names no count.
+    with own_write_reads(), per_item_scope.counting():
         rows = await ch.query_all(
             f"""
-            SELECT memory_key, agent, value, char_limit, updated_at
+            SELECT memory_key, agent, value, char_limit, updated_at,
+                   memory_id, namespace, actor, label_set_id, reach_removed
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND {label_scope.namespaces_sql(label, params)}
+              AND {label_scope.namespaces_sql(label, params, table=_MEMORY)}
               {agent_clause}
               {user_clause}
               -- FINAL collapses only the keys holding a profile version, found without
@@ -385,7 +403,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
                   SELECT agent, user_id, session_id, memory_key
                   FROM loom.memory
                   WHERE org = {{org:String}}
-                    AND {label_scope.key_sql(label, params)}
+                    AND {label_scope.key_sql(label, params, table=_MEMORY)}
                     {agent_clause}
                     {user_clause}
                     AND memory_type = 'profile'
@@ -403,25 +421,36 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
             params=params,
         )
 
-    # Deserialize JSON-encoded values (memory.value is canonical JSON).
-    sections: list[tuple[str, str]] = []
+    scope = per_item_scope.current()
+    served: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
     for r in rows:
-        try:
-            raw = r.get("value") or ""
-            parsed = _json.loads(raw) if raw else ""
-            value = parsed if isinstance(parsed, str) else _json.dumps(parsed)
-        except (TypeError, ValueError):
-            value = str(r.get("value") or "")
-        sections.append((str(r["memory_key"]), value))
+        (left_out if _left_out(r, label, scope) else served).append(r)
 
     # Apply label filter if provided. Order = caller's label order (so
     # the caller can pin layout); else alphabetical (SDK default).
     if input.labels is not None:
-        by_label = {lbl: val for lbl, val in sections}
-        sections = [(lbl, by_label[lbl]) for lbl in input.labels if lbl in by_label]
+        by_label = {str(r["memory_key"]): r for r in served}
+        served = [by_label[lbl] for lbl in input.labels if lbl in by_label]
+        # A section the call did not ask for was never going to be served.
+        asked = set(input.labels)
+        left_out = [r for r in left_out if r["memory_key"] in asked]
     else:
-        sections.sort(key=lambda p: p[0])
+        served.sort(key=lambda r: str(r["memory_key"]))
+    per_item_scope.note_left_out(str(r["memory_id"]) for r in left_out)
+    per_item_scope.note_own_sections(
+        str(r["memory_key"])
+        for r in served
+        if scope.own_actor and r["actor"] == scope.own_actor and _carries_items(r, label)
+    )
+    for r in served:
+        request_work.note_served_row(
+            str(r["namespace"]),
+            label_set_id=r["label_set_id"],
+            reach_removed=r["reach_removed"],
+        )
 
+    sections = [(str(r["memory_key"]), _section_value(r.get("value"))) for r in served]
     rendered = _render_sections(sections, input.format)
 
     return ProfileRenderOutput(
@@ -430,6 +459,104 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
         total_chars=len(rendered),
         labels=[lbl for lbl, _ in sections],
     )
+
+
+async def _checked_scope(
+    ch: Any, org: str, namespace: str, filters: str, params: Mapping[str, Any]
+) -> LabelScope:
+    """The label scope of a render of `namespace`. Under `own` and `none` the request's
+    scope checks no item, so it would let in no section that carries items, the caller's
+    own included, and count none: the scope is loaded under `per_item_scope.checking_rows`
+    for the label sets the shadow's profile rows carry (`_section_sets`), and `_left_out`
+    then applies the rows mode. Any other scope loads as bound, and so does a render whose
+    shadow holds no set that carries items (`_shadow_carries_items`)."""
+    scope = per_item_scope.current()
+    if (
+        scope.items is Items.ADMITTED
+        or not scope.counts
+        or not await _shadow_carries_items(org, namespace)
+    ):
+        return await label_scope.scope(org, [namespace])
+    sets = await _section_sets(ch, org, namespace, filters, params)
+    if sets is not None and not sets:
+        return await label_scope.scope(org, [namespace])
+    with per_item_scope.checking_rows(sets):
+        return await label_scope.scope(org, [namespace])
+
+
+async def _shadow_carries_items(org: str, namespace: str) -> bool:
+    """Whether a label set of `namespace`'s shadow carries items, from the sets the scope's
+    load reads too (`namespace_labels.shadow_sets`): a shadow with none has nothing to
+    check, nor has any shadow under a `none` ceiling. True when they cannot be read, so the
+    load decides as it does on unreadable label state."""
+    from server.auth import namespace_labels
+
+    if not label_scope.lets_in_per_item():
+        return False
+    shadow = naming.shadow_of(namespace)
+    try:
+        held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+    except Exception:  # noqa: BLE001 — the scope's load reads the sets again and reports a failure itself
+        return True
+    return any(s.item_set_id for s in held.sets)
+
+
+async def _section_sets(
+    ch: Any, org: str, namespace: str, filters: str, params: Mapping[str, Any]
+) -> frozenset[tuple[str, int]] | None:
+    """The label sets the profile rows of `namespace`'s shadow carry, of the agents and
+    users the render's `filters` read: older versions' too, so no set of a section the
+    render's statement reads is missing, a section a call ago wrote included. None past
+    `SHADOW_IDS_BOUND_MAX` sets, which the statement does not read whole: the load then
+    checks every set, with its own cap in id order and its count of the rest."""
+    from server.core.ch import own_write_reads
+
+    shadow = naming.shadow_of(namespace)
+    bound = label_scope.SHADOW_IDS_BOUND_MAX
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT DISTINCT label_set_id
+            FROM loom.memory
+            WHERE org = {{org:String}}
+              AND namespace = {{shadow:String}}
+              {filters}
+              AND memory_type = 'profile'
+              AND label_set_id != 0
+            LIMIT {{sets:UInt32}}
+            """,
+            params={**params, "shadow": shadow, "sets": bound},
+        )
+    if len(rows) >= bound:
+        return None
+    return frozenset((shadow, i) for r in rows if (i := int(r.get("label_set_id") or 0)))
+
+
+def _left_out(row: Mapping[str, Any], label: LabelScope, scope: PerItemScope) -> bool:
+    """Whether the request's per-item scope leaves out `row`, a section read under every
+    per-item row the caller's check admits: one whose label set carries items
+    (`_carries_items`), which `none` never serves and `own` serves only where the caller
+    wrote it, as `label_scope.admits` keeps rows under those modes."""
+    if scope.rows is Rows.ADMITTED or not _carries_items(row, label):
+        return False
+    return scope.rows is Rows.NONE or not scope.own_actor or row.get("actor") != scope.own_actor
+
+
+def _carries_items(row: Mapping[str, Any], label: LabelScope) -> bool:
+    """Whether `row`'s label set carries items: one of its shadow's `LabelScope.per_item`
+    sets, or of those read on the reader's own rows alone (`own_only`)."""
+    namespace, set_id = str(row.get("namespace") or ""), int(row.get("label_set_id") or 0)
+    return any(set_id in sets.get(namespace, ()) for sets in (label.per_item, label.own_only))
+
+
+def _section_value(raw: Any) -> str:
+    """A section's stored value as the text it renders: memory.value is canonical JSON, a
+    string decoded to the bare text and anything else written back as JSON."""
+    try:
+        parsed = json.loads(raw) if raw else ""
+        return parsed if isinstance(parsed, str) else json.dumps(parsed)
+    except (TypeError, ValueError):
+        return str(raw or "")
 
 
 def _render_sections(sections: list[tuple[str, str]], fmt: str) -> str:

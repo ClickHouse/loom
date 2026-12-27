@@ -8,9 +8,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
+from server.assistant.domain.decision_history import (
+    HISTORY_GROUPS_MAX,
+    HISTORY_VERSIONS_MAX,
+    VersionState,
+)
 from server.assistant.domain.feedback import (
     MAX_LIST_LIMIT,
     MAX_NOTE_CHARS,
@@ -36,6 +41,7 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_trust import Origin
 from server.memory.domain.decision_schema import Basis
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
@@ -154,15 +160,16 @@ class AskOptions(BaseModel):
         default=None,
         description=(
             "Namespaces to read besides the home namespace (`@me`: your personal "
-            "collection); omitted reads its default answer set, [] the home namespace only."
+            "collection); omitted reads the home namespace's default answer set, [] the "
+            "home namespace only."
         ),
     )
     live: bool | None = Field(
         default=None,
         description=(
-            "Live data in this answer: null offers the named live operations of the "
-            "namespaces it reads, when they hold any; true also has its searches read their "
-            "live sources; false does neither."
+            "Live data in this answer: null offers the named live operations and approved "
+            "composite reads of the namespaces it reads, when they hold any; true also has "
+            "its searches read their live sources; false does neither."
         ),
     )
     charts: bool = Field(
@@ -170,6 +177,27 @@ class AskOptions(BaseModel):
         description=(
             "Charts in this answer: false offers no chart tool; true (the default) lets the "
             "answer declare charts over the rows of its own queries."
+        ),
+    )
+    citation_retry: bool = Field(
+        default=True,
+        description=(
+            "Give the answer one turn to fix a citation or name that fails its check; true "
+            "by default."
+        ),
+    )
+    require_quotes: bool = Field(
+        default=False,
+        description=(
+            "Refuse the answer when a doc, memory or live citation carries no verified "
+            "quote; false by default."
+        ),
+    )
+    clarify: bool = Field(
+        default=False,
+        description=(
+            "Let the answer ask the person to choose between up to three readings of an "
+            "ambiguous question instead of answering."
         ),
     )
 
@@ -181,7 +209,10 @@ NO_OPTIONS: Final = AskOptions()
 class _AskFields(PerItemInput, AudienceInput):
     org: str
     namespace: str
-    question: str = Field(
+    # The question and the history are withheld from the ledger row: an answer can keep the
+    # ad hoc statements it cited as memory rows (`live_proven.keep`), whose literals the
+    # model may take from them.
+    question: Annotated[str, LEDGER_WITHHELD] = Field(
         ...,
         min_length=1,
         max_length=MAX_MESSAGE_CHARS,
@@ -189,7 +220,7 @@ class _AskFields(PerItemInput, AudienceInput):
             "The question about this namespace, answered as the caller, at most 20,000 characters."
         ),
     )
-    history: list[AssistantMessage] = Field(
+    history: Annotated[list[AssistantMessage], LEDGER_WITHHELD] = Field(
         default_factory=list,
         max_length=MAX_HISTORY,
         description=(
@@ -265,10 +296,12 @@ class CitationDocSet(BaseModel):
 
 
 class CitationDecision(BaseModel):
-    """The decision a verified memory citation names, as the read it matched served it."""
+    """The decision a verified memory citation names, read off every read that holds its version."""
 
     origin: Origin = Field(
-        description="Where the decision came from: meeting, chat, document or recorded."
+        description=(
+            "Where the decision came from: meeting, chat, email, issue, document or recorded."
+        )
     )
     source_title: Annotated[str, CONTENT] = Field(
         default="",
@@ -331,11 +364,55 @@ class CitationDecision(BaseModel):
     version: str = Field(
         default="", description="The memory version the citation names, as a decimal string."
     )
+    state: VersionState = Field(
+        default="",
+        description=(
+            "Whether the version is the decision's current one or a later one superseded "
+            "it, as a memory.history read gives it; '' when no read the citation matched says."
+        ),
+    )
     line: Annotated[str, CONTENT] = Field(
         default="",
         description=(
             "The line every client shows; each name and title in it is folded to NFKC, "
             "without double quotes, semicolons or their look-alikes, and cut to 80 characters."
+        ),
+    )
+
+
+class HistoryVersion(BaseModel):
+    """One cited version of a decision in its change history."""
+
+    citation: int = Field(
+        ge=1, description="The 1-based number of the citation it rests on in `citations`."
+    )
+    memory_key: Annotated[str, CONTENT] = Field(description="The decision's memory key.")
+    namespace: str = Field(default="", description="The namespace the version was read in.")
+    version: str = Field(default="", description="The memory version cited, as a decimal string.")
+    said_at: str = Field(
+        default="", description="When the version's quote was said, ISO UTC; '' when unknown."
+    )
+    state: VersionState = Field(
+        default="", description="current or superseded, as its read gave it; '' when it did not."
+    )
+    line: Annotated[str, CONTENT] = Field(
+        default="",
+        description="The line every client shows: `Version <n>[, <state>]: <decision line>`.",
+    )
+
+
+class DecisionHistory(BaseModel):
+    """One decision's cited versions, in the order they were said.
+
+    The answer's citations name one decision by one memory key, or by keys a decision link
+    it read joins."""
+
+    versions: list[HistoryVersion] = Field(
+        default_factory=list,
+        max_length=HISTORY_VERSIONS_MAX,
+        description=(
+            "The versions in the order they were said, one with no said time last, at most "
+            f"{HISTORY_VERSIONS_MAX}."
         ),
     )
 
@@ -353,6 +430,13 @@ class AssistantCitation(BaseModel):
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
+    # The quote it ends with (`| "<quote>"`), as written, which the parse bounds
+    # (`citations.QUOTE_PARSE_CHARS`); '' for none. A verified citation's quote is in the
+    # text of the item it matched, in the form that text holds: as written, or the text it
+    # encodes as a JSON string's body (`quotes.held_form`); one a provider citation span
+    # verified carries the read text the span cites. It sets no length bound: an MCP
+    # answer fences it, and a fenced string runs longer than the text it holds.
+    quote: Annotated[str, CONTENT] = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""
@@ -464,7 +548,10 @@ class AssistantCitation(BaseModel):
     # against: what the rows answered, never the rows.
     operation: str = Field(
         default="",
-        description="For live: the operation, as <namespace>/<live source>/<operation>.",
+        description=(
+            "For live: the operation, as <namespace>/<live source>/<operation>; for a part of "
+            "a composite read, <namespace>/composite/<name>#<part>."
+        ),
     )
     operation_title: str = Field(
         default="",
@@ -473,7 +560,11 @@ class AssistantCitation(BaseModel):
         ),
     )
     parameter_digest: str = Field(
-        default="", description="For live: the digest of the operation and its bound parameters."
+        default="",
+        description=(
+            "For live: the digest of the operation and its bound parameters; for a part of a "
+            "composite read, the composite's approved digest, which covers no parameters."
+        ),
     )
     fetched_at: datetime | None = Field(
         default=None, description="For live: when the live source read the rows."
@@ -510,10 +601,10 @@ class AssistantUsage(BaseModel):
 
 
 class AssistantCompletion(BaseModel):
-    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and
-    whether its run takes a label.
+    """How an answer ran, and whether its run takes a label.
 
-    Sent once the answer ended and its checks passed."""
+    Its cost, time, usage, steps, tool calls, ids and outcome, sent once the answer ended
+    and its checks passed."""
 
     cost_usd: float | None = Field(
         ge=0,
@@ -610,7 +701,8 @@ CHART_RECEIPT_MAX: Final = 100
 LOWER_BOUND_NOTE: Final = " (lower bound)"
 
 ChartMark = Literal["bar", "line", "point", "arc"]
-# Why a chart an answer declared was left out.
+# Why a chart an answer declared was left out: a refusal of its declaration, or
+# `screened`, for a chart the outbound screen masked anything in.
 DropReason = Literal[
     "unknown_receipt",
     "missing_column",
@@ -619,6 +711,7 @@ DropReason = Literal[
     "too_many_series",
     "too_many_charts",
     "rows_cut",
+    "screened",
 ]
 
 
@@ -673,9 +766,73 @@ class ChartDropped(BaseModel):
     reason: DropReason = Field(
         description=(
             "Why it was left out: unknown_receipt, missing_column, non_numeric, "
-            "too_many_points, too_many_series, too_many_charts or rows_cut."
+            "too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the "
+            "outbound screen masked something in it, for an audience wider than the asker)."
         )
     )
+
+
+DECISION_HISTORY_DESCRIPTION: Final = (
+    "The change history of each decision the answer cites two or more versions of, in the "
+    f"order of its first citation, at most {HISTORY_GROUPS_MAX}; empty by default."
+)
+
+
+# Why the outbound screen withheld an answer for an audience wider than its asker: `block`
+# (it found what the org keeps out of a shared audience) or `unavailable` (it could not
+# run); '' when it did not.
+ScreenWithheld = Literal["", "block", "unavailable"]
+
+
+# The wire bounds of a clarification's question, of a choice's label (the button's text)
+# and value (the question the choice asks), and of its choices.
+CLARIFY_QUESTION_MAX: Final = 300  # not a setting: the tool's schema, the same on every turn
+CHOICE_LABEL_MAX: Final = 60  # not a setting: the tool's schema, the same on every turn
+CHOICE_VALUE_MAX: Final = 300  # not a setting: the tool's schema, the same on every turn
+CHOICES_MAX: Final = 3  # not a setting: the tool's schema, the same on every turn
+
+
+class ClarificationChoice(BaseModel):
+    """One reading of an ambiguous question, shown as one button."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    label: Annotated[str, CONTENT] = Field(
+        min_length=1, max_length=CHOICE_LABEL_MAX, description="The choice's short label."
+    )
+    value: Annotated[str, CONTENT] = Field(
+        min_length=1,
+        max_length=CHOICE_VALUE_MAX,
+        description="The whole question this choice asks, sent as the next question.",
+    )
+
+
+class Clarification(BaseModel):
+    """What an answer asks in place of answering a question with two or more readings."""
+
+    # Its texts are stripped before their checks: a blank one is refused, and two labels or
+    # values that differ only in outer spaces are the same.
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    question: Annotated[str, CONTENT] = Field(
+        min_length=1, max_length=CLARIFY_QUESTION_MAX, description="The question to the person."
+    )
+    choices: list[ClarificationChoice] = Field(
+        min_length=2, max_length=CHOICES_MAX, description="Two or three readings, in order."
+    )
+    recommended: int = Field(
+        ge=0, le=CHOICES_MAX - 1, description="The index of the recommended choice."
+    )
+
+    @model_validator(mode="after")
+    def _shape(self) -> Self:
+        if self.recommended >= len(self.choices):
+            raise ValueError("recommended must be the index of a choice")
+        if len({c.label.casefold() for c in self.choices}) < len(self.choices):
+            raise ValueError("each choice needs a label of its own")
+        if len({c.value for c in self.choices}) < len(self.choices):
+            raise ValueError("each choice needs a question of its own")
+        return self
 
 
 class AssistantAskOutput(AudienceEcho):
@@ -743,6 +900,28 @@ class AssistantAskOutput(AudienceEcho):
         default_factory=list,
         description="The charts it declared and left out, each once, with why.",
     )
+    clarification: Clarification | None = Field(
+        default=None,
+        description=(
+            "What the answer asks in place of answering, under the clarify option: a "
+            "question, its choices and the recommended one; null for an answer."
+        ),
+        examples=[
+            {
+                "question": "Which deploys do you mean?",
+                "choices": [
+                    {"label": "Production", "value": "When do production deploys freeze?"},
+                    {"label": "Staging", "value": "When do staging deploys freeze?"},
+                ],
+                "recommended": 0,
+            }
+        ],
+    )
+    decision_history: list[DecisionHistory] = Field(
+        default_factory=list,
+        max_length=HISTORY_GROUPS_MAX,
+        description=DECISION_HISTORY_DESCRIPTION,
+    )
     completion: AssistantCompletion | None = Field(
         default=None,
         description="How the answer ran: its cost, time, usage, ids and outcome.",
@@ -756,6 +935,15 @@ class AssistantAskOutput(AudienceEcho):
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # The `live` option this answer applied; null when the request left it unset.
     live: bool | None = None
+    screen_withheld: ScreenWithheld = Field(
+        default="",
+        description=(
+            "Why the outbound screen withheld the answer, for an audience wider than the "
+            "asker: block (it holds what the org keeps out of shared conversations) or "
+            "unavailable (the screen could not run); '' when it did not. A withheld answer "
+            "has no text, citation or chart."
+        ),
+    )
 
 
 class AssistantFeedbackSubmitInput(BaseModel):
@@ -763,6 +951,7 @@ class AssistantFeedbackSubmitInput(BaseModel):
     run_id: str = Field(
         ...,
         pattern=RUN_ID_PATTERN,
+        examples=["assistant-0123456789abcdef0123456789abcdef"],
         description="The answer's run id: `run_id` on assistant.ask, `id` on the chat stream.",
     )
     label: AnswerLabel = Field(
@@ -790,9 +979,9 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
-    # Review drafts (knowledge reports on the items the answer cited) this submit filed or
-    # found, whatever their state, on the items still at their cited version in a
-    # namespace the labeler reads; 0 for any label but a person's wrong.
+    # Review drafts this submit filed or found, whatever their state, on the cited items that
+    # pass every check now: still at their cited version, in a namespace the labeler reads
+    # whose rules admit the call; 0 for any label but a person's wrong.
     drafts_opened: int = 0
     # True when the label waits for the home namespace's admins as an answer report.
     answer_report: bool = False

@@ -12,11 +12,11 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 
@@ -28,6 +28,7 @@ from server.core import (
     naming,
     request_work,
 )
+from server.core.background import gather_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -36,14 +37,20 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
+from server.core.errors import (
+    AuthInsufficientError,
+    ChecksRequiredError,
+    QuotaExceededError,
+    caller_text,
+)
 from server.core.hashing import sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
+from server.core.read_envelope import NextCall
 from server.core.repo_base import query_all_sliced
 from server.identity.app.policy_gate import gate_row
-from server.identity.app.request_scope import request_scope
+from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
     ReadFilters,
     scope_and,
@@ -79,9 +86,11 @@ from server.memory.api.models_temporal import (
     _OutlineHub,
     _OutlineSession,
 )
-from server.memory.app import entity_communities, webhooks
+from server.memory.app import decision_history, entity_communities, webhooks
 from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
+from server.memory.app.filled_pages import filled
+from server.memory.app.link_ends import unserved_ends
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
@@ -100,6 +109,7 @@ from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import conflicts as conflicts_repo
+from server.memory.store import operator_edges as operator_edges_repo
 from server.memory.store import protection_gate
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, MemoryRow
@@ -267,6 +277,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
     if int(input.sessions_limit) > 0:
         from server.memory.store.summary_pages import verified_summary_page
 
+        label = await label_scope.scope(input.org, [input.namespace])
         digests = await verified_summary_page(
             ch,
             org=input.org,
@@ -276,12 +287,17 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
             limit=input.sessions_limit,
             order="newest",
         )
-        total = await ch.query_all(
-            "SELECT count() AS c FROM loom.session_summaries FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
-            base,
-        )
-        sessions_total = int((total or [{}])[0].get("c") or 0)
+        if label.leaves_out(input.namespace):
+            # A count of every live digest would tell this caller of those that repeat a row
+            # it does not read: it counts the digests it reads, to one past the page.
+            sessions_total = len(digests)
+        else:
+            total = await ch.query_all(
+                "SELECT count() AS c FROM loom.session_summaries FINAL "
+                "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
+                base,
+            )
+            sessions_total = int((total or [{}])[0].get("c") or 0)
         page = digests[: int(input.sessions_limit)]
         # Checking every digest's text is CPU work; it runs off the event loop.
         headlines = await asyncio.to_thread(
@@ -341,36 +357,68 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     indexed reads, no model call, and the classes of the sharing memories' keys: one read
     of the namespace's version history per form field's worth of keys, which finds a key's
     identities by its `by_key` projection, not a prefix of the table's sort key
-    (`_key_classes`). A decision key adds the resting documents' reads (the reverse link
-    table's prefix, a readability read per namespace, the readable ones' heads and the
-    listed ones' titles)."""
+    (`_key_classes`). A digest is listed only while `memory.digests` would serve it
+    (`verified_summary_page`, which reads its source rows), and a link only beside the items
+    at both its ends (`link_ends.unserved_ends`, which reads their rows and the digests of
+    the sessions they name). The key is checked first: one the label scope leaves out is
+    answered, before any other read, as one nothing names, `found` false and nothing listed
+    or counted. Each list of links then reads on past the links it leaves out, the two side
+    by side (`filled_pages.filled`). A decision key adds the resting documents' reads (the
+    reverse link table's prefix, a readability read per namespace, the readable ones' heads
+    and the listed ones' titles). Like memory.export_evidence it reads the whole namespace:
+    a request bound below it is refused, by the transports first
+    (`read_scope.honours_read_scope`)."""
     from server.core.ch import get_client as _get_client
+    from server.memory.store.summary_pages import verified_summary_page
 
+    if request_narrowed():
+        raise AuthInsufficientError(
+            "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
+        )
+    # A key the caller is not served is answered as one nothing names, whatever links it
+    # has: its lists and counts would tell of it.
+    if input.memory_key in await unserved_ends(input.org, input.namespace, [input.memory_key]):
+        return MemoryBacklinksOutput(memory_key=input.memory_key)
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
+
+    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # The link table is read by namespace name alone: a link is listed only beside the
+        # items at both its ends, this key and the other.
+        unserved = await unserved_ends(
+            input.org, input.namespace, {str(r["memory_key"]) for r in rows}
+        )
+        return [r for r in rows if str(r["memory_key"]) not in unserved]
+
+    async def links(direction: Literal["in", "out"]) -> list[dict[str, Any]]:
+        async def read(after: tuple[str, str, str] | None, size: int) -> list[dict[str, Any]]:
+            return await operator_edges_repo.key_links(
+                input.org,
+                input.namespace,
+                input.memory_key,
+                direction=direction,
+                limit=size,
+                after=after,
+                ch=ch,
+            )
+
+        # Read on past the links left out, so a list holds `limit` links while that many
+        # are served, and its length says nothing of those left out.
+        listed, _ = await filled(read, served, _link_at, None, lim, op="memory.backlinks")
+        return listed
+
+    links_in, links_out = await gather_or_cancel(links("in"), links("out"))
     versions = await key_versions(input.org, input.namespace, input.memory_key, limit=lim, ch=ch)
-    digests = await ch.query_all(
-        "SELECT session_id, toString(coalesce(valid_at, created_at)) AS d "
-        "FROM loom.session_summaries FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
-        "AND has(derived_from, {k:String}) ORDER BY d DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
-    )
-    # Each link once, at its newest live author row's write.
-    links_in = await ch.query_all(
-        "SELECT from_key AS memory_key, relation, toString(max(created_at)) AS created_at "
-        "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
-        "AND to_key = {k:String} AND tombstoned_at IS NULL "
-        "GROUP BY from_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
-    )
-    links_out = await ch.query_all(
-        "SELECT to_key AS memory_key, relation, toString(max(created_at)) AS created_at "
-        "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
-        "AND from_key = {k:String} AND tombstoned_at IS NULL "
-        "GROUP BY to_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
+    digests = await verified_summary_page(
+        ch,
+        org=input.org,
+        namespace=input.namespace,
+        where="org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
+        "AND has(derived_from, {k:String})",
+        params=base,
+        limit=lim,
+        order="newest",
     )
     # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
     # version of the same key, so only the latest version says whether it is live.
@@ -421,7 +469,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         ],
         digests=[
             _BacklinkDigest(session_id=str(r.get("session_id") or ""), date=_day(r.get("d")))
-            for r in digests
+            for r in digests[:lim]
         ],
         links_in=[
             _BacklinkEdge(
@@ -455,6 +503,12 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         resting_documents=resting.listed,
         resting_documents_total=resting.total,
     )
+
+
+def _link_at(row: dict[str, Any]) -> tuple[str, str, str]:
+    """A backlinks link's place in its list, the cursor `operator_edges.key_links` reads
+    past."""
+    return str(row["created_at"]), str(row["memory_key"]), str(row["relation"])
 
 
 async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
@@ -506,12 +560,8 @@ def _served_sha256(r: HistoryVersion) -> str:
     Under ClickHouse an object is served as its JSON column renders it (`SERVED_VALUE`),
     without a null member or an empty object, with a whole float as an integer and a
     dotted key nested, so the hash of the stored text can differ. Under Postgres a head
-    serves its stored text, and the history's JSON column is ClickHouse's copy, which is
-    not what it serves."""
-    from server.core import pg
-
-    column = "" if pg.enabled() else r.value_json
-    return served_hash({"value": r.value, "value_json": column})
+    serves its stored text (`served_row_value`)."""
+    return served_hash({"value": r.value, "value_json": r.value_json})
 
 
 def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
@@ -573,11 +623,15 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
 
 
 async def _audit_high_history(
-    input: MemoryHistoryInput, rows: list[HistoryVersion], guard: HistoryGuard
+    input: MemoryHistoryInput,
+    rows: list[HistoryVersion],
+    guard: HistoryGuard,
+    decided: decision_history.DecisionHistory,
 ) -> None:
     """Every served version of a row with any 'high' version is audited, as memory.get
     audits the head: the version before a sweep labelled the row holds the same value
-    unlabelled."""
+    unlabelled. So is every decision version of such a row whose statement is served,
+    on the page's rows or not (`decision_history.audit_subjects`)."""
     import server.memory.store as memory_repo
 
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
@@ -585,17 +639,30 @@ async def _audit_high_history(
     high_ids |= await memory_repo.high_memory_ids(
         input.org, input.namespace, input.memory_key, sorted(plain_ids)
     )
-    audited = [
+    served = [
+        r
+        for r in rows
+        # a redacted or withheld version served no value
+        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
+    ]
+    audited: list[dict[str, Any]] = [
         {
             "memory_key": input.memory_key,
             "memory_id": str(r.memory_id),
             "version": r.version,
             **audit_label.subject_field(r),
         }
-        for r in rows
-        # a redacted or withheld version served no value
-        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
+        for r in served
     ]
+    if decided.memory_id in high_ids:
+        named = {r.version for r in served if str(r.memory_id) == decided.memory_id}
+        # a version's subject carries the label of the row its versions are served under
+        head = next(r for r in rows if str(r.memory_id) == decided.memory_id)
+        labels = audit_label.subject_field(head)
+        audited += [
+            {**subject, **labels}
+            for subject in decision_history.audit_subjects(input.memory_key, decided, named)
+        ]
     if audited:
         note_budget_shape("audited")
     await _audit.emit_many(
@@ -640,7 +707,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     continues below the last revision the page before covered. Every page passes the
     guards (`history_guard`). A page whose revisions the guards all hide reads on, and
     `next_cursor` is set only by a page that lists a revision, so a key the guards hide
-    answers every page as a key that was never written.
+    answers every page as a key that was never written. The first page of a decision key
+    also lists the decision's versions (`decision_history.versions`).
     """
     from contextlib import nullcontext
 
@@ -703,7 +771,16 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     next_cursor = None
     if more and listed:
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
-    await _audit_high_history(input, listed, guard)
+    # A decision's versions come with the first page of the whole history alone, under the
+    # checks its rows passed, read as its rows were: they are ordered by said time, which a
+    # period of record time does not bound.
+    decided = decision_history.NO_HISTORY
+    if input.cursor is None and input.since is None and input.until is None:
+        with sequential_reads() if sequential else nullcontext():
+            decided = await decision_history.versions(
+                input.org, input.namespace, input.memory_key, listed, guard
+            )
+    await _audit_high_history(input, listed, guard, decided)
     # A row a revision names in `conflict_with` that the caller may not read is not named,
     # as conflicts.list leaves it out.
     readable = await conflicts_repo.ids_in_scope(
@@ -713,11 +790,28 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         [str(p) for r in listed for p in r.conflict_with],
         request_scope(),
     )
-    return MemoryHistoryOutput(
+    output = MemoryHistoryOutput(
         rows=[history_row(r, guard, readable) for r in listed],
         next_cursor=next_cursor,
         coverage=present_read_coverage(len(listed)),
+        decision_versions=list(decided.versions),
     )
+    output._cursor_below = lambda version: encode_bound_cursor(
+        cursor_scope, bound_time(version), str(version)
+    )
+    return output
+
+
+def history_resume(args: Mapping[str, Any], out: MemoryHistoryOutput, kept: int) -> NextCall | None:
+    """The `memory.history` call that reads the rows below the last one a reply cut to its
+    budget kept of `out`, whose first `kept` items in serve order are the decision's
+    versions and then the rows. A cut that kept no row reads them from the newest, with no
+    versions, as every page with a cursor does; None when `out` lists no row."""
+    if out._cursor_below is None or not out.rows:
+        return None
+    rows = kept - len(out.decision_versions)
+    below = out.rows[rows - 1].version if rows > 0 else out.rows[0].version + 1
+    return NextCall(op="memory.history", arguments={**args, "cursor": out._cursor_below(below)})
 
 
 # When a timeline row happened: its stated start, else its write, except that a fact

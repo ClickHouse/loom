@@ -51,8 +51,10 @@ the window with their grades, and its steward with what keeps the steward from a
 and who acts instead. It never prints a value or an id. A row of `evidence_changed`
 prints after its key whether the document it cites changed (`source_changed`) or is gone
 (`source_gone`). Anything else that waits prints its reference first, which is what the
-kind's command takes; then its label when that says more, its state, what it names with
-the agent of a memory, for how long it has waited, and its steward.
+kind's command takes; then its label when that says more, its state or, for a kind that
+counts, `N open` (an entity kind's open suggestions, or under `decision_owner_inactive` the
+person's open decisions), what it names with the agent of a memory, for how long it has
+waited, and its steward.
 
 `--kind upstream_changed` lists the memories resting on an upstream key that changed
 after they were written or confirmed, under one header per upstream key: the key, how it
@@ -133,12 +135,18 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "definition_dispute": ("definitions disputes --term REF --namespace {ns}", ""),
     # Among the curator's drafts, not the newest candidates of every producer.
     "curator_draft": ("learnings show REF --source-kind curator_draft --namespace {ns}", ""),
+    # Among the proposed operations, with the golden parameters an approval would add.
+    "live_operation": ("learnings show REF --source-kind live_operation --namespace {ns}", ""),
     "review": (
         "stewardship show --kind KIND REF --namespace {ns}",
         "; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`,"
         " the agent in its brackets",
     ),
     "discussion_decision": ("review show REF --namespace {ns}", ""),
+    "decision_owner_inactive": (
+        "review list --kind owner_inactive --namespace {ns}",
+        "it lists the decisions whose owner left, every departed owner's",
+    ),
     # No command reads one duplicate: the pairs list holds the ids and the canonical key
     # memory.dedup_resolve takes, which a worklist row does not carry.
     "duplicate": (
@@ -244,16 +252,18 @@ PAUSED_LINES: Mapping[str, str] = {
 PAUSED_ANY = "Suggestions are paused."
 
 
-def _between(low: int, high: int) -> Callable[[str], int]:
-    """An argparse type: a whole number from `low` to `high`, the operation's bounds."""
+def _between(low: int, high: int | None = None) -> Callable[[str], int]:
+    """An argparse type: a whole number from `low` to `high`, the operation's bounds, or
+    of `low` or more when the operation sets no `high`."""
 
     def whole(text: str) -> int:
         try:
             number = int(text)
         except ValueError:
             number = low - 1
-        if not low <= number <= high:
-            raise argparse.ArgumentTypeError(f"takes a whole number from {low} to {high}")
+        if number < low or (high is not None and number > high):
+            bounds = f"of {low} or more" if high is None else f"from {low} to {high}"
+            raise argparse.ArgumentTypeError(f"takes a whole number {bounds}")
         return number
 
     return whole
@@ -473,9 +483,9 @@ def _reference(entry: Mapping[str, Any]) -> str:
 
 def _entry_line(entry: Mapping[str, Any]) -> str:
     """One waiting thing that is not a memory row: its reference, its label when that
-    says more, its state, what it names, for how long it has waited and its steward. A
-    memory that names something of a replaced decision prints its key, its writer and that
-    mark, which says the rest."""
+    says more, its state or its count, what it names, for how long it has waited and
+    its steward. A memory that names something of a replaced decision prints its key, its
+    writer and that mark, which says the rest."""
     if isinstance(named := entry.get("replaced"), Mapping):
         memory = f"{_line(entry.get('target_key') or '-')} [{_writer(entry)}]"
         return f"  {_reference(entry)}  {memory}  {_line(named.get('text') or '-')}"
@@ -489,7 +499,8 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
         _reference(entry),
         # A label that repeats the reference or the target's key says nothing more.
         _line(label) if label not in (None, "", entry.get("ref"), entry.get("target_key")) else "",
-        # An entity kind's entry counts its open suggestions.
+        # An entity kind's entry counts its open suggestions, a decision kind's its open
+        # decisions.
         f"{_line(opened)} open"
         if (opened := entry.get("open_count")) is not None
         else _line(entry.get("state") or "-"),

@@ -98,6 +98,9 @@ RECEIPTED_BEFORE = {
     # them as unknown ops.
     "governance.declassify",
     "governance.labelled_list",
+    # An older release lists a proposed live operation as stored, with no golden
+    # parameters copied from a record.
+    "learnings.list",
 }
 # The reads receipted from the coverage migration on (`RECEIPT_COVERAGE_MIGRATION`), which
 # an older release serves with no receipt.
@@ -428,7 +431,18 @@ def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(
-    "namespace", ["team-a", "~derived", MIRROR, STORE, "team-a~derived", "a\nb~derived"]
+    "namespace",
+    [
+        "team-a",
+        "~derived",
+        MIRROR,
+        STORE,
+        "team-a~derived",
+        "a\nb~derived",
+        "_org",
+        "_org2",
+        "team_org",
+    ],
 )
 def test_the_table_refuses_a_row_exactly_under_a_reserved_name(namespace: str) -> None:
     """Run against the dumped table: ClickHouse reads the reserved forms as
@@ -1169,6 +1183,7 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page
         "run.get",
         "governance.declassify",
         "governance.labelled_list",
+        "learnings.list",
         *_CODE_READS,
     }
     assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query", *_CODE_READS}
@@ -2737,6 +2752,36 @@ async def test_the_head_read_of_a_hit_notes_its_rows_label_columns(
     assert served.fallback_shadows == set() and served.fallback_targets == set()
 
 
+async def test_the_head_read_of_a_shared_copy_notes_the_default_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom.shared` holds no label columns and takes no labelled copy, so the run's record
+    takes a shared copy's row as one with no label set and no removal. Fails when it notes
+    the copy as a row whose label columns it has not seen, which makes the record judge its
+    namespace on the fallback."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import guidance
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {}
+
+    async def copy_heads(_org: str, keys: list[tuple[str, str]]) -> Any:
+        head = {"status": "active", "tags": [], "files": [], "version": 7, "content_sha256": SHA}
+        return {key: dict(head) for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "shared_guidance_heads", copy_heads)
+    hit = _fact_hit("k", version=7)
+    hit._row_identity = ("_shared", "-", "-")
+    with request_work.collect_served() as served:
+        kept = await guidance.attach_search_guidance(
+            MemorySearchInput(org="o", namespace="n", query="q"), [hit]
+        )
+    assert kept == [hit] and served.namespaces == {"n"}
+    assert served.label_sets == set() and served.removals == set()
+    assert served.fallback_shadows == set() and served.fallback_targets == set()
+
+
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(
     written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2786,6 +2831,7 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
         GovernanceLabelledListInput,
     )
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
+    from server.memory.api.models_learnings import LearningsListInput
     from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput
     from server.memory.api.models_loom_search import SearchInput, SearchOutput
     from server.memory.api.models_procedure import ProcedureMatchInput, ProcedureMatchOutput
@@ -2986,6 +3032,9 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             note_both,
             row + document,
         ),
+        # The record whose values a proposed live operation lists as golden parameters,
+        # which the list notes and nothing else.
+        "learnings.list": (LearningsListInput(org="o", namespace="n"), object(), note_row, row),
         # Each version the page lists, at its version: the history read notes no hash.
         "memory.history": (
             MemoryHistoryInput(**ident, memory_key="k"),
@@ -3331,23 +3380,31 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     one later, so no receipted op is left without it: the design page names the ops
     labelled by name. A receipted read is labelled, never stamped: a `run_id` the
     transport added would narrow the read to that run's rows. A receipted write is
-    stamped, and its receipts take the run it names."""
+    stamped, and its receipts take the run it names. The citation check is labelled by
+    name too: its `citations` path writes no receipt, but its credits are filed under the
+    label of its request in the same way."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_op import is_hidden
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
     ops = OPERATIONS_BY_NAME
-    # MCP keeps the extractor audit and a person's labelled output review off, so no
-    # session calls them.
-    hidden = {"knowledge.links.audit", "governance.declassify", "governance.labelled_list"}
+    # MCP keeps the extractor audit, a person's labelled output review and the learnings
+    # queue off, so no session calls them.
+    hidden = {
+        "knowledge.links.audit",
+        "governance.declassify",
+        "governance.labelled_list",
+        "learnings.list",
+    }
     assert all(is_hidden(name) for name in hidden)
     served = RECEIPTED - hidden
     assert {name for name in served if not takes_run(ops[name])} == set()
     assert {name for name in served if stamps_run(ops[name])} == _WRITES
     assert {name for name in served if not ops[name].read_only} == _WRITES
     without_field = {n for n in served if "run_id" not in ops[n].input_model.model_fields}
+    assert "run_id" not in ops["knowledge.citations.check"].input_model.model_fields
     assert (
-        without_field | {"run.get"}
+        without_field | {"run.get", "knowledge.citations.check"}
         == _LABELLED_READS
         == {
             "run.get",
@@ -3356,6 +3413,7 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
             "knowledge.get",
             "knowledge.list",
             "knowledge.grep",
+            "knowledge.citations.check",
             "memory.get_by_id",
             "memory.for_file",
             "procedure.match",
@@ -3393,6 +3451,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
             "knowledge.links.audit",
             "governance.declassify",
             "governance.labelled_list",
+            "learnings.list",
         }
         if name not in lookups:
             rr.note_memory("n", "not_served", version=2, sha256=OTHER_SHA)

@@ -1454,7 +1454,9 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("key", ["dependents_owed", "dependents_pending", "dependents_scans"])
+@pytest.mark.parametrize(
+    "key", ["dependents_owed", "dependents_pending", "dependents_scans", "dependents_rederive"]
+)
 async def test_status_warns_until_dependent_repairs_finish(
     monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
@@ -1476,31 +1478,72 @@ async def test_status_warns_until_dependent_repairs_finish(
 async def test_status_names_a_full_repair_queue_the_commits_wait_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A worker of the previous version records a full scan record by its error's class,
+    `ScanQueueFull`, which this version reads as `dependents_backlog`."""
     from datetime import UTC, datetime
 
     from server.code.api.models_status import CodeIndexStatusInput
-    from server.code.app.index.dependents import ScanQueueFull
     from server.code.domain.index import tier_health
-    from server.core.errors import caller_text
 
     at = datetime(2026, 9, 8, 10, tzinfo=UTC)
-    full = tier_health.failed(
-        None, "ingest", f"commit {'c' * 12}: {caller_text(ScanQueueFull(19, 57))}", at
-    )
+    full = tier_health.failed(None, "ingest", f"commit {'c' * 12}: ScanQueueFull", at)
     key = tier_health.state_key("ingest")
     monkeypatch.setitem(_STATE, key, {"value": full.to_json(), "detail": full.kind})
     out = await index_status.handle_code_index_status(CodeIndexStatusInput())
     (row,) = [t for t in out.tier_health if t.tier == "ingest"]
     assert row.kind == "dependents_backlog"
     assert row.error_line == f"commit {'c' * 12}: ScanQueueFull"
-    assert "LOOM_CODE_RECONCILE_HEAL_PER_PASS" in row.fix
-    assert any(w.startswith("The dependents repair queue is full") for w in out.quality_warnings)
+    assert "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS" in row.fix
+    assert "dependents_rederive" in row.fix
+    assert any(
+        w.startswith("A dependents step of the previous version found the repair queue full")
+        for w in out.quality_warnings
+    )
 
     index_status.reset_repo_status_cache()
     other = tier_health.failed(None, "ingest", f"commit {'c' * 12}: ValueError", at)
     monkeypatch.setitem(_STATE, key, {"value": other.to_json(), "detail": other.kind})
     out = await index_status.handle_code_index_status(CodeIndexStatusInput())
-    assert not any("repair queue is full" in w for w in out.quality_warnings)
+    assert not any("repair queue full" in w for w in out.quality_warnings)
+
+
+@pytest.mark.asyncio
+async def test_status_says_where_a_lap_that_re_derives_every_file_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lap's warning names the step that started it and how far it has read: before it
+    wraps, past it and to where it ends. A cleared row says nothing."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index.dependents import REDERIVE_KEY
+
+    async def lap(**fields: Any) -> list[str]:
+        detail = {"head": "a" * 40, "since": 12} | fields
+        monkeypatch.setitem(_STATE, REDERIVE_KEY, {"value": "1", "detail": json.dumps(detail)})
+        index_status.reset_repo_status_cache()
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+        return [w for w in out.quality_warnings if w.startswith("Every file's links")]
+
+    (fresh,) = await lap()
+    assert fresh == (
+        f"Every file's links are being re-derived at the head, since a dependents step at "
+        f"{'a' * 12} had more lookups than their record holds: the lap has read no path yet "
+        "and reads on to the last path. The drain moves it on every pass, a page of live "
+        "paths at a time, in turn with saved lookups."
+    )
+    (widened,) = await lap(after="src/m.cpp", until="src/m.cpp")
+    assert (
+        "the lap has read up to src/m.cpp and reads on to the last path, then from the first "
+        "path to src/m.cpp." in widened
+    )
+    (wrapped,) = await lap(after="src/c.cpp", until="src/m.cpp", wrapped=True)
+    assert (
+        "the lap has started again from the first path and read up to src/c.cpp, and ends at "
+        "src/m.cpp." in wrapped
+    )
+    monkeypatch.setitem(_STATE, REDERIVE_KEY, {"value": "", "detail": ""})
+    index_status.reset_repo_status_cache()
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert not any(w.startswith("Every file's links") for w in out.quality_warnings)
 
 
 @pytest.mark.asyncio
@@ -1508,13 +1551,11 @@ async def test_status_says_the_rechunk_waits_behind_an_owed_dependents_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """While the entry's rows are at a moved extractor stamp and a dependents step is owed,
-    the status says the re-chunk is paused behind the step, with the lookups its checkpoint
-    saved of those it listed. The step runs at the record's revision, or at the indexed head
-    for a record without one. Another step's checkpoint, or one an earlier build wrote,
-    counts neither. Once the step is done, or with the rows at this build's stamps, the
-    status says nothing."""
+    the status says the re-chunk is paused behind the step, whatever checkpoint a worker of
+    the previous version left in the scan record. Once the step is done, or with the rows at
+    this build's stamps, the status says nothing."""
     from server.code.api.models_status import CodeIndexStatusInput
-    from server.code.app.index.dependents import DEPENDENTS_SCANS_KEY, OWED_KEY, _step_name
+    from server.code.app.index.dependents import DEPENDENTS_SCANS_KEY, OWED_KEY
     from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
     from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 
@@ -1523,29 +1564,19 @@ async def test_status_says_the_rechunk_waits_behind_an_owed_dependents_step(
         out = await index_status.handle_code_index_status(CodeIndexStatusInput())
         return [w for w in out.quality_warnings if "re-chunk is paused" in w]
 
-    def scans(resume: list[Any]) -> None:
-        detail = json.dumps({"since": 12, "scans": [], "resume": resume})
-        monkeypatch.setitem(_STATE, DEPENDENTS_SCANS_KEY, {"value": "1", "detail": detail})
-
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     paths = {"src/a.cpp": [["f", "id"]]}
     owed = {"value": "1", "detail": json.dumps({"paths": paths})}
     monkeypatch.setitem(_STATE, OWED_KEY, owed)
-    scans([_step_name("a" * 40, paths), ["0" * 32] * 12, 47])  # at the indexed head
-    assert await paused() == [
-        "The extractor re-chunk is paused behind the owed dependents step (12 of 47 lookups "
-        "saved): files keep the previous extractor's rows until the step completes, and the "
-        "re-chunk then goes on from where it stopped."
-    ]
-    revised = {"value": "1", "detail": json.dumps({"paths": paths, "sha": "b" * 40})}
-    monkeypatch.setitem(_STATE, OWED_KEY, revised)
-    scans([_step_name("b" * 40, paths), ["0" * 32] * 3, 5])
-    (note,) = await paused()
-    assert "(3 of 5 lookups saved)" in note
-    for other in (["s" * 64, ["0" * 32] * 12, 47], ["f" * 64, 3]):  # another step, N-1
-        scans(other)
-        (note,) = await paused()
-        assert note.startswith("The extractor re-chunk is paused behind the owed dependents step:")
+    note = (
+        "The extractor re-chunk is paused behind the owed dependents step: files keep the "
+        "previous extractor's rows until the step completes, and the re-chunk then goes on "
+        "from where it stopped."
+    )
+    assert await paused() == [note]
+    checkpoint = json.dumps({"since": 12, "scans": [], "resume": ["s" * 64, ["0" * 32], 47]})
+    monkeypatch.setitem(_STATE, DEPENDENTS_SCANS_KEY, {"value": "1", "detail": checkpoint})
+    assert await paused() == [note]
     monkeypatch.delitem(_STATE, OWED_KEY)
     assert await paused() == []
     monkeypatch.setitem(_STATE, OWED_KEY, owed)

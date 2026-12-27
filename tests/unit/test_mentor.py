@@ -38,15 +38,18 @@ from server.core.naming import shadow_of
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
 from server.insights.app import mentor_rules
+from server.memory.app import stored_advice
 from server.observability import degradations, ledger
 from server.observability.event_args import project_args
 from server.settings import settings
 from server.transport import mcp_call, mcp_op, mcp_outcome, mcp_primer, mcp_tools
 from server.transport.mcp_op import OP_MENTION
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clock_fake import ManualClock
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
 from tests.unit.mentor_seed import seed_profile
 from tests.unit.principals import acting_as
+from tests.unit.stored_advice_fake import StoredAdvice
 
 # The requests the plugin's hooks send for their two rows (the plugin's tests hold the hooks
 # to them).
@@ -995,6 +998,250 @@ def test_profile_is_cached_per_agent_and_a_failure_is_remembered_briefly(
     assert len(calls) == 2  # and read again once it lapsed
 
 
+_READ_KEY = stored_advice.AdviceKey("o", "ns", m.KIND, "a", m.WINDOW_SECONDS_DEFAULT, "")
+# The scope every reader of `ns` reads it under, which `_profile()` resolves to.
+_PLAIN = LabelScope(targets=("ns",))
+# Statements of the agent's read, not of the token's part.
+_AGENT_READ = (M_USAGE, M_NSROWS, M_SHAPES, M_HOT)
+# The profile hints the ledger saw told to the agent.
+M_SHOWN = "groupUniqArray(20)(args['out_hint_code'])"
+
+
+@pytest.fixture
+def stored_reads(monkeypatch: pytest.MonkeyPatch) -> StoredAdvice:
+    clock = ManualClock(t=1000.0)
+    for mod in (ttl_cache, m):
+        monkeypatch.setattr(mod, "time", clock)
+    return StoredAdvice(clock).install(monkeypatch)
+
+
+def _agent_reads(ch: _CH) -> int:
+    return sum(1 for sql in ch.sqls if any(marker in sql for marker in _AGENT_READ))
+
+
+def _plain_read() -> tuple[dict[str, Any], bool]:
+    return asyncio.run(m._compute("o", "ns", "a", m.WINDOW_SECONDS_DEFAULT, scope=_PLAIN))
+
+
+def test_the_agents_read_is_stored_for_every_process(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """The stored read tells another process the profile this one computed: every fact
+    survives the table's JSON."""
+    facts = _store(
+        _usage(memory__set=500, memory__get=900, context__pack=3),
+        9,
+        max_gets_one_key=40,
+        hot_get_key="team/lease",
+        hot_key_chars=12,
+        live_rows=4000,
+        coord_keys=3,
+        oversized=2,
+    )
+    ch = _wire(monkeypatch, facts, qa=True)
+    first = _profile()
+    assert first is not None and first.hints and first.facts["tracker_sources"] == ["qa"]
+    n = _agent_reads(ch)
+    assert n and _READ_KEY in stored_reads.rows
+    m.reset_cache()  # another process
+    again = _profile()
+    assert again == first and _agent_reads(ch) == n
+    stored = stored_reads.rows[_READ_KEY][1]
+    assert (stored, True) == _plain_read()
+    assert "tracker_sources" not in stored["facts"]
+
+
+def test_each_process_takes_up_a_stored_read_with_its_own_tracker_sources(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """A process without the tracker's credential, such as a `loom mentor` run, stores no
+    tracker source for the processes that have one."""
+    _wire(monkeypatch, _store(_usage(memory__set=5), 1))
+    first = _profile()
+    assert first is not None and first.facts["tracker_sources"] == []
+    m.reset_cache()  # a process with the credential
+    ch = _wire(monkeypatch, _store(_usage(memory__set=5), 1), qa=True)
+    again = _profile()
+    assert again is not None and again.facts["tracker_sources"] == ["qa"]
+    assert _agent_reads(ch) == 0
+
+
+def test_a_read_with_a_failed_step_serves_only_the_process_that_made_it(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """A missing fact reads as 0, so another process must not be told it. The process keeps
+    it for the TTL, as a whole one: a step that keeps failing is not read every few minutes."""
+    ch = _wire(monkeypatch, {**_store(_usage(memory__set=5), 1), M_DOCS: RuntimeError("down")})
+    first = _profile()
+    assert first is not None and "documents: RuntimeError" in first.skipped
+    assert _READ_KEY not in stored_reads.rows
+    n = _agent_reads(ch)
+    stored_reads.clock.advance(m.FAILURE_TTL_SECONDS + 1)
+    assert _profile() == first and _agent_reads(ch) == n
+    m.reset_cache()  # another process
+    _profile()
+    assert _agent_reads(ch) > n
+
+
+def test_the_stored_read_shape_is_pinned_to_its_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fact, a step or a field the stored read gains or loses changes what its body holds:
+    raise the number in `m.KIND` with it, so no build reads a body of another shape."""
+    facts = _store(
+        _usage(memory__set=500, memory__get=900),
+        9,
+        max_gets_one_key=40,
+        hot_get_key="team/lease",
+        hot_key_chars=12,
+        live_rows=4000,
+    )
+    _wire(monkeypatch, facts, qa=True)
+    body, whole = _plain_read()
+    assert whole
+    assert (m.KIND, sorted(body), sorted(body["facts"])) == (
+        "mentor_read/1",
+        ["facts", "sessions", "skipped", "usage"],
+        [
+            "abstains",
+            "conflicted_rows",
+            "coord_keys",
+            "credited_chunk_keys",
+            "credited_keys",
+            "credited_unresolvable",
+            "documents",
+            "dup_sets",
+            "entity_rows",
+            "every_agent_reads",
+            "hot_get_key_chars",
+            "hot_keys_same",
+            "huge_sets",
+            "id_keyed_sets",
+            "keys_asked",
+            "keys_missed",
+            "large_sets",
+            "late_dup_sets",
+            "live_rows",
+            "max_gets_one_key",
+            "max_sets_one_key",
+            "ns_conflict_ops",
+            "pack_first_sessions",
+            "records",
+            "sessions_with_id",
+            "shape_episodic_blobs",
+            "shape_json_prefix_excerpts",
+            "shape_oversized_values",
+            "top_prefix_sets",
+            "tracker_tagged_sets",
+            "writers",
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("age", "held", "reads_agent"),
+    [
+        (600, False, False),
+        (3600 + 400, True, False),
+        (2 * 3600, True, True),
+        (None, True, True),
+    ],
+    ids=["fresh", "another_process_reads_it", "too_old_to_serve", "none_stored"],
+)
+def test_a_stored_read_of_the_agent_serves_while_it_may(
+    monkeypatch: pytest.MonkeyPatch,
+    stored_reads: StoredAdvice,
+    age: int | None,
+    held: bool,
+    reads_agent: bool,
+) -> None:
+    """With none it may serve, a process reads the agent itself, even while another holds
+    the lease: no caller is told nothing because another process is busy."""
+    ch = _wire(monkeypatch, _store(_usage(memory__set=5), 1))
+    if age is not None:
+        body, _ = _plain_read()
+        stored_reads.put(_READ_KEY, age, body)
+    ch.sqls.clear()
+    stored_reads.held = held
+    assert _profile() is not None
+    assert (_agent_reads(ch) > 0) is reads_agent
+
+
+def test_while_another_process_reads_the_agent_the_stored_read_serves_and_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """Read again after `RECHECK_S`, not on every call."""
+    _wire(monkeypatch, _store(_usage(memory__set=5), 1))
+    body, _ = _plain_read()
+    stored_reads.put(_READ_KEY, 3600 + 400, body)
+    stored_reads.held = True
+    assert _profile() is not None
+    stored_reads.clock.advance(stored_advice.RECHECK_S - 1)
+    _profile()
+    assert stored_reads.reads == 1
+    stored_reads.clock.advance(2)
+    _profile()
+    assert stored_reads.reads == 2
+
+
+def test_a_process_taking_up_a_stored_read_counts_the_hints_told_since(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """Another process told `get_miss` after the read was stored: this one does not tell
+    it again within the TTL."""
+    ch = _wire(monkeypatch, {M_SHOWN: [{"codes": []}], **_store(_usage(memory__set=5), 1)})
+    read_key = ("o", "ns", "a", m.WINDOW_SECONDS_DEFAULT, "")
+    assert _profile() is not None
+    first = m._reads.get(read_key)
+    assert first is not None and first.shown == set()
+    assert "shown_codes" not in stored_reads.rows[_READ_KEY][1]["facts"]
+    ch.by_marker[M_SHOWN] = [{"codes": ["get_miss"]}]
+    m.reset_cache()  # another process
+    stored_reads.clock.advance(600)
+    assert _profile() is not None
+    again = m._reads.get(read_key)
+    assert again is not None and again.shown == {"get_miss"}
+
+
+def test_a_brief_while_another_process_reads_the_agent_tells_its_profile(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """Nothing stored and the lease held elsewhere: the brief reads the agent itself rather
+    than answering an empty brief named as a failed read."""
+    from server.insights.api.models_mentor import MentorBriefInput
+
+    _wire(monkeypatch, _store(_usage(memory__set=500), 9))
+    stored_reads.held = True
+    ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+    degradations.begin()
+    out = asyncio.run(
+        handler.handle_mentor_brief(MentorBriefInput(org="o", namespace="ns", agent="a"))
+    )
+    assert "profile: unavailable" not in out.skipped and out.sessions == 9
+    assert "mentor.brief: profile_unread" not in degradations.current()
+
+
+def test_a_failed_read_of_the_stored_table_is_no_profile_remembered_briefly(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """The table does not answer: no profile and no read of the agent, and the table is read
+    again once `FAILURE_TTL_SECONDS` lapsed."""
+    from server.memory.store import stored_advice as store
+
+    ch = _wire(monkeypatch, _store(_usage(memory__set=5), 1))
+    reads: list[int] = []
+
+    async def down(key: Any) -> None:
+        reads.append(1)
+        raise RuntimeError("table down")
+
+    monkeypatch.setattr(store, "read", down)
+    assert _profile() is None
+    assert _profile() is None and reads == [1]
+    assert _agent_reads(ch) == 0
+    stored_reads.clock.advance(m.FAILURE_TTL_SECONDS + 1)
+    assert _profile() is None and reads == [1, 1]
+
+
 def test_ttl_zero_turns_the_mentor_off(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _wire(monkeypatch, _store(_usage(memory__set=500), 9))
     monkeypatch.setattr(settings, "mentor_ttl_seconds", 0, raising=False)
@@ -1016,8 +1263,10 @@ def test_ttl_zero_turns_the_mentor_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # --- the caller's label scope ---------------------------------------------------
 
-# A removal entry the hidden readers do not hold, and the readers the scopes are for.
+# A removal entry the hidden readers do not hold, the scope that leaves it out for them, and
+# the readers the scopes are for.
 _ENTRY = "finance#0:default_label"
+_HIDDEN = LabelScope(targets=("ns",), unheld={"ns": (_ENTRY,)})
 HIDDEN_A, HIDDEN_B, PLAIN, BOT = (
     AuthInfo(subject=s, org="o", namespaces=("ns",), roles=(), is_service_account=False)
     for s in ("hidden-a@o.test", "hidden-b@o.test", "plain@o.test", "bot-of-p@o.test")
@@ -1117,7 +1366,7 @@ def _labels(
         auth = current_auth_var.get()
         seen.append(auth)
         if hides() if hides is not None else auth in (HIDDEN_A, HIDDEN_B):
-            scope = LabelScope(targets=targets, unheld={"ns": (_ENTRY,)})
+            scope = dataclasses.replace(_HIDDEN, targets=targets)
         else:
             scope = LabelScope(targets=targets, allowed=frozenset({"legal#0"}), org=org)
         return await load(scope) if load is not None else scope
@@ -1252,8 +1501,71 @@ def test_callers_share_the_agents_read_only_under_one_label_scope(
     assert seen == [HIDDEN_A, HIDDEN_B, PLAIN, None]
     # Two reads of the agent: the plain scopes' and the hidden readers'.
     scopes = [key[-1] for key in m._reads.keys_where(lambda key: True)]
-    assert len(scopes) == 2 and () in scopes and None not in scopes
+    assert len(scopes) == 2 and "" in scopes and None not in scopes
     assert set(ch.bound) == {None}
+
+
+def test_a_read_is_stored_under_its_label_scope_for_every_process(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """Fails when a read under a scope that is not plain is left to the process that made
+    it, or is stored under a key another scope shares: another process takes up each
+    scope's read from the store, and each reader its own scope's."""
+    _labels(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+    hidden, plain = _profile_as(HIDDEN_A), _profile_as(PLAIN)
+    assert hidden.facts != plain.facts
+    hidden_key = dataclasses.replace(_READ_KEY, scope=_HIDDEN.digest)
+    assert set(stored_reads.rows) == {_READ_KEY, hidden_key}
+    m.reset_cache()  # another process
+    n = len(ch.sqls)
+    assert _profile_as(HIDDEN_B).facts == hidden.facts
+    assert _profile_as(PLAIN).facts == plain.facts
+    assert not any(marker in sql for sql in ch.sqls[n:] for marker in _AGENT_READ)
+
+
+def test_a_reader_is_never_told_a_read_stored_under_another_scope(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """Fails when a reader takes up a read counted under another label scope: a hidden
+    reader told the plain read counts rows it does not read, and a plain reader told a
+    hidden one misses rows it reads."""
+    _labels(monkeypatch)
+    _labelled_store(monkeypatch)
+    hidden, plain = _profile_as(HIDDEN_A).facts, _profile_as(PLAIN).facts
+    body, _ = _plain_read()
+    told = {**body, "facts": {**body["facts"], "documents": 99}}
+    m.reset_cache()  # another process, which finds every scope but its reader's stored
+    stored_reads.rows.clear()
+    for scope in ("", "x" * 64):
+        stored_reads.put(dataclasses.replace(_READ_KEY, scope=scope), 0, told)
+    assert _profile_as(HIDDEN_A).facts == hidden
+    m.reset_cache()
+    stored_reads.rows.clear()
+    stored_reads.put(dataclasses.replace(_READ_KEY, scope=_HIDDEN.digest), 0, told)
+    assert _profile_as(PLAIN).facts == plain
+
+
+@pytest.mark.parametrize("caller", ["unresolved", "removals_past_max"])
+def test_a_read_under_no_scope_or_past_the_removals_bound_is_not_stored(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice, caller: str
+) -> None:
+    """A read whose scope did not resolve counts no labelled row, and one under a scope
+    that leaves out every row carrying a removal (`summary_unread`) is read again within
+    `FAILURE_TTL_SECONDS`: either serves only the process that made it."""
+
+    async def load(scope: LabelScope) -> LabelScope:
+        if caller == "unresolved":
+            raise RuntimeError("label state unread")
+        return dataclasses.replace(scope, summary_unread=True)
+
+    _labels(monkeypatch, load)
+    _labelled_store(monkeypatch)
+    profile = _profile_as(PLAIN)
+    assert stored_reads.rows == {}
+    # Past the bound the scope resolved and its rows were counted.
+    unresolved = "namespace_rows: LabelScopeUnresolved" in profile.skipped
+    assert unresolved == (caller == "unresolved")
 
 
 @pytest.mark.parametrize(
@@ -1326,7 +1638,7 @@ def test_a_scope_the_request_memo_answers_after_an_unverified_grant_counts_no_la
     async def told() -> mentor_rules.MentorProfile | None:
         with request_work.bind(request_work.begin()):
             # Earlier in the request: the scope was resolved, and a grant was unverified.
-            key = ("o", ("ns",), label_scope.lets_in_per_item())
+            key = ("o", ("ns",), label_scope.lets_in_per_item(), namespace_labels.item_view())
             namespace_labels.scope_memo.set((PLAIN, {key: LabelScope(targets=("ns",))}))
             fail_closed.note_answered_unverified()
             with reach.bound(reach.for_token(PLAIN, "o")):
@@ -2729,7 +3041,10 @@ def test_mentor_brief_lists_skills_and_tasks_with_the_agents_calls(
     # Without a namer (HTTP, the SDKs, the CLI) each line reads as stored.
     when_of = {plane: when for _, plane, when, _ in mentor_rules.PLANES}
     assert (skills.when, tasks.when) == (when_of["skills"], when_of["tasks"])
-    rows = [line.split() for line in handler.render_table(out).splitlines()]
+    table = handler.render_table(out).splitlines()
+    # The header says when the agent's read was made, as the CLI may serve a stored one.
+    assert table[0].endswith(f" read={out.computed_at:%Y-%m-%dT%H:%M}Z")
+    rows = [line.split() for line in table]
     assert ["skills", "4", "yes"] in [row[:3] for row in rows]
     assert ["tasks", "7", "-"] in [row[:3] for row in rows]
 
@@ -3075,6 +3390,8 @@ def test_mentor_brief_when_the_mentor_is_off_is_an_honest_empty_brief(
         handler.handle_mentor_brief(MentorBriefInput(org="o", namespace="ns", agent="a"))
     )
     assert out.healthy is True and out.hints == [] and out.skipped == ["profile: unavailable"]
+    # No read of the agent was made, so the CLI's table names no time for one.
+    assert handler.render_table(out).splitlines()[0].endswith(" read=-")
     # The ladder reads no profile, so it still answers.
     assert {e.rung: e.count for e in out.usage_evidence}["attempt"] == 1
     # A mentor turned off is no fallback.
@@ -4006,7 +4323,7 @@ def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(
 
     async def _compute(*a: Any, **k: Any) -> Any:
         computed.append(1)
-        return _fake_profile()
+        return {"usage": {"memory.set": 10}, "sessions": 3, "facts": {}, "skipped": []}, True
 
     def _entries() -> list[Any]:
         asked.append(1)
@@ -4014,7 +4331,11 @@ def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(
             raise _repos.RegistryUnread("the registry is not read yet")
         return []
 
+    async def _as_is(profile: Any) -> Any:
+        return profile
+
     monkeypatch.setattr(m, "_compute", _compute)
+    monkeypatch.setattr(m, "_with_process_facts", _as_is)
     monkeypatch.setattr(_repos, "configured_repos", _entries)
     gate_lists(monkeypatch)
     clock = [5.0]

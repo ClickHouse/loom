@@ -132,8 +132,9 @@ row) whose rule resolves to `approval`, where their join is pending too.
 
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
-namespace's org, names the namespace literally (not through `*`), holds a role there that
-reaches the operation's role, and the token's own subject holds a live direct grant.
+namespace's org, names the namespace literally (not through `*`) or is the person's own
+sign-in, holds a role there that reaches the operation's role, and the token's own subject
+holds a live direct grant.
 A token that wields `platform_admin`
 ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) can
 also read registered repositories, including restricted ones, subject to deployment
@@ -148,10 +149,10 @@ adopts, and reads only through a grant it gives itself with `grants.create`
 invitation link to an address no account holds stands on its maker's own admin grant, so
 an org admin grants itself admin first. A refusal tells a restricted namespace from a
 missing one only to an org admin of the org, which it tells how to grant itself a role
-there, and to a token of the org whose claim covers names that do not exist (`*`) or
-names the namespace. Everyone else gets the words a missing name gets. Fan-outs, context
-packs and rollups skip restricted namespaces the caller cannot read, and each admitted
-request is audited. The step-by-step setup is in
+there, to a token of the org whose claim covers names that do not exist (`*`) or names the
+namespace, and to a sign-in whose person holds a grant there. Everyone else gets the words a
+missing name gets. Fan-outs, context packs and rollups skip restricted namespaces the caller
+cannot read, and each admitted request is audited. The step-by-step setup is in
 [Tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## Roles
@@ -298,11 +299,17 @@ Then the list is narrowed:
 
 The addressed namespace is always searched, and first: the fan-out only widens a search.
 Memory search then reads in tiers. For a scoped token the other namespaces follow in its
-order, and the search stops at the first namespace, the addressed one included, whose best
-match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40): a namespace later in the
-order is not searched, so a better match there is not returned. For anyone else the
-addressed namespace and the private ones are read first, and the public ones only when
-that first pass comes up short.
+order, and the vector search of the question stops at the first namespace, the addressed
+one included, whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40):
+it does not read a namespace later in the order, so a better match there is returned only
+by a leg that reads every namespace (the search of a part of the question or of a phrase
+that widens it, and the session summaries). For anyone else the addressed namespace and
+the private ones are read first, and the public ones only when that first pass comes up
+short. The memory section of a `search.query` request that names its namespaces reads them
+as a scoped token's, whoever asks: in the request's order, the addressed one only where
+the request lists it, the vector search of the question up to the first whose best match
+reaches that similarity
+([named namespaces](../features/unified-search.md#named-namespaces)).
 
 Some namespaces a caller can read are not its own and are never swept: those reached
 through a `*` claim or an org or platform role, public namespaces it has not joined, and

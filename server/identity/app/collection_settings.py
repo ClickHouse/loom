@@ -1,9 +1,11 @@
 """A collection's settings: in its directory row its archive (the date it is archived
-from, the namespaces that replace it, the down-rank factor of its hits), its default answer
-set (`answer_defaults`), its attribution opt-out list (`attribution_settings`) and whether
-reads may group by its person facets (`facet_grouping`); its label settings in their own
-table (`label_settings`), which the write-label path reads by the collection's name as it
-does a namespace's."""
+from, the namespaces that replace it, the down-rank factor of its hits), the categories
+its mined decisions take (`decision_categories`), its default answer set
+(`answer_defaults`), its attribution opt-out list (`attribution_settings`), whether reads
+may group by its person facets (`facet_grouping`) and its limits on the per-item content a
+clamped read serves (`per_item_limits`); its label settings in their own table
+(`label_settings`), which the write-label path reads by the collection's name as it does a
+namespace's."""
 
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
 from server.core.numbers import float32_shown
+from server.core.per_item_scope import LIMIT_NAMES
 from server.identity.api.models_collections import (
     CollectionSettingsSetInput,
     CollectionSettingsSetOutput,
@@ -25,9 +28,11 @@ from server.identity.api.models_collections import (
 from server.identity.app import (
     answer_defaults,
     attribution_settings,
+    decision_categories,
     facet_grouping,
     label_settings,
     namespace_lifecycle,
+    per_item_limits,
 )
 from server.identity.domain import settings_preview
 from server.identity.store import collections as collections_repo
@@ -44,17 +49,15 @@ async def handle_collection_settings_set(
     list, the default label or the bots it works for is previewed first: a dry run, or a
     call without the dry run's `preview_sha256`, answers the previews and writes nothing."""
     org, namespace = input.org, input.namespace
-    patch = namespace_lifecycle.patch_of(input)
+    patch = {**namespace_lifecycle.patch_of(input), **decision_categories.patch_of(input)}
     grouping = input.facet_person_grouping
     if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
-    sent = attribution_settings.changes(input) or bool(label_settings.sent(input))
-    if not patch and grouping is None and not sent and not input.dry_run:
-        raise ValidationError("supply at least one collection setting")
-    if not sharing.is_collection(namespace) or sharing.is_personal(namespace):
-        raise ValidationError("collection settings require a non-personal collection")
+    limits = {name: getattr(input, name) for name in LIMIT_NAMES}
+    _refuse_unsettable(input, patch, grouping, limits)
     ch = get_client()
     await namespace_lifecycle.admit(namespace, patch, ch)
+    await decision_categories.admit(patch, ch)
     # `released` starts the opt-out rewrite once the lock is released, even when the label
     # write fails: a task started under the lock would keep its statement bound and
     # sequential reads.
@@ -76,26 +79,33 @@ async def handle_collection_settings_set(
         grouped_was = facet_grouping.policy_of(row)
         regrouped = await facet_grouping.admit(grouping, row, ch)
         await answer_defaults.admit(defaults, row, ch)
+        limited = await per_item_limits.admit(limits, row, ch)
         held = {
             **namespace_lifecycle.stored(row),
+            **decision_categories.stored(row),
             answer_defaults.FIELD: answer_defaults.stored_of(row),
         }
-        changed = regrouped or any(held[key] != value for key, value in patch.items())
+        changed = (
+            regrouped or bool(limited) or any(held[key] != value for key, value in patch.items())
+        )
         if regrouped:
             patch = {**patch, "facet_person_grouping": grouping}
+        patch = {**patch, **limited}  # the limits that change what the row holds
         if opt_out is not None:
             patch, changed = {**patch, **opt_out.column()}, True
         if changed:
             stamp = max(naive_utc_now_seconds(), row["updated_at"])
             new = {**row, **patch, "updated_at": stamp}
-            # A changed opt-out list or person grouping is in the table before the call
-            # answers: the next meeting write or search, through any replica, reads it.
+            # A changed opt-out list, person grouping or per-item limit is in the table
+            # before the call answers: the next meeting write or read, through any
+            # replica, reads it.
+            committed = opt_out is not None or regrouped or bool(limited)
             written = await namespace_rows.write(
                 org,
                 [new],
                 edit=lambda held: held and {**held, **patch},
                 ch=ch,
-                settings=committed_insert_settings() if opt_out is not None or regrouped else None,
+                settings=committed_insert_settings() if committed else None,
             )
             row = written[0] if written else row
             if regrouped:
@@ -119,6 +129,25 @@ async def handle_collection_settings_set(
     return await _answer(input, row, changed, opt_out, labels, verdict)
 
 
+def _refuse_unsettable(
+    input: CollectionSettingsSetInput,
+    patch: dict[str, Any],
+    grouping: Any,
+    limits: dict[str, Any],
+) -> None:
+    """Refuse what this op cannot set: a call that sends no setting and is no dry run, and
+    a namespace that is not a collection or is a personal one."""
+    sent = (
+        attribution_settings.changes(input)
+        or bool(label_settings.sent(input))
+        or any(v is not None for v in limits.values())
+    )
+    if not patch and grouping is None and not sent and not input.dry_run:
+        raise ValidationError("supply at least one collection setting")
+    if not sharing.is_collection(input.namespace) or sharing.is_personal(input.namespace):
+        raise ValidationError("collection settings require a non-personal collection")
+
+
 async def _answer(
     input: CollectionSettingsSetInput,
     row: dict[str, Any],
@@ -138,6 +167,7 @@ async def _answer(
             served["preferred_namespaces"], namespace_lifecycle.reach_of(input.org)
         ),
         archived_down_rank_factor=float32_shown(served["archived_down_rank_factor"]),
+        decision_categories=decision_categories.stored(row)[decision_categories.FIELD],
         attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
         label_preview=labels.preview(verdict.shown) if labels is not None else None,
         label_settings=(
@@ -146,4 +176,6 @@ async def _answer(
             else None
         ),
         label_person_writes=input.label_person_writes,
+        recall_per_item=input.recall_per_item,
+        bulk_per_item=input.bulk_per_item,
     )

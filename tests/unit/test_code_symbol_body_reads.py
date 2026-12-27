@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from server.code.app.symbol.resolve import symbol_body
-from server.code.app.symbol.verify import _body_complete, _subject_bodies
+from server.code.app.symbol.verify import _subject_bodies
 from server.code.store.index import CodeRepo
 from server.settings import settings
 
@@ -18,10 +18,9 @@ class _CH:
         self,
         *,
         rows: list[dict[str, Any]],
-        span: tuple[int, int] | None = None,
         model: str | None = None,
     ):
-        self.rows, self.span = rows, span
+        self.rows = rows
         self.model = model
         self.statements: list[str] = []
 
@@ -39,11 +38,6 @@ class _CH:
         assert "tombstoned_at IS NULL" in sql and "kind != 'class_skeleton'" in sql
         assert "embedding_model = {model:String}" in sql
         return self.rows
-
-    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
-        self.statements.append(" ".join(sql.split()))
-        lo, hi = self.span if self.span else (None, None)
-        return {"lo": lo, "hi": hi}
 
 
 SYM = {"path": "src/a.cpp", "symbol_id": "s1", "start_line": 10, "end_line": 20}
@@ -217,14 +211,12 @@ def test_explicit_provider_overrides_use_the_stored_label_without_construction(
     assert embedder._cached is None
 
 
-def test_the_definition_span_is_complete_only_when_the_chunks_reach_both_ends() -> None:
-    def complete(span: tuple[int, int] | None) -> bool:
-        repo = CodeRepo(_CH(rows=[], span=span))  # type: ignore[arg-type]
-        return asyncio.run(_body_complete(repo, "o", "n", [SYM]))
-
-    assert complete((5, 25)) is True
-    assert complete((12, 25)) is False
-    assert complete(None) is False
+def test_coverage_uses_the_retained_source_read() -> None:
+    text = "source line\n" * 11
+    ch = _CH(rows=[dict(content=text, start_line=10, end_line=20, kind="function")])
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    assert asyncio.run(_subject_bodies(repo, "o", "n", [SYM])) == ([text], True)
+    assert len(ch.statements) == 1
 
 
 def test_a_metadata_span_with_missing_source_cannot_support_a_negative_proof() -> None:
@@ -233,7 +225,6 @@ def test_a_metadata_span_with_missing_source_cannot_support_a_negative_proof() -
             {"content": "first\n", "start_line": 10, "end_line": 10, "kind": "other"},
             {"content": "last\n", "start_line": 20, "end_line": 20, "kind": "other"},
         ],
-        span=(10, 20),
     )
     repo = CodeRepo(ch)  # type: ignore[arg-type]
     bodies, complete = asyncio.run(_subject_bodies(repo, "o", "n", [SYM]))

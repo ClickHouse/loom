@@ -19,6 +19,7 @@ from server.cli import hygiene, instance_export
 from server.core.ch import driver_params
 from server.core.errors import BackendUnavailableError
 from server.core.errors import ValidationError as LoomValidationError
+from server.core.vectors.index.classes import key_text
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers, ledger_reads, replay, saga
 from server.erasure.app.saga_steps import PG_AUTHORITY_STEPS, SESSION_STEPS
@@ -47,6 +48,8 @@ STEP_NAMES = [name for name, _ in SESSION_STEPS if name not in PG_AUTHORITY_STEP
 # The session's tables a ClickHouse-only saga deletes and counts: the message state
 # projection is the Postgres authority's alone.
 CH_SESSION_TABLES = {t: c for t, c in SESSION_TABLES.items() if t != "loom.conversation_states"}
+# The conversation graph and its staging table, which count a session's turns by their key.
+GRAPH_TABLES = ("loom.conversations_hnsw", "loom.conversations_hnsw_staging")
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
 
 
@@ -336,6 +339,33 @@ async def test_the_answer_cache_and_originals_never_wait_for_a_session_saga(
     assert await erasure_ledger.unfinished_since(ORG, since_s=0, margin_s=0, ch=ch) == []  # type: ignore[arg-type]
 
 
+@needs_clickhouse
+async def test_an_org_fence_can_leave_an_abandoned_saga_out(tmp_path: Path) -> None:
+    """Fails when `skip_abandoned` keeps a saga the recovery worker gave up on, or drops
+    a failed one it will still resume."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests"
+        " (id, org, scope_type, scope_value, requester, status, failure_reason) VALUES"
+        " (generateUUIDv4(), {org:String}, 'namespace', 'gone', 'r', 'failed', {reason:String}),"
+        " (generateUUIDv4(), {org:String}, 'namespace', 'retry', 'r', 'failed', 'a step failed')",
+        {"org": ORG, "reason": ABANDONED_REASON_PREFIX + "5)"},
+    )
+
+    async def unfinished(skip_abandoned: bool) -> list[str]:
+        rows = await erasure_ledger.unfinished_since(
+            ORG,
+            since_s=0,
+            margin_s=0,
+            skip_abandoned=skip_abandoned,
+            ch=ch,
+        )
+        return sorted(str(r["scope_value"]) for r in rows)
+
+    assert await unfinished(False) == ["gone", "retry"]
+    assert await unfinished(True) == ["retry"]
+
+
 async def test_a_session_saga_never_holds_back_a_collection_write() -> None:
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -365,8 +395,10 @@ def test_the_census_owners_are_the_session_steps() -> None:
     assert set(owners) == set(STEP_NAMES)
     assert {t for tables in owners.values() for t in tables} == {
         *CH_SESSION_TABLES,
+        *GRAPH_TABLES,
         "loom.instance_transfer_orgs",
     }
+    assert set(owners["class_vectors.drop_conversations"]) == set(GRAPH_TABLES)
 
 
 def test_a_postgres_session_census_counts_the_message_state_projection(
@@ -394,8 +426,8 @@ async def test_the_session_census_counts_the_session_s_rows_only(
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    counted = SESSION_TABLES if postgres else CH_SESSION_TABLES
-    tables = [*SESSION_TABLES, "loom.instance_transfer_orgs"]
+    counted = [*(SESSION_TABLES if postgres else CH_SESSION_TABLES), *GRAPH_TABLES]
+    tables = [*SESSION_TABLES, *GRAPH_TABLES, "loom.instance_transfer_orgs"]
     # The embeddings' Quantized codec is experimental: ClickHouse refuses the table without this.
     ch = KeptCH(
         tmp_path,
@@ -428,6 +460,22 @@ async def test_the_session_census_counts_the_session_s_rows_only(
         " VALUES ('o', {ns:String}, 'other', 's1', now() + INTERVAL 1 DAY)",
         {"ns": NS},
     )
+    # A turn's copy is keyed by its thread id and message id: s1's turn, s10's (whose id
+    # s1's is a prefix of), another namespace's turn of s1, and s1's digest, which a session
+    # erasure leaves.
+    for table in GRAPH_TABLES:
+        for namespace, base, key in (
+            (NS, "conversation_embeddings", key_text("conversation_embeddings", ["s1", "m1"])),
+            (NS, "conversation_embeddings", key_text("conversation_embeddings", ["s10", "m1"])),
+            ("other", "conversation_embeddings", key_text("conversation_embeddings", ["s1", "m1"])),
+            (NS, "session_summaries", key_text("session_summaries", ["a", "u", "s1"])),
+        ):
+            await ch.execute(
+                f"INSERT INTO {table} (org, namespace, embedding_model, base, item_key, version, "
+                "embedding) SELECT 'o', {ns:String}, 'm', {base:String}, {key:String}, 1, "
+                "arrayWithConstant(3072, 0.)",
+                {"ns": namespace, "base": base, "key": key},
+            )
     counts = await erasure_census.table_residue(ORG, "session", _scope(), ch=ch)  # type: ignore[arg-type]
     assert {t: counts[t] for t in counted} == dict.fromkeys(counted, 1)
     assert postgres or "loom.conversation_states" not in counts
@@ -500,7 +548,8 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
     out = await saga.run_saga(
         input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
     )
-    assert out.status == "failed" and out.steps_completed == ["conversations.tombstone"]
+    assert out.status == "failed"
+    assert out.steps_completed == ["class_vectors.drop_conversations", "conversations.tombstone"]
     ran.clear()
     result = recovery.RecoveryResult()
     await recovery._resume_one(

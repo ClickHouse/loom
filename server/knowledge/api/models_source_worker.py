@@ -380,9 +380,10 @@ class KnowledgeSourceWorkerAttention(BaseModel):
     namespace: str
     name: str
     # `needs_reconnect`, `blocked`, `revoked` or `upstream_disabled`; on a `none` answer
-    # also `qualification_required`: a mirrored source whose per-document permissions are
-    # not proven, by a worker that does not put the access probe or after a probe that
-    # failed. Its turns go on, each copy read through its own access list.
+    # also `qualification_required`: a mirrored source other than a push source whose
+    # per-document permissions are not proven, by a worker that does not put the access
+    # probe or after a probe that failed. Its turns go on, each copy read through its own
+    # access list.
     status: str
     # The error code a `blocked` source ended on; '' for another status.
     reason: str = ""
@@ -392,7 +393,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `claimed`: a turn is the caller's; `none`: nothing to do now.
     status: str
     # With `none`: seconds until the caller's next source is due, 15 at least and the
-    # deployment's sync interval at most.
+    # deployment's sync interval at most; 15 to a claim that names a source another turn
+    # of it holds.
     retry_after_s: int = 0
     # With `claimed`: the turn's proof, sent with every commit. A secret of the turn.
     claim: str = ""
@@ -1084,8 +1086,7 @@ class _TurnCall(BaseModel):
 
 class KnowledgeSourceWorkerDocument(BaseModel):
     """The fields of one uploaded document: a put's, and each entry's of a put_batch,
-    which widens `mime_type` and `payload_encoding` to a document type's bytes. Each of
-    the two names the encodings it takes."""
+    which widens `mime_type` to a document type's bytes."""
 
     model_config = _PRIVATE
 
@@ -1154,7 +1155,11 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         f"(`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as "
         "invalid input.",
     )
-    payload_encoding: str = Field("identity", description="How `payload` carries the text.")
+    # Every encoding an upload may name; a put narrows it, and a put_batch entry
+    # redeclares it with its own description.
+    payload_encoding: Literal["identity", "gzip", "base64"] = Field(
+        "identity", description="How `payload` carries the text."
+    )
     access: AccessListIn | None = Field(
         None,
         description="Who may read the document, as the upstream listed it: required on a "
@@ -1452,15 +1457,17 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     it alone would be refused with; `BATCH_SPLIT` when the embedder refused a window of
     several entries as too long, or when the texts of the entries up to it pass
     32,000,000 bytes: send it and the rest in smaller batches; and a dependency's code
-    (the extractor, the embedder or a store) with `retry_after_s`), and `not_attempted`
-    for every entry after it, which nothing wrote. A copy that holds the entry's text
-    under another revision, or a list due a refresh, is written whole and answers
-    `stored`, where a put rewrites its row alone and answers `unchanged`. A document type
-    whose stored copy holds the same bytes, revision and title answers `unchanged` and is
-    not extracted. Send each call with an Idempotency-Key (`_idempotency_key` over MCP)
-    that names this batch of this turn: a call sent again with its key answers what the
-    first answered and writes nothing. 409 CLAIM_LOST when the claim is not current before
-    any entry is answered, and for any caller but the source's worker subject."""
+    (the extractor, the embedder or a store) with `retry_after_s`) and, but for
+    `BATCH_SPLIT`, the class of that failure in `category` and `retryable`, and
+    `not_attempted` for every entry after it, which nothing wrote. A copy that holds the
+    entry's text under another revision, or a list due a refresh, is written whole and
+    answers `stored`, where a put rewrites its row alone and answers `unchanged`. A
+    document type whose stored copy holds the same bytes, revision and title answers
+    `unchanged` and is not extracted. Send each call with an Idempotency-Key
+    (`_idempotency_key` over MCP) that names this batch of this turn: a call sent again
+    with its key answers what the first answered and writes nothing. 409 CLAIM_LOST when
+    the claim is not current before any entry is answered, and for any caller but the
+    source's worker subject."""
 
     model_config = _PRIVATE
 
@@ -1497,6 +1504,15 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     error_code: str = ""
     # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
     retry_after_s: int = 0
+    # With `failed`: whose move the failure is, as an error with that code is classed:
+    # `input`, `auth`, `capacity`, `dependency`, `configuration` or `internal`; a
+    # dependency that cannot answer now is `dependency` whatever its code. '' with
+    # `BATCH_SPLIT`, the worker's cue to send smaller batches and no error a caller sees,
+    # which has no class.
+    category: str = ""
+    # With `failed`: whether the entry sent again unchanged can succeed later, after
+    # `retry_after_s` when that is above 0.
+    retryable: bool = False
     # The entry's declared links not kept, malformed or over a bound, and its copy's
     # links its derive held back (`item_links.HELD_BACK`) or whose attribute or address
     # the write found not of its type.

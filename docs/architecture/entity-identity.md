@@ -339,12 +339,13 @@ and the turn backfill, before its insert. The backfill never changes a stored te
 map whose text the opt-out list would change keeps its listed participants for the
 stored-map rewrite to relabel, and stamps none of them. A move's copy, a carried rewrite
 of the same text, an upload and a source worker's transcript or recording store the keys
-their map holds, so a moved copy never links through its new namespace's identity streams. Nothing is stamped until
-every live replica runs migration 395 (`person_identity.identities_open`), so every
-replica that may answer a speaker preview finds the keys. A map written before then holds
-no keys until its item is written again: nothing stamps stored maps afresh. A map is never
-refused or deferred for its identities: when the entity hash key cannot load, it is stored
-without keys, and when the record read fails, its participants keep their emails' keys
+their map holds, so a moved copy never links through its new namespace's identity
+streams. Nothing is stamped until every live replica runs migration 395
+(`person_identity.identities_open`), so every replica that may answer a speaker preview
+finds the keys. A map written before then holds no keys until its item is written again:
+nothing stamps stored maps afresh. A map is never refused or deferred for its
+identities: when the entity hash key cannot load, it is stored without keys, and when
+the record read fails, its participants keep their emails' keys
 (`loom.person.identified` counts each case).
 
 An account's keys come from the directory (`identify_principal`): the keys of every
@@ -731,8 +732,9 @@ A namespace's pass reads from its watermark, a `code_index_state` row
 mention address it read and the `(version, kind, key)` of the last record. One write gives many
 rows one version, so a window ends at a row, not at a version, and the next pass reads on from
 that row. A window leaves out rows less than 2 minutes old, since such a row may still land
-behind one already read (a slow insert, a replica behind); they wait for a later pass. Both
-windows read with sequential consistency:
+behind one already read (a slow insert, a replica behind); they wait for a later pass. The
+watermark is read with sequential consistency, since the window before may have moved it a moment
+ago on another replica, and so are both windows:
 
 1. **Mentions.** The entity addresses the namespace's live `mentions` links wrote since the
    watermark, at most 2,000 a pass. An address that an alias row or a record key of the namespace

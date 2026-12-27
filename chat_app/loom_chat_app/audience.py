@@ -208,6 +208,26 @@ def withheld_note_due(answer: AnswerResult, res: Resolution) -> bool:
     return res.rule != "direct" and asker_note({"coverage": answer.coverage}) is not None
 
 
+def screen_withheld_entry(answer: AnswerResult) -> str:
+    """The entry that tells the asker alone why Loom's outbound screen held the answer back
+    from the conversation: `withheld_by_screen_block` when it found what the organization
+    keeps out of shared conversations, `withheld_by_screen` when it could not check the
+    answer, or a value this app does not know; '' for an answer it did not withhold, one
+    with text or whose coverage counts nothing withheld by the screen. Neither entry names
+    a count or what was found."""
+    if answer.text.strip():
+        return ""
+    withheld = (answer.coverage or {}).get("withheld")
+    counts = withheld if isinstance(withheld, Mapping) else {}
+    if _as_count(counts.get("screen")) <= 0:
+        return ""
+    return "withheld_by_screen_block" if answer.screen_withheld == "block" else "withheld_by_screen"
+
+
+def _as_count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def readers(members: Iterable[Person]) -> list[Person]:
     """The members who read what is posted in their conversation: neither bots nor
     deactivated accounts."""
@@ -398,7 +418,7 @@ class MembershipCheck:
         group: str,
         *,
         request_id: str,
-        kind: ConversationKind | None = None,
+        private_now: bool = False,
     ) -> MemberResult:
         """`ok`; `became_public` for a conversation now public; `guest_member` when a
         guest of the workspace is a member, whose answer goes to the asker alone whatever
@@ -406,13 +426,13 @@ class MembershipCheck:
         when Loom finds one outside the group or names none; `platform_failed` when the
         platform did not answer or listed no reader (`NO_READERS`), and `lookup_failed`
         when Loom did not. The members a check reads are kept as `Directory.members`
-        keeps them. `kind`: the conversation's kind as the platform answered it just now;
-        the check is then made now whatever is kept, kept in its place, and reads the
-        conversation no more."""
-        if kind is None and (kept := self._results.get((ref, group))) is not None:
+        keeps them. `private_now`: the platform answered just now that the conversation is
+        private; the check is then made now whatever is kept, kept in its place, and reads
+        the conversation no more."""
+        if not private_now and (kept := self._results.get((ref, group))) is not None:
             return kept
         try:
-            result = await self._check(ref, group, request_id, kind)
+            result = await self._check(ref, group, request_id, private_now)
         except (PlatformError, LoomFailure) as e:
             logs.warning("membership_check_failed", error=e.code, request_id=request_id)
             return _PLATFORM_FAILED if isinstance(e, PlatformError) else _LOOKUP_FAILED
@@ -420,9 +440,9 @@ class MembershipCheck:
         return result
 
     async def _check(
-        self, ref: ConversationRef, group: str, request_id: str, kind: ConversationKind | None
+        self, ref: ConversationRef, group: str, request_id: str, private_now: bool
     ) -> MemberResult:
-        if (kind or (await self._adapter.conversation(ref)).kind) == "public":
+        if not private_now and (await self._adapter.conversation(ref)).kind == "public":
             return MemberResult(False, "became_public")
         people = readers(await self._directory.members(ref, fresh=True))
         if not people:

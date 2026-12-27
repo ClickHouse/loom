@@ -73,11 +73,17 @@ def test_literal_complete_reads_each_literal_and_fails_open(monkeypatch) -> None
 
     monkeypatch.setattr(le, "fetch_turns_with_literal", _fetch)
     out = asyncio.run(
-        le.literal_complete(_SI(), "How many events are happening in Chicago?", [], max_hits=40)
+        le.literal_complete(
+            _SI(), "How many events are happening in Chicago?", [], max_hits=40, held_out=True
+        )
     )
     assert calls == ["Chicago"] and len(out) == 1
     assert (
-        asyncio.run(le.literal_complete(_SI(), "How many birthdays in summer?", [], max_hits=40))
+        asyncio.run(
+            le.literal_complete(
+                _SI(), "How many birthdays in summer?", [], max_hits=40, held_out=True
+            )
+        )
         == []
     )
 
@@ -86,6 +92,10 @@ def test_literal_complete_reads_each_literal_and_fails_open(monkeypatch) -> None
 
     monkeypatch.setattr(le, "fetch_turns_with_literal", _boom)
     assert (
-        asyncio.run(le.literal_complete(_SI(), "How many events in Chicago?", [], max_hits=40))
+        asyncio.run(
+            le.literal_complete(
+                _SI(), "How many events in Chicago?", [], max_hits=40, held_out=True
+            )
+        )
         == []
     )

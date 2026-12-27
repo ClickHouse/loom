@@ -31,6 +31,7 @@ from server.core.vectors.index.classes import Method, VectorClass
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_BUILDS_SETTING,
+    VECTOR_MIN_CHUNKS_SETTING,
     VECTOR_ORG_BUILDS_SETTING,
     VECTOR_ORG_SHARE_SETTING,
 )
@@ -76,6 +77,12 @@ _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
 # Refusals of a set, raised before any write.
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
+# An agent's conversations are a partition of the namespace's conversation graph, which
+# one build fills for every agent at once: the graph is set for the whole namespace.
+AGENT_GRAPH: Final = (
+    "An agent's conversations are read from the namespace's HNSW graph, which holds every "
+    "agent's. Set HNSW for the whole namespace (scope ''); an agent's scope takes a scan."
+)
 BUDGET_EXCEEDED: Final = (
     "This build needs {size} of loaded memory, past the deployment's index memory "
     f"budget ({VECTOR_BUDGET_SETTING}). Ask a platform admin to raise it, or move another "
@@ -98,14 +105,6 @@ RESERVED: Final = (
     "rows. It takes no graph or cluster index."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
-# The namespace's state that refuses clusters (`not_eligible`): partitions that may hold
-# a graph's rows, which nothing drops once the method row names `ivf`, and a state that
-# could not be read.
-GRAPH_IN_PLACE: Final = (
-    "This namespace may still hold an HNSW graph, which IVF would not drop. IVF can be set "
-    "a few minutes after a scan method is set, once the index worker has dropped the graph."
-)
-INDEX_STATE_UNREAD: Final = "This namespace's vector index state could not be read."
 
 # The reasons a scope's status can carry besides the read path's skip words.
 REASON_ERASURE: Final = "erasure"
@@ -114,6 +113,13 @@ REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
 REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
 REASON_DELETES_PENDING: Final = "deletes_pending"
+# A documents whole-namespace scope that follows the class default, a graph, with no
+# build asked for: below the graph minimum (the read path's `below_min_size`), or past
+# it while a source of the namespace has not completed its first full listing or while
+# its graph would pass the memory budget or the org's share of it.
+REASON_BELOW_MIN: Final = vi.SKIP_BELOW_MIN
+REASON_BACKFILL_PENDING: Final = "backfill_pending"
+REASON_OVER_BUDGET: Final = "over_budget"
 # The warning of a scope the upgrade kept on its scan although it holds the graph
 # minimum's chunks: its class default would serve it a graph.
 KEPT_BY_UPGRADE: Final = "kept_by_upgrade"
@@ -199,6 +205,21 @@ DETAIL: Final[Mapping[str, str]] = {
         "No build begins for a scope that follows the class default, {configured}; "
         "{serving} serves until {configured} is set for it."
     ),
+    REASON_BELOW_MIN: (
+        "This namespace holds fewer chunks than a graph pays off from "
+        f"({VECTOR_MIN_CHUNKS_SETTING}); {{serving}} serves, and the graph is built on "
+        "its own once the namespace passes that size."
+    ),
+    REASON_BACKFILL_PENDING: (
+        f"This namespace is past the graph minimum ({VECTOR_MIN_CHUNKS_SETTING}); "
+        "{serving} serves until each of its sources has completed its first full "
+        "listing, and the graph is built on its own then."
+    ),
+    REASON_OVER_BUDGET: (
+        f"This namespace is past the graph minimum ({VECTOR_MIN_CHUNKS_SETTING}), and its "
+        f"graph would pass {VECTOR_BUDGET_SETTING} or {VECTOR_ORG_SHARE_SETTING}; "
+        "{serving} serves, and the graph is built on its own once it fits."
+    ),
     REASON_DELETES_PENDING: (
         "The build waits for ClickHouse to apply {deletes} deletes of the rows it moved "
         "into their clusters."
@@ -208,6 +229,10 @@ DETAIL: Final[Mapping[str, str]] = {
         "class default ({default}) to adopt it."
     ),
     "not_built": "The graph is not built; {serving} serves until it is.",
+    "moving": (
+        "The index worker checks the recall of {configured} on this namespace before "
+        "searches move to it; {serving} serves until it passes."
+    ),
     "failed": "The build failed; {serving} keeps serving.",
     "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
@@ -297,6 +322,13 @@ def unavailable(cls: VectorClass, method: Method) -> str:
     return METHOD_UNAVAILABLE.format(cls=cls, method=words(method))
 
 
+def agent_graph(scope: str, requested: str) -> str:
+    """The refusal of `hnsw` asked for an agent's scope (`AGENT_GRAPH`): no build fills
+    one agent's partition alone, so the scope would wait for a graph forever; '' for any
+    other scope or method."""
+    return AGENT_GRAPH if requested == vi.HNSW and scope.startswith(_AGENT_PREFIX) else ""
+
+
 def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Method:
     """The method a set asks for: `brute_force` is the class's scan method, `default`
     the class default."""
@@ -370,13 +402,13 @@ class Facts(NamedTuple):
     budget_read: bool
 
 
-def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
+def refusal(facts: Facts, method: Method) -> str:
     """Why `method` may not be set for a namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
-    a reserved name, an unread budget, in that order. `ivf`: a reserved
-    name, an unread budget, then a graph that may still be in place (`graph_in_place`,
-    None while the namespace's state could not be read). A budget or share the change
-    would pass depends on the change, so it is no refusal here: the set answers it."""
+    a reserved name, an unread budget, in that order. `ivf`: a reserved name, then an
+    unread budget. A graph in place is none: the move keeps it serving until its check
+    passes, and the index build drops it then. A budget or share the change would pass
+    depends on the change, so it is no refusal here: the set answers it."""
     if method == vi.HNSW:
         if facts.clickhouse_version is None:
             return VERSION_UNREAD
@@ -387,11 +419,6 @@ def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str
             return RESERVED
         if not facts.budget_read:
             return BUDGET_UNREAD
-    if method == vi.IVF:
-        if graph_in_place is None:
-            return INDEX_STATE_UNREAD
-        if graph_in_place:
-            return GRAPH_IN_PLACE
     return ""
 
 

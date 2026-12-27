@@ -450,6 +450,44 @@ async def owned_end_rows(
     return rows
 
 
+# The owners of one asserter's live links of the given relations that end at an address,
+# in every namespace: the key prefix (org, end_key, relation, direction) bounds the read.
+_HOLDERS_AT: Final = (
+    "SELECT DISTINCT namespace, owner_uri "
+    f"FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key = {key:UInt64} "
+    "AND relation IN {relations:Array(String)} AND direction = 'in' "
+    "AND asserter = {asserter:String} AND removed = 0 "
+    "ORDER BY namespace, owner_uri LIMIT {limit:UInt32}"
+)
+
+
+async def holders_at(
+    org: str,
+    address: str,
+    *,
+    relations: Sequence[str],
+    asserter: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """The (namespace, owner) of each item whose live link of `relations`, asserted by
+    `asserter`, ends at `address`, in any namespace and whatever its labels, `limit` at
+    most, on every replica's writes: the owners a write of `address`'s removal rewrites."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            _HOLDERS_AT,
+            params={
+                "org": org,
+                "key": key(org, address),
+                "relations": list(relations),
+                "asserter": asserter,
+                "limit": limit,
+            },
+        )
+    return [(str(r["namespace"]), str(r["owner_uri"])) for r in rows]
+
+
 ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
 # The live aliases of entity addresses under the given alias keys, in the given namespaces
 # only: the `(org, alias_key, namespace)` prefix of the table's key, so a row of another
@@ -627,6 +665,42 @@ async def insert_aliases(rows: list[dict[str, Any]], *, ch: _CHClient | None = N
 
 async def insert_derivations(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     await (ch or _default_client()).insert(DERIVATION_TABLE, rows)
+
+
+# An owner's record written again under other label columns, every other column kept, at a
+# version past its own. The filter is the inner read's: the outer one replaces columns.
+_RELABEL_RECORD: Final = f"""INSERT INTO {DERIVATION_TABLE}
+SELECT * REPLACE ({{label_set_id:UInt64}} AS label_set_id,
+                  {{reach_removed:Array(String)}} AS reach_removed,
+                  greatest(version + 1, {{now_ns:UInt64}}) AS version)
+FROM (SELECT * FROM {DERIVATION_TABLE} FINAL
+      WHERE org = {{org:String}} AND namespace = {{ns:String}} AND source_uri = {{uri:String}})"""
+
+
+async def relabel_record(
+    org: str,
+    namespace: str,
+    uri: str,
+    *,
+    label_set_id: int,
+    reach_removed: Sequence[str],
+    now_ns: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """The derivation record of `uri` written again with the label columns given, every
+    other column kept, at a version past its own and `now_ns`; nothing when it has none.
+    The record is read on every replica's writes: one a replica behind it answered would
+    write an older version past every other."""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "uri": uri,
+        "label_set_id": label_set_id,
+        "reach_removed": list(reach_removed),
+        "now_ns": now_ns,
+    }
+    with sequential_reads():
+        await (ch or _default_client()).execute(_RELABEL_RECORD, params)
 
 
 class DerivationRecord(NamedTuple):
@@ -1456,7 +1530,9 @@ class CandidateFilter:
     """The documents a `not_linked` filter reads as candidates: the live documents of
     `namespaces` that pass each search filter a document row answers as its chunks do. A
     filter left out here, or one a row answers more widely, keeps more candidates, never
-    fewer than the search's legs read."""
+    fewer than the search's legs read. A read of mirrors also takes the two terms a
+    mirror's discovery statements take (`source_tags`, `access_keys`); neither admits a
+    copy, which the reader's check decides."""
 
     namespaces: tuple[str, ...]
     # Where the sources a source filter selected keep their documents, `(namespace,
@@ -1469,6 +1545,12 @@ class CandidateFilter:
     created: DateRange | None = None
     # The kinds `dated` compares by their creation time when they record one.
     created_kinds: tuple[str, ...] = ()
+    # A read of mirrors: the `source-id:` tags of the sources whose copies it keeps;
+    # empty = no such term.
+    source_tags: tuple[str, ...] = ()
+    # A read of mirrors: the stored keys that may admit the reader
+    # (`ReadPlan.discovery_keys`), a narrowing that admits nobody; None = no such term.
+    access_keys: tuple[str, ...] | None = None
 
 
 # A document's creation time as its source recorded it, NULL when it records none: the
@@ -1485,6 +1567,12 @@ def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
         where.append(tag_where(f.tags, params))
     if prefixes := documents.prefix_term(params, f.uri_prefixes):
         where.append(prefixes)
+    if f.source_tags:
+        where.append("hasAny(tags, {w_source_tags:Array(String)})")
+        params["w_source_tags"] = list(f.source_tags)
+    if f.access_keys is not None:
+        where.append("hasAny(access_keys, {w_acl_keys:Array(String)})")
+        params["w_acl_keys"] = list(f.access_keys)
     for side, op in (("since", ">="), ("until", "<=")):
         if f.dated is not None and (bound := getattr(f.dated, side)) is not None:
             # A document whose source records no date is dated by its write time, which
@@ -1517,7 +1605,8 @@ async def witness_candidates(
     """The next `n` candidates of `f` in key order after `after`, `(namespace,
     source_uri)`, with the columns a reader's check reads: one key range of
     `loom.documents` under the request's label scope over `f.namespaces`, less the
-    copies `exclude` leaves out (`copy_freshness.Withheld.sql`)."""
+    copies `exclude` leaves out (`copy_freshness.Withheld.sql`). Over mirrors, `f` names
+    the sources whose copies the read keeps and the stored keys that may admit the reader."""
     if not f.namespaces:
         return []
     params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}

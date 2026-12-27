@@ -14,6 +14,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import class_index
 from server.memory.domain.labels import derivable
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.provenance import copied_of
@@ -107,10 +108,11 @@ def _verified(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
-    scope: LabelScope | None = None,
+    scope: LabelScope | None,
 ) -> list[dict[str, Any]]:
     """The digests of `rows` whose every fact is its source head's current text. A source
-    head `_usable` refuses counts as missing, so the digest is withheld whole."""
+    head `_usable` refuses counts as missing, so the digest is withheld whole. `scope` has
+    no default, as on `current_summary_sources`: each call names whose reads it checks."""
     now = naive_utc_now()
     result = []
     for row in rows:
@@ -324,11 +326,12 @@ async def _send_fenced(
         wait_s=refusals._admission_wait_s(),
     ) as mark:
         heads = await _source_heads(ch, batch, org=org, namespace=namespace)
-        admitted = _verified(batch, heads, org=org, namespace=namespace)
+        admitted = _verified(batch, heads, org=org, namespace=namespace, scope=None)
         await refusals.check_clickhouse(ch, [policy_row(r) for r in admitted])
         if not admitted:
             return 0
         mark(True)
+        await class_index.write_rows("session_summaries", admitted, ch=ch)
         await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
         mark(False)
     return len(admitted)
@@ -367,7 +370,7 @@ async def _send_delivered(
             for key, row in current.items()
             if key in durable and pg_memory.unchanged(durable[key], row)
         }
-        admitted = _verified(batch, heads, org=org, namespace=namespace)
+        admitted = _verified(batch, heads, org=org, namespace=namespace, scope=None)
         await refusals.check_postgres(conn, [policy_row(r) for r in admitted])
         if not admitted:
             return 0
@@ -388,6 +391,7 @@ async def _send_delivered(
     # On a replicated ClickHouse the insert commits its unconfirmed markers before it
     # returns, as any direct write does (`unconfirmed.mark_direct`).
     with rmt_carry.under_lease(deadline):
+        await class_index.write_rows("session_summaries", admitted, ch=ch)
         await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
     await pg.execute(_CLOSE_DELIVERY, org, namespace, token)
     return len(admitted)

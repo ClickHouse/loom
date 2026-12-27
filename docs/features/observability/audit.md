@@ -118,7 +118,8 @@ Grant `loom.audit_log` like the data it describes.
 
 `namespace.register` creates a namespace or writes the settings of a registered one, and
 its row says which. Its `audit_subject` keeps the input as above, each attribution opt-out
-list as how many people it names, and adds two values of the answer. `registered` is false
+list as how many people it names and each list of namespaces the call sends as how many it
+names, with no length of either, and adds two values of the answer. `registered` is false
 when the call wrote nothing: a dry run, or a previewed change sent without
 `preview_sha256`, whose input holds `dry_run` false. `created` is true when the call
 created the namespace, and false when it wrote nothing or wrote a registered namespace's
@@ -134,6 +135,13 @@ creation. A namespace a first write registered has no creation in the log either
 write leaves no `namespace.register` row, and the call that completes its registration
 writes a registered namespace's settings. A call that registers a deleted namespace again
 reads as a change too.
+
+The lists of namespaces are `default_label`, `preferred_namespaces` and
+`assistant_default_namespaces`: one the call sends is kept as how many namespaces it names,
+0 for an empty list, and one it leaves out as null. The row of `collection.settings_set`
+keeps its lists the same way. The ledger row of either call and that row's digest are
+built without those lists and the opt-out lists
+([ledger arguments](../../architecture/security.md#secrets)).
 
 The ops that change how an org's people and services sign in, its org admins, its identity
 source and its default retention, and a live source's removal, declare an `audit_subject`
@@ -319,6 +327,13 @@ kind, and every subject without the labels of the rows it names (`row_labels`), 
 recomputed from those rows can differ from the stored one. So does one
 from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name.
 `loom compliance verify-chain` checks the stored rows.
+
+`audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
+subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
+source, a label change's namespaces, a repository group's members, a trunk access
+change's branches) answers `row_hash` as `''`. A row returned as stored, or without its
+labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
+an evidence pack answer no `row_hash`.
 
 ## Per-row hashes and checkpoints
 
@@ -559,6 +574,12 @@ caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the m
 `code.repo.set_access` row on a trunk names in `applied_to` only the branches it changed
 that `code.repos` lists to the caller and counts the others in `hidden_branches`
 ([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
+A `namespace.label_settings` row names in `default_label`, before and after, only the
+label namespaces the caller reads, in stored order, and counts the others beside each
+list in `default_label_hidden`, as the settings read does; a row that leaves a name out
+carries its `preview_sha256`, which covers the names, as `{"chars": 64}`
+([default label](../../architecture/labels.md#setting-it)). `erasure.export` and the
+audit tail of `namespace.snapshot` answer the same way.
 A row that names a labelled row, one stored apart because a bot wrote it from a restricted
 read, is listed only to a caller who reads that row, by `audit.list`, `erasure.export`,
 the audit tail of `namespace.snapshot` and the audit chain of `memory.lineage` alike, and
@@ -739,18 +760,18 @@ Who reads which receipts:
 - A namespace's admin reads that namespace's receipts. Naming a namespace the caller reads
   but does not administer is refused with 403; naming one it cannot read returns the empty
   page, as a namespace that does not exist does.
-- With no `namespace`, the caller reads every namespace of the org it administers. A platform
-  admin reads every namespace `audit.list` shows it. An org admin reads the org's namespaces
-  less the restricted namespaces, repositories and collections it does not administer: a
-  restricted namespace needs its direct admin grant and a token that names it, and a
-  collection an admin grant in its tree. A token of the org with the admin role and a claim
-  of `*` reads the same view: the claim makes it admin of every namespace it reaches. So does
-  an org admin's token with a claim of `*` that its principal does not use itself, such as a
-  session of another application or a call acting for another subject. Such a token also
-  leaves out each namespace it names where the person's grant is below admin, as that grant
-  caps the claim there. Any other caller, a token scoped to namespaces or made from another
-  token included, reads the namespaces its grants or token make it admin of. A caller who
-  administers no namespace of the org is refused with 403.
+- With no `namespace`, the caller reads every namespace of the org it administers. A
+  platform admin reads every namespace `audit.list` shows it. An org admin reads the org's
+  namespaces less the restricted namespaces, repositories and collections it does not
+  administer: a restricted namespace needs its direct admin grant and a token that names it
+  or a sign-in, and a collection an admin grant in its tree. A token of the org with the
+  admin role and a claim of `*` reads the same view: the claim makes it admin of every
+  namespace it reaches. So does an org admin's token with a claim of `*` that its principal
+  does not use itself, such as a session of another application or a call acting for another
+  subject. Such a token also leaves out each namespace it names where the person's grant is
+  below admin, as that grant caps the claim there. Any other caller, a token scoped to
+  namespaces or made from another token included, reads the namespaces its grants or token
+  make it admin of. A caller who administers no namespace of the org is refused with 403.
 - A write claim (`ns_write`) that names namespaces keeps a token's admin authority to them,
   a platform or org admin's too: with no `namespace`, the token reads those of them it can
   read and the namespaces its grants make it admin of, and no private receipts.

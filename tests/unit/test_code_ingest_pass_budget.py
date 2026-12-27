@@ -500,6 +500,9 @@ def test_the_bootstrap_slice_stops_starting_rounds_at_the_budget_and_its_cursor_
         async def get_state(self, org: str, ns: str, key: str) -> str:
             return self.state.get(key, "")
 
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            return {key: self.state.get(key, "") for key in keys}
+
         async def set_state(
             self, org: str, ns: str, key: str, value: str, detail: str = ""
         ) -> None:
@@ -928,19 +931,24 @@ def test_a_spent_budget_keeps_the_owed_record_and_cuts_the_walk_at_the_retiremen
 
 
 class _PendingRepo(_OwedRepo):
-    """An entry whose dependents queue holds `pending` and which has `scans` saved
-    lookups."""
+    """An entry whose dependents queue holds `pending`, which has `scans` saved lookups
+    and, with `lap`, a lap."""
 
-    def __init__(self, pending: list[str], scans: int = 0) -> None:
+    def __init__(self, pending: list[str], scans: int = 0, lap: bool = False) -> None:
         super().__init__()
         self.pending = list(pending)
         self.scans = scans
+        self.lap = lap
         self.sequential: list[bool] = []
 
     async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
         self.state_reads += 1
         self.sequential.append(sequential_reads_active())
-        counts = {"dependents_pending": len(self.pending), "dependents_scans": self.scans}
+        counts = {
+            "dependents_pending": len(self.pending),
+            "dependents_scans": self.scans,
+            "dependents_rederive": int(self.lap),
+        }
         return {key: str(counts[key]) for key in keys if counts.get(key)}
 
 
@@ -1006,12 +1014,17 @@ def test_entries_with_queued_dependents_drain_before_any_walk_each_in_an_equal_s
     assert not result.partial
 
 
-def test_an_entry_owes_the_drain_while_paths_or_lookups_are_queued_from_one_read(
+def test_an_entry_owes_the_drain_while_paths_lookups_or_a_lap_are_queued_from_one_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
-    for pending, scans, owes in ((["src/a.py"], 0, True), ([], 2, True), ([], 0, False)):
-        repo = _PendingRepo(pending, scans=scans)
+    for pending, scans, lap, owes in (
+        (["src/a.py"], 0, False, True),
+        ([], 2, False, True),
+        ([], 0, True, True),
+        ([], 0, False, False),
+    ):
+        repo = _PendingRepo(pending, scans=scans, lap=lap)
         assert asyncio.run(w._owes_drain(_plan(repo))) is owes
         assert repo.sequential == [True], "one read that sees the pass's own writes"
 
@@ -1032,14 +1045,18 @@ def test_an_entry_owes_the_drain_while_paths_or_lookups_are_queued_from_one_read
     assert asyncio.run(w._owes_drain(_plan(off))) is False and off.state_reads == 0
 
 
-def test_the_drain_leg_takes_the_heal_budget_within_its_share(
+def test_the_drain_leg_takes_its_own_budget_within_its_share(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The drain leg re-extracts up to `code_ingest_dependents_drain_per_pass` paths, not
+    the reconciliation's heal batch."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 7)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 200)
     calls = _wire_drain(monkeypatch)
     result = ingest_budget.CodeIngestResult()
     turn = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
     asyncio.run(w._drain_leg(_plan(_PendingRepo(["src/a.py", "src/b.py"])), result, turn))
-    assert calls == [(int(settings.code_reconcile_heal_per_pass), 1e12)]
+    assert calls == [(7, 1e12)]
     assert result.dependents_drained == 2
 
 

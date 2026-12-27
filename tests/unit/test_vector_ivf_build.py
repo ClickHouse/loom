@@ -38,7 +38,7 @@ import pytest
 
 from server.core import ch_params, governance_journal, instances, org_registry
 from server.core.governance_journal import GovernanceBypass
-from server.core.vectors.index import budget, build, ivf, methods
+from server.core.vectors.index import budget, build, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
@@ -47,7 +47,6 @@ from server.erasure.store import steps_memory
 from server.knowledge.app import vector_ivf_build as ivf_build
 from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain import vector_copy
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
 from server.settings import settings
 from server.workers import pass_context
@@ -814,6 +813,30 @@ async def test_no_turn_with_every_index_turned_off(
         vi.RECALL_CHECK_FAILED,
         vi.DELETES_UNAPPLIED,
     }
+
+
+@pytest.mark.parametrize("value", [vi.QUEUED, vi.VERIFYING, vi.FAILED, vi.READY])
+async def test_no_turn_for_a_move_to_ivf_until_the_graph_build_turned_it_off(
+    world: Any, value: str
+) -> None:
+    """A move's `build` row is the move check's, and once it passed the graph build's,
+    which drops the graph it moved from and writes `off`: the `ivf` build begins only
+    after that."""
+    w = world()
+    served = vi.IVF if value == vi.READY else vi.HNSW
+    moved = w.state(build=value, detail={"method": vi.IVF, vi.SERVING: served})
+    assert await ivf_build.run_once(_after([moved])) == {}
+    assert w.writes == []
+
+
+async def test_no_turn_over_a_graph_row_written_over_a_move_to_ivf(world: Any) -> None:
+    """A graph turn that read the state before a set to `ivf` may write its row over the
+    move's: the graph build queues that move again (`build.lost_move`), and the `ivf`
+    build begins over no row but none, `off` and its own."""
+    w = world()
+    graph = {"reset": 0, "model": "m", "width": 4, vi.GRAPH_BYTES: 10}
+    assert await ivf_build.run_once(_after([w.state(build=vi.READY, detail=graph)])) == {}
+    assert w.writes == []
 
 
 async def test_no_turn_beside_a_process_below_the_centroids_migration(

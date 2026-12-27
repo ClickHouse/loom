@@ -1,16 +1,24 @@
-import { memo, useId, useLayoutEffect, useRef } from "react";
+import { type CSSProperties, memo, useId, useLayoutEffect, useRef } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import type { ConfirmAnswer, InheritedAction, OntologyEntry } from "../../api/structure";
+import {
+  type ConfirmAnswer,
+  type InheritedAction,
+  isOrgScope,
+  type OntologyEntry,
+  scopeWords,
+  starterOf,
+} from "../../api/structure";
 import { ListRow, ListTime, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { RowMenu, type RowMenuItem } from "../../components/ui/RowMenu";
 import { kindLabel, statusWord, termKey } from "../../flows/TermDialog";
-import { docsText, type DocsTextKey } from "../../lib/docsText";
+import { docsText, type DocsTextKey, shortCommit } from "../../lib/docsText";
 import { fmtInt } from "../../lib/format";
 import { entityKindNamed, entitySummary } from "../EntityKindEditor";
 import { CodeRefChip, refParts } from "./CodeRefChip";
 import { inheritedActions } from "./InheritedActions";
+import { orgChangedCopy } from "./OrgChangeDialog";
 import { StaleTermPanel, confirmedLine, lastConfirmation } from "./StaleTermPanel";
 
 /** The role reason a change is unavailable with; null where the caller may make it. */
@@ -28,7 +36,37 @@ export interface Settled {
 }
 
 /** A status write a row makes, and how its toast words the answer. */
-export type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pending";
+export type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pending" | "own";
+
+/** Where a file or a starter last set the term, as its row says it; "" for a term no file
+ *  or starter set. */
+export function sourceLine(source: string | undefined): string {
+  if (!source) return "";
+  const starter = starterOf(source);
+  if (starter !== null) return docsText("ui.structure.source_starter", { starter });
+  if (!source.startsWith("file:")) return "";
+  const label = source.slice(5);
+  if (!label) return docsText("ui.structure.source_file_unnamed");
+  // A commit is hex after the last `@`; a label may hold an `@` of its own.
+  const at = label.lastIndexOf("@");
+  const commit = at > 0 ? label.slice(at + 1) : "";
+  if (/^[0-9a-f]{7,40}$/.test(commit))
+    return docsText("ui.structure.source_file_at", { source: label.slice(0, at), commit: shortCommit(commit) });
+  return docsText("ui.structure.source_file", { source: label });
+}
+
+/** An org term's reach, as a list asked with it counts it: how many namespaces keep a copy,
+ *  hide it and hold one of its spellings, or that none does; "" for a term listed without. */
+export function reachCounts(e: OntologyEntry): string {
+  if (!e.copied_in && !e.hidden_in && !e.shadowed_in) return "";
+  const parts = [
+    [e.copied_in, "ui.structure.reach_copied"],
+    [e.hidden_in, "ui.structure.reach_hidden"],
+    [e.shadowed_in, "ui.structure.reach_shadowed"],
+  ] as const;
+  const said = parts.filter(([n]) => n?.total).map(([n, key]) => docsText(key, { n: fmtInt(n?.total ?? 0) }));
+  return said.length ? said.join(", ") : docsText("ui.structure.reach_counts_none");
+}
 
 /** One term's row: its kind, name (the open button, which edits it), status, whether it is
  *  possibly stale, whether agents are told it, and a relation's origin, inverse and last
@@ -64,6 +102,10 @@ export const TermRow = memo(function TermRow({
   onConfirmed,
   onChanged,
   onDropCopy,
+  pendingParent = "",
+  onAcceptWithParent,
+  orgLayer = false,
+  onReviewOrgChange,
 }: {
   scope: { org: string; namespace: string };
   entry: OntologyEntry;
@@ -89,9 +131,20 @@ export const TermRow = memo(function TermRow({
   onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => void;
   onChanged: () => void;
   onDropCopy: (e: OntologyEntry) => void;
+  /** A pending subtype's parent type when it is pending too: Accept takes both. */
+  pendingParent?: string;
+  onAcceptWithParent?: (e: OntologyEntry, parent: string) => void;
+  /** The org layer is in play: the org holds terms, or the scope switch shows. A seed
+   *  relation's memory-facts use set here then says the org's changes do not reach it, and
+   *  can be inherited again. */
+  orgLayer?: boolean;
+  /** Opens the comparison of a copy with the org's term the org changed after it. */
+  onReviewOrgChange?: (e: OntologyEntry) => void;
 }) {
   const name = e.name;
   const key = termKey(e);
+  // How a sentence names the scope: the org at the org scope, never its reserved namespace.
+  const where = scopeWords(scope);
   // A subtype is named with its parent type: the indent says it only to the eye.
   const parent = e.kind === "entity_type" ? e.parent_type : "";
   const openName = parent ? docsText("ui.structure.parent_option", { name, parent }) : name;
@@ -112,17 +165,23 @@ export const TermRow = memo(function TermRow({
   // A relation from a server that serves the relation fields.
   const relation = e.kind === "relation_verb" && e.origin !== undefined;
   const seed = e.origin === "seed";
+  // An org term the namespace inherits: hidden and shown here, never retired (the org does).
+  const fromOrg = e.origin === "org" && !isOrgScope(scope);
   const reserved = relation && e.reserved;
   // Links read a decision relation as the seed's whatever the namespace stores, so only its
   // memory-facts use is the namespace's to change, and the Show that gives it back to a row
   // an earlier build retired.
-  const inherited = inheritedActions(e).filter((a) => !reserved || a === "show" || a.endsWith("memory_facts"));
+  const inherited = inheritedActions(e, isOrgScope(scope), orgLayer).filter(
+    (a) => !reserved || a === "show" || a.endsWith("memory_facts"),
+  );
   // A shadowed namespace relation's inverse and aliases that links read as a decision
   // relation's; none when its name is one, which takes the whole relation out of links.
   const lost =
     relation && e.shadowed && !reserved && !decisions.has(name)
       ? [e.inverse ?? "", ...(e.aliases ?? [])].filter((s) => decisions.has(s))
       : [];
+  // A copy of an org term the org changed after it: its inline action compares the two.
+  const orgChanged = fromOrg && orgChangedCopy(scope, e) && onReviewOrgChange !== undefined;
   // A seed term's inline action is Show again when hidden, Accept when pending, else none.
   const [action, label, named]: [RowAction | "show", DocsTextKey, DocsTextKey] | [null, null, null] = e.hidden
     ? ["show", "ui.structure.inherited.show", "ui.structure.inherited_show_named"]
@@ -130,7 +189,7 @@ export const TermRow = memo(function TermRow({
       ? [null, null, null]
       : e.status === "pending"
         ? ["accept", "ui.structure.accept", "ui.structure.accept_named"]
-        : seed
+        : seed || fromOrg
           ? [null, null, null]
           : e.status === "accepted"
             ? ["retire", "ui.structure.retire", "ui.structure.retire_named"]
@@ -139,9 +198,10 @@ export const TermRow = memo(function TermRow({
               : ["restore", "ui.structure.restore", "ui.structure.restore_named"];
   // An entity type's entity kind, added or edited from the row's menu beside a pending term's
   // Reject, so the row keeps one inline action. On a type whose name no entity address can
-  // hold, the item is unavailable with that reason: no field of the editor could fix it.
+  // hold, the item is unavailable with that reason: no field of the editor could fix it. An
+  // org term holds no entity spec (each namespace sets its own), so the org scope has none.
   const menu: RowMenuItem[] = [
-    ...(e.kind === "entity_type"
+    ...(e.kind === "entity_type" && !isOrgScope(scope)
       ? [
           {
             label: docsText(e.entity ? "ui.structure.entity_edit" : "ui.structure.entity_add"),
@@ -163,7 +223,19 @@ export const TermRow = memo(function TermRow({
           },
         ]
       : []),
-    ...(e.status === "pending" && !seed
+    // A follow of a term the org retired: a save makes the org's last version this
+    // namespace's own term.
+    ...(fromOrg && e.off_at_org === "retired" && !e.hidden
+      ? [
+          {
+            label: docsText("ui.structure.org_make_own", { namespace: where }),
+            reason: registerReason,
+            disabled: busy,
+            onSelect: () => onAct(e, "own"),
+          },
+        ]
+      : []),
+    ...(e.status === "pending" && !seed && !fromOrg
       ? [
           {
             label: docsText("ui.structure.reject"),
@@ -176,30 +248,56 @@ export const TermRow = memo(function TermRow({
     ...inherited
       .filter((a) => a !== action)
       .map((a) => ({
-        label: docsText(`ui.structure.inherited.${a}`, { namespace: scope.namespace }),
+        label: docsText(`ui.structure.inherited.${a === "follow" && fromOrg ? "follow_org" : a}`, {
+          namespace: where,
+          org: scope.org,
+        }),
         reason: inheritedReason,
         disabled: busy,
         onSelect: () => onInherited(e, a),
       })),
   ];
   return (
-    <li style={depth ? { paddingInlineStart: `${depth * 1.5}rem` } : undefined}>
+    <li className="term-depth" style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
       <ListRow
         trailing={
           <div className="list-row-control flex shrink-0 items-center gap-2">
+            {orgChanged && !action && (
+              <Button
+                type="secondary"
+                htmlType="button"
+                aria-label={docsText("ui.structure.org_change_review_named", { name })}
+                onClick={() => onReviewOrgChange?.(e)}
+              >
+                {docsText("ui.structure.org_change_review")}
+              </Button>
+            )}
             {action && (
               <Unavailable reason={action === "show" ? inheritedReason : registerReason}>
-                <BusyButton
-                  type="secondary"
-                  htmlType="button"
-                  busy={busy}
-                  aria-label={docsText(named, { name })}
-                  // The button a term listed as retired, rejected or hidden is found by.
-                  data-restore={action.startsWith("restore") || action === "show" ? termKey(e) : undefined}
-                  onClick={() => (action === "show" ? onInherited(e, "show") : onAct(e, action))}
-                >
-                  {docsText(label)}
-                </BusyButton>
+                {action === "accept" && pendingParent && onAcceptWithParent ? (
+                  // An accepted type takes an accepted parent type: both are accepted at once.
+                  <BusyButton
+                    type="secondary"
+                    htmlType="button"
+                    busy={busy}
+                    aria-label={docsText("ui.structure.accept_parent_named", { name, parent: pendingParent })}
+                    onClick={() => onAcceptWithParent(e, pendingParent)}
+                  >
+                    {docsText("ui.structure.accept_parent", { parent: pendingParent })}
+                  </BusyButton>
+                ) : (
+                  <BusyButton
+                    type="secondary"
+                    htmlType="button"
+                    busy={busy}
+                    aria-label={docsText(named, { name })}
+                    // The button a term listed as retired, rejected or hidden is found by.
+                    data-restore={action.startsWith("restore") || action === "show" ? termKey(e) : undefined}
+                    onClick={() => (action === "show" ? onInherited(e, "show") : onAct(e, action))}
+                  >
+                    {docsText(label)}
+                  </BusyButton>
+                )}
               </Unavailable>
             )}
             {menu.length > 0 && <RowMenu name={name} items={menu} />}
@@ -236,11 +334,26 @@ export const TermRow = memo(function TermRow({
             </Unavailable>
           )}
           {seed && <Badge text={docsText("ui.structure.relation_seed")} state="neutral" size="sm" />}
+          {fromOrg && <Badge text={docsText("ui.structure.origin_org")} state="neutral" size="sm" />}
           {e.copy_of === "seed" && (
+            <span className="text-xs text-text-muted">{docsText("ui.structure.seed_copy", { namespace: where })}</span>
+          )}
+          {fromOrg && e.copy_of === "org" && (
+            <span className="text-xs text-text-muted">{docsText("ui.structure.org_copy", { namespace: where })}</span>
+          )}
+          {orgChanged && (
             <span className="text-xs text-text-muted">
-              {docsText("ui.structure.seed_copy", { namespace: scope.namespace })}
+              {docsText(e.inherited_updated_by ? "ui.structure.org_changed_copy_by" : "ui.structure.org_changed_copy", {
+                name,
+                by: e.inherited_updated_by ?? "",
+              })}{" "}
+              <ListTime time={e.inherited_updated_at ?? ""} quiet />
             </span>
           )}
+          {fromOrg && e.off_at_org === "retired" && (
+            <span className="text-xs text-text-muted">{docsText("ui.structure.org_retired")}</span>
+          )}
+          {reachCounts(e) && <span className="text-xs text-text-muted">{reachCounts(e)}</span>}
           {e.status !== "accepted" && (
             <Badge text={statusWord(e)} state={e.status === "pending" ? "warning" : "neutral"} size="sm" />
           )}
@@ -270,10 +383,16 @@ export const TermRow = memo(function TermRow({
           )}
         </div>
         {e.description && <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">{e.description}</p>}
+        {sourceLine(e.source) && <p className="m-0 mt-1 break-all text-xs text-text-muted">{sourceLine(e.source)}</p>}
         {/* Off here, a hidden relation is used for nothing. */}
         {typeof e.memory_facts === "boolean" && !e.hidden && (
           <p className="m-0 mt-1 text-xs text-text-muted">
             {docsText(e.memory_facts ? "ui.structure.memory_facts_used" : "ui.structure.memory_facts_unused")}
+            {/* Only while the org layer is in play does a use set here differ from an inherited one. */}
+            {e.memory_facts_own &&
+              orgLayer &&
+              !isOrgScope(scope) &&
+              ` ${docsText("ui.structure.memory_facts_own_org", { namespace: where })}`}
           </p>
         )}
         {e.warnings?.map((w) => (

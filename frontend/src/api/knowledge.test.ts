@@ -289,8 +289,15 @@ describe("uploading a file", () => {
   });
 
   it("reads a server that predates knowledge.formats as listing nothing", async () => {
-    stubFetch(404, '{"detail":{"code":"NOT_FOUND"}}');
+    stubFetch(404, '{"detail":{"code":"UNKNOWN_OP","message":"no such operation"}}');
     await expect(knowledgeFormats(id)).resolves.toBeNull();
+  });
+
+  // Fails if a 404 that carries a code, which a server that serves the op answers, reads
+  // as a server that predates it.
+  it("rejects a knowledge.formats 404 that carries a code", async () => {
+    stubFetch(404, '{"detail":{"code":"NAMESPACE_NOT_FOUND","message":"no namespace team"}}');
+    expect((await rejection(knowledgeFormats(id))).code).toBe("NAMESPACE_NOT_FOUND");
   });
 });
 
@@ -320,6 +327,7 @@ describe("guarded writes", () => {
     // As the dashboard: no agent read is counted.
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
       consumer: "loom-ui",
+      include_per_item: true,
       org: "dev",
       namespace: "team",
       source_uri: "a",
@@ -416,6 +424,7 @@ describe("searchKnowledge", () => {
     });
     expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).sort()).toEqual([
       "consumer",
+      "include_per_item",
       "namespace",
       "namespace_scope",
       "org",
@@ -434,6 +443,7 @@ describe("searchKnowledge", () => {
     expect(heard).toEqual(["req-9"]);
     expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).sort()).toEqual([
       "consumer",
+      "include_per_item",
       "namespace",
       "namespace_scope",
       "org",
@@ -469,6 +479,7 @@ describe("searchKnowledgeLive", () => {
     // Every request names the dashboard as its consumer.
     const { consumer: _every, ...body } = JSON.parse(String(init?.body));
     expect(body).toEqual({
+      include_per_item: true,
       org: "acme",
       namespace: "team",
       query: "retention",
@@ -502,6 +513,7 @@ describe("searchKnowledgeLive", () => {
     expect(heard).toEqual(["req-9"]);
     expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).sort()).toEqual([
       "consumer",
+      "include_per_item",
       "live_sources",
       "namespace",
       "namespace_scope",

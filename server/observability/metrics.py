@@ -120,6 +120,7 @@ _rolling_documents: Any = None
 _unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
+_ontology_apply_terms_written: Any = None
 _ontology_notes: Any = None
 _ontology_fold: Any = None
 _governance_removed: Any = None
@@ -150,6 +151,7 @@ _revalidation: Any = None
 _change_requests_written: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
+_decision_lineage: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
 _person_address: Any = None
@@ -179,6 +181,7 @@ _labels_per_item_checks: Any = None
 _labels_per_item_check_capped: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
+_write_derived_from_mirror: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -196,6 +199,8 @@ _audit_notes_unchecked: Any = None
 _audit_receipts_sealed: Any = None
 _compliance_exports: Any = None
 _security_canary_checks: Any = None
+_outbound_screen_verdicts: Any = None
+_outbound_screen_unavailable: Any = None
 _compliance_export_bytes: Any = None
 _compliance_export_duration: Any = None
 _auth_refusals: Any = None
@@ -212,6 +217,8 @@ _answer_feedback: Any = None
 _assistant_charts_dropped: Any = None
 _assistant_sink_withheld: Any = None
 _answer_judgments: Any = None
+_quote_checks: Any = None
+_citation_credits: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -229,6 +236,7 @@ _embed_inputs_refused: Any = None
 _embed_reuse: Any = None
 _embed_calls_saved: Any = None
 _listing_tokens: Any = None
+_mcp_requests: Any = None
 _knowledge_windows: Any = None
 _mining_held: Any = None
 _tier_held: Any = None
@@ -241,6 +249,7 @@ _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_registrations_tier_held: Any = None
 _live_owner_notices: Any = None
+_live_proven: Any = None
 _live_verifies: Any = None
 _fetch_fresh: Any = None
 _live_cancels: Any = None
@@ -253,8 +262,9 @@ _upstream_headers_unparsed: Any = None
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 # The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
 _LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
-# The buckets of `loom.ontology.lease_wait`, from 10 ms to the register's 5 s wait.
-_LEASE_WAIT_BOUNDS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0)
+# The buckets of `loom.ontology.lease_wait`, from 10 ms to a register's 5 s wait and an
+# ontology file apply's 10 s (`ontology_lease`).
+_LEASE_WAIT_BOUNDS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0)
 # A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
 # a few days.
 _CLOCK_LAG_BOUNDS = (
@@ -1077,9 +1087,10 @@ def _init_unshare_instruments(meter: Any) -> None:
 
 def _init_ontology_instruments(meter: Any) -> None:
     """The instruments of a vocabulary register: the code-ref rows it could not write under
-    the refs lease and left to the follow, and its wait for the namespace's claim; and the
-    facts reads an entity type filters."""
-    global _ontology_refs_owed, _ontology_lease_wait, _type_filter_reads
+    the refs lease and left to the follow, and its wait for the namespace's claim; the
+    terms an ontology file apply wrote; and the facts reads an entity type filters."""
+    global _ontology_refs_owed, _ontology_lease_wait, _ontology_apply_terms_written
+    global _type_filter_reads
     _ontology_refs_owed = meter.create_counter(
         name="loom.ontology_refs.owed",
         description="Vocabulary entries whose code-ref rows a register left owed, by result: "
@@ -1089,10 +1100,16 @@ def _init_ontology_instruments(meter: Any) -> None:
     )
     _ontology_lease_wait = meter.create_histogram(
         name="loom.ontology.lease_wait",
-        description="Seconds a vocabulary register waited for its namespace's claim, by "
-        "outcome: held (it went on) or busy (it answered 503 after the wait)",
+        description="Seconds a vocabulary register or an ontology file apply waited for its "
+        "namespace's claim, by outcome: held (it went on) or busy (it answered 503 after the "
+        "wait)",
         unit="s",
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
+    )
+    _ontology_apply_terms_written = meter.create_counter(
+        name="loom.ontology.apply_terms_written",
+        description="Term rows ontology file applies stored",
+        unit="1",
     )
     # Checked per served row against an anchor's neighbourhood, or bound as the type's
     # entities on an unanchored facts.list or a search's namespace; a search's namespace
@@ -1122,13 +1139,22 @@ def _init_ontology_write_instruments(meter: Any) -> None:
 
 
 def _init_lineage_instruments(meter: Any) -> None:
-    """The instrument of the decision cascade."""
-    global _decision_cascade
+    """The instruments of the decision cascade and of a mined decision's placement."""
+    global _decision_cascade, _decision_lineage
     _decision_cascade = meter.create_counter(
         name="loom.decision.cascade",
         description="Mined decisions the decision_cascade pass acted on after their document "
         "left every read or came back, by action: retired, deleted (purged), kept (a person "
-        "stood behind it), restored",
+        "stood behind it), restored, versions (judged version by version after a removal), "
+        "derived_deleted (a row derived from a decision a provider's terms purged)",
+        unit="1",
+    )
+    _decision_lineage = meter.create_counter(
+        name="loom.decision.lineage",
+        description="Mined decisions placed among the extractor's decisions of their scope, "
+        "by outcome: restated (a lineage edge), version, history, proposal, new (written "
+        "under its own key) or deferred (left for the next mining); linked counts a link "
+        "to a decision of another link scope, once in the set sent",
         unit="1",
     )
 
@@ -1283,6 +1309,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
     global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
+    global _write_derived_from_mirror
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1433,6 +1460,18 @@ def _init_run_instruments(meter: Any) -> None:
         description="Writes labelled from their declarations alone, by op",
         unit="1",
     )
+    # Writes drawn from per-item reads, by outcome (`labelled`, `kept`, `withheld`,
+    # `refused`) and writer kind: a rising `kept` share means writers draw on items their
+    # targets' readers may not open. A write is counted as its item set is stored, before
+    # the checks after it (a precondition, a quota, a conflict), so one those refuse counts.
+    _write_derived_from_mirror = meter.create_counter(
+        name="loom.write.derived_from_mirror",
+        description=(
+            "Writes drawn from per-item reads, by outcome and writer kind, counted as the "
+            "item set is stored, a write a later check refuses included"
+        ),
+        unit="1",
+    )
 
 
 def _init_build_cost_instruments(meter: Any) -> None:
@@ -1456,7 +1495,7 @@ def _init_cost_instruments(meter: Any) -> None:
     global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _tracker_not_provided
     global _llm_fallback
     global _llm_response_cache, _budget_backoff_served, _budget_unverified, _listing_tokens
-    global _provider_retries
+    global _provider_retries, _mcp_requests
     # --- Cost / tokens ------------------------------------------------
     # Authoritative spend stays in loom.agent_events; these put it in the
     # same store as latency and retrieval quality so a spend spike and a
@@ -1516,6 +1555,12 @@ def _init_cost_instruments(meter: Any) -> None:
         description="Estimated tokens of one tools/list answer, by toolset, profile and plane",
         unit="{token}",
         explicit_bucket_boundaries_advisory=_LISTING_TOKEN_BOUNDS,
+    )
+    # One per `POST /mcp`, by the protocol revision it spoke (`mcp_modern.request_revision`).
+    _mcp_requests = meter.create_counter(
+        name="loom.mcp.requests",
+        description="MCP requests by protocol revision: a built revision, or other",
+        unit="{request}",
     )
 
 
@@ -1621,6 +1666,7 @@ def _init_audit_instruments(meter: Any) -> None:
     _init_audit_chain_instruments(meter)
     _init_compliance_instruments(meter)
     _init_security_canary_instruments(meter)
+    _init_outbound_screen_instruments(meter)
 
 
 def _init_audit_chain_instruments(meter: Any) -> None:
@@ -1654,6 +1700,24 @@ def _init_security_canary_instruments(meter: Any) -> None:
         name="loom.security_canary.checks",
         description="Security canary checks by check and result: pass, fail or not_run (the "
         "check could not run: no answer, a server error, the round's deadline or request cap)",
+        unit="1",
+    )
+
+
+def _init_outbound_screen_instruments(meter: Any) -> None:
+    """The outbound screen's counters: its verdicts and the screens that could not run."""
+    global _outbound_screen_verdicts, _outbound_screen_unavailable
+    _outbound_screen_verdicts = meter.create_counter(
+        name="loom.outbound_screen.verdicts",
+        description="Outbound screens of text bound for an audience wider than its asker, by "
+        "verdict (pass, redact, block) and span kind (email, phone, card, term, classifier; "
+        "none for a pass), once per distinct kind a screen found",
+        unit="1",
+    )
+    _outbound_screen_unavailable = meter.create_counter(
+        name="loom.outbound_screen.unavailable",
+        description="Outbound screens that could not run, so their text was withheld, by "
+        "reason (load, over_limit, timeout, classifier, llm_disabled, too_long)",
         unit="1",
     )
 
@@ -1935,7 +1999,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_registrations_tier_held
-    global _live_owner_notices
+    global _live_owner_notices, _live_proven
     global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
@@ -1994,6 +2058,19 @@ def _init_live_instruments(meter: Any) -> None:
         "(refused), or operations whose golden-parameter probe turned failing (probe_failing)",
         unit="1",
     )
+    # A rising share of `skipped` beside `kept` says cited statements leave no record:
+    # their answers read live results not every reader of the namespace reads, their
+    # askers may not write the namespace or the labels of their writes name a person or
+    # a namespace, their sources are gone or not ClickHouse, or their records cannot be
+    # stored. A rising `unproposable` says shapes past the promotion thresholds hold no
+    # operation a spec takes.
+    _live_proven = meter.create_counter(
+        name="loom.live.proven",
+        description="Proven queries, by result: a cited statement kept as a record (kept) or "
+        "not (skipped), a record a refused statement was offered (returned), or a statement "
+        "shape proposed as a named operation (proposed) or not (unproposable)",
+        unit="1",
+    )
     # Every `fresh.verify` outside private work. A rising share of `unavailable` or
     # `rate_limited` beside the item states says more fresh reads end with no current
     # state read: the upstream fails, or its budget holds the calls.
@@ -2043,12 +2120,12 @@ def _init_live_instruments(meter: Any) -> None:
 
 
 def _init_assistant_instruments(meter: Any) -> None:
-    """The native assistant's instruments."""
+    """The native assistant's instruments, and the credits of checked citations."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
     global _answer_support, _answer_feedback, _assistant_charts_dropped
-    global _assistant_sink_withheld, _answer_judgments
+    global _assistant_sink_withheld, _answer_judgments, _quote_checks, _citation_credits
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2117,7 +2194,8 @@ def _init_assistant_instruments(meter: Any) -> None:
         unit="1",
     )
     # An answer that streamed whole but left no record to label: no folded asker, a live
-    # replica below the record's migration, a timeout or a failed insert.
+    # replica below the record's migration, an erasure that may have passed the answer, a
+    # timeout or a failed insert.
     _answer_record_failures = meter.create_counter(
         name="loom.answer.record_failures",
         description="Finished assistant answers whose feedback record was not written",
@@ -2144,8 +2222,8 @@ def _init_assistant_instruments(meter: Any) -> None:
         name="loom.assistant.charts_dropped",
         description=(
             "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
-            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
-            " or rows_cut)"
+            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts,"
+            " rows_cut or screened)"
         ),
         unit="1",
     )
@@ -2170,6 +2248,29 @@ def _init_assistant_instruments(meter: Any) -> None:
         ),
         unit="{answer}",
     )
+    # Each check of a citation's quote (a provider citation span's included), and each
+    # citation `require_quotes` refused for carrying none: a rise of `not_found` says
+    # answers quote what they did not read.
+    _quote_checks = meter.create_counter(
+        name="loom.assistant.quote_checks",
+        description=(
+            "Assistant citation quotes checked, by result (found, not_found, length, required)"
+        ),
+        unit="1",
+    )
+    # Each item a checked citation credited, or did not: `written` counts the credits of
+    # each basis (one op each) queued for the read batch, and a rise of `gated` or `error`
+    # says credits are lost before the queue. A queued credit the batch drops is counted
+    # in `loom.read_batch.dropped_rows{table="loom.citation_credits"}`.
+    _citation_credits = meter.create_counter(
+        name="loom.citation.credits",
+        description=(
+            "Checked citations credited to their run, by basis (quote_verified,"
+            " citation_check, person_label), kind (document, memory; none for error) and"
+            " outcome (written, mirror, private, gated, error)"
+        ),
+        unit="{credit}",
+    )
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
@@ -2180,8 +2281,11 @@ def _init_assistant_instruments(meter: Any) -> None:
 # `grants_only_read`: its other op calls that answer content, a write such as `memory.set`
 # included, answered as a missing namespace (server/auth/bot_flags.py).
 # `delegation_inactive`: a delegation token while delegation is off or its bot or person is
-# no longer active (server/auth/consent.py);
+# no longer active (server/auth/consent.py); `delegation_required`: one whose consent was
+# revoked (server/auth/jwt.py);
 # `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
+# `audience_not_permitted`: a public client's content read for another person
+# (server/auth/reach.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -2194,12 +2298,14 @@ AUTH_REFUSAL_REASONS = (
     "grants_only",
     "grants_only_read",
     "delegation_inactive",
+    "delegation_required",
     "delegation_route",
     "dpop_proof_required",
     "dpop_proof_invalid",
     "audience_bound",
     "audience_unsupported",
     "audience_required",
+    "audience_not_permitted",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
@@ -2453,6 +2559,30 @@ def record_answer_judgment(*, outcome: str, reason: str) -> None:
                 "reason": "" if judged else (reason if reason in _JUDGE_SKIPS else "error"),
             },
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_quote_check(result: str) -> None:
+    """One tick of `loom.assistant.quote_checks`; `result` is `found`, `not_found`,
+    `length` or `required`. Never raises."""
+    if _quote_checks is None:
+        return
+    try:
+        _quote_checks.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_citation_credit(*, basis: str, kind: str, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.citation.credits`; `basis`, `kind` and `outcome` are already
+    bounded labels. Never raises."""
+    if _citation_credits is None:
+        return
+    try:
+        _citation_credits.add(n, attributes={"basis": basis, "kind": kind, "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3174,6 +3304,17 @@ def record_listing_tokens(
 
 
 @public_only
+def record_mcp_request(revision: str) -> None:
+    """One tick of `loom.mcp.requests`: `revision` is a built revision or `other`."""
+    if _mcp_requests is None:
+        return
+    try:
+        _mcp_requests.add(1, attributes={"revision": revision})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
     """One tick of `loom.worker.passes` + `loom.worker.pass_duration_ms`.
 
@@ -3223,6 +3364,28 @@ def record_security_canary_check(check: str, result: str) -> None:
     try:
         if _security_canary_checks is not None:
             _security_canary_checks.add(1, attributes={"check": check, "result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
+    """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
+    span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
+    Never raises."""
+    try:
+        if _outbound_screen_verdicts is not None:
+            for kind in kinds:
+                _outbound_screen_verdicts.add(1, attributes={"verdict": verdict, "kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_outbound_screen_unavailable(reason: str) -> None:
+    """One outbound screen that could not run: `loom.outbound_screen.unavailable`, by its
+    reason. Never raises."""
+    try:
+        if _outbound_screen_unavailable is not None:
+            _outbound_screen_unavailable.add(1, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3347,6 +3510,19 @@ def record_live_owner_notice(*, kind: str) -> None:
         return
     try:
         _live_owner_notices.add(1, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_proven(*, result: str, n: int = 1) -> None:
+    """`n` ticks of `loom.live.proven`: `kept`, `skipped`, `returned`, `proposed` or
+    `unproposable`, outside private work, such as a refusal inside a mirrored answer.
+    Never raises."""
+    if _live_proven is None:
+        return
+    try:
+        _live_proven.add(n, attributes={"result": result})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4082,13 +4258,23 @@ def record_ontology_refs_owed(result: str, n: int = 1) -> None:
 
 
 def record_ontology_lease_wait(seconds: float, *, held: bool) -> None:
-    """Record a register's wait for its namespace's claim, by whether it got it. Never
-    raises."""
+    """Record a register's or a file apply's wait for its namespace's claim, by whether it
+    got it. Never raises."""
     if _ontology_lease_wait is None:
         return
     try:
         outcome = "held" if held else "busy"
         _ontology_lease_wait.record(float(seconds), attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_apply_terms_written(n: int) -> None:
+    """Count `n` term rows an ontology file apply stored. Never raises."""
+    if _ontology_apply_terms_written is None or n <= 0:
+        return
+    try:
+        _ontology_apply_terms_written.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4121,6 +4307,17 @@ def record_decision_cascade(action: str, n: int) -> None:
         return
     try:
         _decision_cascade.add(n, attributes={"action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_lineage(outcome: str) -> None:
+    """Count one mined decision placed with `outcome`, or (`linked`) one scope link sent.
+    Never raises."""
+    if _decision_lineage is None:
+        return
+    try:
+        _decision_lineage.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4472,6 +4669,19 @@ def count_labels_derivation_skipped(worker: str, n: int) -> None:
         return
     try:
         _labels_derivation_skipped.add(n, attributes={"worker": worker})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_derived_from_mirror(outcome: str, writer_kind: str) -> None:
+    """Count one write drawn from per-item reads, by its outcome and writer kind."""
+    if _write_derived_from_mirror is None:
+        return
+    try:
+        _write_derived_from_mirror.add(
+            1, attributes={"outcome": outcome, "writer_kind": writer_kind}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

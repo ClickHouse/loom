@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { CODE_REPO, codeReposFixture, installApi, knowledgeSourcesFixture } from "./fixtures";
+import { arrowTo, CODE_REPO, codeReposFixture, installApi, knowledgeSourcesFixture } from "./fixtures";
 import { violations } from "./axe";
 
 for (const width of [1400, 375]) {
@@ -127,8 +127,9 @@ for (const width of [1400, 375]) {
     await expect(signing.getByRole("radio")).toHaveCount(2);
     expect(await violations(page)).toEqual([]);
     await tabTo(page, signing.getByRole("radio", { name: "The provider's own signing" }));
-    await page.keyboard.press("ArrowDown");
-    await expect(signing.getByRole("radio", { name: "Standard Webhooks" })).toBeChecked();
+    const standard = signing.getByRole("radio", { name: "Standard Webhooks" });
+    await arrowTo(page, "ArrowDown", standard);
+    await expect(standard).toBeChecked();
     await dialog.getByRole("button", { name: "Start setup", exact: true }).click();
     await expect.poll(() => sent).toEqual([expect.objectContaining({ enabled: true, scheme: "standard_webhooks" })]);
   });

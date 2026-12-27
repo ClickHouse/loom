@@ -4,7 +4,13 @@
 // page hides (./conversations.ts).
 import { create } from "zustand";
 import { isAuthDisabled, isProxyMode, storedToken } from "../../api";
-import { type ChatMessage, type Step, type Support, streamAssistantChat } from "../../api/assistantChat";
+import {
+  type AnswerLabel,
+  type ChatMessage,
+  type Step,
+  type Support,
+  streamAssistantChat,
+} from "../../api/assistantChat";
 import { ApiError, isLostConnection } from "../../lib/errors";
 import { ERROR_CODE_PREFIXES, humanizeError, joinSentence } from "../../lib/errorWords";
 import type { Owner } from "../../lib/assistantStorage";
@@ -161,6 +167,10 @@ interface ChatState {
   /** The turn whose text is complete while this tab checks its sources (`loom.text_done`
    *  came, `loom.citations` not yet): never stored. */
   checkingSources: string | null;
+  /** The clarification turn whose recommended choice takes the focus: it ended in the open
+   *  panel as the newest turn. Cleared once the focus moved; never stored, so a turn read
+   *  back moves none. */
+  choosing: string | null;
   /** The namespaces an ask on `home` reads besides it, as Ask AI's picker chose them once
    *  its reads answered; null (or another home's) sends none, so the server reads the
    *  home's default set. */
@@ -191,6 +201,7 @@ const blank = {
   notice: null,
   editing: null,
   refused: null,
+  choosing: null,
 };
 
 export const useChat = create<ChatState>(() => ({
@@ -448,6 +459,13 @@ export interface AskOptions {
   /** Asked where no Reads chip shows (the search): it sends no set, so the server reads the
    *  home's default set, whatever the panel's picker chose. */
   defaultSet?: boolean;
+  /** The answer may ask which reading of an ambiguous question is meant, with choices the
+   *  panel shows as buttons; true by default. The search's card, which has no buttons, asks
+   *  with false. */
+  clarify?: boolean;
+  /** The question is a choice the person picked from a clarification: its answer, and its
+   *  answer asked again, never ask which reading is meant. */
+  picked?: boolean;
 }
 
 /** Ask `question`, with what the panel's chip says about the page (`asked`): in the
@@ -568,6 +586,7 @@ async function answer(
         question,
         ...(context ? { context } : {}),
         ...(opts.withSources ? { withSources: true } : {}),
+        ...(opts.picked ? { picked: true } : {}),
         ...(card ? { card } : {}),
         answer: "",
         state: "answering",
@@ -616,6 +635,12 @@ async function answer(
       useDock.setState({ unread: true });
       announceAssistant("Ask AI's answer is ready");
     } else if (said) announceAssistant(said);
+    // A clarification that ended in the open panel as the newest turn: its recommended
+    // choice takes the focus, so Enter picks it.
+    const turns = useChat.getState().turns;
+    const newest = turns[turns.length - 1];
+    if (change.state === "done" && newest?.id === turnId && newest.clarification && useDock.getState().open)
+      useChat.setState({ choosing: turnId });
   };
   // What ended the answer: null when its stream ended.
   let failure: unknown = null;
@@ -629,7 +654,7 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onCitations: (citations, landed, unknownNames, read, scope, coverage, set) => {
+        onCitations: (citations, landed, unknownNames, read, scope, coverage, set, clarification) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
@@ -646,6 +671,7 @@ async function answer(
             unknownNames,
             scope,
             ...(coverage ? { coverage } : {}),
+            ...(clarification ? { clarification } : {}),
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
             ...(set.unread ? { unreadCount: set.unread } : {}),
             ...(homeOnly ? { homeOnly: true as const } : {}),
@@ -653,6 +679,9 @@ async function answer(
         },
         // Display only: the steps are not said (the live region keeps card lines and the end).
         onSteps: (read) => update(() => ({ steps: read.steps, stepsCut: read.cut })),
+        // The answer writes its text again: the pieces that follow replace what streamed,
+        // and the steps stay.
+        onTextRetry: () => update(() => ({ answer: "" })),
         // The turn is done and Stop goes; Ask still waits for the checks, which hold the
         // namespace's answer slot.
         onTextDone: () => {
@@ -671,7 +700,7 @@ async function answer(
         onChartsDropped: (dropped) => update(() => ({ chartsDropped: dropped })),
       },
       mine.signal,
-      { namespaces },
+      { namespaces, clarify: (opts.clarify ?? true) && !opts.picked },
     );
   } catch (e: unknown) {
     failure = e;
@@ -778,6 +807,8 @@ function putBack(
   held: boolean,
 ): void {
   if (controller !== mine) return;
+  // The copy kept back, which holds a label stored meanwhile (`setFeedback`).
+  const back = keptBack?.id === previous.id ? keptBack : previous;
   // A card read the attempt started would land on the turn put back.
   cardReads.get(previous.id)?.abort();
   cardReads.delete(previous.id);
@@ -793,9 +824,7 @@ function putBack(
   // nowhere else once the field holds other text.
   const again = reason || question !== previous.question;
   useChat.setState((st) => ({
-    turns: st.turns.map((t) =>
-      t.id === previous.id ? { ...previous, card: keptCard(previous, t), at: Date.now() } : t,
-    ),
+    turns: st.turns.map((t) => (t.id === previous.id ? { ...back, card: keptCard(previous, t), at: Date.now() } : t)),
     // Said in the notice too: it stays once readiness clears a reason of the setup.
     notice: said,
     ...(reason ? { hint: reason } : {}),
@@ -847,7 +876,17 @@ export function retry(turnId: string, namespace: string, { withSources }: { with
     replace: t.id,
     withSources: withSources ?? t.withSources === true,
     fromField,
+    picked: t.picked === true,
   });
+}
+
+/** Ask the choice `value` the person picked from turn `turnId`'s clarification, as a new
+ *  turn with the page line that turn was asked with; its answer never asks again which
+ *  reading is meant. Only the newest turn's choices ask: an older one's are spent. */
+export function choose(turnId: string, value: string, namespace: string): void {
+  const t = lastAsked();
+  if (!t || t.id !== turnId || !t.clarification) return;
+  ask(value, namespace, { context: t.context ?? null, item: null }, null, { picked: true, fromField: false });
 }
 
 /** Put the last question in an empty field to be edited; Ask then answers that turn again,
@@ -950,4 +989,26 @@ export function stop(): void {
  *  saved, an answer mid-stream as it stands. */
 export function saveOnHide(): void {
   if (useChat.getState().turns.length > 0) save();
+}
+
+/** The person's label of the answer whose run is `runId`, stored by the server, kept on its
+ *  turn (null: withdrawn) and saved, so a reload and another tab show the pressed thumb (the
+ *  newer copy of a turn wins a merge). The note sent with it is never kept. Matched by run,
+ *  not by turn: a turn asked again keeps its id, and a label sent before is not its new
+ *  answer's. The answer before a turn asked again, kept back until new text comes, takes
+ *  the label too, so it goes back labelled when none comes. Any other answer no longer
+ *  shown changes nothing. */
+export function setFeedback(runId: string, label: AnswerLabel | null): void {
+  const labelled = (t: Turn): Turn => {
+    if (t.completion?.runId !== runId) return t;
+    const { feedback: _before, ...rest } = t;
+    return { ...rest, ...(label ? { feedback: label } : {}), at: Date.now() };
+  };
+  const kept = keptBack?.completion?.runId === runId;
+  if (keptBack && kept) keptBack = labelled(keptBack);
+  const { turns } = useChat.getState();
+  const shown = turns.some((t) => t.completion?.runId === runId);
+  if (!shown && !kept) return;
+  if (shown) useChat.setState({ turns: turns.map(labelled) });
+  save();
 }

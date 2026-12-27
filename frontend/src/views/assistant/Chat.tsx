@@ -1,15 +1,18 @@
-import { Suspense, lazy, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { CopyButton } from "../../components/CopyButton";
 import { IconButton } from "../../components/IconButton";
+import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Alert, Chip, Unavailable } from "../../components/ui";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { fieldError } from "../../components/ui/fieldError";
-import type { Completion } from "../../api/assistantChat";
+import { type AnswerLabel, type Completion, submitAnswerFeedback } from "../../api/assistantChat";
 import { chatOff, useDock } from "../../lib/assistantDock";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { fmtDuration } from "../../lib/duration";
+import { ApiError } from "../../lib/errors";
+import { fmtCount } from "../../lib/format";
 import { useStore } from "../../lib/state";
 import { usd } from "../../lib/usd";
 import { ANSWER_READ_HOME_ONLY, ANSWER_SET_UNREAD, homeKind } from "../../lib/answerSetWords";
@@ -19,6 +22,7 @@ import {
   CITE_SOURCES,
   ask,
   cancelEdit,
+  choose,
   draftEdited,
   editLast,
   lastAskedOf,
@@ -26,11 +30,14 @@ import {
   readSteps,
   retry,
   sentQuestion,
+  setFeedback,
   stop,
   useChat,
   type Turn,
 } from "./chatStore";
 import { AnswerSetPicker } from "./AnswerSetPicker";
+import { ChoiceButtons } from "./ChoiceButtons";
+import type { Sent } from "./FeedbackDialog";
 import { Sources } from "./Sources";
 import { MAX_MESSAGE_CHARS, contextLength, pageContext, withContext } from "./pageContext";
 
@@ -47,6 +54,9 @@ const DroppedCharts = lazy(() => import("./AnswerChart").then((m) => ({ default:
 /** What a turn says of charts its stored copy left out to fit. */
 const notKeptLine = (n: number) =>
   n === 1 ? "1 chart was not kept in this browser." : `${n} charts were not kept in this browser.`;
+
+// The feedback dialog: a chunk of its own, loaded on a thumbs-down.
+const FeedbackDialog = lazy(() => import("./FeedbackDialog").then((m) => ({ default: m.FeedbackDialog })));
 
 /** Whether Retry is offered on a turn that is the last one: an answer that ended, was
  *  stopped, or failed in a way the same question sent again may pass. */
@@ -132,28 +142,160 @@ function CopyAnswer({ text, answer }: { text: string; answer: number }) {
   );
 }
 
-/** One finished answer's row under it: "What it read" at the start, Copy and Ask again at
- *  the end, then the steps the disclosure shows. An answer that read nothing has its cost
- *  and time in the row itself. */
+/** The run a label would name and the characters its note may hold. */
+interface FeedbackTarget {
+  runId: string;
+  noteChars: number;
+}
+
+/** The run of an answer that takes a label: one that ended, whose run the server says it
+ *  recorded. A turn from a server that predates labels, or whose record was not kept, has
+ *  none, so no thumb is offered that can only fail. With the chat off a conversation is
+ *  read-only and keeps no label, so none is offered there either. */
+function feedbackTarget(turn: Turn): FeedbackTarget | null {
+  const c = turn.completion;
+  return !chatOff() && turn.state === "done" && c?.runId && c.feedbackRecorded === true
+    ? { runId: c.runId, noteChars: c.feedbackNoteChars ?? 0 }
+    : null;
+}
+
+const CANT_TAKE = "This answer can't take feedback.";
+
+/** The bound a refusal for the note's length names (the setting was lowered since the
+ *  answer); null for any other failure. */
+function noteLimitOf(e: unknown): number | null {
+  if (!(e instanceof ApiError) || e.status !== 422 || e.detail.reason !== "note_too_long") return null;
+  return typeof e.detail.limit === "number" ? e.detail.limit : null;
+}
+
+/** Every failure but the note's length: a run the server no longer holds has its own line;
+ *  any other is said in the server's words with the request id, so a refusal a retry
+ *  cannot fix says why. */
+function failFeedback(e: unknown): void {
+  if (e instanceof ApiError && e.status === 404 && e.code === "RESOURCE_NOT_FOUND") toastErrorLine(CANT_TAKE, e);
+  else toastError("Not recorded", e);
+}
+
+/** What a stored label says, with how many cited items a Wrong flagged for review. */
+function sentWords(label: AnswerLabel | "retracted", drafts: number): string {
+  if (label === "retracted") return "Label removed.";
+  return drafts > 0 ? `Sent. ${fmtCount(drafts, "cited item")} flagged for review.` : "Sent.";
+}
+
+/** The thumbs under an answer that takes a label. A thumbs-up stores `correct`; a
+ *  thumbs-down stores `unsure` before the dialog opens, so closing it keeps that label.
+ *  Pressing the pressed thumbs-up withdraws the label; pressing the pressed thumbs-down
+ *  reopens the dialog and sends nothing, since a send replaces the stored label and its
+ *  note. Only their own save stops them: a label names the run, so whatever keeps a
+ *  question from being asked does not. */
+function AnswerThumbs({
+  turn,
+  target,
+  org,
+  namespace,
+  answer,
+}: {
+  turn: Turn;
+  target: FeedbackTarget;
+  org: string;
+  namespace: string;
+  answer: number;
+}) {
+  const [busy, setBusy] = useState(false);
+  // The label the dialog opened over: null on a first thumbs-down, the stored one on a re-press.
+  const [dialog, setDialog] = useState<{ reopened: AnswerLabel | null } | null>(null);
+  const down = turn.feedback !== undefined && turn.feedback !== "correct";
+  const send = async (label: AnswerLabel | "retracted", note = ""): Promise<Sent> => {
+    setBusy(true);
+    try {
+      const out = await submitAnswerFeedback({ org, run_id: target.runId, label, ...(note ? { note } : {}) });
+      setFeedback(target.runId, label === "retracted" ? null : label);
+      // A thumb pressed with no note says it was stored by staying pressed.
+      if (note || (label !== "correct" && label !== "unsure")) toast(sentWords(label, out.drafts_opened ?? 0));
+      return { ok: true };
+    } catch (e) {
+      const noteLimit = noteLimitOf(e);
+      if (noteLimit !== null) return { ok: false, noteLimit };
+      failFeedback(e);
+      return { ok: false };
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reason = busy ? "Saving…" : null;
+  return (
+    <>
+      <GatedIconButton
+        icon="thumbs-up"
+        label={`Good answer, answer ${answer}`}
+        tooltip="Good answer"
+        aria-pressed={turn.feedback === "correct"}
+        reason={reason}
+        onClick={() => void send(turn.feedback === "correct" ? "retracted" : "correct")}
+      />
+      <GatedIconButton
+        icon="thumbs-down"
+        label={`Bad answer, answer ${answer}`}
+        tooltip="Bad answer"
+        aria-pressed={down}
+        reason={reason}
+        onClick={async () => {
+          if (down) setDialog({ reopened: turn.feedback ?? null });
+          else if ((await send("unsure")).ok) setDialog({ reopened: null });
+        }}
+      />
+      {dialog && (
+        <Suspense fallback={null}>
+          <FeedbackDialog
+            turn={turn}
+            org={org}
+            namespace={namespace}
+            noteChars={target.noteChars}
+            reopened={dialog.reopened}
+            onSend={async (label, note) => {
+              const sent = await send(label, note);
+              if (sent.ok) setDialog(null);
+              return sent;
+            }}
+            onRemove={async () => {
+              if ((await send("retracted")).ok) setDialog(null);
+            }}
+            onClose={() => setDialog(null)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+/** One finished answer's row under it: "What it read" at the start, the thumbs, Copy and
+ *  Ask again at the end, then the steps the disclosure shows. An answer that read nothing
+ *  has its cost and time in the row itself. */
 function AnswerActions({
   turn,
   answer,
   canCopy,
   askAgain,
   blocked,
+  org,
+  namespace,
 }: {
   turn: Turn;
   answer: number;
   canCopy: boolean;
   /** Ask again, offered on the last turn; absent elsewhere. */
   askAgain?: () => void;
+  /** Why nothing can be asked now: it holds Ask again, never the thumbs. */
   blocked: string | null;
+  org: string;
+  namespace: string;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const read = readSteps(turn).length;
   const steps = turn.state === "done" && read > 0;
   const ran = turn.state === "done" && !steps ? turn.completion : undefined;
+  const target = feedbackTarget(turn);
   if (!steps && !ran && !canCopy && !askAgain) return null;
   return (
     <div className="mt-1">
@@ -172,6 +314,7 @@ function AnswerActions({
         )}
         {ran && <span className="text-xs text-text-muted">{completionLine(ran)}</span>}
         <span className="ml-auto inline-flex items-center gap-1">
+          {target && <AnswerThumbs turn={turn} target={target} org={org} namespace={namespace} answer={answer} />}
           {canCopy && <CopyAnswer text={turn.answer} answer={answer} />}
           {askAgain && (
             <GatedIconButton
@@ -209,12 +352,14 @@ export function AssistantChat({
   const trimmed = useChat((s) => s.trimmed);
   const answering = useChat((s) => s.answering);
   const checkingSources = useChat((s) => s.checkingSources);
+  const choosing = useChat((s) => s.choosing);
   const editing = useChat((s) => s.editing);
   // Kept only for an owner, in a browser that lets it save.
   const saved = useChat((s) => !!s.owner && !s.storageOff);
   const draft = useDock((s) => s.draft);
   const focusField = useDock((s) => s.focusField);
   const view = useStore((s) => s.view);
+  const org = useStore((s) => s.identity?.org ?? "");
   const item = useDock((s) => s.item);
   const pageOff = useDock((s) => s.pageOff);
   const context = pageContext(view, item, pageOff);
@@ -243,6 +388,7 @@ export function AssistantChat({
   const edit = () => {
     if (editLast()) field.current?.focus();
   };
+  const choiceFocused = useCallback(() => useChat.setState({ choosing: null }), []);
 
   // The shell asks for the field's focus on an open the person started.
   useEffect(() => {
@@ -318,6 +464,10 @@ export function AssistantChat({
                 const numbers = citationNumbers(t.answer);
                 const rows = new Set(listed ? (t.citations ?? []).map((c) => citationKey(c.text)) : []);
                 const rowPrefix = `assistant-${t.id}-source`;
+                // A clarification shows its question as the answer and its choices as buttons,
+                // never the numbered list the answer's text holds for the history.
+                const asked = t.clarification;
+                const questionId = `assistant-${t.id}-clarification`;
                 return (
                   <li key={t.id} className="space-y-2">
                     <div className="rounded-lg bg-surface-2 p-3">
@@ -343,7 +493,23 @@ export function AssistantChat({
                     {t.state !== "card" && (
                       <div className="px-3" aria-busy={t.state === "answering" || undefined}>
                         <p className="section-label">Ask AI</p>
-                        {t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />}
+                        {asked ? (
+                          <>
+                            <p id={questionId} className="text-sm text-text whitespace-pre-wrap break-words">
+                              {asked.question}
+                            </p>
+                            <ChoiceButtons
+                              clarification={asked}
+                              labelledBy={questionId}
+                              disabled={!again || !!blocked}
+                              focus={choosing === t.id}
+                              focused={choiceFocused}
+                              onChoose={(value) => choose(t.id, value, namespace)}
+                            />
+                          </>
+                        ) : (
+                          t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />
+                        )}
                         {t.charts?.length ? (
                           <Suspense fallback={null}>
                             {t.charts.map((c, k) => (
@@ -384,6 +550,7 @@ export function AssistantChat({
                             numbers={numbers}
                             idPrefix={rowPrefix}
                             namespace={namespace}
+                            clarifying={!!asked}
                           />
                         )}
                         {/* What the answer's namespace set left unread, never named. */}
@@ -426,6 +593,8 @@ export function AssistantChat({
                           canCopy={canCopy}
                           askAgain={canRetry && !t.error ? () => askAgain(t) : undefined}
                           blocked={blocked}
+                          org={org}
+                          namespace={namespace}
                         />
                       </div>
                     )}

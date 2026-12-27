@@ -244,6 +244,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # extraction work past the deployment's bound. The read, org.model_calls, stays
         # callable.
         "org.set_model_calls",
+        # Its outbound screen terms: what every answer for a shared audience may not
+        # carry, and a list an agent must not read. content.screen stays callable.
+        "content.screen_terms.set",
+        "content.screen_terms.list",
         # Its accounts: every person's contact email, admin flags and aliases. An agent
         # reads who reaches one namespace with grants.list.
         "admin.users",
@@ -631,6 +635,9 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "memory.get",
         "memory.list",
         "memory.history",
+        # The decisions a decision restates or revises, its versions, and the decisions that
+        # restate or revise it, as far as the reader reads both ends of each link.
+        "memory.chain",
         "memory.provenance",
         "memory.aggregate",
         "facts.traverse",
@@ -696,9 +703,12 @@ def namespace_from_connection(op_name: str) -> bool:
 # point at one namespace of the set by `namespace`, and the searches that read the whole
 # set in one call, through their `namespaces` field: `knowledge.search` too, the one search
 # of documents an answer outside corpus mode is offered, as its roster leaves out
-# `search.query` (`server.assistant.domain.context.ROSTER`). Every other op reads the home
-# namespace (`server.assistant.app.tools.Tools.allowed`).
-ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset({"knowledge.get", "insights.query"})
+# `search.query` (`server.assistant.domain.context.ROSTER`). A memory read by key goes to
+# the member a hit named, so a decision is read and cited where it lives. Every other op
+# reads the home namespace (`server.assistant.app.tools.Tools.allowed`).
+ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset(
+    {"knowledge.get", "insights.query", "memory.get", "memory.history", "memory.chain"}
+)
 ASSISTANT_SET_SEARCH_OPS: frozenset[str] = frozenset({"knowledge.search", "search.query"})
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
@@ -752,6 +762,8 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     # Its calls alone: the page read a cut result's `next` names is sent back as it came,
     # never offered (`server.assistant.app.tools._LIVE_PAGE`).
     "live.query": frozenset({"calls"}),
+    # The walk from one key: its side and how far.
+    "memory.chain": frozenset({"memory_key", "direction", "depth"}),
 }
 
 
@@ -816,6 +828,8 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "memory.list",
         "memory.inspect",
         "memory.history",
+        # Its seed's decision record verifies a memory citation of the seed's version.
+        "memory.chain",
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
@@ -846,6 +860,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     # The subject's own and read rows (its counts come with them either way).
     "memory.inspect": ("own.newest", "others.newest"),
     "memory.history": ("rows",),
+    "memory.chain": ("nodes",),
     "memory.aggregate": ("rows",),
     "facts.traverse": ("nodes",),
     "knowledge.search": ("results",),

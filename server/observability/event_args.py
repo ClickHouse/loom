@@ -380,10 +380,12 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # agent — the shown side of a ledger-derived utility.
         "procedure_keys",
         "procedure_keys_withheld",
-        # knowledge.citations.check: how many citations got each verdict and each
-        # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
+        # knowledge.citations.check: how many citations got each verdict, each reason
+        # and each state, as `name=count` pairs, so the verdict mix of a deployment is a
+        # query.
         "verdict_counts",
         "reason_counts",
+        "state_counts",
         # memory.instructions_plan: whether the call only counted rules (the session-start
         # offer's refresh) and when the plugin last printed that offer, so offer → plan
         # conversion is one query.
@@ -568,6 +570,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "count_recomputed",
         "verdict_counts",
         "reason_counts",
+        "state_counts",
     }
 )
 
@@ -1257,15 +1260,17 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; the five `out_*` figures of an assistant answer's quality
-    trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
-    how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
-    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
-    `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`); each of an
-    assistant answer's facts as `out_<key>` (`_answer_fact_columns`); and, when the handler
-    marked stages of its own and the result carries no `retrieval_work` partition
-    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure; anything
-    odd yields nothing; a bag that recorded nothing yields nothing."""
+    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
+    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
+    the writer rule and kind of the label a write computed; `out_screen_verdict`,
+    `out_screen_spans` and `out_screen_revision`, the outbound screen it ran (never its text
+    or a term); `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`);
+    each of an assistant answer's facts as `out_<key>` (`_answer_fact_columns`), the five
+    figures of its quality trail among them on its row however the request ends once its
+    checks ran; and, when the handler marked stages of its own and the result carries no
+    `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the
+    bag's partition. Pure; anything odd yields nothing; a bag that recorded
+    nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1301,14 +1306,27 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if facts or chunks:
             out[RESULT_PREFIX + "injected_facts"] = str(facts)
             out[RESULT_PREFIX + "injected_chunks"] = str(chunks)
-        out.update(_list_columns(work) | _trail_columns(work))
+        out.update(_list_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
-        out.update(_writer_columns(work) | _reply_columns(work) | _answer_fact_columns(work))
+        out.update(
+            _writer_columns(work)
+            | _screen_columns(work)
+            | _reply_columns(work)
+            | _answer_fact_columns(work)
+        )
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
+
+
+def mcp_request_columns(owner: Any) -> dict[str, str]:
+    """`mcp_revision`, the MCP revision the request spoke (a built revision or `other`),
+    and `mcp_client_version`, a stateless client's version, from the HTTP request's owner
+    bag (`request_work.note_mcp_request`); each absent when there is none."""
+    names = ("mcp_revision", "mcp_client_version")
+    return {n: v for n in names if isinstance(v := getattr(owner, n, ""), str) and v}
 
 
 def _answer_fact_columns(work: Any) -> dict[str, str]:
@@ -1354,13 +1372,11 @@ def _writer_columns(work: Any) -> dict[str, str]:
     return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
 
 
-def _trail_columns(work: Any) -> dict[str, str]:
-    """An assistant answer's quality trail (`request_work.note_answer_trail`), bounded where
-    it is noted: eight `out_*` keys, each value 32 characters."""
-    trail = getattr(work, "answer_trail", None)
-    if not isinstance(trail, dict):
-        return {}
-    return {str(k): str(v) for k, v in trail.items()}
+def _screen_columns(work: Any) -> dict[str, str]:
+    """`out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound
+    screen the request ran (`request_work.note_screen`); none when it ran none."""
+    names = ("screen_verdict", "screen_spans", "screen_revision")
+    return {RESULT_PREFIX + n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:
@@ -1685,6 +1701,8 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
 SERVED_LISTS: dict[str, tuple[str, ...]] = {
     **ASSISTANT_FOUND_FIELD,
     "memory.search": ("results", "taken_up_results"),
+    # A decision's versions are items beside its rows: the reply budget cuts both.
+    "memory.history": ("rows", "decision_versions"),
     "knowledge.search": ("results", "live.results"),
     "knowledge.get": ("items",),
     "namespace.worklist": ("items", "entries"),
@@ -1741,7 +1759,7 @@ _KNOWLEDGE_SEARCH_NOTES = {
 # `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "memory.search": _MEMORY_SEARCH_NOTES,
-    "memory.list": {"degraded": _DEGRADED, "private_entries": _PRIVATE},
+    "memory.list": {"applied": _APPLIED, "degraded": _DEGRADED, "private_entries": _PRIVATE},
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",

@@ -770,7 +770,7 @@ async def test_literal_completion_counts_a_credential_turn_but_never_shows_it(
     monkeypatch.setattr(le, "fetch_turns_with_literal", fetch)
     search = SimpleNamespace(org="o", namespace="n")
     hits = await le.literal_complete(
-        search, "How many times did I mention 'Stripe'?", [], max_hits=10
+        search, "How many times did I mention 'Stripe'?", [], max_hits=10, held_out=True
     )
     assert [h.content_excerpt for h in hits] == ["[user @ 2026-01-01 08:00] Stripe is down"]
     assert le.LAST_LITERAL_STATEMENTS.get() == 2
@@ -812,6 +812,7 @@ async def test_the_deep_evidence_pass_opens_no_turn_that_reads_as_a_credential()
         hits=[SimpleNamespace(memory_key="m1", _row_identity=("a", "u", "-"))],
         max_chars_per_memory=1000,
         max_chars_total=5000,
+        held_out=True,
         ch=_LinkedTurnsCH([f"deploy key {OPENAI_KEY}", _PLAIN]),
     )
     assert [t.content for t in turns] == [_PLAIN]
@@ -836,6 +837,6 @@ async def test_the_when_evidence_pass_recalls_no_turn_that_reads_as_a_credential
 
     monkeypatch.setattr(recall, "handle_memory_recall", fake_recall)
     turns = await awe._recall_turns(
-        {"org": "o", "namespace": "n", "agent": "*", "query": "standup"}
+        {"org": "o", "namespace": "n", "agent": "*", "query": "standup"}, held_out=True
     )
     assert [t.content for t in turns] == [_PLAIN]

@@ -1,7 +1,8 @@
 """In-process seeding of the discussion integration cases: a Zoom transcript, a Meet
-export, a Slack thread and an issue written as their sources' sync passes write them, a
-Slack thread rendered from its messages as the Slack sync renders one, and a decision the
-extractor holds from a transcript with one located quote. Also the calls the person
+export, a Slack thread and an issue written as their sources' sync passes write them, an
+issue with an assignee composed as a tracker's sync composes one, a Slack thread rendered
+from its messages as the Slack sync renders one, and a decision the extractor holds from a
+transcript with one located quote. Also the calls the person
 erasure cases make of the server: an op, its answer, and a saga's status once it ended.
 
 Every seeding call runs with this process's ClickHouse client connected: inside
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -63,12 +65,13 @@ async def meeting(
     again (the last part of its address), changed at `modified`. `permissions`: the list
     a mirrored source's turn read for it."""
     meeting_id = meeting_id or uuid.uuid4().hex[:10]
+    link = f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings"
     f = {
         "id": f"rec-{meeting_id}",
         "name": title,
         "modifiedTime": (modified or at).isoformat().replace("+00:00", "Z"),
         "start": at.isoformat().replace("+00:00", "Z"),
-        "uri": f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings",
+        "uri": mirror_uri(link, src.source_id) if src.mirror else link,
         "meeting_id": meeting_id,
     }
     entries = [Entry(12.0 * n, 12.0 * n + 10.0, who, words) for n, (who, words) in enumerate(lines)]
@@ -152,6 +155,79 @@ async def issue(
     number = uuid.uuid4().int % 10**6
     uri = f"https://tracker.example.com/acme/billing/issues/{number}"
     await _chat(src, f"issue-{number}", uri, "issue_thread", title, lines, participants)
+    return uri
+
+
+async def assigned_issue(
+    org: str,
+    namespace: str,
+    body: str,
+    comments: Sequence[tuple[str, str]],
+    emails: Mapping[str, str],
+) -> str:
+    """Write an issue Ben opened with `body` and Dana Smith is assigned to, composed as a
+    tracker's sync composes one (`compose_issue`, its `Assignee` head line the one a Linear
+    issue carries), with `comments` (author, words) after its body, each participant with
+    their verified email of `emails`; its address."""
+    from server.knowledge.domain.kinds.issues import (
+        IgnoreLists,
+        IssueComment,
+        IssueRecord,
+        compose_issue,
+    )
+
+    number = uuid.uuid4().int % 10**6
+    uri = f"https://tracker.example.com/acme/export/issues/{number}"
+    record = IssueRecord(
+        number=f"EXP-{number}",
+        title="Export retries",
+        url=uri,
+        container_label="Team",
+        container="Export",
+        state="open",
+        labels=(),
+        author="Ben",
+        author_id="user-ben",
+        author_non_human=False,
+        opened_at=START,
+        body=body,
+        comments=tuple(
+            IssueComment(
+                author=who,
+                author_id=f"user-{n}",
+                non_human=False,
+                created_at=START + timedelta(hours=n),
+                url=f"{uri}#comment-{n}",
+                body=words,
+                hidden=False,
+            )
+            for n, (who, words) in enumerate(comments, 1)
+        ),
+        extra_head=(("Assignee", "Dana Smith"),),
+    )
+    composed = compose_issue(record, IgnoreLists(), store_kind="linear")
+    assert composed is not None
+    turn_map = composed.turn_map(topic=record.title, item_time=START)
+    verified = tuple(
+        replace(p, email=emails[p.name], email_verified=True) for p in turn_map.participants
+    )
+    title = f"{record.number} {record.title}"
+    f = {
+        "id": f"issue-{number}",
+        "name": title,
+        "modifiedTime": START.isoformat().replace("+00:00", "Z"),
+    }
+    meta = ItemMeta(f["id"], uri, "issue_thread", START, title)
+    item = DiscussionItem(
+        meta,
+        title,
+        composed.text,
+        replace(turn_map, participants=verified),
+        {"source_item_type": "issue_thread"},
+    )
+    src = source(org, namespace, "tracker", "linear")
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        assert await discussion_writes.write_item(src, f, item, ingested_format="markdown")
     return uri
 
 

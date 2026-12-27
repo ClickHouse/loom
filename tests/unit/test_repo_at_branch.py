@@ -1,4 +1,5 @@
-"""A code call names a branch as `<repository or namespace>@<branch>`.
+"""A code call, and a vector search status or set, names a branch as `<repository or
+namespace>@<branch>`.
 
 HTTP and MCP resolve the form alike, before the gate: the gate then authorizes the
 namespace the name resolves to, as it authorizes any other. A branch the repository
@@ -532,6 +533,51 @@ def test_a_refused_subject_on_a_branch_name_is_the_op_gates_refusal_over_http(
     assert probe["authz"] == [] and probe["ran"] == []
 
 
+@pytest.mark.parametrize("status", [503, 404])
+def test_a_read_check_that_raises_on_a_branch_name_is_ledgered_and_answered_over_mcp(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """The gate's read check raises a Loom error while the branch's namespaces are read,
+    which `gates.may_read` passes on. Fails when it leaves the tool call as a raise, which
+    answers the HTTP request with no JSON-RPC frame: a 5xx is the error a gate's 503 gets
+    and a 4xx a tool error, each with one row, and neither the gate nor the handler
+    runs."""
+    from server.auth import authz
+    from server.core.errors import BackendUnavailableError, LoomServerError, NotFoundError
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    raised: LoomServerError = (
+        BackendUnavailableError("the grants could not be read", retryable=True)
+        if status == 503
+        else NotFoundError("no such row")
+    )
+
+    async def unread(*_a: Any, **_k: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(gates, "may_read", GATE_MAY_READ)
+    monkeypatch.setattr(authz, "check_authorized", unread)
+    rows = _ledger_rows(probe, monkeypatch)
+    params = {"name": TOOL, "arguments": {"org": ORG, "namespace": "kj@26.7"}}
+    out = asyncio.run(mcp_call._call_tool(1, params, auth=probe["tokens"]["alice"]))
+    by = "server" if status == 503 else "client"
+    assert [(e.transport, e.operation, e.error_code, e.status_class) for e in rows] == [
+        ("mcp", "code.test_branch_probe", raised.code, by)
+    ]
+    assert probe["authz"] == [] and probe["ran"] == []
+    if status == 404:
+        result = out["result"]
+        assert result["isError"] and result["structuredContent"]["code"] == raised.code
+        return
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("code.test_branch_probe did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert data["op"] == "code.test_branch_probe"
+
+
 def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str, Any]) -> None:
     for name in ("code-kj", "nosuch@master"):
         _http(probe, "alice", name)
@@ -544,10 +590,15 @@ def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str
     ]
 
 
-def test_only_a_code_op_reads_the_form() -> None:
+def test_only_a_code_op_and_the_vector_search_ops_read_the_form() -> None:
+    """The vector search method of a code branch is set and read on the namespace that
+    indexes it; no other op outside the code plane reads the form."""
     args = {"org": ORG, "namespace": "kj@26.7"}
     for name, want in (
         ("code.search", "code-kj-26-7"),
+        ("knowledge.vector_search_status", "code-kj-26-7"),
+        ("knowledge.vector_search_set", "code-kj-26-7"),
+        ("knowledge.search", "kj@26.7"),
         ("memory.search", "kj@26.7"),
         ("tracker.item", "kj@26.7"),
     ):
@@ -658,6 +709,35 @@ def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gat
     }
     assert ledgered == [("AUTH_INSUFFICIENT", False)]
     assert args["namespace"] == "kj@26.7"
+
+
+@pytest.mark.parametrize(
+    "tool", ["loom_knowledge_vector_search_status", "loom_knowledge_vector_search_set"]
+)
+def test_the_mcp_screen_rewrites_a_vector_search_tools_branch_name(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    refused, args, note = _screen(monkeypatch, tool, "Acme/kj@26.10", set())
+    assert refused is None and args["namespace"] == "code-kj-26-10"
+    assert note == {"from": "Acme/kj@26.10", "to": "code-kj-26-10"}
+    refused, args, _ = _screen(monkeypatch, tool, "kj@26.7", {"code-kj-26-7"})
+    assert refused is not None and args["namespace"] == "kj@26.7"
+    assert refused["result"]["structuredContent"]["code"] == "UNKNOWN_BRANCH"
+
+
+def test_a_vector_search_set_of_a_branch_the_caller_cannot_read_is_an_unknown_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.errors import UnknownBranchError
+
+    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return ns != "code-kj-26-7", False
+
+    monkeypatch.setattr(gates, "may_read", may_read, raising=False)
+    op = OPERATIONS_BY_NAME["knowledge.vector_search_set"]
+    with pytest.raises(UnknownBranchError) as unknown:
+        asyncio.run(gates.with_branch_name(op, {"org": ORG, "namespace": "kj@26.7"}, _AUTH))
+    assert "26.7" not in unknown.value.extra["branches"]
 
 
 def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPatch) -> None:

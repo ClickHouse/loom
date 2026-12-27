@@ -24,6 +24,7 @@ the request could not read when warm named `cold`.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import math
@@ -36,7 +37,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import label_scope, leg_work, naming, request_work
+from server.core import instances, label_scope, leg_work, naming, request_work
 from server.core.ch import class_timeout_s, sequential_reads_var
 from server.core.errors import BackendTimeoutError
 from server.core.past_time import record_bound_ns
@@ -52,7 +53,7 @@ from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.live_chunks import live_copy_at_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import source_candidates
-from server.knowledge.store.vector_copy import KEYED_ROWS
+from server.knowledge.store.vector_copy import COPY_TABLE, KEYED_ROWS
 from server.observability import degradations, provider_health
 from server.settings import settings as live
 from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, ddl, run
@@ -63,6 +64,9 @@ S = index_state.sql(DOCUMENT_INDEX)
 NOTE = "knowledge: vector_index_fallback ({})"
 # The path a namespace whose graph does not serve a read takes.
 SCAN = methods.class_scan("documents")
+# The reason a namespace that follows the class default, `hnsw`, is scanned while no
+# graph is asked for: the build's discovery has not found it past the graph minimum.
+BELOW = vi.SKIP_BELOW_MIN
 # The scan of a namespace the copy holds: its copy ranks, and the keyed read takes the
 # chunks of the page.
 SCANNED = ["ranked", "keyed"]
@@ -331,22 +335,31 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
 
 def _slots(*states: vi.IndexState) -> index_state._State:
     """The org's state rows as the method of a namespace is read from them: its `method`
-    and `build` slots."""
+    and `build` slots, and whether its graph is asked for."""
     rows = [
         {"namespace": s.namespace, "slot": slot, "value": value}
         for s in states
         for slot, value in (("method", s.method), ("build", s.build))
     ]
-    return index_state._State(rows, frozenset(s.namespace for s in states), WIDTH)
+    asked = frozenset(s.namespace for s in states if s.asks_graph())
+    return index_state._State(rows, frozenset(s.namespace for s in states), WIDTH, asked)
 
 
-def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float = 0.0) -> None:
-    """Put the org's state in the process's caches, as a read `read_ago_s` ago found it."""
+def _hold(
+    *states: vi.IndexState,
+    below_age_ms: int = 10**12,
+    default_age_ms: int | None = None,
+    read_ago_s: float = 0.0,
+) -> None:
+    """Put the org's state in the process's caches, as a read `read_ago_s` ago found it,
+    with the newest beat below the migration `below_age_ms` ago and below
+    `vi.DEFAULT_GRAPH_MIGRATION` `default_age_ms` ago, by default no later."""
     now = time.monotonic()
+    default_ms = below_age_ms if default_age_ms is None else default_age_ms
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, _slots(*states))
-    index_state._fleet[DOCUMENT_INDEX] = (now, below_age_ms)
+    index_state._fleet[DOCUMENT_INDEX] = (now, instances.Below(below_age_ms, default_ms, None))
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-        {s.namespace: s for s in states}, below_age_ms, now - read_ago_s
+        {s.namespace: s for s in states}, below_age_ms, default_ms, now - read_ago_s
     )
 
 
@@ -503,14 +516,28 @@ async def test_the_scan_is_named_as_it_reads(monkeypatch: pytest.MonkeyPatch, co
 
 async def test_a_namespace_with_no_method_row_takes_the_class_default(clock: ManualClock) -> None:
     """A namespace the state holds no row of takes `vector_method_default_documents`:
-    `hnsw`, for which no build begins without a `method` row, so the scan ranks it and
-    names no reason."""
+    `hnsw`, whose graph no build begins below the graph minimum, so the scan ranks it
+    and names `below_min_size`."""
     _hold(_state("wiki"))
     ch = _CH(scan=[_scanned("doc://a", 0.4)])
 
     _hits, report = await _search(_q(), ch)
 
     assert ch.kinds() == SCANNED and report.ranked == {"docs": SCAN}
+    assert report.vector_index_skipped() == [("docs", BELOW)]
+
+
+async def test_a_mirror_of_the_class_default_is_scanned_with_no_reason(clock: ManualClock) -> None:
+    """A mirror that follows the class default, `hnsw`, gets no graph whatever its size:
+    the scan ranks it, and the answer names no reason, as it names none of a namespace
+    whose class default no build reads."""
+    mirror = "acl-" + "0" * 24
+    _hold(_state("wiki"))
+    ch = _CH(scan=[_scanned("doc://a", 0.4, namespace=mirror)])
+
+    _hits, report = await _search(_q(namespaces=(mirror,)), ch)
+
+    assert ch.kinds() == SCANNED and report.ranked == {mirror: SCAN}
     assert report.vector_index_skipped() == []
 
 
@@ -552,6 +579,28 @@ async def test_an_index_no_row_vouches_for_is_not_read(
     assert degradations.current() == noted
 
 
+async def test_a_graph_of_the_class_default_waits_for_the_beat_below_its_own_gate(
+    clock: ManualClock,
+) -> None:
+    """A server below `vi.DEFAULT_GRAPH_MIGRATION` copies no index row into a graph asked
+    for with no `hnsw` method row: a search reads that graph only once its row vouches for
+    it after the newest beat of such a server, as it reads any graph only after the beat
+    of a server below the index's migration. A graph whose `method` row says `hnsw`, whose
+    rows that server writes, is read."""
+    default = _state(method="", detail={"method": vi.HNSW})
+    assert default.asks_default_graph() and default.build_age_ms == 20_000
+    _hold(default, default_age_ms=10_000)
+    ch = _CH(scan=[_scanned("doc://a", 0.4)])
+
+    _hits, report = await _search(_q(), ch)
+
+    assert ch.kinds() == SCANNED and report.vector_index_skipped() == [("docs", "unverified")]
+    for state, beat_ms in ((_state(), 10_000), (default, 30_000)):
+        _hold(state, default_age_ms=beat_ms)
+        _hits, report = await _search(_q(), _CH(candidates=[_candidate("doc://a", 0.1)]))
+        assert report.vector_methods() == ["hnsw"], state.method
+
+
 async def test_a_stamp_at_the_edge_of_ten_minutes_is_still_read(clock: ManualClock) -> None:
     _hold(_state(build_age_ms=600_000))
     _hits, report = await _search(_q(), _CH(candidates=[_candidate("doc://a", 0.1)]))
@@ -567,7 +616,7 @@ async def test_an_unreadable_fleet_is_a_scan_that_says_unverified(
     async def unreadable(*_: Any, **__: Any) -> Any:
         raise ConnectionError("no fleet")
 
-    monkeypatch.setattr(index_state.instances, "read_below", unreadable)
+    monkeypatch.setattr(index_state.instances, "read_below_both", unreadable)
     ch = _CH(scan=[_scanned("doc://a", 0.4)])
 
     _hits, report = await _search(_q(), ch)
@@ -589,9 +638,9 @@ async def test_the_search_state_is_read_once_and_kept(
         index_state._cache[(DOCUMENT_INDEX, org)] = (math.inf, _slots(_state(org=org)))
     reads: list[str] = []
 
-    async def below(_ch: Any, migration: int) -> tuple[int, bool]:
-        reads.append(f"below {migration}")
-        return 10**12, False
+    async def below(_ch: Any, migration: int, later: int) -> instances.Below:
+        reads.append(f"below {migration} {later}")
+        return instances.Below(10**12, 10**12, None)
 
     async def states(spec: vi.IndexSpec, org: str) -> list[vi.IndexState]:
         # a `building` row or a reset another replica just took is in the read
@@ -604,9 +653,9 @@ async def test_the_search_state_is_read_once_and_kept(
         _hits, report = await _search(_q(org=org), ch)
         assert report.vector_methods() == ["hnsw"]
 
-    monkeypatch.setattr(index_state.instances, "read_below", below)
+    monkeypatch.setattr(index_state.instances, "read_below_both", below)
     monkeypatch.setattr(index_state, "org_build_states", states)
-    fleet = f"below {DOCUMENT_INDEX.migration}"
+    fleet = f"below {DOCUMENT_INDEX.migration} {vi.DEFAULT_GRAPH_MIGRATION}"
     for _ in range(2):
         for org in orgs:
             await searched(org)
@@ -647,6 +696,7 @@ _NOT_A_FILTER = {
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
     "measured_from",  # the rewrite leg's statement measures a column from it, keeps every row
+    "every_joined",  # which words of `every_token` its terms look up among a chunk's words
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],
@@ -1600,6 +1650,29 @@ async def test_the_rewrite_leg_leaves_the_report_to_the_vector_leg(clock: Manual
     assert degradations.current() == []
 
 
+async def test_the_rewrite_leg_reads_its_distances_as_many_at_once_as_its_rows() -> None:
+    """A rewrite page past one batch of keys reads each key's distance from its copy row
+    beside its chunk row, `_READS_AT_ONCE` statements of each at a time: fewer leave the
+    page waiting on the distances."""
+    at_once = vector_index_read._READS_AT_ONCE
+    keys = [("docs", f"doc://{i}", 0, 1) for i in range(source_candidates.KEYED_BATCH * 10)]
+    open_now = {"copy": 0, "chunks": 0}
+    peak = dict(open_now)
+
+    class Reads:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            table = "copy" if f"FROM {COPY_TABLE} " in sql else "chunks"
+            open_now[table] += 1
+            peak[table] = max(peak[table], open_now[table])
+            await asyncio.sleep(0)
+            open_now[table] -= 1
+            return []
+
+    q = _q(measured_from=[0.25] * WIDTH)
+    await vector_index_read._hit_rows(q, keys, ["org = {org:String}"], {}, Reads())  # type: ignore[arg-type]
+    assert peak == {"copy": at_once, "chunks": at_once}
+
+
 async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock) -> None:
     """One namespace's index does not mark the deployment: the note is in `degraded`
     and no provider's failures count it."""
@@ -2107,7 +2180,7 @@ async def test_a_scanned_namespace_with_a_complete_copy_rescores_from_the_copy(
     assert "vector_search_use_quantized_codes = 1" in sql
     assert "cid IN" not in sql and "user_id" not in sql
     assert report.ranked == {"kb": SCAN, "kc": SCAN}
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("kb", BELOW), ("kc", BELOW)]
 
 
 async def test_a_namespace_served_exact_reads_its_copy_at_full_precision(
@@ -2797,7 +2870,7 @@ async def test_a_ready_copy_of_another_model_is_not_read(clock: ManualClock) -> 
     hits, report = await _search(_q(namespaces=("kb",)), ch)
 
     assert ch.kinds() == SCANNED and [h.source_uri for h in hits] == ["doc://k"]
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("kb", BELOW)]
 
 
 @pytest.mark.parametrize(("default", "codes"), [("exact", False), ("codes_first", True)])
@@ -2907,7 +2980,7 @@ async def test_the_copy_read_carries_the_requests_label_term(
     assert ch.kinds() == ["clustered", "keyed"]
     sql, _params, _ = ch.of("clustered")
     assert "hasAny(reach_removed" in sql
-    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == []
+    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == [("kb", BELOW)]
 
     unheld.clear()
     plain = _CH(clustered=shown)
@@ -3032,7 +3105,7 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_cop
     assert params["nss"] == ["kb"] and params["wh_unread"] == ["kb"]
     assert "namespace IN {wh_unread:Array(String)}" in sql
     assert report.ranked == {"kb": SCAN, "wiki": SCAN}
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("kb", BELOW), ("wiki", BELOW)]
 
 
 async def test_a_plan_reads_the_copies_models_only_where_it_may_read_a_ready_one(
@@ -3083,4 +3156,4 @@ async def test_the_copies_a_request_reads_whole_hold_at_most_the_scan_threshold(
     assert edge.copied(exact=False) == ("edge",)
     plan = await vector_index_read.plan(_q(namespaces=("big", "kb", "kc", "kd")), ch)
     assert (plan.copied(exact=False), plan.copied(exact=True)) == (("kb", "kd"), ())
-    assert [leg.skipped for leg in plan.legs] == [None] * 4
+    assert [leg.skipped for leg in plan.legs] == [BELOW] * 4

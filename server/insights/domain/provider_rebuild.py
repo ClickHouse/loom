@@ -32,10 +32,11 @@ class EmbeddingSurface:
 # Two vectors in one row (memory text and key) are deliberately separate entries.
 EMBEDDING_SURFACES = (
     EmbeddingSurface("categories", "embedding", "reembed"),
-    # The narrow coded copy of `chunks` vectors, where every document chunk's vector but
-    # an access mirror's and a derived shadow's is read. Its twin carries no live row: each
-    # page of the `chunks` rebuild writes the copy rows of its new vectors into it
-    # (`COPY_TWINS`), and publication refuses until it holds one for each.
+    # The narrow coded copy of `chunks` vectors, where a document chunk's vector is read
+    # in every namespace but a derived shadow, save by an access mirror's per-item read.
+    # Its twin carries no live row: each page of the `chunks` rebuild writes the copy rows
+    # of its new vectors into it (`COPY_TWINS`), and publication refuses until it holds one
+    # for each.
     EmbeddingSurface("chunk_ivf", "embedding", "derive_copy"),
     # The index table for document vectors: copies of `chunks` vectors under a vector
     # index of one width. It gets no twin and no re-embedding: publication empties it
@@ -49,9 +50,18 @@ EMBEDDING_SURFACES = (
     EmbeddingSurface("code_answers", "question_embedding", "reembed"),
     EmbeddingSurface("code_chunks", "embedding", "reembed"),
     EmbeddingSurface("code_chunks_prefix", "embedding", "derive_prefix"),
+    # The code class's graph table and its staging table, as `chunk_vectors`: copies of
+    # the code tables' vectors, emptied and declared for the new width at publication.
+    EmbeddingSurface("code_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("code_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("code_summaries", "embedding", "reembed"),
     EmbeddingSurface("conversation_embeddings", "embedding", "reembed"),
+    # The other classes' graph and staging tables, as the code class's.
+    EmbeddingSurface("conversations_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("conversations_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("embedding_cache", "embedding", "invalidate_cache"),
+    EmbeddingSurface("entities_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("entities_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("entity_summaries", "summary_embedding", "reembed"),
     EmbeddingSurface("entity_vectors", "entity_embedding", "reembed"),
     # Events are immutable observations of past calls, not the live index, and no writer
@@ -60,15 +70,29 @@ EMBEDDING_SURFACES = (
     # The catalogue refresh derives every line from the current cards. Clearing
     # it also covers an endpoint change that keeps the model name and width.
     EmbeddingSurface("knowledge_catalog_index", "embedding", "refresh_catalog"),
+    # The coded copy of `memory_chunks` vectors of memory's `ivf` scopes. Its twin is
+    # published empty, and each `ivf` build fills the copy again from the rebuilt rows.
+    EmbeddingSurface("memory_chunk_ivf", "embedding", "derive_copy"),
+    # The index table for memory chunk vectors and its staging table, as `chunk_vectors`
+    # is for chunks.
+    EmbeddingSurface("memory_chunk_vectors", "embedding", "derive_index"),
+    EmbeddingSurface("memory_chunk_vectors_staging", "embedding", "derive_index"),
     EmbeddingSurface("memory_chunks", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "memory_key_embedding", "reembed"),
+    # The coded copy of `memory_embeddings` vectors (both) of memory's `ivf` scopes, as
+    # `memory_chunk_ivf` is of `memory_chunks`.
+    EmbeddingSurface("memory_ivf", "embedding", "derive_copy"),
     # The index table for memory search vectors, as `chunk_vectors` is for chunks.
     EmbeddingSurface("memory_vectors", "embedding", "derive_index"),
     EmbeddingSurface("memory_vectors_staging", "embedding", "derive_index"),
+    EmbeddingSurface("other_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("other_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("qa_item_embeddings", "embedding", "reembed"),
     EmbeddingSurface("query_nodes", "embedding", "reembed"),
     EmbeddingSurface("session_summaries", "summary_embedding", "reembed"),
+    EmbeddingSurface("tracker_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("tracker_hnsw_staging", "embedding", "derive_index"),
     # The centroids of the clustered coded copies, trained in the old model's space and
     # worthless in the new one: its twin is published empty, and each scope trains again.
     EmbeddingSurface("vector_centroids", "centroid", "invalidate_cache"),
@@ -85,7 +109,8 @@ NO_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset(
 EMPTY_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset({"invalidate_cache", "derive_copy"})
 
 # Each copy's twin and the table whose rebuilt rows fill it. The copy's own rebuild step,
-# which comes first in `REBUILD_TABLES`, empties it.
+# which comes first in `REBUILD_TABLES`, empties it. A copy named here is the one place
+# its table's vectors live; the memory copies are not: their builds fill them again.
 COPY_TWINS: dict[str, str] = {"chunk_ivf": "chunks"}
 
 # The tables whose rows may store no vector beside a positive `embedding_dim`: the vector

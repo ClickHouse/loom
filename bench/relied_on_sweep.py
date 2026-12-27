@@ -1,13 +1,13 @@
 """Sweep ranking arms against a relied-on set and ship the paired bound.
 
 `bench/relied_on_set.py` writes (query, gold_keys) pairs labelled by use.
-This runs every arm — a JSON dict of `memory.search` field overrides, the
-same shape `retrieval_recall.py --param` takes —
-over the same questions, scores each question per arm (reciprocal rank and
-hit@k of the best-ranked gold key, `retrieval_recall.score_one`), and reports the
-PAIRED bootstrap delta of every arm against the first one (`bench/bootstrap`):
-the 2.5th percentile of the mean delta is the number a
-default moves on, not the point estimate.
+This runs every arm — a JSON dict of field overrides of the request `--op`
+sends (`memory.search` by default, or `search.query`), the same shape
+`retrieval_recall.py --param` takes — over the same questions, scores each
+question per arm (reciprocal rank and hit@k of the best-ranked gold key,
+`retrieval_recall.score_one`), and reports the PAIRED bootstrap delta of every
+arm against the first one (`bench/bootstrap`): the 2.5th percentile of the mean
+delta is the number a default moves on, not the point estimate.
 
     python bench/relied_on_sweep.py \\
         --dataset bench/datasets/relied_on/<org>__<namespace>.json \\
@@ -40,7 +40,8 @@ gated; kinds are never merged to reach it.
 `--compare-runs BASE.json TREAT.json` gates two saved `--out` reports of one
 dataset without a server: the baseline arm of each, paired by question. Two
 reports pair when their `questions_sha256`, the digest of each question's query,
-gold keys and kind, match. A server setting changes between runs, not within
+gold keys and kind, match and they read one `--top-k`, `--op` and
+`--namespace-scope`. A server setting changes between runs, not within
 one, so a setting's default moves on this: one sweep before the change, one
 after.
 """
@@ -72,6 +73,10 @@ from server.core.hashing import sha256_value
 PROPENSITY_FLOOR = 0.05  # clip so one rarely-examined rank cannot dominate a question
 # The questions a kind needs for its own comparison to be gated.
 MIN_KIND_N = 30
+# What two saved reports must share to pair: their questions, and the flags each sweep
+# read them with.
+READ_WITH = ("top_k", "op", "namespace_scope")
+PAIRED_BY = ("questions_sha256", *READ_WITH)
 
 
 @dataclass
@@ -322,13 +327,15 @@ def questions_digest(questions: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
-    """An arm's rows as a report saved them: what `compare` reads, and the kind."""
+    """An arm's rows as a report saved them: what `compare` reads, the kind, and the
+    returned keys with their ranks, which a report of the comparison saves again."""
     return [
         Row(
             query=str(r["query"]),
             gold_keys=[],
             hit_rank=r["hit_rank"],
             returned=list(r["returned"]),
+            ranks=list(r["ranks"]),
             error=str(r["error"]),
             kind=str(r["kind"]),
         )
@@ -338,15 +345,28 @@ def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
 
 def load_runs(base_path: str, treat_path: str) -> tuple[dict[str, Any], list[ArmScores]]:
     """Two saved `--out` reports as a pair of arms: the baseline arm of each, named by its
-    file. Returns the first report. ValueError when the runs answered other questions (a
-    query, gold key set or kind, or their order, by `questions_sha256`) or read another
-    `--top-k`: rows pair by position, and a saved row keeps no gold key."""
+    file. Returns the first report. ValueError when a report records no `PAIRED_BY` key
+    or a baseline row with no `ranks`, when the runs answered other questions (a query,
+    gold key set or kind, or their order, by `questions_sha256`), or when they read another
+    `--top-k`, `--op` or `--namespace-scope`: rows pair by position, and a saved row keeps
+    no gold key."""
     reports = [json.loads(Path(path).read_text()) for path in (base_path, treat_path)]
+    for path, report in zip((base_path, treat_path), reports, strict=True):
+        missing = [key for key in PAIRED_BY if key not in report]
+        if not missing and any("ranks" not in row for row in report["arms"][0]["rows"]):
+            missing.append("ranks in its rows")
+        if missing:
+            raise ValueError(
+                f"{path} records no {', '.join(missing)}: sweep again with this checkout's "
+                "--out to save a report that pairs"
+            )
     base, treat = reports
     if base["questions_sha256"] != treat["questions_sha256"]:
         raise ValueError("runs answered different questions; compare runs of one dataset")
-    if base["top_k"] != treat["top_k"]:
-        raise ValueError(f"runs read --top-k {base['top_k']} and {treat['top_k']}; use one")
+    for key in READ_WITH:
+        if base[key] != treat[key]:
+            flag = "--" + key.replace("_", "-")
+            raise ValueError(f"runs read {flag} {base[key]} and {treat[key]}; use one")
     return base, [
         ArmScores({"run": path}, _saved_rows(r["arms"][0]))
         for path, r in zip((base_path, treat_path), reports, strict=True)
@@ -414,6 +434,8 @@ def main(argv: list[str] | None = None) -> int:
             dataset=saved["dataset"],
             questions_sha256=saved["questions_sha256"],
             k=int(saved["top_k"]),
+            op=saved["op"],
+            namespace_scope=saved["namespace_scope"],
             clusters=saved.get("clusters"),
         )
 
@@ -493,6 +515,8 @@ def main(argv: list[str] | None = None) -> int:
         dataset=args.dataset,
         questions_sha256=questions_digest(qs),
         k=args.top_k,
+        op=args.op,
+        namespace_scope=args.namespace_scope,
         clusters=clusters,
         questions=qs,
         propensity=propensity,
@@ -520,6 +544,8 @@ def gate_report(
     dataset: str,
     questions_sha256: str,
     k: int,
+    op: str,
+    namespace_scope: str,
     clusters: list[str] | None,
     questions: list[dict[str, Any]] | None = None,
     propensity: dict[str, float] | None = None,
@@ -533,6 +559,8 @@ def gate_report(
         "dataset": dataset,
         "questions_sha256": questions_sha256,
         "top_k": k,
+        "op": op,
+        "namespace_scope": namespace_scope,
         "n": n,
         "clusters": clusters,
         "arms": [],
@@ -585,6 +613,7 @@ def gate_report(
                 "hit_rank": r.hit_rank,
                 "rr": round(r.rr, 4),
                 "returned": r.returned,
+                "ranks": r.ranks,
                 "error": r.error,
             }
             for r in s.rows

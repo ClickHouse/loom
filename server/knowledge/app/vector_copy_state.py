@@ -1,14 +1,18 @@
 """The `copy/documents` row of each document namespace's coded copy (`loom.chunk_ivf`),
 and the pass that keeps its count.
 
-The copy of every namespace but a derived shadow holds a row for each chunk row that
-carries a vector: the runner of the migration `vector_copy.VECTORS_IN_COPY_MIGRATION`
-copied the rows each namespace's copy lacked before it applied it, and every chunk
-write takes its copy row first (`chunk_writes`). So a search reads every such
-namespace's vectors from its copy, whatever its row says, and the row keeps what a
-read and the builds decide by: `ready` with `{model, copied, total, ready_at}`, where
-`total` is the namespace's live chunk rows that carry a vector of `model`, by which a
-search bounds the copies it reads whole (`vector_index_read`).
+The copy of every namespace but a derived shadow is complete (`vector_copy`): it holds a
+row for each chunk row no erasure stamped, a retired version's too, of a model the copies
+are for, whose write carried a vector the copy can hold, though the chunk row may store
+it empty. The runner of the migration `vector_copy.VECTORS_IN_COPY_MIGRATION` completed
+every copy no back-fill had before it applied it (`prechecks.copy_backfill_complete`),
+and every chunk write takes its copy row first (`chunk_writes`). So a search reads every
+such namespace's vectors from its copy, whatever its row says, but for an access mirror's
+per-item read, which ranks its chunks' own vectors. The row keeps what a read and the
+builds decide by: `ready` with `{model, copied, total, ready_at}`, where `total` is the
+namespace's chunk rows of `model` with an `embedding_dim` above 0 that no erasure
+stamped, a retired version's too (`vi.COPY_NAMESPACES`), by which a search bounds the
+copies it reads whole (`vector_index_read`).
 
 - **Count.** Once a day (`COUNT_SECONDS`), after the `ivf` turns of the index worker's
   pass, the namespaces that hold vectors of the serving model (`vi.COPY_NAMESPACES`),
@@ -23,8 +27,8 @@ search bounds the copies it reads whole (`vector_index_read`).
   drained; the daily count writes any row it left.
 - **Upgrade.** Before that migration, `loom doctor` counts the namespaces whose row
   says `ready` (`census`), the copies a previous build's back-fill completed, until the
-  ledger records the migration (`copies_whole`). The migration's runner copies what the
-  others lack and leaves the `ready` copies as they are
+  ledger records the migration (`copies_whole`). The migration's runner completes the
+  others (`vector_copy`) and leaves the `ready` copies as they are
   (`server/core/schema/prechecks.py`); the first count after it writes their rows.
 - **Erasure.** A user erasure deletes the centroids an earlier build's back-fill trained
   and no read serves, for the namespaces it reaches (`trained_namespaces`): they may be
@@ -212,16 +216,18 @@ async def _write(
 
 
 async def copies_whole(*, ch: Any = None) -> bool:
-    """Whether the ledger records the migration from which every copy is complete: the
-    copies are then complete by construction, whatever their rows say."""
+    """Whether the ledger records the migration from which every copy is complete
+    (`vector_copy`), whatever the copies' rows say: its runner completed every copy no
+    back-fill had before it applied it, and every chunk write takes its copy row first."""
     row = await (ch or get_client()).query_one(vector_copy.VECTORS_IN_COPY_RECORDED)
     return bool(row and int(row["n"]))
 
 
 async def census(model: str, *, ch: Any = None) -> tuple[int, int]:
-    """Of the namespaces that hold live chunk vectors of `model` (`vi.COPY_NAMESPACES`),
-    how many have a `ready` copy row of `model`, and how many there are, read now: the
-    `loom doctor` line before the migration whose runner copies what the others lack."""
+    """Of the namespaces but a derived shadow that hold chunk vectors of `model` no
+    erasure stamped, a retired version's too (`vi.COPY_NAMESPACES`), how many have a
+    `ready` copy row of `model`, and how many there are, read now: the `loom doctor` line
+    before the migration whose runner completes the others (`vector_copy`)."""
     client = ch or get_client()
     names = await copy_repo.copy_namespaces(model=model, ch=client)
     rows = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT], ch=client)

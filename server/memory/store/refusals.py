@@ -40,13 +40,20 @@ from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
-from server.core.hashing import hash_text, served_row_value, sha256_value
+from server.core.hashing import (
+    canonical_json,
+    clickhouse_row_value,
+    hash_text,
+    served_row_value,
+    sha256_value,
+)
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import state as index_state
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import chunk_vector_index
 from server.settings import settings
 
 # Protocol constant: a deletion takes every stripe of its scopes, a publication one stripe
@@ -437,16 +444,20 @@ async def _shared_values_refused(
 
 
 def _readings(row: Mapping[str, Any]) -> list[Any]:
-    """The value `row` serves and, where its JSON column alone parses to another value,
-    that one too. A build that reads the column alone records a deleted row under the
-    digest of the column's object and checks a row by it, so a record holds the digests
-    of both readings and a check inspects both."""
+    """The value `row` serves and, where its JSON column holds another text, each other
+    value it reads as: under Postgres the one a ClickHouse read serves, which a deletion
+    made while ClickHouse held live memory recorded, and the column's object alone, which
+    a build that reads the column alone records and checks by. A record holds the digest
+    of every reading and a check inspects each."""
     served = served_row_value(row)
     encoded = row.get("value_json")
     if not isinstance(row.get("value"), str) or encoded == row["value"]:
         return [served]
-    column = served_row_value({"value_json": encoded})
-    return [served] if column is None or column == served else [served, column]
+    others = (clickhouse_row_value(row), clickhouse_row_value({"value_json": encoded}))
+    # By the text a digest covers: `1` equals `1.0` and hashes otherwise.
+    readings = {canonical_json(v): v for v in others if v is not None}
+    readings.pop(canonical_json(served), None)
+    return [served, *readings.values()]
 
 
 def _policy(
@@ -1270,6 +1281,24 @@ async def refused_sized(
     return matched
 
 
+async def refused_each(
+    ch: _CHClient, key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
+) -> list[bool]:
+    """For each of `values`, whether the refusal policy of `key` (org, namespace, user_id)
+    matches it: `refused_values` with each value its own probe, all matched at once. Under
+    Postgres one `refused_values_many`; under ClickHouse one read of the scope's sizes,
+    then `refused_sized`, a few statements for any number of values. Like
+    `refused_values`, it does not wait on an unfinished erasure."""
+    probes = [read_probe(key, [value], erasure_only=erasure_only) for value in values]
+    if not probes:
+        return []
+    if pg.enabled():
+        return await refused_values_many(probes)
+    with sequential_reads():
+        sizes = await _read_sizes(ch, probes)
+    return await refused_sized(ch, list(zip(probes, sizes, strict=True)))
+
+
 # Under the Postgres authority a read of the past probes every served key at once
 # (`refused_values_many`), and the check of one key (`_matches_postgres`), a write's
 # among them, uses the same lookups. A user's own scopes (`identity`, `erased_identity`)
@@ -1695,10 +1724,15 @@ def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
 async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """Refuse raw content under the same policy checks as canonical memory. Under Postgres
     the send commits a content delivery row (`content_deliveries`) and takes no fence;
-    under ClickHouse alone it holds the refusal fence."""
+    under ClickHouse alone it holds the refusal fence. Memory chunks send their copies
+    in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a write
+    whose copies cannot be sent fails before its chunks are findable."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
     policy = [raw_content_policy_row(row) for row in rows]
+    if policy and table == "loom.memory_chunks":
+        # Warms each org's cached state before the publication takes its locks.
+        await chunk_vector_index.read_targets(rows)
     if policy:
         async with publication(ch, policy, content=True):
             if table == "loom.memory_evidence":
@@ -1708,6 +1742,9 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                     settings=batched_insert_settings(),
                 )
             elif table == "loom.memory_chunks":
+                # Taken again right before the index insert, as a memory write's are.
+                targets = await chunk_vector_index.read_targets(rows)
+                await chunk_vector_index.write_index_rows(rows, targets, ch=ch)
                 await ch.insert(
                     "loom.memory_chunks",
                     [dict(r) for r in rows],
@@ -1722,14 +1759,15 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
 
 
 def holds(head: Mapping[str, Any], digest: str) -> bool:
-    """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
-    verification, a restore) or as its text holds it (every write), which differ where
-    the JSON column does not render the object as written. Never the head's stored hash:
-    a redaction keeps it. A text nested past what the parser reads has one form."""
-    if digest == sha256_value(served_row_value(head)):
+    """Whether `digest` is the hash of the value `head` holds: as a ClickHouse read serves
+    it (a verification or a restore there) or as its text holds it (every write, and every
+    read under Postgres), which differ where the JSON column does not render the object as
+    written. Never the head's stored hash: a redaction keeps it. A text nested past what
+    the parser reads has one form."""
+    if digest == sha256_value(clickhouse_row_value(head)):
         return True
     try:
-        return digest == sha256_value(served_row_value({"value": head.get("value")}))
+        return digest == sha256_value(clickhouse_row_value({"value": head.get("value")}))
     except RecursionError:
         return False
 
@@ -1916,16 +1954,17 @@ async def _embedding_retirements(
         values = _readings(head) if head is not None else []
         if row.get("content_excerpt"):
             values.append(row["content_excerpt"])
-        inspected = refusals.inspect(values)
+        # Each value has a work budget of its own, as in the check of a write.
+        inspected: list[Any] = [refusals.inspect(value) for value in values]
         digest = hash_text(row.get("content_sha256"))
         if is_content_hash(digest):
-            inspected[0].add(("value", 0, digest))
+            inspected.append(({("value", 0, digest)}, []))
         key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
         with sequential_reads():
             erased = (
-                await _matches_postgres(conn, key, [inspected], erasure_only=True)
+                await _matches_postgres(conn, key, inspected, erasure_only=True)
                 if conn is not None
-                else await _matches_clickhouse(ch, key, [inspected], erasure_only=True)
+                else await _matches_clickhouse(ch, key, inspected, erasure_only=True)
             )
             if head is None or erased:
                 mark(True)
@@ -1936,9 +1975,9 @@ async def _embedding_retirements(
                     retired.append(dict(row))
                 continue
             refused = (
-                await _matches_postgres(conn, key, [inspected])
+                await _matches_postgres(conn, key, inspected)
                 if conn is not None
-                else await _matches_clickhouse(ch, key, [inspected])
+                else await _matches_clickhouse(ch, key, inspected)
             )
         accepted.append(
             _bare_tombstone(dict(row), int(row["version"]), naive_utc_now()) if refused else row

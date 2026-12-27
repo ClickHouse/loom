@@ -1827,7 +1827,7 @@ _DERIVE_WORKER: Final = "item_links"
 async def held_positions(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
     """The positions of the owner `heads`, each a head's namespace and label columns, that
     derive nothing yet: until every live build copies an owner head's label columns onto
-    the links, facet values and record derived from it (`labels.derivation_gate`), an
+    the links, facet values and record derived from it (`labels.derivation_fleet_state`), an
     owner that is a shadow row or carries a label set or removals derives none, since an
     older build's rewrite of one would drop them. Those held back are counted in
     `loom.labels.derivation_skipped`; the gate is read only when there is one. A fleet
@@ -1837,7 +1837,7 @@ async def held_positions(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
     held = frozenset(i for i, head in enumerate(heads) if not derivable([head], gated=False)[0])
     if not held:
         return frozenset()
-    gate = await labels.derivation_gate()
+    gate = await labels.derivation_fleet_state()
     if gate is None:
         raise rollout_refusal()
     if gate:
@@ -2686,6 +2686,61 @@ async def _carried(doc: DocumentRow, dst: DocumentRow, actor: str) -> None:
             [(rows, [])], rows_max=STATEMENT_ROWS_MAX, bytes_max=STATEMENT_BYTES_MAX
         ):
             await insert(statement)
+
+
+async def relabel_owner(org: str, namespace: str, uri: str, label: Mapping[str, Any]) -> None:
+    """The links, facet values and derivation record the owner at `uri` holds, tombstones
+    too, written again at new versions with its head's new label columns `label`, each
+    row keeping its writer: a head relabelled in place (`writes.relabel_in_place`) leaves
+    no row it owns carrying a removal entry its new label dropped. A link or record that
+    carries `label` already is left. Its caller holds the source's claim, as a derive's does.
+    Never raises: the head is stored, and a row left under its old label serves fewer
+    readers (logged)."""
+    if not await may_hold_rows():
+        return
+    try:
+        with query_step_tag("knowledge.links.relabel"):
+            await _relabel_rows(org, namespace, uri, label)
+    except Exception as e:  # noqa: BLE001 — a relabelled head must not fail on the rows it owns
+        log.warning("rows of a relabelled document in %s not relabelled: %s", org, type(e).__name__)
+
+
+async def _relabel_rows(org: str, namespace: str, uri: str, label: Mapping[str, Any]) -> None:
+    cols = label_scope.carried(label, label_scope.DEPENDENT_COLUMNS)
+    wanted = (cols["label_set_id"], tuple(cols["reach_removed"]))
+    with sequential_reads():
+        owned = (await store.live_owned(org, namespace, [uri])).get(uri, {})
+        held = (await facets_store.live_facets(org, namespace, [uri])).get(uri, {})
+        record = (await store.derivation_records(org, namespace, [uri])).get(uri)
+    now_ns = time.time_ns()
+
+    def again(row: dict[str, Any], version: int) -> dict[str, Any]:
+        return {**row, **cols, "version": passing(now_ns, version)}
+
+    link_rows = [
+        again(store.owned_row(org, namespace, uri, r), r.version)
+        for r in owned.values()
+        if (r.label_set_id, tuple(r.reach_removed)) != wanted
+    ]
+    # The item-keyed facet read holds no label column: every value is written again.
+    facet_rows = [
+        again(facets_store.owned_row(org, namespace, uri, f), f.version) for f in held.values()
+    ]
+    for rows, insert in ((link_rows, store.insert_links), (facet_rows, facets_store.insert_facets)):
+        for statement in statements(
+            [(rows, [])], rows_max=STATEMENT_ROWS_MAX, bytes_max=STATEMENT_BYTES_MAX
+        ):
+            await insert(statement)
+    # Last, as a derive writes its record after its rows.
+    if record is not None and (record.label_set_id, tuple(record.reach_removed)) != wanted:
+        await store.relabel_record(
+            org,
+            namespace,
+            uri,
+            label_set_id=cols["label_set_id"],
+            reach_removed=cols["reach_removed"],
+            now_ns=now_ns,
+        )
 
 
 async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
