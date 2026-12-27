@@ -39,6 +39,9 @@ class _Repo:
     async def name_candidates(self, *_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
+    async def live_commits_for_paths(self, *_: Any) -> dict[str, str]:
+        return {}
+
     def __getattr__(self, name: str) -> Any:
         async def _empty(*_: Any, **__: Any) -> list[Any]:
             return []

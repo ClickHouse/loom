@@ -155,6 +155,9 @@ class _Repo:
     async def live_paths_page(self, org, ns, after, limit):
         return sorted(p for p in self.live if p > after)[:limit]
 
+    async def live_commits_for_paths(self, org, ns, paths):
+        return {}
+
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: list(self.symbols.get(p, [])) for p in paths}
 

@@ -39,6 +39,9 @@ class _StubRepo:
     async def name_candidates(self, *_: Any) -> dict[str, Any]:
         return {}
 
+    async def live_commits_for_paths(self, *_: Any) -> dict[str, str]:
+        return {}
+
     async def live_registrations_for_path(self, *_: Any) -> list[dict[str, Any]]:
         return []
 

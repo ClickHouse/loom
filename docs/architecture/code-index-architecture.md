@@ -1868,6 +1868,12 @@ not its to drain: each pass's drain leg takes them before the walk. By hand:
 way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
 outnumber one pass's heal.
 
+The heal and the re-chunk write at head while the commit walk can be behind it, so a walked
+commit, and the dependents it re-extracts at that commit, leave each file whose live row a
+descendant of that commit wrote, by ancestry in the mirror (`newer_content.newer_paths`);
+the pass counts what it left as `kept_newer_files`, `kept_newer_deletes` and
+`kept_newer_dependents`.
+
 The same check then lists the paths at head inside the entry's scope that have no
 `code_files` row, such as a widened prefix list or a file the commit walk never reached, and
 ingests them with what the stale paths left of the heal batch. A file read there that ingest

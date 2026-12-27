@@ -4576,6 +4576,9 @@ async def _ingest_one_commit(
         async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
             self.tables.append(table)
 
+        async def live_commits_for_paths(self, *_: Any) -> dict[str, str]:
+            return {}
+
     repo = _Repo2()
     landed = await ingest_commit._ingest_commit(
         repo,

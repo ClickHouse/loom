@@ -1,0 +1,215 @@
+"""A commit the walk reaches late leaves the files a newer commit already wrote.
+
+The heal and the re-chunk write files at the head while the commit walk can be days
+behind it; each walked commit used to write its older blobs back over theirs. The
+history here: B adds f.py, g.py and h.py; C edits f.py and deletes g.py; D edits f.py
+again and adds g.py back; U is an unrelated root commit.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.code.app.index import dependents, gitrepo, pass_commit
+from server.code.app.index.pass_budget import CodeIngestResult
+from server.core.ch import sequential_reads_active
+from server.settings import settings
+
+
+def _history(tmp_path: Path) -> tuple[str, dict[str, str]]:
+    work = tmp_path / "w"
+    work.mkdir()
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(work), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def commit(files: dict[str, str | None]) -> str:
+        for rel, text in files.items():
+            if text is None:
+                (work / rel).unlink()
+            else:
+                (work / rel).parent.mkdir(parents=True, exist_ok=True)
+                (work / rel).write_text(text)
+        git("add", "-A")
+        git("commit", "-qm", "c")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    shas = {
+        "B": commit({"f.py": "v = 0\n", "g.py": "g = 0\n", "h.py": "h = 0\n"}),
+        "C": commit({"f.py": "v = 1\n", "g.py": None}),
+        "D": commit({"f.py": "v = 2\n", "g.py": "g = 2\n"}),
+    }
+    git("checkout", "-q", "--orphan", "other")
+    shas["U"] = commit({"f.py": "u = 0\n"})
+    return str(work / ".git"), shas
+
+
+class _Index:
+    """The live file rows, as the commit each was written at; the writers below are the
+    only way a path's rows change, in every table."""
+
+    def __init__(self, rows: dict[str, str]) -> None:
+        self.rows = dict(rows)
+        self.writes: list[tuple[str, str]] = []
+
+    async def live_commits_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, str]:
+        # a heal's row from a moment ago may sit on another replica
+        assert sequential_reads_active()
+        return {p: self.rows[p] for p in paths if p in self.rows}
+
+    async def ingest_file(self, repo: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        self.rows[path] = kw["commit_sha"]
+        self.writes.append(("ingest", path))
+        return SimpleNamespace(excluded="", skipped=True)
+
+    async def tombstone_file(self, repo: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        self.rows.pop(path, None)
+        self.writes.append(("tombstone", path))
+        return SimpleNamespace(caller_moves=[], call_sources=[])
+
+
+def _walk(
+    index: _Index, git_dir: str, sha: str, entries: dict[str, str], on_round: Any = None
+) -> CodeIngestResult:
+    result = CodeIngestResult()
+    asyncio.run(
+        pass_commit._ingest_commit_files(
+            index,
+            "o",
+            "code-ns",
+            git_dir,
+            sha,
+            [SimpleNamespace(path=p, status=s) for p, s in entries.items()],
+            embedder=SimpleNamespace(model_name="m"),
+            llm=None,
+            describe=False,
+            embed_reuse_from="",
+            denylist=None,
+            result=result,
+            gitrepo=gitrepo,
+            ingest_file=index.ingest_file,
+            tombstone_file=index.tombstone_file,
+            on_round=on_round,
+        )
+    )
+    return result
+
+
+@pytest.fixture(autouse=True)
+def _per_file_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
+
+
+def test_a_commit_older_than_the_stored_rows_writes_nothing(tmp_path: Path) -> None:
+    git_dir, c = _history(tmp_path)
+    index = _Index({"f.py": c["D"], "g.py": c["D"]})
+    result = _walk(index, git_dir, c["C"], {"f.py": "M", "g.py": "D"})
+    assert index.writes == []
+    assert index.rows == {"f.py": c["D"], "g.py": c["D"]}
+    assert (result.kept_newer_files, result.kept_newer_deletes) == (1, 1)
+
+
+def test_a_newer_commit_writes_over_an_older_one(tmp_path: Path) -> None:
+    git_dir, c = _history(tmp_path)
+    index = _Index({"f.py": c["C"]})
+    result = _walk(index, git_dir, c["D"], {"f.py": "M", "g.py": "A"})
+    assert index.writes == [("ingest", "f.py"), ("ingest", "g.py")]
+    assert index.rows == {"f.py": c["D"], "g.py": c["D"]}
+    assert (result.kept_newer_files, result.kept_newer_deletes) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["U", "C", "ab" * 20, None],
+    ids=["unrelated", "same commit", "not in the mirror", "no row"],
+)
+def test_a_row_from_no_descendant_is_written(tmp_path: Path, stored: str | None) -> None:
+    git_dir, c = _history(tmp_path)
+    index = _Index({"f.py": c.get(stored, stored)} if stored else {})
+    _walk(index, git_dir, c["C"], {"f.py": "M"})
+    assert index.writes == [("ingest", "f.py")] and index.rows == {"f.py": c["C"]}
+
+
+def test_a_walked_delete_leaves_a_path_a_newer_commit_added_back(tmp_path: Path) -> None:
+    git_dir, c = _history(tmp_path)
+    index = _Index({"g.py": c["D"]})
+    _walk(index, git_dir, c["C"], {"g.py": "D"})
+    assert index.writes == [] and index.rows == {"g.py": c["D"]}
+
+
+def test_a_delete_over_an_older_row_and_the_re_add_after_it_both_land(tmp_path: Path) -> None:
+    git_dir, c = _history(tmp_path)
+    index = _Index({"g.py": c["B"]})
+    _walk(index, git_dir, c["C"], {"g.py": "D"})
+    assert index.rows == {}
+    _walk(index, git_dir, c["D"], {"g.py": "A"})
+    assert index.writes == [("tombstone", "g.py"), ("ingest", "g.py")]
+    assert index.rows == {"g.py": c["D"]}
+
+
+def test_a_dependent_a_newer_commit_wrote_is_not_re_extracted(tmp_path: Path) -> None:
+    git_dir, c = _history(tmp_path)
+    index = _Index({"f.py": c["D"], "h.py": c["B"]})
+    out = asyncio.run(
+        dependents.reextract_paths(
+            index,
+            "o",
+            "code-ns",
+            ["f.py", "h.py"],
+            commit_sha=c["C"],
+            git_dir=git_dir,
+            show_file=gitrepo.show_file,
+            ingest_file=index.ingest_file,
+            embedding_model="m",
+        )
+    )
+    assert index.writes == [("ingest", "h.py")]
+    assert index.rows == {"f.py": c["D"], "h.py": c["C"]}
+    assert out.kept_newer == 1
+
+
+def test_each_stored_commit_is_asked_of_the_mirror_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_dir, c = _history(tmp_path)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)  # a round per file
+    asked: list[str] = []
+    real = gitrepo.is_ancestor
+
+    async def is_ancestor(git_dir: str, ancestor: str, descendant: str) -> bool | None:
+        asked.append(descendant)
+        return await real(git_dir, ancestor, descendant)
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    index = _Index({"f.py": c["D"], "g.py": c["D"], "h.py": c["B"]})
+    _walk(index, git_dir, c["C"], {"f.py": "M", "g.py": "D", "h.py": "M"})
+    assert sorted(asked) == sorted([c["D"], c["B"]])
+    assert index.writes == [("ingest", "h.py")]
+
+
+def test_a_round_it_leaves_whole_still_moves_the_slice_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_dir, c = _history(tmp_path)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    saved: list[int] = []
+
+    async def on_round(done: int) -> None:
+        saved.append(done)
+
+    index = _Index({"f.py": c["D"], "g.py": c["D"], "h.py": c["B"]})
+    _walk(index, git_dir, c["C"], {"f.py": "M", "g.py": "D", "h.py": "M"}, on_round)
+    assert saved == [1, 2]
+    assert index.writes == [("ingest", "h.py")]

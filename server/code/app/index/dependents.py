@@ -172,6 +172,7 @@ class DependentsResult:
     misses_new: int = 0
     misses_tombstoned: int = 0
     misses_refreshed: int = 0  # verdict rewritten under the same site key
+    kept_newer: int = 0  # paths a newer commit wrote, left as they are (`newer_content`)
     errors: int = 0
     deferred_paths: list[str] = field(default_factory=list)
     failed_paths: list[str] = field(default_factory=list)
@@ -579,20 +580,25 @@ async def reextract_paths(
     stop_after: float | None = None,
     denylist: Denylist | None = None,
 ) -> DependentsResult:
-    """ingest_file(edges_only=True) for each path at `commit_sha`. A path
-    absent at that commit (deleted later in the same window) is skipped;
-    one failure never stops the batch."""
+    """ingest_file(edges_only=True) for each path at `commit_sha`. A path absent at that
+    commit (deleted later in the same window) is skipped, and so is one whose live row a
+    newer commit wrote (`newer_content`); one failure never stops the batch."""
     out = DependentsResult()
     from server.settings import settings
 
     sem = asyncio.Semaphore(max(1, int(settings.code_ingest_dependents_concurrency)))
+    from server.code.app.index.newer_content import newer_paths
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     size = round_size()
-    for batch in rounds(list(paths), size):
+    checked: dict[str, bool] = {}
+    for planned in rounds(list(paths), size):
         if stop_after is not None and time.monotonic() >= stop_after:
-            out.deferred_paths.extend(batch)
+            out.deferred_paths.extend(planned)
             continue
+        newer = await newer_paths(repo, org, ns, git_dir, commit_sha, planned, checked)
+        out.kept_newer += len(newer)
+        batch = [p for p in planned if p not in newer]
         # A batch's per-path reads (edges, declined sites, guards, the call names) from
         # one statement each, like a commit's round, and its rows one INSERT per table.
         # Dependents write no symbols, so the prefetched name table holds for the whole

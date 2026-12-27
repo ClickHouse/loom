@@ -55,6 +55,11 @@ class CodeIngestResult:
     closure_resolved: int = 0
     dependents_ms: int = 0
     closure_ms: int = 0
+    # Writes a walked commit left because a newer commit wrote the file (`newer_content`):
+    # a changed file's rows in every table, a deleted file's tombstones, a dependent's edges
+    kept_newer_files: int = 0
+    kept_newer_deletes: int = 0
+    kept_newer_dependents: int = 0
     # Precomputed risk rows written for the commits' changed
     # files and the files their calls reach; refreshes that failed
     unit_risk_rows: int = 0

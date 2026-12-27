@@ -226,7 +226,9 @@ async def _ingest_commit_files(
     in an earlier pass; a round starts only if `clock` says it can finish
     before the pass deadline, so the pass stops between rounds (each flushed)
     and never dies holding unsaved work. With `owed`, each round's paths are
-    recorded there (`reconcile.owe_symbols`) before the round writes them."""
+    recorded there (`reconcile.owe_symbols`) before the round writes them. A
+    file whose live row a newer commit wrote is left as it is (`newer_content`)."""
+    from server.code.app.index.newer_content import newer_paths
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     changed_paths: list[str] = []
@@ -235,10 +237,14 @@ async def _ingest_commit_files(
     done = min(max(0, skip), len(entries))
     result.files_planned += len(entries) - done
     size = round_size()
-    for round_entries in rounds(entries[done:], size):
-        if clock is not None and not clock.can_start(len(round_entries)):
+    checked: dict[str, bool] = {}
+    for planned in rounds(entries[done:], size):
+        if clock is not None and not clock.can_start(len(planned)):
             break
         round_started = time.monotonic()
+        newer = await newer_paths(repo, org, ns, git_dir, sha, [e.path for e in planned], checked)
+        round_entries = [e for e in planned if e.path not in newer]
+        _count_kept(result, ns, sha, [e for e in planned if e.path in newer])
         sources: dict[str, bytes] = {}
         oversize: dict[str, BlobTooLarge] = {}
         for entry in round_entries:
@@ -296,12 +302,27 @@ async def _ingest_commit_files(
             await reads.flush()  # The round's buffered rows
         result.read_hits += reads.hits
         result.read_misses += reads.misses
-        done += len(round_entries)
+        done += len(planned)
         if clock is not None:
-            clock.observe(len(round_entries), time.monotonic() - round_started)
+            clock.observe(len(planned), time.monotonic() - round_started)
         if on_round is not None and done < len(entries):
             await on_round(done)  # the round is flushed: a kill now loses nothing
     return changed_paths, changed_symbols, file_stats, done
+
+
+def _count_kept(result: CodeIngestResult, ns: str, sha: str, kept: list[Any]) -> None:
+    if not kept:
+        return
+    deletes = sum(1 for e in kept if e.status == "D")
+    result.kept_newer_files += len(kept) - deletes
+    result.kept_newer_deletes += deletes
+    logger.info(
+        "code_ingest: %s commit %s left %d files (%d deletes) a newer commit wrote",
+        ns,
+        sha[:12],
+        len(kept),
+        deletes,
+    )
 
 
 async def _prefetch_round_models(
@@ -624,6 +645,7 @@ async def resolve_dependents(
     if deps is not None:
         result.dependents_reingested += deps.reingested
         result.dependents_queued += deps.queued
+        result.kept_newer_dependents += deps.kept_newer
         result.dependents_ms += deps.ms
         result.edges_new += deps.edges_new
         if deps.errors:
