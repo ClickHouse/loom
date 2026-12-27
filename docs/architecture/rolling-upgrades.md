@@ -23465,7 +23465,7 @@ in ClickHouse as before.
      `tests/unit/test_correction_plan.py` and `tests/unit/test_run_ledger.py` check N's
      side; the mixed-version gate does not check this rule.
 
-952. **A person's kept version stands beside the shared one only once every live build
+956. **A person's kept version stands beside the shared one only once every live build
      leaves it there** (`477_kept_sides_gate.sql`, a migration with no statement;
      `label_scope.KEPT_SIDES_MIGRATION`, a fourth mark `labels.per_item_ready` reads). N
      stores a kept write beside the version every other reader of its key reads, filed
