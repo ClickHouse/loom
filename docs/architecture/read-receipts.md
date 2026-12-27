@@ -1396,12 +1396,14 @@ was served nothing.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A
-  passage is returned whole, as its ingestion stores it, also when the answer showed a
-  cut of it: a `memory.ask` gives the model at most
-  `memory_ask_knowledge_passage_max_chars` characters of a passage. A
-  document deleted since still returns the passages the run read, marked
-  `since: "deleted"`; a read of the whole document is marked `whole_document`, and
-  `knowledge.get` with `revision` returns its text. The title and tags are today's.
+  passage is returned whole, as its ingestion stores it but for the values of a field
+  class hidden from the request, which read `masked`
+  ([field classes](sharing.md#field-classes)), also when the answer showed a cut of it:
+  a `memory.ask` gives the model at most `memory_ask_knowledge_passage_max_chars`
+  characters of a passage. A document deleted since still returns the passages the run
+  read, marked `since: "deleted"`; a read of the whole document is marked
+  `whole_document`, and `knowledge.get` with `revision` returns its text. The title and
+  tags are today's.
   An answer keeps 32 passages a document, those of the newest ingestions the run read:
   a revision whose passages all fall past them answers `match: "none"`, and `cut` is
   listed under documents.

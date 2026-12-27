@@ -341,21 +341,21 @@ async def test_a_walk_fills_a_namespace_of_more_agents_than_one_insert_spans(
     store = ClassIndexStore("conversations", ch=ch)  # type: ignore[arg-type]
     batch = 1000
 
-    async def fill(after: str, upto: str, *, staged: bool) -> None:
+    async def fill(after: str, upto: str, *, table: str) -> None:
         await store.fill(
-            "acme", "webapp", model="m", dim=3072, after=after, upto=upto, rows=batch, staged=staged
+            "acme", "webapp", model="m", dim=3072, after=after, upto=upto, rows=batch, table=table
         )
 
     end = json.dumps([0, item_key("conversation_embeddings", turns[-1])])
     with pytest.raises(AssertionError, match="TOO_MANY_PARTS"):
-        await fill("", end, staged=False)
+        await fill("", end, table="loom.conversations_hnsw")
 
     ends: list[str] = []
     after, last = "", False
     while not last:
         upto, last = await store.batch_end("acme", "webapp", model="m", after=after, rows=batch)
         if upto:
-            await fill(after, upto, staged=True)
+            await fill(after, upto, table="loom.conversations_hnsw_staging")
             ends.append(upto)
             after = upto
     cut = json.dumps([0, item_key("conversation_embeddings", turns[199])])
