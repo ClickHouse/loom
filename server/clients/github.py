@@ -17,7 +17,7 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -40,6 +40,10 @@ class GitHubError(RuntimeError):
 
 class RateLimited(GitHubError):
     pass
+
+
+# What a forge answers for a PR it does not hold, and for a repository the token cannot read.
+GONE: Final = frozenset({404, 410})
 
 
 @dataclass(frozen=True)
@@ -292,8 +296,10 @@ async def _hydrate_pr(
     pr: dict[str, Any],
     merged: datetime,
     updated: datetime | None,
+    *,
+    files: bool = True,
 ) -> MergedPR:
-    files = await pr_files(repo, token, int(pr["number"]))
+    paths = await pr_files(repo, token, int(pr["number"])) if files else []
     return MergedPR(
         number=int(pr["number"]),
         title=str(pr.get("title") or "")[:500],
@@ -305,7 +311,7 @@ async def _hydrate_pr(
         opened_at=_parse_dt(pr.get("created_at")),
         additions=int(pr.get("additions") or 0),
         deletions=int(pr.get("deletions") or 0),
-        files=files,
+        files=paths,
         assignees=pr_assignees(pr),
         body=str(pr.get("body") or ""),
         target_branch=pr_base_ref(pr),
@@ -321,6 +327,27 @@ async def merged_pr(repo: str, token: str, number: int) -> MergedPR | None:
     if merged is None:
         return None
     return await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at")))
+
+
+async def merged_pr_into(
+    repo: str, token: str, number: int, base: str, *, files: bool = True
+) -> MergedPR | None:
+    """PR `number` of `repo` (owner/name), its files read where `files`, or None when it is
+    not merged into `base` ('' = any branch) or the repository holds no such PR. GitHub
+    answers 404 too for a repository the token cannot read, so that answer is None only
+    once the repository itself was read; a failed read of it or of the files raises."""
+    try:
+        pr = await _get_object(f"{_API}/repos/{repo}/pulls/{int(number)}", token)
+    except GitHubError as e:
+        if e.status not in GONE:
+            raise
+        await _get_object(f"{_API}/repos/{repo}", token)
+        return None
+    merged = _parse_dt(pr.get("merged_at"))
+    if merged is None or (base and pr_base_ref(pr) != base):
+        return None
+    updated = _parse_dt(pr.get("updated_at"))
+    return await _hydrate_pr(repo, token, pr, merged, updated, files=files)
 
 
 async def merged_pr_body(repo: str, token: str, number: int) -> str | None:

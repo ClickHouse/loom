@@ -3132,6 +3132,7 @@
 65ea7474e44b	SELECT source_uri, count() AS n FROM loom.document_marks WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {full:Array(String)} GROUP BY source_uri
 65fc6e289e45	SELECT sum(served) AS served FROM loom.memory_served_daily WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date} SETTINGS max_execution_time = ?
 6605560e5506	SELECT count() AS n FROM loom.memory_chunk_sources WHERE org = {org:String} AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}
+660e6fe4924c	SELECT number, head_sha, base_sha, files, toUnixTimestamp(opened_at) AS opened FROM loom.code_gh_items FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND number I
 661a9c222143	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 661e90362795	SELECT DISTINCT namespace, owner_uri FROM loom.item_link_ends FINAL WHERE org = {org:String} AND end_key = {key:UInt64} AND relation IN {relations:Array(String)} AND direction = ? AND asserter = {asse
 6622a73fe51a	SELECT chunk_id, path, scope, kind, start_line, end_line, symbol_ids, toFloat64({idf0:Float32}) * hasAnyTokens(lexemes, [{tok0:String}]) AS lex_score FROM loom.code_chunks FINAL WHERE org = {org:Strin
@@ -6620,7 +6621,6 @@ d8ae3db37924	ALTER TABLE loom.conversation_threads DELETE WHERE (org = {org:Stri
 d8b2c10564da	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 d8ba9a853471	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 d8bc3ef3df03	SELECT tag, count() AS rows FROM (SELECT arrayJoin(tags) AS tag FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND user_id != {id:String} AN
-d8bfa06e05a1	SELECT number, head_sha, base_sha, files FROM loom.code_gh_items FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND number IN {nums:Array(UInt32)} AND head_sha !=
 d8cf63b38c8a	SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String} AND ((has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(verified_by, ?, ?))) AND verified_at < {cut:DateTime}) OR (has({s
 d8d5ef20c3e9	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 d8e006df4f08	SELECT org, agent, count() AS calls, countIf(if(consumer = ?, args[?], consumer) NOT IN {untagged:Array(String)}) AS tagged, calls - tagged AS untagged, round(tagged / calls, ?) AS tagged_ratio, anyIf

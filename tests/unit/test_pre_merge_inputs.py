@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass, replace
+from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -23,6 +25,7 @@ from server.settings import settings
 ORG, NS = "o", "n"
 HEAD = "a" * 40
 BASE = "b" * 40
+OPENED = datetime(2026, 12, 1)
 
 
 # ---- gitrepo: the PR-head refspecs -------------------------------------------
@@ -1085,7 +1088,8 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(
             written.append(new_rows)
 
         async def pr_heads_by_number(self, org, ns, numbers):
-            return {8: {"head_sha": HEAD, "base_sha": BASE, "files": ["src/B.cpp"]}}
+            head = {"head_sha": HEAD, "base_sha": BASE, "files": ["src/B.cpp"]}
+            return {8: {**head, "opened_at": OPENED}}
 
     async def local(git_dir):
         return {7: "7" * 40, 8: HEAD}
@@ -1128,7 +1132,8 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(
     )
     assert row["is_pr"] is True and row["title"] == "seven" and row["state"] == "open"
     # the items sync carries a fill forward instead of blanking it
-    carried = await w._carried_heads(_R(), ORG, NS, [7, 8])
+    items = [SimpleNamespace(number=n, is_pr=True, opened_at=OPENED) for n in (7, 8)]
+    carried = await w._carried_heads(_R(), ORG, NS, items)
     assert w._head_cols(carried.get(8)) == {
         "head_sha": HEAD,
         "base_sha": BASE,

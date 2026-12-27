@@ -22,11 +22,11 @@ import contextlib
 import functools
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from server.code.app import closing, pr_decision_queue, run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
@@ -41,7 +41,7 @@ from server.workers import leader, pass_context
 from server.workers.status import log_pass_errors, record_pass
 
 if TYPE_CHECKING:
-    from server.clients.github import MergedPR
+    from server.clients.github import GhItem, MergedPR
 
 logger = logging.getLogger("loom.workers.code_pr_history")
 
@@ -500,6 +500,29 @@ async def merged_pr(cfg: Any, number: int) -> MergedPR | None:
     return pr
 
 
+async def remotes_pr(
+    cfg: Any, number: int, keep: KeepOut, *, files: bool = True
+) -> MergedPR | None:
+    """PR `number` of the GitHub repository the entry's remote names, as the sync takes it:
+    merged into the entry's branch, by an author `keep` does not hold. None where that
+    repository has no such PR. Raises the client's `GitHubError`, and
+    `SuppressionUnreadable`."""
+    from server.clients import github
+
+    pr = await github.merged_pr_into(
+        cfg.remote_repo, cfg.github_token, number, cfg.git_branch, files=files
+    )
+    taken = await keep.readable([pr] if pr else [])
+    return taken[0] if taken else None
+
+
+async def _remotes_description(cfg: Any, keep: KeepOut, row: Mapping[str, Any]) -> str | None:
+    """The description of the remote's own PR (`remotes_pr`) of a ledger row's number, for
+    an entry with another name than its remote: the row may be another repository's."""
+    pr = await remotes_pr(cfg, int(row["pr_number"]), keep, files=False)
+    return pr.body if pr else None
+
+
 async def _refetch(cfg: Any) -> closing.Refetch | None:
     """How the closing links' catch-up reads a change's full description again: from the
     mirror for an entry read from its history, while this host holds it, and from the
@@ -511,23 +534,21 @@ async def _refetch(cfg: Any) -> closing.Refetch | None:
         git_dir = await mirrors.dir_on_disk(cfg)
         return functools.partial(_git_description, git_dir) if git_dir else None
     if cfg.pr_source in ("github", "forgejo") and cfg.github_token:
+        if cfg.remote_repo != cfg.repo:
+            return functools.partial(_remotes_description, cfg, KeepOut(cfg, WORKER_ACTOR))
         return functools.partial(_forge_description, cfg)
     return None
 
 
-# What a forge answers for a PR it no longer holds (one an admin deleted, say): the
-# catch-up derives that change from its excerpt, as one no longer merged. A forge answers
-# 404 too for a repository the token cannot see, so the pass reads descriptions again only
-# after a sync in which the same token read the repository.
-GONE: Final = frozenset({404, 410})
-
-
 async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
     """The description of the merged PR a ledger row records, from the entry's forge in
-    one read, its files unread; None when the forge holds no such merged PR (`GONE`).
+    one read, its files unread; None when the forge holds no such merged PR (`GONE`: one an
+    admin deleted, say), which the catch-up derives from its excerpt. A forge answers 404
+    too for a repository the token cannot see, so the pass reads descriptions again only
+    after a sync in which the same token read the repository.
     Raises the client's `GitHubError` for any other failure, a rate limit or a refusal of
     the token among them, which stops the pass's reads."""
-    from server.clients.github import GitHubError
+    from server.clients.github import GONE, GitHubError
 
     client, repo = _forge_repo(cfg)
     try:
@@ -901,7 +922,7 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
     # The upsert replaces the whole row, so the head / base /
     # files a previous pass filled ride along instead of being blanked; a
     # pushed head is refilled by _fill_pr_heads when the mirror's tip moves.
-    heads = await _carried_heads(repo, org, ns, [it.number for it in items if it.is_pr])
+    heads = await _carried_heads(repo, org, ns, items)
     rows = [
         build_row(
             "code_gh_items",
@@ -945,12 +966,16 @@ def _head_cols(prev: dict[str, Any] | None) -> dict[str, Any]:
 
 
 async def _carried_heads(
-    repo: Any, org: str, ns: str, numbers: list[int]
+    repo: Any, org: str, ns: str, items: Sequence[GhItem]
 ) -> dict[int, dict[str, Any]]:
-    if not numbers:
+    """The stored head, base and files of each PR of `items`, by number, where the stored
+    row is that PR's: opened at the same time, which tells it from another repository's PR
+    of the number."""
+    opened = {it.number: it.opened_at for it in items if it.is_pr}
+    if not opened:
         return {}
-    heads: dict[int, dict[str, Any]] = await repo.pr_heads_by_number(org, ns, numbers)
-    return heads
+    heads: dict[int, dict[str, Any]] = await repo.pr_heads_by_number(org, ns, list(opened))
+    return {n: h for n, h in heads.items() if h["opened_at"] == opened[n]}
 
 
 def _row_from_item(org: str, ns: str, it: dict[str, Any], **head: Any) -> dict[str, Any]:

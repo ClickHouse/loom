@@ -59,7 +59,8 @@ _WORD: Final = string.ascii_letters + string.digits + "_"
 
 # The full description of the change a ledger row (as `bodies_for` reads it) records, read
 # again from where the sync read it; None when that source answers it holds no such merged
-# change. Raises the source's error (`GitHubError`, `GitError`) when it does not answer.
+# change, or for an entry with another name than its remote none the sync takes. Raises the
+# source's error (`GitHubError`, `GitError`) when it does not answer.
 Refetch = Callable[[Mapping[str, Any]], Awaitable[str | None]]
 
 

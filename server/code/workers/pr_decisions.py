@@ -29,19 +29,19 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from server.clients.github import GitHubError
 from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
 from server.code.app.index.pass_budget import PassBudget, cut_key, rotate_to
 from server.code.app.index.repo_registry import refresh_db_repos
 from server.code.app.pr_decision_queue import queued_row
+from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain.event_coverage import display_repo
 from server.code.domain.index.repos import configured_repos
 from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, WaitReason
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import BLANK, ReadRow
-from server.code.workers.pr_history import GONE, merged_pr
+from server.code.workers.pr_history import remotes_pr
 from server.core import leases, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
@@ -219,7 +219,7 @@ async def _trunk(
                 await _wait(ch, row, gap, now, result)
                 continue
             reads += 1
-            await _read_one(cfg, row, lease, result)
+            await _read_one(cfg, row, switch.read_back_since, lease, result)
 
 
 async def _newest_per_pr(
@@ -275,7 +275,9 @@ async def _over_cap(org: str, ns: str) -> bool:
     return await namespace_over_cap(org, ns, operation=OPERATION, fail_open=False)
 
 
-async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> None:
+async def _read_one(
+    cfg: Any, row: ReadRow, since: datetime | None, lease: Any, result: PassResult
+) -> None:
     """Read one PR and mark it read, or skip it `replaced` when its repository's PR states
     another text (`_as_stated`). A read that failed or raised, its writes included,
     stays queued with an attempt counted and waits its backoff, or past RETRY_DAYS is
@@ -289,7 +291,7 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> N
     raised = ""
     try:
         try:
-            stated = await _as_stated(cfg, row, result)
+            stated = await _as_stated(cfg, row, since, result)
             if stated is None:
                 return
             with (
@@ -406,21 +408,20 @@ def _standing_refusals(report: ExtractReport) -> list[str]:
     ]
 
 
-async def _as_stated(cfg: Any, row: ReadRow, result: PassResult) -> ReadRow | None:
+async def _as_stated(
+    cfg: Any, row: ReadRow, since: datetime | None, result: PassResult
+) -> ReadRow | None:
     """What is read for the queued row. Where the entry has another name than its remote,
     the row may have been queued from the repository of that name, so the remote's PR of
     that number is read instead, its files and block claims with it; None, and the row
-    skipped `replaced`, where that PR states another text or the remote has none."""
+    skipped `replaced`, where that PR states another text or is none the sync would queue
+    (`remotes_pr`, and merged from `since` on, when read-back was turned on). A read of
+    the remote that fails raises, so the row stays queued."""
     if cfg.remote_repo == cfg.repo:
         return row
-    try:
-        pr = await merged_pr(cfg, row.pr_number)
-    except GitHubError as e:
-        if e.status not in GONE:
-            raise
-        pr = None
+    pr = await remotes_pr(cfg, row.pr_number, KeepOut(cfg, WORKER_ACTOR))
     stated = queued_row(cfg, row.repo_id, pr) if pr else None
-    if stated and stated.body_sha256 == row.body_sha256:
+    if stated and stated.body_sha256 == row.body_sha256 and since and stated.merged_at >= since:
         return stated
     await pr_decision_reads.mark(get_client(), row, state="skipped", reason="replaced", **BLANK)
     result.prs_skipped_replaced += 1
