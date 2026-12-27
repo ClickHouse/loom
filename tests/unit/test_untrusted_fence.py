@@ -5662,15 +5662,11 @@ def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named
     """A `memory.set` chunk whose row is not pooled becomes that row's hit
     (`fold_set_chunks`), with the class `_set_chunk_rows` read for the row, so the wire hit
     names it as any row's: `imported` for one that stores none or a class Loom does not
-    know. Under shared scope the promoted row is not read and its class is unknown, so such
-    a hit keeps the chunk's class and one of Loom's own text is fenced as copied. Fails when
-    the fold drops the row's class: the hit of a row written in Loom is then labelled
-    copied."""
+    know. A promoted row without a known class also gets the imported fence."""
     from server.memory.app.retrieval.pool import (
         ChunkId,
         SetChunkRow,
         fold_set_chunks,
-        fold_shared_set_chunks,
     )
 
     chunk = _set_chunk()
@@ -5684,7 +5680,9 @@ def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named
         named,
     )
     _fences(sent, named, "content_excerpt", _SAID)
-    (shared,) = fold_shared_set_chunks([chunk])
+    promoted = SetChunkRow(("_shared", "-", "-"), 8, (), "", False)
+    shared_rows = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA): promoted}
+    (shared,) = fold_set_chunks([chunk], shared_rows, shared=True)
     assert _wired(shared)["source_class"] == "imported"
 
 

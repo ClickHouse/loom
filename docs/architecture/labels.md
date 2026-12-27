@@ -124,31 +124,40 @@ columns therefore keeps a label a later build wrote through its own appends, rep
 and deletes. A working-memory write instead stores the label it computes, with its head's
 added when it keeps the head's text ([working memory](#working-memory)).
 
-Under the Postgres authority a record head holds no label column, and every read of a head
-judges it by its writer's memory row at the key (`pg_records._served`). The versions
-published to ClickHouse therefore take that row's columns, which a record write, a
-retirement and `loom reconcile` read with the head (`pg_records._WRITER_LABEL`). A record
-write's new record and field rows take the columns of its own writer's row, whichever op
-writes the record, with the removals the op names added. The closed version it publishes
-of the head it replaces, and the one a retirement publishes of each head it deletes, take
-those of the head's writer's row. A head `loom reconcile` sends again takes those of its
-writer's row: it is sent above the projection's newest version of the record when the
+Under the Postgres authority every read of a record head judges it by its writer's memory
+row at the key (`pg_records._served`), and a record write's new record and field rows take
+the columns of its own writer's row, which the write reads after the head
+(`pg_records._WRITER_ROW`), whichever op writes the record, with the removals the op names
+added. The head stores the columns its record was published with (`published_label`,
+the object a `record.publish` entry carries beside the rows, `{}` for the defaults), which
+no read judges it by: the closed version a write publishes of the head it replaces, and
+the one a retirement publishes of each head it deletes, take them
+(`pg_records._close_label`). A close is a copy of the version it closes, which the record
+history keeps beside it, each judged by its own columns, so it reaches the readers that
+version reached and no others. A writer's row that has lost a removal since (a
+declassification, or a rewrite whose label kept none of the replaced row's) leaves the
+closed version as hidden as the version it closes, as a memory row's earlier versions keep
+their own labels; a removal the row has taken since is not added, since the version the
+close copies stays served without it. A head a build before Postgres migration
+`188_record_published_label.sql` wrote stores none, and its close takes the columns of its
+writer's row as it is at the close, which a write and a retirement read with the head
+(`pg_records._WRITER_LABEL`). A restamp's head stores the columns of the version it
+rewrites, which its row carries, and a head the first boot copies those of the ClickHouse
+row it copies. A head `loom reconcile` sends again takes those of its writer's row, which
+it then stores: it is sent above the projection's newest version of the record when the
 projection holds no active row of it, and at the head's own version when the projection's
-active row of it is that version with other label columns. Both record tables keep the
+active row of it is that version with other label columns than its writer's row or than
+the head stores, as a restore of one store can leave them. Both record tables keep the
 last row inserted of a version under `FINAL`, with which `memory.record.query` and
 `memory.record.history` read them, so the row sent again replaces the other; a head whose
-row already carries its writer's label is not sent. The closes the first boot's copy of
-the heads publishes, and those `loom reconcile` sends, take the columns of the ClickHouse
-row they close.
+row already carries both is not sent. The closes the first boot's copy of the heads
+publishes, and those `loom reconcile` sends, take the columns of the ClickHouse row they
+close.
 
 A published version keeps the label it was published with, which can differ from its
-writer's row. A close takes the row's label as it is at the write that publishes it, not
-the label its version was published with: when a writer's row has lost a removal since (a
-declassification, or a rewrite whose label kept none of the replaced row's), the closed
-version is published without it, and the record history serves it to the readers the
-removal left out. A writer's row that takes a removal after its record was published
-leaves the published active version as it was, as does a build whose record jobs carried
-no label, whose versions carry the defaults, until the record is written again or a
+writer's row. A writer's row that takes a removal after its record was published leaves
+the published active version as it was, as does a build whose record jobs carried no
+label, whose versions carry the defaults, until the record is written again or a
 `loom reconcile` after a restore covers its key (one written since the restore point) and
 sends it again. While the record's head stands, `memory.record.query`, at present and at a
 past time, and `memory.record.history` still leave it out for a reader that row hides:
@@ -799,13 +808,14 @@ The other labelled tables follow the same placement:
   namespace holds. The record write's own read of that version takes the plain filter
   (`scoped_record_rows` with `for_write`), so a version hidden from its writer still moves
   the finding's link and retracts the stale confirmations.
-- A Postgres record head holds no label column. Its record is a typed copy of its
-  writer's memory row at the key, so the head reads that serve (`pg_records.kind_heads`,
-  `writer_records`, `heads_of_pairs`, `scoped_heads`, and `heads_by_ids` for a record
-  query) leave out a head whose writer's `memory_current` head carries an entry the
-  request does not hold, and a record history or a record query at a past time serves
-  nothing of a record whose head is left out that way (`hidden_heads`). A write reads
-  every head (`live_writer_head`).
+- A Postgres record head is judged by its writer's memory row at the key, whose typed copy
+  its record is, never by the label it stores, which its close publishes
+  ([columns](#every-rewrite-carries-them)). So the head reads that serve
+  (`pg_records.kind_heads`, `writer_records`, `heads_of_pairs`, `scoped_heads`, and
+  `heads_by_ids` for a record query) leave out a head whose writer's `memory_current`
+  head carries an entry the request does not hold, and a record history or a record query
+  at a past time serves nothing of a record whose head is left out that way
+  (`hidden_heads`). A write reads every head (`live_writer_head`).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -1410,15 +1420,17 @@ the decisions its placement shows the model (`decision_lineage_write.CandidateRe
   closed record. A record write that carries a label, or folds over a record that does,
   writes no conflict row: `loom.memory_record_conflicts` has no label columns, and
   `memory.record.conflicts` serves it to every viewer of the namespace.
-- **Postgres record heads.** Under the Postgres memory authority a record head holds no
-  label column: a live record read judges a record by its writer's row (`pg_records`),
-  and a record write judges the head it replaces by that row too. It folds onto the head
-  only when the request is served the row, keeps none of the head's values when the row
-  carries a label and belongs to another writer, since reads judge the new record by its
-  own writer's row, and quotes the head in no conflict row when either row carries a
-  label. The record and its field rows it publishes to ClickHouse carry the label of the
-  decision's row, and the head's closed version the label of the head's writer's row, so
-  the record history and the record query leave a version out as on ClickHouse.
+- **Postgres record heads.** Under the Postgres memory authority, whatever label a record
+  head stores, a live record read judges a record by its writer's row (`pg_records`), and
+  a record write judges the head it replaces by that row too. It folds onto the head only
+  when the request is served the row, keeps none of the head's values when the row carries
+  a label and belongs to another writer, since reads judge the new record by its own
+  writer's row, and quotes the head in no conflict row when either row carries a label.
+  The record and its field rows it publishes to ClickHouse carry the label of the
+  decision's row, and the head's closed version the label the head was published with, so
+  the record history and the record query leave a version out as on ClickHouse; a head
+  that stores none closes with its writer's row's label at the close ([every rewrite
+  carries them](#every-rewrite-carries-them)).
 - **Revisions.** A decision the document still states is revised, the next time the
   document is mined, when its row lacks one of those removals. The decision mining worker
   does not mine a document again for this alone: on a document unchanged since,
@@ -3120,19 +3132,23 @@ by the `run` that wrote them (`''` for the rows written in no run), or by a `fil
 (tags, `source_class`, writer, run, a time range, and `lapsed` for rows carrying a removal
 entry that lapsed). It rewrites the three tables a labelled write stores rows in:
 `memory`, `working_memory` and `documents`. A record's versions in `memory_records` carry
-the label of its writer's memory row (every version a write, a close or `loom reconcile`
-publishes under the Postgres authority, where a restamp keeps the label of the version it
-rewrites; under the ClickHouse authority that row's removals, on every record a write
-stores at a key), and the declassification rewrites the row alone: under the Postgres
-authority it rewrites `memory_current`, so a read of the record's head, which judges the
-head by that row, serves the record, while `memory.record.query` and
-`memory.record.history` leave its published versions out until the record is written
-again or a `loom reconcile` over its key sends its head again with the row's label. The
-record stays hidden, never served sooner than its row. The other labelled tables keep
-the label columns of the head they are built from, so no selection finds a labelled row
-there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
-[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
-alone, so it would serve the row to readers its items refuse.
+the label of its writer's memory row (every version a write or `loom reconcile` publishes
+under the Postgres authority, where a close and a restamp keep the label of the version
+they copy, and a close of a head that stores none takes its writer's row's at the close
+([every rewrite carries them](#every-rewrite-carries-them)); under the ClickHouse
+authority that row's removals, on every record a write stores at a key), and the
+declassification rewrites the row alone: under the Postgres authority it rewrites
+`memory_current`, so a read of the record's head, which judges the head by that row,
+serves the record, while `memory.record.query` and `memory.record.history` leave its
+published versions out. A later write publishes a new version the row's label serves
+while the earlier versions stay out (a head that stores none closes with the row's
+label, so that close is served too), and a `loom reconcile` over its key sends its head
+again with the row's label. The record stays hidden, never served sooner than its row.
+The other labelled tables keep the label columns of the head they are built from, so no
+selection finds a labelled row there (`server/memory/store/declassify.py`,
+`NOT_REWRITTEN`). A row whose label carries [per-item entries](#per-item-entries) is
+never selected: a narrowed label holds entries alone, so it would serve the row to
+readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read
@@ -3347,11 +3363,12 @@ row. Both steps then refuse, in this order, each with nothing stored:
 | The confirm omits an item the preview named (confirm only)                                                              | 422 `disclosure_incomplete`, with how many        |
 
 The declassify role is the one of the collection the item's mirror mirrors, never the
-target's (`disclosure.may_disclose`, the one rights check). A source's `disclosure`
-control, set by a namespace admin with `knowledge.source.update` on a mirrored source,
-the only kind whose items carry lists, is `declassify_role` (the default) or `off`, which
-no holder overrides. No refusal names an item. The preview runs the checks too, so it
-counts a target's readers only for a caller who could confirm.
+target's (`disclosure.may_disclose`, the one rights check). A right of that check that
+cannot be read refuses as one not held, and marks the answer as the server's. A source's
+`disclosure` control, set by a namespace admin with `knowledge.source.update` on a
+mirrored source, the only kind whose items carry lists, is `declassify_role` (the
+default) or `off`, which no holder overrides. No refusal names an item. The preview runs
+the checks too, so it counts a target's readers only for a caller who could confirm.
 
 The confirm then writes:
 
