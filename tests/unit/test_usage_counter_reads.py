@@ -403,8 +403,8 @@ async def test_the_stacks_pinned_rows_serve_their_raised_counters(
 async def test_a_snapshot_keeps_the_raised_counters(kept: KeptCH) -> None:
     from server.memory.app import snapshot_rows
 
-    rows = await snapshot_rows.read_namespace(kept, org=ORG, namespace=NS)
-    assert _served(rows) == SERVED
+    read = await snapshot_rows.read_namespace(kept, org=ORG, namespace=NS)
+    assert _served(read.rows) == SERVED
 
 
 async def test_namespace_gc_counts_rows_recalled_since_their_write(kept: KeptCH) -> None:

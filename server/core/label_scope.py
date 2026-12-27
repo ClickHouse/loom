@@ -1633,15 +1633,17 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     return bool(entries) and carries_none and set_admitted(entries, scope.admit)
 
 
-def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:
+def judged_rows[R: Mapping[str, Any]](
+    rows: Sequence[R], *, deleted_column: str, version_column: str = "version"
+) -> list[R]:
     """The rows `admits` judges one key or address by, of its newest row under each name
     it is held under (`naming.key_names`): its live rows, those with no stamp in
-    `deleted_column`, else its newest deleted one, the later in `rows` of two at one
-    version. A tombstone carries the label of the row it replaced, so a row deleted or
-    moved stays hidden from a caller who could not read it, and a live row under the other
-    name outranks it."""
+    `deleted_column`, else its newest deleted one by `version_column`, the later in `rows`
+    of two at one version. A tombstone carries the label of the row it replaced, so a row
+    deleted or moved stays hidden from a caller who could not read it, and a live row under
+    the other name outranks it."""
     live = [row for row in rows if row.get(deleted_column) is None]
-    return live or sorted(rows, key=lambda row: int(row["version"]))[-1:]
+    return live or sorted(rows, key=lambda row: int(row[version_column]))[-1:]
 
 
 def present(namespace: str) -> str:
@@ -2056,6 +2058,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_files",
                 "loom.code_gh_items",
                 "loom.code_index_state",
+                "loom.code_ingest_refusals",
                 "loom.code_paths_batches",
                 "loom.code_paths_parts",
                 "loom.code_pr_decision_reads",

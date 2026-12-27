@@ -431,7 +431,18 @@ def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(
-    "namespace", ["team-a", "~derived", MIRROR, STORE, "team-a~derived", "a\nb~derived"]
+    "namespace",
+    [
+        "team-a",
+        "~derived",
+        MIRROR,
+        STORE,
+        "team-a~derived",
+        "a\nb~derived",
+        "_org",
+        "_org2",
+        "team_org",
+    ],
 )
 def test_the_table_refuses_a_row_exactly_under_a_reserved_name(namespace: str) -> None:
     """Run against the dumped table: ClickHouse reads the reserved forms as

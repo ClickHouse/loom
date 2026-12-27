@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from server.auth import authz
+from server.core import request_work
 from server.core.errors import ValidationError
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
@@ -309,7 +310,11 @@ async def handle_org_set_inherited_ontology(input: Any) -> OrgSetInheritedOntolo
 async def handle_org_export_ontology(input: Any) -> NamespaceExportOntologyOutput:
     one_org(input.org)
     ns_input = _namespace_input(NamespaceExportOntologyInput, input)
-    return await ontology_files.export_ontology(ns_input)
+    out = await ontology_files.export_ontology(ns_input)
+    # the document is the org layer's terms, and the answer names no namespace to read
+    # that from: the run read the org layer
+    request_work.note_served(ORG_LAYER)
+    return out
 
 
 async def handle_org_plan_ontology(input: Any) -> OrgPlanOntologyOutput:

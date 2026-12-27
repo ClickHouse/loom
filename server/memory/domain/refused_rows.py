@@ -4,6 +4,7 @@ many rows before they write one, and their refusal says which rows to take out."
 from __future__ import annotations
 
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,14 +26,19 @@ class RefusedRows:
     the rows of the users it does not refuse. A payload can hold a row more than once:
     each of them is counted, and the identity is listed once. A row with a name an
     answer may not repeat (`shown_name`: one too long to list) is counted and not listed,
-    so the detail stays bounded whatever the payload names. The caller sent these names
-    in the payload or, as an administrator of the namespace, reads them in its history
-    (`memory.changes`); a value or what matched it is never served."""
+    so the detail stays bounded whatever the payload names. So is a row its caller's label
+    scope leaves out (`unread`, by `(org, namespace, agent, user_id, session_id,
+    memory_key)`). The caller sent these names in the payload or, as an administrator of
+    the namespace, reads them in its history (`memory.changes`); a value or what matched
+    it is never served."""
 
     listed: list[dict[str, str]] = field(default_factory=list)
     total: int = 0
+    unread: AbstractSet[tuple[str, ...]] = frozenset()
 
-    def add(self, row: Mapping[str, Any]) -> None:
+    def add(self, row: Mapping[str, Any]) -> bool:
+        """Count `row`, and list it where an answer may name it. Returns whether its caller
+        reads it: a refusal tells nothing else of a row it does not (`unread`)."""
         entry = {
             "memory_key": str(row["memory_key"]),
             "agent": str(row["agent"]),
@@ -40,11 +46,27 @@ class RefusedRows:
             "session_id": str(row.get("session_id") or SENTINEL),
         }
         self.total += 1
-        if any(shown_name(name) is None for name in entry.values()):
-            return
+        if (
+            self.unread
+            and (
+                str(row.get("org")),
+                str(row.get("namespace")),
+                entry["agent"],
+                entry["user_id"],
+                entry["session_id"],
+                entry["memory_key"],
+            )
+            in self.unread
+        ):
+            return False
         # At most `WIRE_MAX` comparisons a row: a full list is not searched.
-        if len(self.listed) < WIRE_MAX and entry not in self.listed:
+        if (
+            len(self.listed) < WIRE_MAX
+            and all(shown_name(name) is not None for name in entry.values())
+            and entry not in self.listed
+        ):
             self.listed.append(entry)
+        return True
 
     def detail(self) -> dict[str, Any]:
         return {"refused_rows": list(self.listed), "refused_rows_total": self.total}

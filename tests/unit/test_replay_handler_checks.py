@@ -1683,6 +1683,19 @@ _UNNOTED_CALLERS = {
         "its verdict on a presenter's own claims is noted by `AdminPermit.validate`; a kept "
         "approval's claims judge its registrant, not the caller"
     ),
+    **{
+        ("server/identity/app/org_ontology.py", function): (
+            "calls the module's own `org_reach`, the namespaces a change of the org's terms "
+            "reaches, which shares only its name with `authz.org_reach` and judges no caller"
+        )
+        for function in (
+            "handle_org_register_ontology",
+            "handle_org_set_inherited_ontology",
+            "_list_reach",
+            "read",
+            "_plan_reach",
+        )
+    },
 }
 
 

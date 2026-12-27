@@ -32,6 +32,7 @@ WRITES: Final = frozenset({
     "memory.record.write", "memory.set", "memory.set_aside", "memory.set_from_messages",
     "namespace.apply_ontology", "namespace.confirm_ontology", "namespace.guide_set",
     "namespace.register_ontology", "namespace.set_inherited_ontology", "observe.record",
+    "org.apply_ontology", "org.register_ontology", "org.set_inherited_ontology",
     "org.set_model_calls", "policy.set",
     "procedure.evolve", "procedure.fork", "procedure.revise", "question.answer", "question.ask",
     "requirement.record", "run.intent", "session.brief_save", "skill.decide", "skill.fork",

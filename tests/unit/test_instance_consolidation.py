@@ -2409,7 +2409,8 @@ def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() -> Non
 async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     """On the production tables each count takes a namespace's live rows, never a deleted
     one, nor the older live version of a row deleted since; with `--namespace`, the
-    exported namespaces' and the org's own (namespace '')."""
+    exported namespaces' and the org's own (namespace ''), where the org layer's terms
+    (namespace '_org') count."""
     from server.cli import instance_export as exp
 
     # A column of each kind's rows, its value in a live row and in a deleted one (none
@@ -2472,11 +2473,14 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         k for k in exp._LEFT_BEHIND if not k[0].startswith("documents_") and k[0] not in _GROUPED
     ]
     for kind, table, _ in counted:
-        name = table.removesuffix(" FINAL")
+        # A kind that reads through a subquery names its table inside it.
+        name = re.search(r"loom\.\w+", table).group()  # type: ignore[union-attr]
         col, live, dead = marks.get(kind, ("tombstoned_at", "NULL", "now()"))
         rows = [("n", live), ("other", live)] + ([("gone", dead)] if dead else [])
         if kind == "extraction_policies":
             rows.append(("", live))  # the org's own
+        if kind == "namespace_ontology":
+            rows.append(("_org", live))  # the org layer's terms, counted as the org's own
         extra, more = {
             # A task's key is its inbox, not its namespace.
             "tasks": (", inbox", "'{ns}'"),
@@ -2488,7 +2492,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         # Where a count reads the newest version, the deleted row's older live version
         # lands first, in a part of its own that no merge folds: read without FINAL, the
         # count would take it. An entity type's is read through its memory row.
-        older = table.endswith(" FINAL") and bool(dead) and kind != "entity_types"
+        older = " FINAL" in table and bool(dead) and kind != "entity_types"
         found = re.search(r"ReplacingMergeTree\((\w+)\)", ddl(name.removeprefix("loom.")))
         version = f", {found.group(1)}" if older and found else ""
         cols = f"org, namespace, {col}{extra}{version}"
@@ -2509,7 +2513,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     left = {
         str(o): await exp._left_behind(_Counting(*setup), ["o"], o) for o in (None, {"o": ["n"]})
     }
-    own = [("extraction_policies", "", 1)]
+    own = [("extraction_policies", "", 1), ("namespace_ontology", "", 1)]
     assert got(None) == sorted(
         own + [(k, ns, 1) for k, _, _ in counted for ns in ("n", "other")]
     ), got(None)

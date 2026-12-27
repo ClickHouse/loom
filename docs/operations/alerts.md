@@ -2883,8 +2883,7 @@ In the answer of `get` or `report`:
   value, its Wilson 95% interval (`ci_low`, `ci_high`) and its state. `fail` is below the
   gate. Decision precision fails when its interval's low bound is under 0.85; every other
   figure fails when its value is under its own threshold. A figure over fewer than 30
-  items reads `too_few` and never fails, so a fresh task raises nothing. A people figure
-  that no review can correct reads `not_measured` and never fails either.
+  items reads `too_few` and never fails, so a fresh task raises nothing.
 - The precision figures come from the people's reviews of the sampled decisions; recall
   from the documents two labellers labelled and agreed on, or a third adjudicated;
   lineage from the linked sets whose every document has settled gold, from two agreeing
