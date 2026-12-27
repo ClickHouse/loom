@@ -4123,6 +4123,7 @@ export interface CodeSearchInput {
   cursor?: string;
   exclude_unit_ids?: string[];
   rerank?: string;
+  allow_source_pick?: boolean;
   expand?: boolean;
   annotate?: boolean;
   /** paths or preview lines. auto gives source, none cards. MCP defaults to places. */

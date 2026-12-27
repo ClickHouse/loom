@@ -4919,6 +4919,7 @@ type CodeSearchInput struct {
 	Cursor           *string               `json:"cursor,omitempty"`
 	ExcludeUnitIds   *[]string             `json:"exclude_unit_ids,omitempty"`
 	Rerank           *string               `json:"rerank,omitempty"`
+	AllowSourcePick  *bool                 `json:"allow_source_pick,omitempty"`
 	Expand           *bool                 `json:"expand,omitempty"`
 	Annotate         *bool                 `json:"annotate,omitempty"`
 	Bodies           Optional[string]      `json:"bodies,omitempty"`

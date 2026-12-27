@@ -220,6 +220,7 @@
   "code.review_brief::working_deleted": 1,
   "code.review_brief::working_diff": 1,
   "code.review_brief::working_files": 1,
+  "code.search::allow_source_pick": 1,
   "code.search::audience": 1,
   "code.search::cursor": 1,
   "code.search::deadline_ms": 1,

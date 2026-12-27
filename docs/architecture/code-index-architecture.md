@@ -2510,6 +2510,21 @@ History anchors and `sort_by: "fan_in"` apply after the reranker, as they do aft
 every relevance stage, and saturation leaves every unit up to the last one the
 reranker ordered where they put it.
 
+A caller setting both `rerank: "builtin:pick"` and `allow_source_pick: true`
+allows the server to answer a single location question from indexed source before
+calling the configured pick model. The option defaults to false. It has no effect
+without a pick model. A low-risk search must have a leading file supported by both
+retrieval legs and by at least two distinct definitions. The check compares the
+question with the names and body openings of up to 40 ranked units. A competing
+file within one word of the leading score keeps the model call. Separate reports,
+constrained searches and questions with signs of a failure also keep that call.
+
+A source pick puts its two supporting definitions first and records
+their count in `retrieval_work.source_picks`. It carries no model confidence or
+cause. Page size does not set the number chosen. For this option the memo and
+cursor distinguish the exact query text, since a line break can introduce a
+second request.
+
 `rerank: "builtin:pick"` is the listwise pick, a reranker for a query that reads as a
 bug report: twelve words or more, or the vocabulary of a failure. One call of the
 deployment's pick model reads the report, cut at 4,000 characters, against one line for
