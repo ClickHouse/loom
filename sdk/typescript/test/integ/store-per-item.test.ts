@@ -12,10 +12,11 @@
  * Run with a Loom you started and a token that administers the namespace (a session turns
  * conversation recording on): `LOOM_BASE_URL=... LOOM_API_KEY=... npm run test:integ -- test/integ/store-per-item.test.ts`.
  *
- * The kept save runs from the Python file, which signs a person in, reads a mirrored copy
+ * The kept saves run from the Python file, which signs a person in, reads a mirrored copy
  * whose list leaves out another reader of the namespace, and passes the person's token
- * (`LOOM_KEPT_TOKEN`) and the namespace (`LOOM_KEPT_NAMESPACE`): a put the server keeps for the
- * person comes back at `"own"` and `true`, not at `false`, and warns of nothing.
+ * (`LOOM_KEPT_TOKEN`), the namespace (`LOOM_KEPT_NAMESPACE`) and the user Loom keeps the
+ * person's saves under (`LOOM_KEPT_USER`): a save the server keeps for the person comes back
+ * at `"own"` and `true`, not at `false`, and warns of nothing.
  */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
@@ -31,6 +32,7 @@ const org = process.env.LOOM_ORG ?? "dev";
 const namespace = process.env.LOOM_NAMESPACE ?? "store-per-item-test";
 const keptToken = process.env.LOOM_KEPT_TOKEN ?? "";
 const keptNamespace = process.env.LOOM_KEPT_NAMESPACE ?? "";
+const keptUser = process.env.LOOM_KEPT_USER ?? "";
 
 const SETTINGS: AutomaticPerItem[] = ["own", false, true];
 
@@ -145,32 +147,57 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
   });
 });
 
-describe.skipIf(!baseUrl || !keptToken || !keptNamespace)("a store's save kept for its person on live Loom", () => {
-  it("the LangGraph.js store reads a kept put back at own and true, not at false", async () => {
-    const store = (setting: AutomaticPerItem) =>
-      new LoomStore(
-        new Agent(org, keptNamespace, "langgraph", {
-          baseUrl,
-          apiKey: keptToken,
-          consumer: "ts-sdk-integ",
-          automaticPerItem: setting,
-        }),
-      );
-    const ns = ["trips", `ts-${randomUUID().slice(0, 8)}`];
-    const emit = vi.spyOn(process, "emitWarning");
-    try {
+describe.skipIf(!baseUrl || !keptToken || !keptNamespace || !keptUser)(
+  "a store's save kept for its person on live Loom",
+  () => {
+    const agent = (name: string, setting: AutomaticPerItem) =>
+      new Agent(org, keptNamespace, name, {
+        baseUrl,
+        apiKey: keptToken,
+        consumer: "ts-sdk-integ",
+        automaticPerItem: setting,
+      });
+
+    /** The kept-write warnings `save` emits. */
+    async function keptWarnings(save: () => Promise<unknown>): Promise<unknown[]> {
+      const emit = vi.spyOn(process, "emitWarning");
+      try {
+        await save();
+        return emit.mock.calls.filter(([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING);
+      } finally {
+        emit.mockRestore();
+      }
+    }
+
+    it("the LangGraph.js store reads a kept put back at own and true, not at false", async () => {
+      const store = (setting: AutomaticPerItem) => new LoomStore(agent("langgraph", setting));
+      const ns = ["trips", `ts-${randomUUID().slice(0, 8)}`];
       // Kept for the person under the person's user, read under none: at "own" the store reads
       // its kept saves back under any user, so it warns of none.
-      await store("own").put(ns, "kept-plan", { note: "partner discount" });
-      const warned = emit.mock.calls.filter(
-        ([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING,
-      );
-      expect(warned).toEqual([]);
-    } finally {
-      emit.mockRestore();
-    }
-    const back: boolean[] = [];
-    for (const setting of SETTINGS) back.push((await store(setting).get(ns, "kept-plan")) !== null);
-    expect(back).toEqual([true, false, true]);
-  });
-});
+      expect(await keptWarnings(() => store("own").put(ns, "kept-plan", { note: "partner discount" }))).toEqual([]);
+      const back: boolean[] = [];
+      for (const setting of SETTINGS) back.push((await store(setting).get(ns, "kept-plan")) !== null);
+      expect(back).toEqual([true, false, true]);
+    });
+
+    it("the Mastra storage reads a thread kept under its resource back at own and true, not at false", async () => {
+      // It reads only its resource's rows, so its resource is the user the save is kept under.
+      const storage = (setting: AutomaticPerItem) =>
+        new LoomMemoryStorage(agent("mastra", setting), { resourceId: keptUser, storeId: "kept" });
+      const createdAt = new Date("2025-01-01T00:00:00Z");
+      const threadId = `kept-${randomUUID().slice(0, 8)}`;
+      const thread = {
+        id: threadId,
+        resourceId: keptUser,
+        title: "Plan",
+        createdAt,
+        updatedAt: createdAt,
+        metadata: {},
+      };
+      expect(await keptWarnings(() => storage("own").saveThread({ thread }))).toEqual([]);
+      const back: boolean[] = [];
+      for (const setting of SETTINGS) back.push((await storage(setting).getThreadById({ threadId })) !== null);
+      expect(back).toEqual([true, false, true]);
+    });
+  },
+);

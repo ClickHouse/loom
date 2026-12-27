@@ -93,13 +93,21 @@ public final class FakeLoom implements AutoCloseable {
    * reads LOOM_API_KEY.
    */
   public LoomClient client() {
+    return builder().build();
+  }
+
+  /** {@link #client()} with {@code protection} as its session protection store. */
+  public LoomClient client(SessionProtectionStore protection) {
+    return builder().sessionProtection(protection).build();
+  }
+
+  private LoomClient.Builder builder() {
     return LoomClient.builder()
         .baseUrl(url())
         .token("")
         .org("dev")
         .namespace("local")
-        .agent("java-test")
-        .build();
+        .agent("java-test");
   }
 
   public synchronized List<Call> calls() {

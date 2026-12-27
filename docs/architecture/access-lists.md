@@ -445,7 +445,10 @@ Two request headers change how a call resolves:
   `memory.proposals`, `memory.user_corrections.list`, `session.brief_list`,
   `knowledge.search`, `knowledge.list`, `knowledge.get`, `conversation.get`,
   `conversation.threads`) is served every item its check admits and only its own rows,
-  and counts what that left out.
+  and counts what that left out. Over HTTP, a `memory.get`, `memory.list` or
+  `memory.bulk_get` that names no such build and sends no `include_per_item`, as an
+  earlier release's stores read, takes the token's own kept rows under any user as an
+  automatic read at `"own"` does (below).
 
 An MCP tool call reads neither header: a model chose to make it, so it is never
 automatic and never an earlier client's read.
@@ -503,35 +506,39 @@ reaches it, and a framework store reads under the user it names, or under none. 
 automatic `memory.get`, `memory.bulk_get` or `memory.list` at `"own"` or `true` by a
 caller that reads as a person (`run_reads.person_read_as`) also serves the rows of the
 namespace's derived shadow its writer actor wrote whose label holds that person's kept
-entry, whatever user it names (`per_item_scope.OwnKept`, `sql.user_sql`). A kept row's
-label carries the items it was drawn from, so only a read that serves the caller's own
-per-item rows can serve one: at `"own"` each set the check admits is read on the caller's
-own rows alone (`LabelScope.own_only`), which the kept term's writer is, and a read at
-`false` takes no such term. The term is added only where a
-label set the caller reads of that shadow holds the entry, or the shadow is capped
-(`sql.own_kept_read`, `LabelScope.kept_person_entries`), so a read with no kept row to
-find reads what it read before. A set whose items' lists admit the caller but a
-collection limit refuses it, such as `recall_per_item: off` on an automatic read, is
-read on the caller's own rows alone, and its kept rows are the caller's own, so they are
-read back too. Where it is added, the read reads every row its agent holds in that
-shadow, of every user: the term matches a row by its label, not by a sort key column, so
-its cost grows with the agent's shadow rather than with the caller's kept rows. A key
-held both by the user it names and in a kept row answers once, with that user's row:
-`memory.get` looks the kept row up only after its reads of the user's row under the
-agent and under any agent miss, and `memory.list` picks one row of each key under an
-agent and session and counts the keys (`one_per_key`, `KEYS_COUNTED`). A `memory.delete`
-of a key by such a token, automatic or not, also removes the caller's own kept row of
-the key under the same agent and session, after both rows pass the lock, ownership and
-protection checks, so a store deletes what it reads back. A delete Loom makes in
-process, such as the forget step of `memory.set_from_messages`, reaches no kept row.
-That get and that delete look the kept row up alone (`get_by_key`'s `own_kept_only`), so
-a row of the user they name never hides it. The term adds only rows the caller wrote,
-filed under its own person, inside the label scope and the token's read scope, so it
-crosses no tenant or user boundary, and it stores nothing: a build without it reads and
-deletes such a row only under the person's user. A store at `"own"` or `true` against
-such a build neither reads such a save back under another user nor warns of it. During a rolling
-upgrade, a store's delete that such a build serves leaves the kept row, so the store
-reads the row back from a replica that runs the term until it deletes the key again.
+entry, whatever user it names (`per_item_scope.OwnKept`, `sql.user_sql`). So does one of
+those reads that an earlier release's client sends over HTTP with no `include_per_item`
+and no build at or above its client's entry, as that release's stores read, which mark
+none: they read their kept saves back as this release's do. A kept row's label carries the
+items it was drawn from, so only a read that serves the caller's own per-item rows can
+serve one: at `"own"` each set the check admits is read on the caller's own rows alone
+(`LabelScope.own_only`), which the kept term's writer is, and a read at `false` takes no
+such term. The term is added only where a label set the caller reads of that shadow holds
+the entry, or the shadow is capped (`sql.own_kept_read`,
+`LabelScope.kept_person_entries`), so a read with no kept row to find reads what it read
+before. A set whose items' lists admit the caller but a collection limit refuses it, such
+as `recall_per_item: off` on an automatic read, is read on the caller's own rows alone,
+and its kept rows are the caller's own, so they are read back too. Where it is added, the
+read reads every row its agent holds in that shadow, of every user: the term matches a row
+by its label, not by a sort key column, so its cost grows with the agent's shadow rather
+than with the caller's kept rows. Each store's read at `"own"`, the default, by a person
+whose writes kept a row there pays it. A key held both by the user it names and in a kept
+row answers once, with that user's row: `memory.get` looks the kept row up only after its
+reads of the user's row under the agent and under any agent miss, and `memory.list` picks
+one row of each key under an agent and session and counts the keys (`one_per_key`,
+`KEYS_COUNTED`). A `memory.delete` of a key by such a token, automatic or not, also
+removes the caller's own kept row of the key under the same agent and session, after both
+rows pass the lock, ownership and protection checks, so a store deletes what it reads
+back. A delete Loom makes in process, such as the forget step of
+`memory.set_from_messages`, reaches no kept row. That get and that delete look the kept
+row up alone (`get_by_key`'s `own_kept_only`), so a row of the user they name never hides
+it. The term adds only rows the caller wrote, filed under its own person, inside the label
+scope and the token's read scope, so it crosses no tenant or user boundary, and it stores
+nothing: a build without it reads and deletes such a row only under the person's user. A
+store at `"own"` or `true` against such a build neither reads such a save back under
+another user nor warns of it. During a rolling upgrade, a store's delete that such a build
+serves leaves the kept row, so the store reads the row back from a replica that runs the
+term until it deletes the key again.
 
 A `memory.get`, `memory.list` or `memory.bulk_get`, of the present or of another time,
 that serves a row of a derived shadow written by another principal, whose label set
@@ -541,12 +548,11 @@ a read of a mirror does (`label_scope.foreign_per_item`, `per_item_marks.served`
 capture; where no request holds the mark, those rows are left out. Only a read that
 serves every row the check admits (`Rows.ADMITTED`, such as one at `true`) serves such a
 row: one at `"own"` serves the caller's own per-item rows alone and one at `false` none,
-so neither is marked by this rule. A read at `true` that
-checks a row's per-item entries against the mirrors that hold its items is marked by
-that check, whoever wrote the row; this rule ties the mark to the row served, and marks
-nothing for a principal's own kept or labelled rows. Each entry of those reads carries
-its row's `label`, as `memory.get` answers it ([labelled
-outputs](labels.md#labelled-outputs)).
+so neither is marked by this rule. A read at `true` that checks a row's per-item entries
+against the mirrors that hold its items is marked by that check, whoever wrote the row;
+this rule ties the mark to the row served, and marks nothing for a principal's own kept
+or labelled rows. Each entry of those reads carries its row's `label`, as `memory.get`
+answers it ([labelled outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts apart from the profile they inline, a worker), a read serves no

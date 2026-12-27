@@ -35,10 +35,12 @@ An automatic read that serves the caller's own per-item rows (`Rows.OWN`, as `"o
 does, or `Rows.ADMITTED`, as `true` does) by a caller that reads as a person carries that
 person's kept rows of the caller's writer actor (`PerItemScope.own_kept`): a write kept
 for its person is filed under the person's user, so a framework store that reads under
-another user, or under none, would not read its own save back. A kept row's label carries
-the items it was drawn from, so a read that serves no per-item row could serve no such
-row. `memory.get`, `memory.bulk_get` and `memory.list` read those rows of the namespace's
-derived shadow whatever user they name, and so do the reads built on them
+another user, or under none, would not read its own save back. So does such a read that
+an earlier release's client sends over HTTP with no field (no build at or above its
+client's entry), as that release's stores read, which mark none. A kept row's label
+carries the items it was drawn from, so a read that serves no per-item row could serve no
+such row. `memory.get`, `memory.bulk_get` and `memory.list` read those rows of the
+namespace's derived shadow whatever user they name, and so do the reads built on them
 (`procedure.list`, a procedure's value); every other read leaves the field unread.
 
 Under a scope that counts, each read that counts what it leaves out says so
@@ -177,8 +179,9 @@ class PerItemScope:
     # The answer carries the `include_per_item` entry of `applied`.
     counts: bool = False
     requested: Sent = None
-    # The caller's own kept rows, carried by every automatic read that serves the caller's
-    # own per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
+    # The caller's own kept rows, carried by every automatic read, or earlier client's read
+    # that sends no field, that serves the caller's own per-item rows (`Rows.OWN` or
+    # `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
     # (`checking_rows`), or while a request that serves its own rows alone checks the
@@ -210,7 +213,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
             own_actor=facts.own_actor,
             counts=counts,
             requested=sent,
-            own_kept=facts.own_kept if facts.automatic and rows is not Rows.NONE else None,
+            own_kept=facts.own_kept if rows is not Rows.NONE and _store_read(sent, facts) else None,
         )
 
     if cls is CensusClass.RENDERED:
@@ -246,11 +249,19 @@ def primer_scope(sent: Sent, facts: RequestFacts) -> PerItemScope:
 def _earlier_client(facts: RequestFacts) -> bool:
     """An HTTP read an earlier release's client makes on its own, by its op and build.
     An MCP tool call is a deliberate read, never one of them."""
-    return (
-        facts.transport == "http"
-        and facts.op in client_build.EARLIER_AUTOMATIC_READS
-        and not client_build.at_least(facts.build)
-    )
+    return facts.op in client_build.EARLIER_AUTOMATIC_READS and _earlier_build(facts)
+
+
+def _earlier_build(facts: RequestFacts) -> bool:
+    """An HTTP request that names no build at or above its client's entry."""
+    return facts.transport == "http" and not client_build.at_least(facts.build)
+
+
+def _store_read(sent: Sent, facts: RequestFacts) -> bool:
+    """Whether a read may be a store's of its own rows, which reads back a save kept for its
+    person: one the client marks automatic, or one an earlier release's client sends with
+    no field, as its stores do, which mark none."""
+    return facts.automatic or (sent is None and _earlier_build(facts))
 
 
 def served_limit(stored: object) -> StoredLimit:

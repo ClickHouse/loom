@@ -25,12 +25,12 @@ whatever user it names; at `False` it takes none filed under another user
 (`read_back_user`). A row kept in another namespace than the store reads, or under another
 user than a reader of one user reads (`memory.get` and the rest at `False`, or a recall
 through `memory.search` or `context.pack` under a named user), is never read back, so the
-writer warns of it
-(`warn_kept`, `LoomKeptWriteWarning`). The warning names the first line outside the SDK
-that led to the save, the application's or the framework's that called the store, and the
-default warnings filter shows it once per message and line. A `SyncAgent` call runs on the
-agent's loop thread, whose stack holds no line of the application's, so the thread that
-waits on the call raises the call's kept warnings once it returns (`_KeptWarningsHere`).
+writer warns of it (`warn_kept`, `LoomKeptWriteWarning`). The warning names the first line
+outside the SDK that led to the save, the application's or the framework's that called the
+store, and the default warnings filter shows it once per message and line. A `SyncAgent`
+call runs on the agent's loop thread, whose stack holds no line of the application's, so
+the thread that waits on the call raises the call's kept warnings once it returns
+(`_KeptWarningsHere`).
 """
 
 from __future__ import annotations

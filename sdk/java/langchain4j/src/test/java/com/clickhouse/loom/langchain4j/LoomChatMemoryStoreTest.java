@@ -8,9 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.clickhouse.loom.AutomaticCaptureSuppressedException;
 import com.clickhouse.loom.ConversationWindow;
 import com.clickhouse.loom.FakeLoom;
-import com.clickhouse.loom.LoomClient;
 import com.clickhouse.loom.LoomException;
 import com.clickhouse.loom.NotStored;
+import com.clickhouse.loom.RecordingStore;
 import com.clickhouse.loom.SessionProtectionStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -222,46 +222,20 @@ class LoomChatMemoryStoreTest {
 
   @Test
   void aMirroredReadProtectsTheConversation() {
-    Protection protection = new Protection();
+    RecordingStore protection = new RecordingStore();
     ChatMemory memory =
         MessageWindowChatMemory.builder()
             .id("c")
             .maxMessages(10)
-            .chatMemoryStore(LoomChatMemoryStore.builder().client(protectedClient(protection)).build())
+            .chatMemoryStore(LoomChatMemoryStore.builder().client(loom.client(protection)).build())
             .build();
     memory.add(UserMessage.from("one"));
     loom.mirrored = true;
 
     // The read returns what it read once the store holds the protection; no later turn is sent.
     assertEquals(List.of(UserMessage.from("one")), memory.messages());
-    assertEquals(SessionProtectionStore.State.PROTECTED, protection.state);
+    assertEquals(SessionProtectionStore.State.PROTECTED, protection.read());
     assertThrows(AutomaticCaptureSuppressedException.class, () -> memory.add(AiMessage.from("two")));
     assertEquals(1, loom.calls("conversation.append").size());
-  }
-
-  /** A store in memory, which the client marks when an answer carries the mirrored mark. */
-  private static final class Protection implements SessionProtectionStore {
-    volatile State state = State.CLEAN;
-
-    @Override
-    public State read() {
-      return state;
-    }
-
-    @Override
-    public void mark() {
-      state = State.PROTECTED;
-    }
-  }
-
-  private LoomClient protectedClient(Protection protection) {
-    return LoomClient.builder()
-        .baseUrl(loom.url())
-        .token("")
-        .org("dev")
-        .namespace("local")
-        .agent("java-test")
-        .sessionProtection(protection)
-        .build();
   }
 }

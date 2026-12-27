@@ -12,7 +12,7 @@ from typing import Literal
 import pytest
 
 from server.core import per_item_scope
-from server.core.client_build import EARLIER_AUTOMATIC_READS, parse
+from server.core.client_build import EARLIER_AUTOMATIC_READS, PER_ITEM_RELEASE, parse
 from server.core.per_item_scope import (
     BULK_LIMIT,
     RECALL_LIMIT,
@@ -199,6 +199,24 @@ def test_an_automatic_read_that_serves_its_own_per_item_rows_carries_its_kept_ro
     assert _own_kept(READ, True, automatic=False) is None
     assert _own_kept(READ, True, transport="mcp", automatic=False) is None
     assert _own_kept(READ, True, own_kept=None) is None
+
+
+def test_an_earlier_client_s_read_that_sends_no_field_carries_its_kept_rows() -> None:
+    """An earlier release's store marks no read and sends no field: its reads of its own rows
+    read its kept saves back as this release's automatic reads do. Fails when a read of this
+    release's build, an MCP tool call, a read that sends the field or one that serves no
+    per-item row takes the term."""
+    earlier = {"automatic": False, "build": parse("loom-py/1.4.2")}
+    assert _own_kept(BULK, None, **earlier) == ANA
+    assert _own_kept(READ, None, op="memory.get", **earlier) == ANA
+    # No build, as the Java SDK sends.
+    assert _own_kept(BULK, None, automatic=False) == ANA
+    current = parse(f"loom-py/{PER_ITEM_RELEASE['loom-py']}")
+    assert _own_kept(BULK, None, automatic=False, build=current) is None
+    assert _own_kept(READ, None, op="memory.get", automatic=False, transport="mcp") is None
+    assert _own_kept(BULK, "own", **earlier) is None
+    assert _own_kept(READ, True, **earlier) is None
+    assert _own_kept(RECALL, None, **earlier) is None
 
 
 def test_nothing_bound_serves_nothing_and_counts_nothing(unbound: None) -> None:

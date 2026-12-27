@@ -48,9 +48,9 @@ export const PROTECTED_MESSAGE =
  * back (its `withheld.kept_in` names another namespace than `namespace`, or another user
  * than `userId` when given); undefined when it did not. The history's reads are made on the
  * client's own: under Own Only and All Readable they serve the token's own kept turns
- * whatever user they name, so it passes a user under None alone. The SDK's `keptElsewhere` and `keptMessage` make
- * the same check and say the same, but the published SDK this node bundles does not
- * export them.
+ * whatever user they name, so it passes a user under None alone. The SDK's `keptElsewhere`
+ * and `keptMessage` make the same check and say the same, but the published SDK this node
+ * bundles does not export them.
  */
 export function keptWarning(answer: unknown, namespace: string, userId?: string): string | undefined {
   const withheld = (answer as { withheld?: Withheld } | null | undefined)?.withheld;

@@ -320,14 +320,17 @@ rows their reads serve, so they remove it at `"own"` and `True`, not at `False`.
 the user as well as the namespace; at `"own"` and `True` they compare the namespace
 alone. Those reads need a server of the SDK's release or later: an older server reads a
 kept row only under the person's user, and against it these stores at `"own"` or `True`
-neither read such a save back nor warn of it. A reader that recalls under one user reads
-back only the rows kept under that user, at every setting: the TypeScript Strands store
-searches under its scope's `userId` when it names one, `Session`'s `resume()` packs a
-flush's memories under the session's user when it names one, and Mastra reads only the
-rows of its resource's user. The Python Strands store and Haystack compare the namespace
-alone. A store warns of a save kept in another namespace, or under another user than it
-compares, naming how many rows were kept, each namespace and user they were kept under,
-and the ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
+neither read such a save back nor warn of it. The stores of an earlier release, which
+send neither the mark nor the setting, read such a row back the same way from a server
+of the SDK's release. A reader that recalls under one user reads back only the rows kept
+under that user, at every setting: the TypeScript Strands store searches under its
+scope's `userId` when it names one, `Session`'s `resume()` packs a flush's memories
+under the session's user when it names one, and Mastra reads only the rows of its
+resource's user, so it reads back a save kept for the person when its `resourceId` is
+the person's user. The Python Strands store and Haystack compare the namespace alone. A
+store warns of a save kept in another namespace, or under another user than it compares,
+naming how many rows were kept, each namespace and user they were kept under, and the
+ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
 `UserWarning` that names the first line outside the SDK that led to the save: yours, or
 the framework's where the framework calls the store. A `SyncAgent` call runs on the
 agent's own thread, so the thread that made the call raises the warning once it returns.
@@ -1634,12 +1637,13 @@ Create a Loom API credential with the server URL and a namespace-scoped writer t
 Set Organization, Namespace, Agent Name and User ID on each node. Connect Loom Chat
 Memory to the AI Agent's Memory input and set Session ID to the conversation identifier
 (such as the Chat Trigger's session ID). The workflow, user and session identify the
-history. Context Window Length limits the interactions sent to the agent; older
-messages stay in Loom until cleared. The history's reads are
+history. Context Window Length limits the interactions sent to the agent; older messages
+stay in Loom until cleared. The history's reads are
 [automatic reads](#stores-sessions-and-chat-memories) that send Per-Item Content (Own
-Only, the default; None; All Readable), and a turn drawn from per-item content comes back
-under All Readable, and under Own Only when the history's token saved it. Remember stores durable facts separately from conversation
-history. Use separate namespaces and restricted tokens for mutually untrusted users.
+Only, the default; None; All Readable), and a turn drawn from per-item content comes
+back under All Readable, and under Own Only when the history's token saved it. Remember
+stores durable facts separately from conversation history. Use separate namespaces and
+restricted tokens for mutually untrusted users.
 
 Without a community package, n8n's MCP Client Tool node can connect to Loom's MCP URL
 with `?toolset=core` and a bearer token, and expose `loom_memory_set` and `loom_search`

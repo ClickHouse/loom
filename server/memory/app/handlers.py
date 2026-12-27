@@ -1417,8 +1417,8 @@ async def handle_memory_delete(
     # The key's versions under the target and its derived shadow: the caller deletes the
     # one it is served, its own writes included, and the rest but a kept version go with it
     # unannounced. Over the wire, a caller that reads as a person deletes its own kept row
-    # of the key too, which only an automatic read at `own` or `true` serves
-    # (`_own_kept_row`): the row is that caller's own write.
+    # of the key too, which only a store's read at `own` or `true`, or an earlier client's,
+    # serves (`_own_kept_row`): the row is that caller's own write.
     own = writer_actor() or ""
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # A strong read: a delete right after a set must not no-op on a replica lag miss.
