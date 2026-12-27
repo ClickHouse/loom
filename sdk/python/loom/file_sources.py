@@ -41,7 +41,7 @@ from loom.file_selection import (
     _root,
     repository_path,
 )
-from loom.file_slices import slice_request, slice_sites
+from loom.file_slices import conflicting_slice, slice_request, slice_sites
 from loom.file_stage_links import Stage, can_stage, rust_loader, stage_links, stage_paths
 from loom.file_topics import Topic
 from loom.file_traversals import walk_request, walks
@@ -1416,6 +1416,16 @@ class SourceCatalog:
         ):
             return ()
         if not best.supported or not modifiers.issubset(best.doc.positions):
+            return ()
+        # One verified comparison contradicts a reversed request. A second
+        # method in this file can still implement the requested order.
+        if (
+            self._slices
+            and not anchor
+            and (marker := conflicting_slice(query))
+            and self._slices.get(_digest(marker)) == best.doc.path
+            and len(best.doc.positions.get(_digest("@MatchString"), ())) == 1
+        ):
             return ()
         guarded = self._error_location(request, best, rivals)
         if repeated and not guarded:

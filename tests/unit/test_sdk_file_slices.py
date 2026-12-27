@@ -30,13 +30,26 @@ func (m *pathMatcher) Accepts(path string) bool {
 _ASK = "Where does the matcher strip the extension before testing the path?"
 
 
+_STEM = """
+func (m *pathMatcher) Stem(s string) string {
+    if !m.pattern.MatchString(s) {
+        return ""
+    }
+    if i := strings.LastIndex(s, "."); i >= 0 {
+        s = s[:i]
+    }
+    return s
+}
+"""
+
+
 def _files(source=_SOURCE, tier="treesitter", extra="", *, owner="pathMatcher"):
     sources = {_PATH: source, "other.go": extra or "package filters\n"}
     rows = []
     for path, text in sources.items():
         declarations = []
+        lines = text.removesuffix(_STEM).splitlines()
         if f"type {owner}" in text:
-            lines = text.splitlines()
             struct_end = lines.index("}") + 1
             for name, kind, start, end in [
                 (owner, "struct", 8, struct_end),
@@ -53,6 +66,17 @@ def _files(source=_SOURCE, tier="treesitter", extra="", *, owner="pathMatcher"):
                         end_line=end,
                     )
                 )
+        if text.endswith(_STEM):
+            declarations.append(
+                dict(
+                    name="Stem",
+                    kind="function",
+                    qualified_name=f"filters::{owner}::Stem",
+                    tier=tier,
+                    start_line=len(lines) + 2,
+                    end_line=len(text.splitlines()),
+                )
+            )
         rows.append(
             dict(
                 path=path,
@@ -637,3 +661,66 @@ def test_the_report_cannot_establish_the_matched_value_without_a_unique_site(cha
     catalog, sources = _files(**({"source": _DISPATCH} | changes))
     local = catalog.with_sources(sources, expected_commit=_HEAD)
     assert local and not local.shortlist(_OBSERVATION + " " + _COMPARISON, expected_commit=_HEAD)
+
+
+_AFTER = _COMPARISON.replace("before", "after")
+_REVERSED = (
+    "Where does the matcher remove the path from the extension before matching the extension?"
+)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _AFTER,
+        "After the match, where in the path matcher is the extension dropped?",
+        _COMPARISON.replace("removed", "removed from the pattern"),
+        _COMPARISON.replace("removed", "removed from the reference"),
+        _REVERSED,
+    ],
+)
+def test_a_split_matcher_cannot_reverse_the_slice_or_its_input(question):
+    catalog, sources = _files(_DISPATCH, extra='package filters\n\nimport "strings"\n' + _STEM)
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert view and not view.shortlist(question, expected_commit=_HEAD)
+
+
+def test_a_matcher_can_remove_the_same_part_before_and_after_in_one_file():
+    catalog, sources = _files(_DISPATCH + _STEM)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and local.shortlist(_AFTER, expected_commit=_HEAD) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _COMPARISON,
+        _ASK,
+        _OBSERVATION.replace("even though", "after") + " " + _COMPARISON,
+        "Where is the path matcher that removes an extension?",
+    ],
+)
+def test_a_split_matcher_keeps_supported_and_unrelated_requests(question):
+    catalog, sources = _files(_DISPATCH, extra='package filters\n\nimport "strings"\n' + _STEM)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and local.shortlist(question, expected_commit=_HEAD) == (_PATH,)
+
+
+def test_a_different_matcher_also_checks_which_part_is_removed():
+    source = (
+        _DISPATCH.replace("path", "token")
+        .replace("PathExtension", "TokenChecksum")
+        .replace("matchPath", "matchToken")
+        .replace("readPath", "readToken")
+    )
+    catalog, sources = _files(source, owner="tokenMatcher")
+    question = _REVERSED.replace("path", "token").replace("extension", "checksum")
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(question, expected_commit=_HEAD)
+    assert local.shortlist(
+        _ASK.replace("path", "token").replace("extension", "checksum"), expected_commit=_HEAD
+    ) == (_PATH,)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import sentences
 
@@ -36,12 +36,19 @@ _PRESENT = re.compile(
 )
 
 
-def _operands(action: str) -> tuple[str, str, str] | None:
-    """Use the temporal relation, not the order in which the clauses appear."""
-    sides = re.split(r"\bbefore ", action)
-    if len(sides) != 2:
+class _Removal(NamedTuple):
+    value: str
+    part: str
+    subject: str
+    cuts_input_first: bool
+
+
+def _operands(action: str) -> _Removal | None:
+    """Use the temporal relation, even when the comparison clause comes first."""
+    sides = re.split(r"\b(before|after) ", action)
+    if len(sides) != 3:
         return None
-    removal, test = sides
+    removal, order, test = sides
     if not removal:
         test, _, removal = test.partition(", ")
     cut = _REMOVE.search(removal.rstrip())
@@ -58,13 +65,14 @@ def _operands(action: str) -> tuple[str, str, str] | None:
         value = location[1]
     else:
         return None
-    if not value or part in (value, "prefix", "it") or cut["source"] not in (None, value):
+    if not value or part in (value, "prefix", "it"):
         return None
+    relation = _Removal(value, part, subject, order == "before" and cut["source"] in (None, value))
     if location:
         expected = "get" if location[2] == "does" else None
         if not cut[2] or location[1] != value or cut["aux"] != expected:
             return None
-        return value, part, subject
+        return relation
     if cut[2]:
         if cut["aux"] == "get":
             return None
@@ -75,7 +83,44 @@ def _operands(action: str) -> tuple[str, str, str] | None:
             rf"|(?:which|what) file|{_FIND} the (?:file|code) that)",
             subject,
         )
-    return (value, part, subject) if valid else None
+    return relation if valid else None
+
+
+def _single_removal(query: str) -> _Removal | None:
+    parts = sentences(query)
+    return _operands(parts[0].action.lower()) if len(parts) == 1 else None
+
+
+def split_matcher(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    """A type name cannot establish which of its files implements a different operation."""
+    if len(paths) != 1 or not paths[0].endswith(".go") or "matcher" not in query.lower():
+        return False
+    cut = _single_removal(query)
+    if not cut or cut.cuts_input_first or "matcher" not in cut.subject:
+        return False
+    owners = {
+        row.qualified
+        for name, group in catalog._owners.items()
+        if name.lower() == cut.value + "matcher"
+        for row in group
+        if row.path == paths[0] and row.kind == "struct"
+    }
+    return bool(owners) and any(
+        row.path != paths[0]
+        and row.kind in ("function", "method")
+        and row.qualified.rpartition("::")[0] in owners
+        for group in catalog._owners.values()
+        for row in group
+    )
+
+
+def conflicting_slice(query: str) -> str | None:
+    """Return the verified slice key that would contradict this single action."""
+    if not (cut := _single_removal(query)):
+        return None
+    if cut.cuts_input_first:
+        return cut.part + "." + cut.value
+    return cut.value + "." + cut.part
 
 
 def _context(report: str, value: str, part: str, subject: str) -> str | None:
@@ -143,13 +188,13 @@ def slice_request(query: str) -> tuple[str, str, str] | None:
     parts = sentences(query)
     if not 1 <= len(parts) <= 2:
         return None
-    if len(parts) == 2 and _operands(parts[0].action.lower()):
+    if len(parts) == 2 and (first := _operands(parts[0].action.lower())) and first.cuts_input_first:
         parts = parts[::-1]
     if len(parts) == 2 and parts[0].asked and not re.match(r"(?:how|why) ", parts[0].lower):
         return None
-    if not (cut := _operands(parts[-1].action.lower())):
+    if not (cut := _operands(parts[-1].action.lower())) or not cut.cuts_input_first:
         return None
-    value, part, subject = cut
+    value, part, subject, _ = cut
     report = _context(parts[0].lower if len(parts) == 2 else "", value, part, subject)
     if report is None:
         return None
