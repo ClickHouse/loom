@@ -730,6 +730,18 @@ HTTP, as the search is; for anyone else the documents leg is `refused`. Under
 cut; when the archives cannot be read it serves the hits as `include` would and says so in
 `applied`, as a search does.
 
+A page reads no namespace the answer it continues left unread. The leg of a section that
+answer did not search whole, such as a memory leg `partial` past a namespace limit or a
+tier stop, is parked beside the section's hits, and every page of the list lists it with
+the same state, reason and `namespaces`, as that answer's view listed them, and with the
+page's own `hits`, so no page of such a list is `complete`. A leg of a section the cut
+left no hit of, and a leg's `ms`, `retry_after_s`, `held_back`, `vector`, `rerank`,
+`lexical`, `literal` and `tier`, are that answer's alone. A section whose read fails on
+the page is listed as that read ended. Over MCP a page names the namespaces on the lines
+the first answer names them on; a memory leg that names both the names a limit left unread
+and those the vector search ended before has them all on the `Not read` line, since a page
+lists no `namespaces_searched`.
+
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and
 at least four. When some of them were withheld, the second holds four more for each one

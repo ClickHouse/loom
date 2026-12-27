@@ -316,8 +316,9 @@ before ([read envelope](../reference/read-envelope.md#legs)). Those stay in
 `namespaces_searched`, which lists the scope, and a read of every namespace in scope may
 still return a match from one of them. When the cap also left namespaces out, the leg
 keeps the cap's reason and names both groups, the cap's first. Each page of a paged
-`memory.search` names them again. A search that read the private namespaces first and
-ended that vector search before the public ones reports no tier stop.
+`memory.search`, and each page of a `search.query` cut to its reply budget, names them
+again. A search that read the private namespaces first and ended that vector search
+before the public ones reports no tier stop.
 
 Some namespaces a caller can read are not its own and are never swept: those reached
 through a `*` claim or an org or platform role, public namespaces it has not joined, and

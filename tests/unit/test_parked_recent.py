@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.diagnostics import codes_only
@@ -27,6 +28,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.read_envelope import (
+    REASON_WORDS,
     Applied,
     Coverage,
     LegCoverage,
@@ -737,6 +739,29 @@ async def test_a_page_that_reads_its_documents_from_refs_alone_restates_their_an
     knowledge, _ = await leg_of(3)
     assert listing.searched == 1
     assert (knowledge.state, knowledge.reason, knowledge.hits) == ("searched", None, 2)
+
+
+def test_a_listings_page_under_an_audience_words_no_leg_read_partly_for_it() -> None:
+    """Under an audience a search's summary names no leg read partly for it. Fails when
+    the summary of a listing's page words such a leg: the one its list holds, which a
+    page that reads its documents from refs alone restates, or the one of its own search
+    past the cursor."""
+    marked = LegCoverage(leg="knowledge", state="partial", reason="audience")
+    held = {"knowledge": marked}
+    answer = parked.PageAnswer("page/k", {"knowledge": [(0, object())]}, 0, unsearched=held)
+    searched = Coverage(complete=False, summary="", legs=[marked.model_copy(update={"hits": 2})])
+    none = facet_reads.Counted()
+    with reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))):
+        from_refs = parked._listing_coverage(answer, None, none, None, view="full")
+        with_search = parked._listing_coverage(answer, searched, none, None, view="full")
+    for cov, hits in ((from_refs, 1), (with_search, 3)):
+        [leg] = cov.legs
+        assert (leg.state, leg.reason, leg.hits) == ("partial", "audience", hits)
+        assert cov.complete is False
+        assert REASON_WORDS["audience"] not in cov.summary and "Partly searched" not in cov.summary
+    # The caller alone reads the same leg in words.
+    alone = parked._listing_coverage(answer, None, none, None, view="full")
+    assert REASON_WORDS["audience"] in alone.summary
 
 
 async def test_a_page_whose_run_past_the_cursor_fails_names_no_next_page(

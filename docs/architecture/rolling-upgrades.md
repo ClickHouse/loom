@@ -24083,6 +24083,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      a rollback needs no step. `tests/unit/test_memory_leg_tier_stop.py` checks N's
      side; the mixed-version gate does not check this rule.
 
+976. **A page of a cut search restates the coverage leg its first answer did not search
+     whole** (no migration; no field added). A `search.query`, `knowledge.search` or
+     `conversation.search` answer that N cuts to its reply budget parks, beside the
+     hits it left out, its coverage leg of each section among them that it did not list
+     `searched`: the leg's `state`, `reason`, `namespaces` and `namespaces_more`, under
+     the key `legs` of the parked list, for a list ordered by relevance and one ordered
+     by date alike. Every page N serves of that list lists the leg with the page's own
+     hit count and answers `complete: false`, and MCP `loom_search` prints the names on
+     the lines the first answer prints them on. A page of a list ordered by date that
+     searches on past the list's hits lists the documents leg as that search ends, as
+     N-1 does. N-1 ignores the key: it serves a page of a list N parked with the
+     section `searched` and, with nothing withheld, the page `complete`, as it serves a
+     page of its own list, and N serves a page of a list N-1 parked, which holds no
+     such key, the same way. So during a rollout the pages of one list can read either
+     way by the replica that serves each, with the same hits; the first answer, which
+     both builds answer alike, names what the search left unread. A list lives for
+     `search_page_ttl_s`, so N serves the pages of a list N-1 parked for that long
+     after the last replica of N-1 stops. Under an audience the summary of a page N
+     serves names no leg read partly for the audience, as a search's does not; N-1
+     names the documents leg in the summary of a page ordered by date that searched on.
+     N reads of a parked leg those four fields alone and ignores any other. Nothing
+     else is stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
+     `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

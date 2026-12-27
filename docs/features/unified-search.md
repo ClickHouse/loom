@@ -449,7 +449,9 @@ An answer names the call that reads more in a `next`, which a client makes as it
 - `cut.next`: the reply was cut to its [reply budget](../reference/read-envelope.md#reply-budget). The hits it left out
   are parked, a memory hit as a `memory.search` page parks it and any other by its address, and the page reads them
   again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
-  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`
+  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`. A page reads no
+  namespace the first answer left unread: the leg of a section that answer searched partly, past a namespace limit or
+  a tier stop, is listed the same on every page, with the namespaces it names, and no such page is `complete`
   ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 - `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
   never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
@@ -543,7 +545,8 @@ namespaces a limit left unread; when legs that left different names unread had s
 the same way, the namespaces that vector search ended before at a tier of a scoped token's order
 ([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)): those of a memory leg whose reason is
 `tier_stop`, and, of a memory leg that holds both groups under a limit's reason, the names the memory section lists in
-`namespaces_searched`. The other names of that leg are on the `Not read` line.
+`namespaces_searched`. The other names of that leg are on the `Not read` line. A page of a cut answer
+([paging](#paging)) lists no `namespaces_searched`, so every name of such a leg is on its `Not read` line.
 
 A knowledge hit's line names its document, so an answer can cite it:
 
