@@ -358,10 +358,16 @@ def in_org_parts(key: str) -> tuple[str, str]:
 
 def _fold(key: str) -> str:
     """`key` with its subject lower-cased, as `revoked_outright_any_case` matches it: a
-    revocation in one org keeps its org as spelt, since org names are case-sensitive."""
+    revocation in one org keeps its org as spelt, since org names are case-sensitive. The
+    subject is lowered by itself, as a check lowers it: lowered with SCIM's prefix it would
+    follow the prefix's `m:`, and `str.lower()` lowers a capital sigma after a letter to the
+    final `ς`."""
     if key.startswith(IN_ORG_PREFIX):
         org, subject = in_org_parts(key)
         return in_org_key(org, subject.lower())
+    for prefix in (SCIM_PREFIX, ORG_SCIM_PREFIX):
+        if key.startswith(prefix):
+            return prefix + key.removeprefix(prefix).lower()
     return key.lower()
 
 
