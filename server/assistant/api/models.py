@@ -293,7 +293,10 @@ class CitationDecision(BaseModel):
     """The decision a verified memory citation names, as the read it matched served it."""
 
     origin: Origin = Field(
-        description="Where the decision came from: meeting, chat, document or recorded."
+        description=(
+            "Where the decision's quote was said, else where the decision came from: "
+            "meeting, chat, email, issue, document or recorded."
+        )
     )
     source_title: Annotated[str, CONTENT] = Field(
         default="",
@@ -319,7 +322,7 @@ class CitationDecision(BaseModel):
         ge=0,
         description=(
             "The recording file `offset_ms` counts from, 1-based, when there are several; "
-            "0 for one file or none, and for file 1 when only a search hit gives the quote."
+            "0 for one file or none, for file 1 of a search hit, and for a history source."
         ),
     )
     decision_maker: Annotated[str, CONTENT] = Field(
@@ -409,7 +412,7 @@ class AssistantCitation(BaseModel):
         default="",
         description=(
             "The cited item's title; for a decision, the title of the source its quote is "
-            "from, which a `search.query` hit serves."
+            "from, which a `memory.history` source or a `search.query` hit serves."
         ),
     )
     link: str = Field(

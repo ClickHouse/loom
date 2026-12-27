@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.assistant.domain.read_values import as_count, as_iso, as_mapping, as_text
@@ -70,32 +70,32 @@ def decision_fields(
 ) -> CitedDecision | None:
     """The decision a memory citation names, off `reads`, the items that hold its version
     in the order the answer read them, and `versions`, the decision versions their
-    `memory.history` reads served (`DecisionVersionOut`); None when neither a read nor the
-    source it quotes names a known `origin`. A `memory.history` row names no origin: it is
-    a decision through the version of `versions` that holds its memory version
-    (`_holding`), which gives the citation its state. The quote is that version's source
-    said last (`_latest_source`), else the quote of the decision whose quote is fullest
-    (`_quote_rank`, the first of equals); the source title is that source's, else the
-    first quote's that names one, which only a `search.query` hit serves; the origin is
-    the decision's, else the source's; and each person comes from the read that names
-    them most fully (`_named`). A field of the wrong shape reads as absent."""
+    `memory.history` reads served (`DecisionVersionOut`); None when neither a read nor a
+    source of its version names a known `origin`. A `memory.history` row names no origin:
+    it is a decision through the version of `versions` that holds its memory version
+    (`_holding`), which gives the citation its state. The quote is a source of that
+    version (`_quoted_source`), else the quote of the decision whose quote is fullest
+    (`_quote_rank`, the first of equals). The origin and source title are that source's,
+    else the decision's origin and the first quote's title, which only a `search.query`
+    hit serves; and each person comes from the read that names them most fully
+    (`_named`). A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     node: Mapping[str, Any] = max(decisions, key=_quote_rank, default={})
     memory_version = _version(node) or next(filter(None, map(_version, reads)), "")
     version = _holding(versions, memory_version)
-    source = _latest_source(version)
-    quote = source or as_mapping(node.get("quote"))
-    origin = node.get("origin") or quote.get("origin")
+    row_quote = as_mapping(node.get("quote"))
+    source = _quoted_source(version, quoted=bool(row_quote))
+    quote = source or row_quote
+    origin = source["origin"] if source else node.get("origin")
     if origin not in ORIGINS:
         return None
     offset = _ms(quote.get("offset_start_ms"))
     recording = _recording_file(quote)
-    quotes: Iterable[Mapping[str, Any]] = (
-        [source] if source else (as_mapping(read.get("quote")) for read in decisions)
-    )
+    titles = (_one_line(as_mapping(read.get("quote")).get("source_title")) for read in decisions)
+    title = _one_line(source.get("source_title")) if source else next(filter(None, titles), "")
     fields = {
         "origin": origin,
-        "source_title": next((t for q in quotes if (t := _one_line(q.get("source_title")))), ""),
+        "source_title": title,
         "speaker": _one_line(quote.get("speaker")),
         # When the quoted words were said, else when the version was, else the row's
         # `valid_at`: when the decision was made, for one mined from a meeting or a chat
@@ -179,24 +179,36 @@ def _holding(versions: Sequence[object], memory_version: str) -> Mapping[str, An
     return {}
 
 
-def _latest_source(version: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The source of a decision version said last, in a quote's shape (its `offset_ms` as
-    `offset_start_ms`): of its `lineage`, the one with the latest said time, ties to the
-    last listed, and one whose `said_at` is no time never ahead of one whose is; {} for a
-    version that lists none. Its link opens at its offset only as a quote's does
-    (`_plays_from_offset`)."""
+def _quoted_source(version: Mapping[str, Any], *, quoted: bool) -> Mapping[str, Any]:
+    """The source of a decision version the citation quotes, in a quote's shape (its
+    `offset_ms` as `offset_start_ms`): of its `lineage` sources of a known origin, the one
+    said last that the reader can open, else, when no row `quoted` the decision, the one
+    said last (`_source_order`); {} for none. Its link opens at its offset only as a
+    quote's does (`_plays_from_offset`)."""
     lineage = version.get("lineage")
-    sources = [s for s in lineage if isinstance(s, Mapping)] if isinstance(lineage, list) else []
-    if not sources:
+    sources = (
+        [s for s in lineage if isinstance(s, Mapping) and s.get("origin") in ORIGINS]
+        if isinstance(lineage, list)
+        else []
+    )
+    latest = max(reversed(sources), key=_source_order, default=None)
+    if latest is None or (quoted and not _opens(latest)):
         return {}
-    latest = max(reversed(sources), key=_said_order)
     return {**latest, "offset_start_ms": latest.get("offset_ms")}
 
 
-def _said_order(source: Mapping[str, Any]) -> tuple[bool, float]:
-    """Where `source` sorts by when it was said: one whose `said_at` is no time first."""
+def _source_order(source: Mapping[str, Any]) -> tuple[bool, bool, float]:
+    """Where `source` sorts as a citation's quote: one the reader can open (`_opens`)
+    ahead of one they cannot, then one whose `said_at` is a time ahead of one whose is
+    not, then the later said. Of equals, `_quoted_source` takes the last listed."""
     said = clean_datetime(source.get("said_at"))
-    return (said is not None, said.timestamp() if said is not None else 0.0)
+    return (_opens(source), said is not None, said.timestamp() if said is not None else 0.0)
+
+
+def _opens(source: Mapping[str, Any]) -> bool:
+    """Whether the reader can open `source`: the history blanks the address and link, with
+    the title, of a document the reader cannot read."""
+    return bool(as_text(source.get("address")) or as_text(source.get("link")))
 
 
 def _state(version: Mapping[str, Any]) -> str:
@@ -222,9 +234,9 @@ def _plays_from_offset(quote: Mapping[str, Any], recording_file: int) -> bool:
 
 def _recording_file(quote: Mapping[str, Any]) -> int:
     """The recording file the quote's offset counts from (1-based) when its meeting was
-    recorded in several files; 0 for one file or none, and for the first file of a quote
-    that names no file count, as a `search.query` hit's does: file 1 alone does not say
-    the meeting had several."""
+    recorded in several files; 0 for one file or none, for the first file of a quote that
+    names no file count, as a `search.query` hit's does: file 1 alone does not say the
+    meeting had several; and for a `memory.history` source, which names no file."""
     file, files = as_count(quote.get("recording_file")), as_count(quote.get("recording_files"))
     return file if file >= 2 or (file and files >= 2) else 0
 

@@ -22197,12 +22197,12 @@ in ClickHouse as before.
      version's `state` and the line to show, and take the citation's `title` and `link`
      from the quote and its `date` from that `said_at`. A citation of a `memory.history`
      row is a decision through the decision version the read lists that holds the row,
-     quoting the version's source said last. An N-1 replica's citations lack `decision`,
-     and its citation of a decision has no title or link and is dated by the row's
-     `created_at`. A client reads an answer as the replica that served it wrote it: the
-     Python and TypeScript SDK readers of N read a missing `decision` as none, and older
-     readers ignore it. Which citations verify is the same on both builds. A rollback
-     needs no step. `tests/unit/test_sdk_assistant_client.py` and
+     quoting the version's source said last that the reader can open. An N-1 replica's
+     citations lack `decision`, and its citation of a decision has no title or link and
+     is dated by the row's `created_at`. A client reads an answer as the replica that
+     served it wrote it: the Python and TypeScript SDK readers of N read a missing
+     `decision` as none, and older readers ignore it. Which citations verify is the same
+     on both builds. A rollback needs no step. `tests/unit/test_sdk_assistant_client.py` and
      `sdk/typescript/src/assistant.test.ts` check N's readers against both shapes; the
      mixed-version gate does not check this rule.
 

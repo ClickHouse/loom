@@ -620,7 +620,7 @@
             },
             "title": {
               "default": "",
-              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves.",
+              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `memory.history` source or a `search.query` hit serves.",
               "title": "Title",
               "type": "string"
             },
@@ -962,7 +962,7 @@
               "title": "Offset Ms"
             },
             "origin": {
-              "description": "Where the decision came from: meeting, chat, document or recorded.",
+              "description": "Where the decision's quote was said, else where the decision came from: meeting, chat, email, issue, document or recorded.",
               "enum": [
                 "meeting",
                 "chat",
@@ -1008,7 +1008,7 @@
             },
             "recording_file": {
               "default": 0,
-              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote.",
+              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, for file 1 of a search hit, and for a history source.",
               "minimum": 0,
               "title": "Recording File",
               "type": "integer"

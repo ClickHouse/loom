@@ -511,22 +511,24 @@ fields are read off every read the answer made that holds the cited version, and
 decision versions of each `memory.history` read among them
 (`server/assistant/domain/decision_citations.py`), each empty where none carried it:
 
-- `origin`: meeting, chat, document or recorded; the row's, else that of the source the
-  quote is from.
+- `origin`: meeting, chat, email, issue, document or recorded; that of the history
+  source the quote is from, else the row's.
 - `source_title`: the title of the source the quote is from: a history source's, else
   the first `search.query` hit's that names one.
 - `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
   for a meeting recorded in several files. A `search.query` hit serves no file count, so
-  a quote only such a hit gives reads 0 for the first file. With no quote time,
-  `said_at` is the decision version's said time, else the row's `valid_at`: when the
-  decision was made.
+  a quote only such a hit gives reads 0 for the first file. A history source serves no
+  recording file, so its `recording_file` is 0 and the line's offset names no file. With
+  no quote time, `said_at` is the decision version's said time, else the row's
+  `valid_at`: when the decision was made.
 - `decision_maker` and `owner`, each with its basis (`decision_maker_basis`,
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
   maker) and whether it resolved to a person the reader can read
-  (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). Only a
-  `memory.get` row names them. Each comes from the read that names them most fully: the
-  first with the reader's address of them, else the first with their basis, which a
-  `memory.get` projected to some `fields` leaves out.
+  (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). A
+  `memory.get` row, a `memory.search` hit and a memory hit of `search.query` name them;
+  only a `memory.get` row serves their addresses. Each comes from the read that names
+  them most fully: the first with the reader's address of them, else the first with
+  their basis, which a `memory.get` projected to some `fields` leaves out.
 - `version`: the memory version, as a decimal string.
 - `state`: `current` for the decision version the decision serves now, `superseded` for
   one a later version replaced, as a `memory.history` read lists the version; `""` when
@@ -535,16 +537,21 @@ decision versions of each `memory.history` read among them
 
 The reads serve the quote unevenly. A `memory.history` read lists each decision version's
 sources (`lineage`): the origin, title, speaker, said time, link and offset of each
-document that said it, without the quoted words, `link_kind` or `time_precision`. When
-one lists the cited version's sources, the quote is the source said last: of sources
-said at one time the last listed, and one with no said time never ahead of one with a
-time. Its title is then that source's, `""` when the reader cannot read the source's
-document, and never another quote's. A `memory.get` row serves the quote whole, with how
-precisely its time is known (`time_precision`). A `search.query` hit serves where it was
-said (speaker, said time, offset, link and its source's title) without the quoted words
-or `time_precision`. A `memory.search` hit serves no quote. With no history source, the
-quote's fields come from the read whose quote is fullest, the first of equals: a
-`memory.get` row wins over the planned search that found the decision before it.
+document that said it, without the quoted words, `link_kind` or `time_precision`, and
+without the title, link and address of a document the reader cannot read. A `memory.get`
+row serves the quote whole, with how precisely its time is known (`time_precision`). A
+`search.query` hit serves where it was said (speaker, said time, offset, link and its
+source's title) without the quoted words or `time_precision`. A `memory.search` hit
+serves no quote.
+
+When a history read lists the cited version's sources, the quote is the source said last
+that the reader can open (one with an address or a link). With no such source, the quote
+comes from the read whose quote is fullest, the first of equals, so a `memory.get` row
+wins over the planned search that found the decision before it; with no read's quote
+either, it is the source said last. Of sources said at one time the last listed is
+taken, and one with no said time is never ahead of one with a time. A quoted source
+gives the citation its origin and its title, `""` when the source has none, never
+another quote's.
 
 The citation's `title` is then the decision's `source_title`, its `link` the quote's
 link, and its `modified_at`, and so its `date`, the decision's `said_at`. Only a link the
