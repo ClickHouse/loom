@@ -11,7 +11,8 @@ call unlisted operations by name through `loom_op`.
 ## Hand off a support case
 
 1. Save a short finding with `loom_memory_set` in a team namespace. Use a stable
-   key such as `support/case/42/finding`. Lead with the confirmed result. Include
+   key unique to that case and finding, such as `support/case/42/finding`.
+   Give independent investigations distinct keys. Lead with the confirmed result. Include
    the affected component and version, evidence references, completed checks,
    and what the next engineer must verify. Label open hypotheses separately.
    Store the full report as a document.
@@ -20,13 +21,16 @@ call unlisted operations by name through `loom_op`.
    Verify that `tools/list` returns just `loom_memory_get` and `loom_search`.
    A separate plugin entry or startup hook can still add its own context.
 3. For the same case, call `loom_memory_get` once with the key and namespace.
-   If the writer scoped the note to a user or session, include that `user_id`
-   or `session_id` in the handoff and the read. A miss ends the exact lookup.
-   For a different ticket, search by symptom, component and version with
-   `loom_search` on a connection whose default
-   namespace holds the team's findings. Use a component tag shared across
-   incidents. An exact case tag would exclude other tickets.
-4. Compare the finding with current evidence. Reuse a completed check only if
+   Pass the writer's `agent` when known. For a note scoped to a user or session,
+   include the writer's `agent`, `user_id` and `session_id` in the handoff and
+   the read. If the addressed row is missing, the lookup can return another
+   readable row with the same key from a different writer or session. Check
+   the case and scope in the finding itself. A miss ends the exact lookup.
+4. For a different ticket, search by symptom, component and version with
+   `loom_search` on a connection whose default namespace holds the team's
+   findings. Use a component tag shared across incidents. An exact case tag
+   would exclude other tickets.
+5. Compare the finding with current evidence. Reuse a completed check only if
    its scope, inputs and evidence still match. Always verify mutable state and
    required runbook checks. On a miss, conflict or stale finding, follow the
    normal investigation.

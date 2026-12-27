@@ -586,9 +586,12 @@ the session revisions.
   in any org, the same rule as over HTTP (`authz.may_act_in_org`). The refusal names the
   org the call sent as an error names any name ([Errors](#errors)): whole when it can be
   listed, else `(name not shown)`. A restricted namespace still refuses every other
-  org, platform admins included. `loom_search` takes no `namespace` argument: it
-  searches the caller's home namespace and its other memory-kind namespaces, up to the
-  fan-out cap. Under an `audience` that does not read that home, it addresses, among
+  org, platform admins included. On an authenticated connection `loom_search`
+  ignores a `namespace` argument. The [recall toolset](#the-recall-toolset) defaults
+  to one namespace. The [assistant toolset](#the-assistant-toolset) has its own
+  scope rules. On `core`, the default search covers the caller's home namespace
+  and its other memory-kind namespaces up to the fan-out cap. Under an `audience`
+  that does not read that home, it addresses, among
   the namespaces of its fan-out that both the caller and the audience read, the one
   named after the caller, else the first of them, such as a collection a group reads;
   a namespace that an admin role alone opens never counts. It is refused with
