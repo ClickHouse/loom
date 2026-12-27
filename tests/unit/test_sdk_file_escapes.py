@@ -30,7 +30,7 @@ _BODY = r"""  private void emit(String text) {
   }"""
 
 
-def _local(body=_BODY, *, other="  public void emit() {\n  }", **metadata):
+def _local(body=_BODY, *, other="  public void emit() {\n  }", second=False, **metadata):
     sources = {}
     files = []
     for name, method in (("PageEncoder", body), ("OtherEncoder", other)):
@@ -46,13 +46,18 @@ def _local(body=_BODY, *, other="  public void emit() {\n  }", **metadata):
         )
         if path == _PATH:
             decl.update(metadata)
+        declarations = [decl]
+        if second and path == _PATH:
+            declarations.append(
+                dict(decl, name="show", qualified_name="src.PageEncoder::PageEncoder.show")
+            )
         files.append(
             dict(
                 path=path,
                 size_bytes=len(text.encode()),
                 loc=text.count("\n") + 1,
                 indexed_commit=_REV,
-                declarations=[decl],
+                declarations=declarations,
             )
         )
     catalog = from_files(
@@ -233,4 +238,54 @@ def test_genuine_escapes_in_an_unsupported_rival_are_not_unique():
 def test_a_second_class_cannot_supply_half_a_character_pair():
     first = _BODY.replace("2190", "2014")
     local, _ = _local(first, other=_BODY.replace("2192", "2013"))
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        _BODY.replace(r"'\u2190'", "0x2190").replace(r"'\u2192'", "0x2192"),
+        _BODY.replace(r"'\u2190'", "'←'").replace(r"'\u2192'", "'→'"),
+    ],
+)
+def test_outputs_can_compete_even_if_the_input_is_not_escaped(second):
+    local, _ = _local(other=second)
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _BODY.replace("    for (", "    String[] spare = table = BASIC;\n    for ("),
+        _BODY.replace("for (int i = 0;", "int i = 0;\n    for (table = BASIC;"),
+        _BODY.replace("i < text.length()", "i < 0"),
+        _BODY.replace("i < text.length()", "i < other.length()"),
+        _BODY.replace("i < text.length()", "i < none").replace(
+            "    for (", "    int none = 0;\n    for ("
+        ),
+        _BODY.replace("i++", "i--"),
+        _BODY.replace("charAt(i)", "charAt(first)"),
+    ],
+)
+def test_unrelated_loop_bounds_and_table_overwrites_are_unsupported(source):
+    local, _ = _local(source)
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_two_branches_on_the_same_line_can_be_in_different_methods():
+    a = _BODY.replace("2192", "2013")
+    b = _BODY.replace("2190", "2014").replace("emit(", "show(")
+    local, _ = _local(" ".join((a + " " + b).split()), second=True)
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("error", [TypeError, ValueError])
+def test_incompatible_java_grammar_does_not_break_catalog_setup(error, monkeypatch):
+    import tree_sitter_java
+
+    def fail():
+        raise error("unsupported Java grammar")
+
+    monkeypatch.setattr(tree_sitter_java, "language", fail)
+    local, _ = _local()
     assert not local.shortlist(_QUERY, expected_commit=_REV)

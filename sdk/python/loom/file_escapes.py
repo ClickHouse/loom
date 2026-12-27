@@ -14,7 +14,7 @@ from loom.file_selection import _spelling
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-    from loom.file_catalog import FileCatalog
+    from loom.file_catalog import FileCatalog, _Declaration
 
 # Keep the terms on either side of the character names accountable too.
 _QUESTION = re.compile(
@@ -57,7 +57,7 @@ def _characters(text: str) -> tuple[bytes, ...]:
 
 class EscapeSite(NamedTuple):
     path: str
-    line: int
+    offset: int
     mode: frozenset[bytes]
 
 
@@ -100,7 +100,8 @@ def _statement(node: Node) -> str:
 _TEST = re.compile(r"\(\s*(\w+)\s*==\s*'\\u([\da-fA-F]{4})'\s*\)")
 _WRITE = re.compile(r'(\w+)\s*=\s*"\\\\u([\da-fA-F]{4})"\s*;')
 _MODE = re.compile(r"String\[\] (\w+) = (\w+) \? (\w+) : (\w+);")
-_CHAR = re.compile(r"char (\w+) = \w+\.charAt\(\w+\);")
+_CHAR = re.compile(r"char (\w+) = (\w+)\.charAt\((\w+)\);")
+_COUNTER = re.compile(r"int (\w+) = (?:0|(\w+)\.length\(\));")
 _VALUE = re.compile(r"String (\w+);")
 
 
@@ -162,9 +163,27 @@ def _chain(node: Node, char: str, value: str, table: str) -> Iterator[int]:
         node = other
 
 
+def _reads(loop: Node, char: re.Match[str], sizes: Mapping[str, str]) -> bool:
+    """Iterate over the input containing the character being compared."""
+    init = loop.child_by_field_name("init")
+    condition = loop.child_by_field_name("condition")
+    update = loop.child_by_field_name("update")
+    if not init or not condition or not update:
+        return False
+    name, index = char[2], char[3]
+    left, _, right = _statement(condition).partition(" < ")
+    return (
+        _statement(init) == f"int {index} = 0;"
+        and _statement(update) in (index + "++", "++" + index)
+        and left == index
+        and (right == name + ".length()" or sizes.get(right) == name)
+    )
+
+
 def _mappings(block: Node, path: str) -> Iterator[tuple[bytes, EscapeSite]]:
     modes: frozenset[bytes] = frozenset()
     table = ""
+    sizes: dict[str, str] = {}
     for statement in block.named_children:
         if statement.type in ("line_comment", "block_comment"):
             continue
@@ -174,6 +193,11 @@ def _mappings(block: Node, path: str) -> Iterator[tuple[bytes, EscapeSite]]:
                     return
                 table = mode[1]
                 modes = frozenset(sha256(w.encode()).digest() for w in _spelling(mode[2]))
+            elif counter := _COUNTER.fullmatch(_statement(statement)):
+                if counter[2]:
+                    sizes[counter[1]] = counter[2]
+            else:
+                return
             continue
         if statement.type == "expression_statement" and re.fullmatch(
             r"\w+\.(?:append|write)\('[^()]{1,2}'\);", _statement(statement)
@@ -181,17 +205,15 @@ def _mappings(block: Node, path: str) -> Iterator[tuple[bytes, EscapeSite]]:
             continue
         if statement.type != "for_statement" or not (body := statement.child_by_field_name("body")):
             return
-        condition = statement.child_by_field_name("condition")
-        if not condition or not re.fullmatch(r"\w+ < \w+(?:\.length\(\))?", _statement(condition)):
-            return
         lines = [n for n in body.named_children if not n.is_extra]
         if (
             len(lines) >= 4
             and (char := _CHAR.fullmatch(_statement(lines[0])))
+            and _reads(statement, char, sizes)
             and (value := _VALUE.fullmatch(_statement(lines[1])))
             and _sink(lines[3:], value[1])
         ):
-            site = EscapeSite(path, lines[2].start_point.row + 1, modes)
+            site = EscapeSite(path, lines[2].start_byte, modes)
             for code in _chain(lines[2], char[1], value[1], table):
                 yield _key(code), site
         return
@@ -202,26 +224,35 @@ def escape_sites(
 ) -> dict[bytes, EscapeSite | None]:
     """Parse possible writers once and discard the syntax tree after setup."""
     sources = {
-        path: text
-        for path, text in sources.items()
-        if path.endswith(".java") and "'\\u" in text and '"\\\\u' in text
+        path: text for path, text in sources.items() if path.endswith(".java") and '"\\\\u' in text
     }
-    if not sources:
+    if not any("'\\u" in text for text in sources.values()):
         return {}
     try:
         import tree_sitter_java
         from tree_sitter import Language, Parser
-    except ImportError:
+
+        parser = Parser(Language(tree_sitter_java.language()))
+    except (ImportError, TypeError, ValueError):
+        # The optional parser and grammar may be absent or binary incompatible.
         return {}
-    parser = Parser(Language(tree_sitter_java.language()))
     # An unsupported or overloaded writer must not make a competitor look unique.
     literals = Counter(
         _key(int(code, 16))
         for source in sources.values()
         for code in re.findall(r'"\\\\u([\da-fA-F]{4})"', source)
     )
+    # Group once. A class can have many overloads of the same method.
+    indexed: dict[tuple[str, str], _Declaration | None] = {}
+    for name_key, rows in catalog._owners.items():
+        for decl in rows:
+            if decl.path in sources:
+                entry = (decl.path, name_key)
+                indexed[entry] = None if entry in indexed else decl
     results: dict[bytes, EscapeSite | None] = {}
     for path, source in sources.items():
+        if "'\\u" not in source:
+            continue
         root = parser.parse(source.encode()).root_node
         if root.has_error:
             return {}
@@ -241,10 +272,9 @@ def escape_sites(
                 ):
                     continue
                 name_text = _statement(ident)
-                candidates = [row for row in catalog._owners.get(name_text, ()) if row.path == path]
-                if len(candidates) != 1 or not (block := method.child_by_field_name("body")):
+                row = indexed.get((path, name_text))
+                if not row or not (block := method.child_by_field_name("body")):
                     continue
-                row = candidates[0]
                 if (
                     row.tier == "treesitter"
                     and row.kind == "function"
