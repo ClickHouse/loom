@@ -23650,8 +23650,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `complete: false`; MCP `loom_search` prints the names on a line of their own. N-1
      answers the same request with the leg `searched`, so during a rollout one search
      reads either way by the replica that serves it, with the same hits. `reason` is a
-     string on the wire, and a dashboard or chat app build that has no words for
-     `tier_stop` words the leg as partly searched and gives no reason. A paged
+     string on the wire. No dashboard or chat app build gives the leg a line of its
+     own, with or without words for `tier_stop`: each lists the legs that served no
+     read, and a `partial` leg served its read. The reason's words are in the answer's
+     `summary`, which N words, so a view that shows that sentence reads them whatever
+     its build. N counts each such answer in `loom.search.coverage_incomplete` under
+     `reason` `leg_partial`, so that series rises as replicas run N. A paged
      `memory.search` of N parks the names with its page under `tier_stopped`, a key N-1
      ignores: N-1 serves that page without them, as N serves a page N-1 parked, which
      holds no such key. Nothing else is stored, so a rollback needs no step.
