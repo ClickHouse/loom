@@ -3087,7 +3087,7 @@ def test_a_composite_read_of_namespace_a_answers_as_an_operation_nobody_declared
         return named
 
     for bearer in (tokens["b_viewer"], tokens["other_org"]):
-        held = entry(bearer, "blocker_fixes")
+        held = entry(bearer, composite_decl()["name"])
         assert held == entry(bearer, nobody)
         assert "composite" not in held and "parts" not in held
 

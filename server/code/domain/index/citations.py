@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import bisect
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.code.domain.index.test_gate import is_test_named
 from server.core.relative_paths import without_dot_slashes
 
 MAX_CITATIONS = 500
@@ -65,17 +67,22 @@ _NUMBER_RE = re.compile(
     r"(?<![\w/#&$])(?:(?P<word>PR|pull request|issue|Issue|Fixes|Closes|Resolves|Refs?|"
     r"Related to|Follow-?up to|Backport of|Part of)\s+#?|#)(?P<number>\d{1,8})\b"
 )
-# Ns::Name, Class::method, DB::Foo::~Foo, a::b::operator[] — two or more parts.
+# A graph name can have dots on either side of :: (lib.Job::Job.run).
+# Keep :: mandatory and take each part whole so a malformed name cannot cite its prefix.
+_IDENTIFIER = r"(?:[^\W\d]|\$)[\w$]*+"
+_NAME_PART = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})*+"
+_OPERATOR = r"operator\s*(?:\[\]|\(\)|[^\s\w(]{1,3})"
+# A leading diff marker can precede a name. A sign inside a path cannot.
+_NAME_START = r"(?<![\w$:>./\\@])(?<!\S[+-])"
+_NAME_END = r"(?![\w$:]|\.[\w$])"
 # Not from a destructor part's name (`::~Foo`): a start there rescans the chain.
 _NAME_RE = re.compile(
-    r"(?<![\w:>.])(?<!::~)(?P<name>[A-Za-z_]\w*(?:::(?:operator\s*(?:\[\]|\(\)|[^\s\w(]{1,3})|~?[A-Za-z_]\w*))+)"
-    r"(?![\w:])"
+    rf"{_NAME_START}(?<!::~)(?P<name>{_NAME_PART}(?:::(?:{_OPERATOR}|~?{_NAME_PART}))+){_NAME_END}"
 )
 _FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
 # A bare filename — no directory — carries a narrower extension list than `_PATH`: `t.c`
 # / `x.a` in prose are a table's column or an expression, so the short binary and
-# single-letter extensions are out, and the stem is at least two characters (three when
-# there is no line to anchor it, and then only inside backticks).
+# single-letter extensions are out. Without a line, require backticks or a pytest node.
 _BARE_EXTS = (
     "cpp|cc|cxx|h|hpp|hxx|ipp|py|pyi|sql|sh|xml|yml|yaml|json|md|txt|cmake|proto|rs|go|"
     "java|ts|tsx|js|reference|j2|expect|tpl|ini|toml|cfg|conf|jinja|patch|diff"
@@ -86,7 +93,10 @@ _BARE_LOC_RE = re.compile(
     r"(?:(?::|#)L?(?P<start>\d+)(?:(?:-|–|—|\.\.|-L)(?P<end>\d+))?(?::\d+)?)"
     r"(?![\w/])"
 )
-_TICK_FILE_RE = re.compile(rf"`(?P<path>[A-Za-z_][\w.+\-]{{2,}}\.(?:{_BARE_EXTS}))`")
+_BASENAME_RE = re.compile(
+    rf"`(?P<path>[A-Za-z_][\w.+\-]{{2,}}\.(?:{_BARE_EXTS}))`"
+    rf"|{_NAME_START}(?P<test>[^\W\d]\w*+\.py)(?:::[^\W\d]\w*+)++{_NAME_END}(?!\()"
+)
 # A function by the repository's naming rules: lower-camel with at least one
 # capital (`getClientExitCode`, `sumMap`, `arrayAUCPR`) inside backticks, with
 # or without `()`; or any lower-case identifier of three or more characters
@@ -102,7 +112,7 @@ _LINE_REF_RE = re.compile(
 )
 _CAMEL = r"[a-z][a-z0-9]*[A-Z]\w*"
 _BARE_NAME_RE = re.compile(
-    rf"`(?P<tick>{_CAMEL})(?:\(\))?`|(?<![\w:.>`~])(?P<call>[a-z_]\w{{2,}})\(\)(?![\w(])"
+    rf"`(?P<tick>{_CAMEL})(?:\(\))?`|(?<![\w$:.>`~])(?P<call>[a-z_]\w{{2,}})\(\)(?![\w(])"
 )
 # Names whose outermost scope is a library the repository does not define;
 # they are listed, never verified, so a `std::vector` mention cannot make a
@@ -403,8 +413,11 @@ def _bare_files(text: str, fences: list[tuple[int, int]], out: list[Citation]) -
         used.append((m.start(), m.end()))
     text = _blank(text, used)
     used = []
-    for m in _TICK_FILE_RE.finditer(text):
-        path = m.group("path")
+    for m in _BASENAME_RE.finditer(text):
+        path = m.group("path") or m.group("test")
+        # A pytest node cites its test file. A module can also end in .py.
+        if m.group("test") and not is_test_named(path):
+            continue
         out.append(
             Citation(
                 kind="path",
@@ -460,6 +473,17 @@ def _numbers(
         out.append(Citation(kind="number", text=f"#{n}", number=n, pos=m.start()))
 
 
+def _name_mark(text: str, pos: int) -> bool:
+    """An identifier can continue through a combining mark that the word regex skips."""
+    return 0 <= pos < len(text) and unicodedata.category(text[pos]) in {
+        "Mn",
+        "Mc",
+        "Cf",
+        "Pc",
+        "Sc",
+    }
+
+
 def _names(
     text: str, fences: list[tuple[int, int]], out: list[Citation], skipped: list[dict[str, Any]]
 ) -> str:
@@ -467,6 +491,12 @@ def _names(
     used: list[tuple[int, int]] = []
     for m in _NAME_RE.finditer(text):
         used.append((m.start(), m.end()))
+        if (
+            _name_mark(text, m.start() - 1)
+            or _name_mark(text, m.end())
+            or (text.startswith(".", m.end()) and _name_mark(text, m.end() + 1))
+        ):
+            continue
         name = m.group("name").replace(" ", "")
         head = name.split("::", 1)[0]
         if head in EXTERNAL_SCOPES:
@@ -491,6 +521,8 @@ def _bare_names(text: str, fences: list[tuple[int, int]], out: list[Citation]) -
     its bare name. Runs after the qualified pass blanked its matches, so `Cls::readRow`
     is never re-read as `readRow`."""
     for m in _BARE_NAME_RE.finditer(text):
+        if m.group("call") and _name_mark(text, m.start() - 1):
+            continue
         name = m.group("tick") or m.group("call")
         out.append(
             Citation(
@@ -508,7 +540,7 @@ def extract(text: str, *, limit: int = MAX_CITATIONS) -> Extraction:
     """Every citation in `text`, deduplicated by (kind, text, span) with an
     occurrence count, in first-appearance order. Precedence: blob / item
     URLs, then `path:line` locations, then bare paths, then basename
-    locations and backticked basenames, then `line N` references, then
+    locations, backticked basenames and pytest nodes, then `line N` references, then
     numbers, then qualified names, then bare function names — each pass
     blanks what it matched so the next cannot read a URL's path as a path,
     an anchor as a number or a qualified name's tail as a bare one."""

@@ -970,6 +970,7 @@ def test_online_judge_refuses_every_reason_before_any_call(
         (json.dumps({**_case("ans 1", "Yes")}), "answers.jsonl:1: answer_id 'ans 1' is not"),
         (json.dumps({**_case("ans-1", "Yes"), "cohort": " "}), "answers.jsonl:1: cohort is"),
         (json.dumps({**_case("ans-1", "Yes"), "evidence": [""]}), "evidence is not a list"),
+        (json.dumps({**_case("ans-1", "Yes"), "evidence": "e"}), "evidence is not a list"),
         (json.dumps({**_case("ans-1", "Yes"), "evidence": ["e"] * 11}), "evidence has 11"),
         (json.dumps({**_case("ans-1", "Yes"), "evidence": ["e" * 601]}), "has 601 characters"),
         (json.dumps(_case("ans-1", "Yes")) + "\n" + json.dumps(_case("ans-1", "No")), ":2:"),

@@ -1,12 +1,15 @@
 """How a read renders the rows whose label carries per-item entries (`label_scope`,
 `per_item_scope.Rows`): `admitted` reads every readable one, `none` none, `own` only the
-reader's own on a table that names its writer; past the id bound the subquery reads only
-the sets that carry no items and the checked ones are bound beside it; a block's ceiling
-bounds every read inside it; and `admits` keeps exactly the rows the statement keeps."""
+reader's own on a table that names its writer; a set a collection limit refuses is read
+on the reader's own rows alone there, under any mode but `none`; past the id bound the
+subquery reads only the sets that carry no items and the checked ones are bound beside it;
+a block's ceiling bounds every read inside it; and `admits` keeps exactly the rows the
+statement keeps."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -127,6 +130,78 @@ def test_postgres_renders_the_modes_as_clickhouse_does() -> None:
 
 def test_without_shadows_drops_the_per_item_sets_too() -> None:
     assert label_scope.without_shadows(_scope()).per_item == {}
+    assert label_scope.without_shadows(_clamped()).own_only == {}
+
+
+CLAMPED = 13  # a set whose items' lists admit the reader and a collection limit refuses
+
+
+def _clamped(*plain: int) -> LabelScope:
+    return LabelScope(
+        targets=("c",),
+        shadows={SHADOW: plain} if plain else {},
+        org=ORG,
+        own_only={SHADOW: frozenset({CLAMPED})},
+        own_actor="sa:x",
+    )
+
+
+def test_a_set_a_limit_refuses_is_read_on_the_readers_own_rows_alone() -> None:
+    """Fails when a read serves a row of such a set that the reader did not write, or
+    leaves out one it wrote on a table that names its writer."""
+    sql, params = _render(_clamped(PLAIN), table="loom.memory")
+    assert sql == (
+        "(namespace = {ls_t0:String} OR (namespace = {ls_s0:String}"
+        " AND (label_set_id IN {ls_l0:Array(UInt64)}"
+        " OR (label_set_id IN {ls_l0_k:Array(UInt64)} AND actor = {ls_o:String}))))"
+    )
+    assert (params["ls_l0"], params["ls_l0_k"], params["ls_o"]) == ([PLAIN], [CLAMPED], "sa:x")
+    # No write's clause: the reader's writer reads its rows of that set alone.
+    assert "ls_w0" not in params
+    keys: dict[str, Any] = {}
+    label_scope.key_sql(_clamped(), keys, table="loom.memory")
+    assert keys["lk_n"] == ["c", SHADOW]
+    assert label_scope.reads_shadows(_clamped(), ["c"], table="loom.memory") == [SHADOW]
+    row = {"namespace": SHADOW, "label_set_id": CLAMPED, "reach_removed": []}
+    assert label_scope.admits({**row, "actor": "sa:x"}, _clamped(), table="loom.memory")
+    assert not label_scope.admits({**row, "actor": "sa:y"}, _clamped(), table="loom.memory")
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        pytest.param({}, id="no table"),
+        pytest.param({"table": "loom.documents"}, id="no writer column"),
+        pytest.param({"table": "loom.memory", "per_item": Rows.NONE}, id="none"),
+    ],
+)
+def test_a_set_a_limit_refuses_is_read_by_no_other_statement(kw: dict[str, Any]) -> None:
+    assert _render(_clamped(), **kw)[0] == "(namespace = {ls_t0:String})"
+    keys: dict[str, Any] = {}
+    label_scope.key_sql(_clamped(), keys, **kw)
+    assert keys["lk_n"] == ["c"]
+    assert label_scope.reads_shadows(_clamped(), ["c"], **kw) == []
+    row = {"namespace": SHADOW, "label_set_id": CLAMPED, "reach_removed": [], "actor": "sa:x"}
+    assert not label_scope.admits(row, _clamped(), **kw)
+
+
+def test_the_writer_a_set_a_limit_refuses_binds_keys_the_scope() -> None:
+    """Fails when two readers whose scopes differ only by the writer their own-row terms
+    bind share a cached answer, or when such a set is not noted as one the request may
+    have served."""
+    clamped = _clamped(PLAIN)
+    assert not clamped.plain and clamped.reads_labels
+    assert replace(clamped, own_actor="sa:y").cache_key != clamped.cache_key
+    assert clamped.readable_sets == {SHADOW: (PLAIN, CLAMPED)}
+
+
+def test_postgres_reads_a_set_a_limit_refuses_on_the_readers_own_rows() -> None:
+    args: list[Any] = []
+    sql = label_scope.pg_namespaces(_clamped(), label_scope.binder(args), table="loom.memory")
+    assert [CLAMPED] in args and "sa:x" in args and "row->>'actor' = $" in sql
+    args = []
+    label_scope.pg_namespaces(_clamped(), label_scope.binder(args))
+    assert [CLAMPED] not in args and "sa:x" not in args
 
 
 # The property: `admits` keeps exactly the rows the ClickHouse condition keeps, in every
@@ -141,15 +216,35 @@ _ROWS = st.lists(
     max_size=12,
 )
 _SETS = st.lists(st.sampled_from([5, 9, 13]), min_size=1, unique=True)
-_SCOPES = st.builds(
-    lambda targets, readable, items: LabelScope(
+
+
+def _scope_of(
+    targets: tuple[str, ...],
+    readable: list[int],
+    items: frozenset[int],
+    clamped: frozenset[int],
+    reader: str,
+) -> LabelScope:
+    """A scope reading `readable` in each target's shadow, of which `items` carry items,
+    and the sets of `clamped` it does not read on `reader`'s own rows alone."""
+    own_only = frozenset(clamped) - frozenset(readable)
+    shadows = [f"{t}~derived" for t in targets]
+    return LabelScope(
         targets=targets,
-        shadows={f"{t}~derived": tuple(readable) for t in targets},
-        per_item={f"{t}~derived": frozenset(items) & frozenset(readable) for t in targets},
-    ),
+        shadows=dict.fromkeys(shadows, tuple(readable)),
+        per_item=dict.fromkeys(shadows, frozenset(items) & frozenset(readable)),
+        own_only=dict.fromkeys(shadows, own_only) if own_only else {},
+        own_actor=reader if own_only else "",
+    )
+
+
+_SCOPES = st.builds(
+    _scope_of,
     st.lists(st.sampled_from(["c", "d"]), min_size=1, unique=True).map(lambda t: tuple(sorted(t))),
     _SETS,
     st.frozensets(st.sampled_from([9, 13])),
+    st.frozensets(st.sampled_from([5, 13])),
+    st.sampled_from(["sa:x", "sa:y"]),
 )
 
 

@@ -331,6 +331,69 @@ namespace it reads denies it, the panel stops counting person fields and says wh
 ones it stopped counting. Either way it says which namespaces turned grouping off and
 keeps each such field as a filter.
 
+### Per-item limits of a collection
+
+Two settings of a shared collection bound the per-item content, documents read through
+their own access lists ([which reads serve
+it](../architecture/access-lists.md#which-reads-serve-per-item-content)), that a read
+sending `include_per_item: true` is served from the collection:
+
+- `recall_per_item` binds the recall reads (`context.pack`, `memory.for_file`,
+  `session.brief_get`) and every read a client marks as one it made on its own
+  (`X-Loom-Read: automatic`);
+- `bulk_per_item` binds the bulk reads (`memory.list`, `memory.bulk_get`, `memory.keys`,
+  `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
+  document, so this limit binds the memories derived from the collection's documents
+  ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
+  `true` serves none of those memories.
+
+Each takes `any`, every caller; `people`, a call with a person behind its credential: a
+person's sign-in, such as a CLI login, a token that reads as the person who created it,
+even one an agent holds, or a root token that is no service account and acts for nobody
+else, and not a service account's own token, an end user's token that names an agent, a
+delegated token or an impersonation; or `off`, no caller. Empty, the default, applies the
+deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
+`any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
+A value this build does not know reads as `off`. Neither limit binds a caller's own rows
+read by key or listed (`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`), a
+question or keyed read an agent calls without the automatic mark, a person's own reads on
+the dashboard or a person's data export (`erasure.export` of a `user_id`). The dashboard
+asks for per-item content on the bulk and recall reads and on the reads an earlier
+release's clients make on their own, so a person sees there what their access admits.
+
+A read that a limit refuses leaves the collection's per-item content out: its documents
+and the memories derived from them, except the memories the caller wrote, on the reads
+above; a search serves none of them. The reads that count what they leave out, the
+document searches (`knowledge.search`, `search.query`) and the knowledge of
+`context.pack`, then answer the `include_per_item` entry of `applied` with
+`reason: "clamped"` and the limit's name in `setting` ([the read
+envelope](../reference/read-envelope.md)); any other read, such as `knowledge.get` or
+`knowledge.list`, leaves the collection's documents out and answers no entry. The entry
+names the limit whether or not any of the collection's documents matched, and counts in
+`left_out` only the documents the caller's own access admits, never a memory, so when a
+limit leaves out memories the caller's access admits, the entry answers `left_out: null`.
+A failed read of the limits serves no per-item content, notes `mirror_unread` in
+`degraded` and answers `left_out: null`.
+
+An administrator of the collection sets them through `collection.settings_set`, from a
+person's credential: an MCP call is refused. A call that sends the stored values changes
+nothing. A change answers 503 `OVERLOADED`, reason `rollout_incomplete` (`retry_after_s`
+30), until every live replica runs the migration that adds them, and is committed before
+the call answers. Each change is journalled ([governance
+journal](../reference/governance-journal.md)): a narrower value restricts, a wider one
+widens, and a change to or from the deployment's default records both. A platform
+admin's change of a deployment default waits the same way, with 409 `fleet_not_ready`,
+when it is narrower than `any`.
+
+```bash
+loom call collection.settings_set org=acme namespace=col-research recall_per_item=off bulk_per_item=people
+```
+
+`namespace.get` and `collection.list` read them back. In the dashboard they are the
+**Per-item content in recall, for agents, bots, tokens and the CLI** and **Per-item
+content in bulk reads, for agents, bots, tokens and the CLI** rows of a collection's
+Governance tab; a namespace's settings do not show them.
+
 ### Settings of a namespace or a collection
 
 A namespace and a shared collection both take these fields, each from an admin of the
@@ -370,6 +433,9 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
 only, and MCP refuses every one of them.
+
+A collection also takes `recall_per_item` and `bulk_per_item` on its Governance tab
+([per-item limits](#per-item-limits-of-a-collection)), which a namespace does not.
 
 ## Membership and grants
 
