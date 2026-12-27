@@ -89,8 +89,8 @@ hundred long addresses never exceed a field.
   with its read-back per slice of the stored edges that changed): a new edge, or a rewrite
   of the key's edge at this document's address when that edge names another row, is
   retired while the row is served, or is live with other quotes, section, revision or
-  source. The sync worker's `may_write` is asked before that write only when there is an
-  edge to write, so a run with none is not stopped by it. A row's own `kept` edge stays,
+  source. The decision mining worker's `may_write` is asked before that write only when
+  there is an edge to write, so a run with none is not stopped by it. A row's own `kept` edge stays,
   and so does its `retired` edge while the row is not served; a `refused` edge or one an
   erasure stamped is never rewritten; an edge at another address is never touched. Before
   it deletes its own row it drops the row's `live` edge, unless an erasure stamped it

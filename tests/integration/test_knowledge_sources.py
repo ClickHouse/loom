@@ -21,7 +21,7 @@ import pytest
 from tests import end_user_issuer
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
-from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._sources import ATTESTED, CONFIG, NAME, seed_source
 from tests.integration._spawn import loom_server
 
 _SOURCE_CREDENTIAL = "source-registry-secret-canary"
@@ -1139,7 +1139,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
     uri = f"https://docs.example.com/document/d/{file_id}/edit"
     repository.uris.append(uri)
     key = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
-    seed_source(ch_client, org, ns, name, credential=seal("knowledge_sources.credential", key))
+    # Attested, so not rolling: its documents are mined.
+    sealed = seal("knowledge_sources.credential", key)
+    seed_source(ch_client, org, ns, name, credential=sealed, kind_options=ATTESTED)
 
     async def _token(account: Any) -> str:
         return "tok"

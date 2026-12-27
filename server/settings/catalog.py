@@ -4265,9 +4265,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_store_check_behind_interval_seconds: int = Field(default=15, ge=1)
     # Documents one sync turn fetches, writes or retires, at most (unchanged listed documents
     # do not count); the turn then ends with cut_reason `documents` and its next turn goes
-    # on. Every turn has its own, and so has a pass's retirement of removed sources and its
-    # decision mining. Also the documents the turns sync requests start may handle in one
-    # sync interval, all of them together.
+    # on. Every turn has its own, and so has a pass's retirement of removed sources. Also
+    # the documents the turns sync requests start may handle in one sync interval, all of
+    # them together.
     knowledge_source_sync_documents_per_turn: Annotated[int, LIVE] = Field(default=500, ge=1)
     # Sync turns one process runs at once. The sync worker runs on every workers pod under
     # the Postgres authority, and on the leader alone otherwise; a source never runs two.
@@ -4350,8 +4350,8 @@ class KnowledgeSettings(BaseModel):
     # mining sources' documents, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
     # Seconds a chat, issue or email thread waits after its last message before its
-    # decisions are mined, so a conversation still going is mined once it settles; a
-    # source's own mining option overrides it. 0 mines a thread at once.
+    # decisions are mined, so a conversation still going is mined once it settles. 0 mines
+    # a thread at once.
     knowledge_mining_quiet_period_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=0, le=604_800
     )

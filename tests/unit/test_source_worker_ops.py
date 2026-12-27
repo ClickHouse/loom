@@ -3382,7 +3382,7 @@ def test_a_worker_document_is_never_mined(world: _World, library: _Library) -> N
 
     src = world.assign()
     assert domain.is_assigned(src) and not domain.served(src)
-    assert not mining.mines(src)
+    assert not mining.mines(src, "")
     claim = _claim().claim
     assert _put(claim).status == "stored"
     assert library.writes == 2  # the chunks and the document row

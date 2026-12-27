@@ -12,9 +12,9 @@ mining options, since every assignment rewrites its registration row's options: 
 reads off.
 
 The `decision_mining` worker mines a source's documents newest said time first. A thread
-(a chat, an issue or an email thread) waits the source's quiet period after its last
-message, so a conversation still going is mined once it settles; a machine-authored
-document is never mined.
+(a chat, an issue or an email thread) waits the quiet period after its last message, so
+a conversation still going is mined once it settles; a machine-authored document is never
+mined.
 """
 
 from __future__ import annotations
@@ -85,11 +85,18 @@ def switch_of(src: KnowledgeSource, mining_json: str) -> bool:
     return False
 
 
-def mines(src: KnowledgeSource, mining_json: str = "") -> bool:
+def mines(src: KnowledgeSource, mining_json: str) -> bool:
     """Whether the mining worker mines `src`'s documents: eligible, and switched on.
-    `mining_json` is the source's stored mining options, which only an assigned source
-    reads."""
+    `mining_json` is the source's stored mining options (`Controls.mining_json`), which
+    only an assigned source reads."""
     return eligible(src) and switch_of(src, mining_json)
+
+
+def served_mines(src: KnowledgeSource) -> bool:
+    """`mines` for a caller that reads no controls: whether `src` is a source this build
+    serves (`sources.served`) that mines, by its row's switch. False for an assigned
+    source, whose switch is in its controls: a caller that may hold one calls `mines`."""
+    return served(src) and eligible(src) and src.mine_decisions
 
 
 def origin_of_doc(md: Mapping[str, Any]) -> str:
@@ -128,10 +135,12 @@ def said_at_of(
 ) -> datetime:
     """When a document was last said: its last message's time (`last_said`, from its
     turn map), else its item time, else its creation time, else `written_at`."""
-    if last_said is not None:
-        return last_said
-    created = lineage.item_time_of({"source_modified_at": meta.get("source_created_at")})
-    return lineage.item_time_of(meta) or created or written_at
+    return (
+        last_said
+        or lineage.item_time_of(meta)
+        or lineage.time_at(meta, "source_created_at")
+        or written_at
+    )
 
 
 def wait_s(waits: int) -> int:

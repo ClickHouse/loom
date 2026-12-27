@@ -2600,7 +2600,7 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
         shown["revoked_purge_at"] = due.isoformat()
     from server.knowledge.domain import mining  # mining imports this module
 
-    if not mining.mines(src):
+    if not mining.served_mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
 

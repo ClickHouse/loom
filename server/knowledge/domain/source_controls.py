@@ -403,13 +403,15 @@ def mining_switch(raw: str) -> bool:
     return mining_options(raw).get("mine_decisions") is True
 
 
-def quiet_period_s(raw: str, default: int) -> int:
-    """The seconds a thread of the source waits after its last message before it is
-    mined: the stored option, else `default` (the deployment's)."""
-    value = mining_options(raw).get("quiet_period_s")
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
-    return default
+def mining_json_of(row: Mapping[str, Any] | None, *, kind: str, source_id: str) -> str:
+    """The mining options a source's stored controls `row` holds, as stored: '' with no
+    row, and for a row that does not decode, whose source reads as having none."""
+    if row is None:
+        return ""
+    try:
+        return decode_controls(row, kind=kind, source_id=source_id).controls.mining_json
+    except ControlsUnreadable:
+        return ""
 
 
 def _strings_of(raw: Any) -> tuple[str, ...]:

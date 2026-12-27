@@ -4891,11 +4891,10 @@ backlog is known. A native source's first backfill takes the revisions its sync 
 records as mined, so nothing is mined twice. The pass then mines each source's ripe
 documents newest said first: a document was said at its last message (from its turn
 map), else at its item time. A thread (a chat, an issue thread or an email thread) is
-ripe once the source's quiet period has passed since its last message, so a
+ripe once the quiet period has passed since its last message, so a
 conversation still going is mined once it settles, and a later message makes it pending
-again with a later time. The quiet period is `knowledge_mining_quiet_period_seconds`
-(six hours by default) unless the source's mining options set `quiet_period_s`. Any
-other document is ripe at once.
+again with a later time. The quiet period is `knowledge_mining_quiet_period_seconds`,
+six hours by default. Any other document is ripe at once.
 
 A document is mined at its revision, with the hash of its text where its copy records
 one, so a rewrite of its metadata alone mines nothing again. The revision is recorded as
@@ -4905,8 +4904,10 @@ meeting the store wrote beside its transcript) is never mined. A document whose 
 are not searchable yet waits, with no try counted, and is chosen again after a wait that
 doubles from a minute to half an hour. A removed document's row is deleted when the scan
 reads its removal. Each source is mined under its own lease, so two processes never mine
-one source together, and up to four sources of an org are mined at once. Nothing is
-mined before every live process runs the build that holds `loom.decision_mining`.
+one source together; a pass mines every org's sources at once, up to four sources of an
+org and sixteen in all, and scans the orgs' new documents in its first half only, so
+mining keeps the rest. Nothing is mined before every live process runs the build that
+holds `loom.decision_mining`.
 
 A decision carries the removals its document's label passes on, and a document whose
 label names a namespace is not mined
@@ -6200,8 +6201,9 @@ cites the message, and the permalink opens it in Slack.
 **When documents appear.** New messages and threads appear at the next sync. A reply to a
 thread started more than two days ago appears at the channel's next daily read, within
 about a day. A thread that keeps growing is rewritten at most once an hour. A document is
-mined for decisions (origin `chat`) only once it has been quiet for six hours, so a
-discussion still under way is not mined half-way.
+mined for decisions (origin `chat`) only once it has been quiet for six hours by default
+(`knowledge_mining_quiet_period_seconds`), so a discussion still under way is not mined
+half-way.
 
 **Following Slack.** Every turn lists today and the two UTC days before again, so a
 message, thread or day of the last two days that is deleted or edited in Slack leaves

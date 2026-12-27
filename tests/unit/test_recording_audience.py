@@ -131,7 +131,7 @@ def test_an_attendees_source_is_mirrored_governed_and_never_mined_or_served() ->
     src = _attendees_source()
     assert domain.recording_mirrored(src) and domain.mirror_synced(src)
     assert domain.governed(src)
-    assert not domain.served(src) and not mining.mines(src)
+    assert not domain.served(src) and not mining.served_mines(src)
     # An older build reads no scope, so it never writes this source's meetings at all.
     assert domain.id_list_config(src) is None
     plain = _scoped()

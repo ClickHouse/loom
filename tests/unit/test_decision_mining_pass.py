@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import itertools
 import json
 import time
 from collections.abc import AsyncIterator
@@ -39,6 +40,7 @@ from tests.unit.test_knowledge_sources import ATTESTED, FOLDER
 from tests.unit.test_source_uri_prefix import _assigned
 
 ORG = "acme"
+OTHER = "globex"
 NS = "docs"
 DECKS = "00000000-0000-4000-8000-0000000000d1"
 NOTES = "00000000-0000-4000-8000-0000000000d2"
@@ -67,6 +69,12 @@ def _drive(name: str = "decks", source_id: str = DECKS, **kw: Any) -> KnowledgeS
         kind_options=kw.pop("kind_options", ATTESTED),
         **kw,
     )
+
+
+def _other(name: str, source_id: str) -> KnowledgeSource:
+    """A source of another org, in a namespace of its own: the in-memory store keys a
+    document by namespace and address."""
+    return dataclasses.replace(_drive(name, source_id, org=OTHER), namespace=f"{OTHER}-docs")
 
 
 def _chat() -> KnowledgeSource:
@@ -143,6 +151,8 @@ class _World:
         self.follow: dict[str, dict[str, Any]] = {}
         self.table = _Table()
         self.cursor: dict[str, Any] = {}
+        # loom.code_index_state rows of the sources' own namespaces: (org, ns, key) -> value.
+        self.state: dict[tuple[str, str, str], str] = {}
         # Each write's version, as the store's: nanoseconds of the wall clock.
         self.clock = 0
         self.fleet = True
@@ -212,6 +222,12 @@ class _World:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    return mining_world(monkeypatch)
+
+
+def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    """A `_World` the mining pass reads and writes: every store, lease and model call it
+    makes, patched onto the world."""
     from server.erasure.app import speaker_saga
     from server.knowledge.app import slack_sources
     from server.knowledge.app import sources as source_ops
@@ -255,13 +271,29 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             self.name = name
 
         async def read(self) -> dict[str, Any]:
-            return json.loads(json.dumps(w.cursor.get(self.name, {})))
+            return json.loads(json.dumps(w.cursor.get(self.name) or {}))
 
         async def write(self, value: dict[str, Any]) -> None:
             w.cursor[self.name] = json.loads(json.dumps(value))
 
+        async def clear(self) -> None:
+            w.cursor[self.name] = ""
+
+    async def cursors() -> dict[str, str]:
+        return {
+            name.removeprefix("discovery/"): json.dumps(v) if v else ""
+            for name, v in w.cursor.items()
+        }
+
+    class _State:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return w.state.get((org, ns, key), "")
+
+        async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
+            w.state[(org, ns, key)] = value
+
     async def written_since(org: str, version: int, *, limit: int, namespaces: Any) -> Any:
-        w.scans.append({"version": version, "limit": limit, "namespaces": namespaces})
+        w.scans.append({"org": org, "version": version, "limit": limit, "namespaces": namespaces})
         found = sorted(
             (d["version"], ns, uri)
             for (ns, uri), d in w.docs.items()
@@ -354,6 +386,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (controls_store, "read_controls", controls_of),
         (leases, "cluster_lease", lease),
         (dm, "_cursor", lambda org: _Cursor(f"discovery/{org}")),
+        (dm, "_cursors", cursors),
+        (dm, "code_index", lambda: _State()),
         (dm.documents, "written_since", written_since),
         (dm.documents, "mining_heads", heads),
         (dm.discussion_turns, "last_said", last_said),
@@ -571,11 +605,9 @@ def test_a_machine_authored_document_is_never_mined(world: _World) -> None:
     assert {world.table.of(u).reason for u in ("bot", "summary")} == {"machine_authored"}
 
 
-def test_a_thread_waits_its_source_s_quiet_period(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a thread still going is mined, or a source's own quiet period does not
-    change when it is."""
+def test_a_thread_waits_the_quiet_period(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a thread still going is mined, or one is not mined once the quiet period
+    passed since its last message."""
     monkeypatch.setattr(settings, "knowledge_mining_quiet_period_seconds", 6 * 3600)
     _known(world)
     world.write("thread", item_type="issue_thread", said=NOW - timedelta(hours=2))
@@ -589,15 +621,6 @@ def test_a_thread_waits_its_source_s_quiet_period(
     world.said[(NS, "thread", rev + 1)] = NOW - timedelta(hours=7)
     world.run()
     assert world.uris_mined() == ["doc", "thread"]
-
-
-def test_a_source_s_own_quiet_period_is_read_from_its_controls(world: _World) -> None:
-    src = _assigned()
-    world.sources = [src]
-    world.controls_of(src, '{"mine_decisions": true, "quiet_period_s": 60}')
-    world.write("t1", src=src, item_type="issue_thread", said=NOW - timedelta(minutes=5))
-    world.run()
-    assert world.uris_mined() == ["t1"]
 
 
 @pytest.mark.parametrize("why", ["switched_off", "switch_unread", "no_model", "over_cap"])
@@ -765,6 +788,167 @@ def test_a_row_whose_document_went_while_it_was_mined_is_not_brought_back(
     world.answer = removed
     world.run()
     assert world.table.rows == {}
+
+
+def test_a_document_mined_while_another_write_touched_its_row_is_not_mined_again(
+    world: _World,
+) -> None:
+    """Fails when the outcome of a run is dropped because another write reached its row
+    at the revision it mined (another process recorded a wait, or the scan wrote the row
+    again): the row would stay open and the document be mined again."""
+    _known(world)
+    world.write("u1")
+
+    def touched(uri: str) -> None:
+        row = world.table.of("u1")
+        waiting = dataclasses.replace(row, state="waiting", reason="held", version=row.version + 1)
+        world.table.rows[(ORG, DECKS, NS, "u1")] = waiting
+
+    world.answer = touched
+    world.run()
+    row = world.table.of("u1")
+    assert (row.state, row.reason, row.mined_revision) == ("mined", "", "r1")
+    world.answer = None
+    world.run()
+    assert world.uris_mined() == ["u1"]
+
+
+def test_a_backfill_keeps_where_it_stands_in_the_source_s_namespace_never_in_the_org_cursor(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an address a backfill paged is kept in the org's cursor, which the
+    namespace's erasure does not reach, or a backfill does not resume where it stood."""
+    monkeypatch.setattr(dm, "BACKFILL_PAGE", 2)
+    monkeypatch.setattr(dm, "BACKFILL_PAGES", 1)
+    for i in range(5):
+        world.write(f"u{i}")
+    key = (ORG, NS, f"decision_mining/backfill/{DECKS}")
+    world.run()
+    world.run()
+    cursor = world.cursor[f"discovery/{ORG}"]
+    assert cursor.keys() == {"version", "mining", "backfill"}
+    assert cursor["mining"] == cursor["backfill"] == [DECKS]
+    assert world.state[key] == "u3"
+    assert world.pages == [("source:decks", ""), ("source:decks", "u1")]
+    world.run()
+    assert world.pages[-1] == ("source:decks", "u3")
+    assert world.state[key] == "" and world.cursor[f"discovery/{ORG}"]["backfill"] == []
+
+
+def test_the_org_s_last_source_mining_again_is_backfilled_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the org's last mining source, switched off for a pass and on again, is
+    mined before its backlog is known again: no scan ran while none of the org's sources
+    mined."""
+    monkeypatch.setattr(dm, "BACKFILL_PAGE", 2)
+    monkeypatch.setattr(dm, "BACKFILL_PAGES", 1)
+    _known(world)
+    world.sources = [_drive(mine_decisions=False)]
+    world.run()
+    assert world.cursor[f"discovery/{ORG}"] == ""
+    for i in range(3):
+        world.write(f"u{i}", said=NOW - timedelta(days=3 - i))
+    world.sources = [_drive()]
+    world.run()
+    assert world.pages == [("source:decks", "")] and world.mined == []
+    world.run()
+    assert world.uris_mined() == ["u2", "u1", "u0"]
+
+
+def test_an_org_s_state_stays_while_another_process_scans_it(world: _World) -> None:
+    _known(world)
+    world.sources = [_drive(mine_decisions=False)]
+    world.busy.add(f"decision_mining:discovery:{ORG}")
+    world.run()
+    assert world.cursor[f"discovery/{ORG}"]["mining"] == [DECKS]
+
+
+def test_no_org_s_scan_starts_past_the_pass_s_discovery_share(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the orgs' scans may take the whole pass: an org reached after the share
+    is not scanned, and mines the sources its last scan left ready."""
+    world.sources = [_drive(), _other("g", NOTES)]
+    _known(world)
+    world.write("u1")
+    world.write("g1", src=world.sources[1])
+    world.off = frozenset({OTHER})  # its document waits for this pass
+    world.run()
+    world.off = frozenset()
+    world.write("g2", src=world.sources[1])
+    scans = iter([True])
+    monkeypatch.setattr(dm.PassClock, "time_to_scan", lambda self: next(scans, False))
+    monkeypatch.setattr(dm, "_turns", itertools.count())
+    world.scans.clear()
+    world.run()
+    assert [s["org"] for s in world.scans] == [ORG]
+    assert world.uris_mined() == ["u1", "g1"]
+    assert (OTHER, NOTES, f"{OTHER}-docs", "g2") not in world.table.rows
+
+
+def test_a_stop_ends_discovery_between_orgs(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.sources = [_drive(), _other("g", NOTES)]
+    _known(world)
+    world.write("u1")
+    monkeypatch.setattr(dm.pass_context, "stop_requested", lambda: bool(world.scans))
+    world.scans.clear()
+    result = world.run()
+    assert len(world.scans) == 1 and world.mined == [] and result.orgs == 0
+
+
+def test_every_org_s_sources_mine_at_once_up_to_the_pass_s_bound(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one org's sources take the pass in turn before another org's start, or
+    more sources mine at once than the pass's bound."""
+    per = dm.MINING_CONCURRENCY
+    world.sources = [
+        *(_drive(f"a{i}", f"00000000-0000-4000-8000-0000000002{i:02d}") for i in range(per)),
+        *(_other(f"g{i}", f"00000000-0000-4000-8000-0000000003{i:02d}") for i in range(per)),
+    ]
+    _known(world)
+
+    def most_at_once() -> int:
+        world.most = 0
+        for src in world.sources:
+            world.write(f"{src.name}-doc-{world.clock}", src=src)
+
+        async def run() -> None:
+            world.gate = asyncio.Event()
+            task = asyncio.create_task(dm.run_pass(deadline_s=600.0))
+            for _ in range(5_000):  # every source that may start has started
+                await asyncio.sleep(0)
+            world.gate.set()
+            await task
+
+        asyncio.run(run())
+        return world.most
+
+    assert most_at_once() == 2 * per
+    monkeypatch.setattr(dm, "PASS_CONCURRENCY", per + 1)
+    assert most_at_once() == per + 1
+
+
+def test_only_the_process_that_runs_the_deployment_part_exports_the_held_counts(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every workers pod exports the org-wide counts, which a sum over the pods
+    would multiply, or a pod that stopped leading keeps exporting its last counts."""
+    world.sources = [_chat()]
+    world.follow[CHAT] = {"slack_channels": {}}
+    _known(world)
+    world.write("slack://T0ACME01/C9/1765700000.000100", item_type="slack_thread")
+    world.run()
+    assert world.gauge[-1] == (0, 1)
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the counts are read by the leading process alone")
+
+    monkeypatch.setattr(dm.leader, "runs_deployment_part", lambda: False)
+    monkeypatch.setattr(mining_store, "counts", unread)
+    world.run()
+    assert world.gauge[-1] == (0, 0)
 
 
 def test_a_chat_document_waits_for_its_channel_s_notice(world: _World) -> None:

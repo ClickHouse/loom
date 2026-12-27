@@ -24016,9 +24016,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `mined` key N removed, a model call a document within each pass's read time. An N-1
      write of a source's controls stores the row without `mining_json`, so an assigned
      source's switch reads off again when N is back.
-     `tests/unit/test_decision_mining_pass.py` and
-     `tests/unit/test_source_mining_switch.py` check N's side; the mixed-version gate
-     does not check this rule.
+     `tests/unit/test_decision_mining_pass.py`,
+     `tests/unit/test_source_mining_switch.py` and
+     `tests/integration/test_source_sync_mining_moved.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

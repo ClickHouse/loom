@@ -125,7 +125,7 @@ from server.knowledge.domain import access_list, failures, screen, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
-from server.knowledge.domain.mining import mines
+from server.knowledge.domain.mining import served_mines
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.slack_archive import (
@@ -573,7 +573,7 @@ def _kept(result: sync.TurnResult, src: KnowledgeSource, detail: dict[str, Any])
     (`slack_domain.settled_mining_notice`)."""
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
-        mining = mines(src)
+        mining = served_mines(src)
         confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
         stored = {}
         for cid, entry in entries.items():

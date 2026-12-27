@@ -728,7 +728,7 @@ becomes one document, and a day's other messages one channel-day document, each 
 link to every message in Slack. New messages and threads appear at the next sync; a
 reply to a thread started more than two days ago appears at the channel's next daily
 read, within about a day. Decisions are mined from a document once it has been quiet for
-six hours.
+six hours by default (`knowledge_mining_quiet_period_seconds`).
 
 A message, thread or day of the last two days that is deleted or edited in Slack leaves
 Loom, or is rewritten, at the next sync; an older one at the channel's next daily read.

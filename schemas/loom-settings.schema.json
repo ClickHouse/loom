@@ -4853,7 +4853,7 @@
           "maximum": 604800,
           "minimum": 0,
           "type": "integer",
-          "description": "Seconds a chat, issue or email thread waits after its last message before its decisions are mined, so a conversation still going is mined once it settles; a source's own mining option overrides it. 0 mines a thread at once."
+          "description": "Seconds a chat, issue or email thread waits after its last message before its decisions are mined, so a conversation still going is mined once it settles. 0 mines a thread at once."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
@@ -5327,7 +5327,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one sync turn fetches, writes or retires, at most (unchanged listed documents do not count); the turn then ends with cut_reason `documents` and its next turn goes on. Every turn has its own, and so has a pass's retirement of removed sources and its decision mining. Also the documents the turns sync requests start may handle in one sync interval, all of them together."
+          "description": "Documents one sync turn fetches, writes or retires, at most (unchanged listed documents do not count); the turn then ends with cut_reason `documents` and its next turn goes on. Every turn has its own, and so has a pass's retirement of removed sources. Also the documents the turns sync requests start may handle in one sync interval, all of them together."
         },
         "knowledge_source_sync_enabled": {
           "default": false,

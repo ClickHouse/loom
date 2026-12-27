@@ -1633,7 +1633,8 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
 def _init_mining_held_instruments(meter: Any) -> None:
     """Unmined chat documents the decision mining worker holds back, by why."""
     global _mining_held
-    # A level, set by each mining pass; 0 on a process that stops running the worker.
+    # A level, set by the mining pass of the process that runs the sharded workers'
+    # deployment-wide part, 0 on every other and on one that stops running the worker.
     _mining_held = meter.create_gauge(
         name="loom.knowledge.source.mining_held",
         description="Unmined chat documents waiting for their channel's notice after the "
@@ -5219,10 +5220,11 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
 
 
 def set_mining_held(*, notice: int, no_entry: int) -> None:
-    """`loom.knowledge.source.mining_held` from a decision mining pass: the unmined
-    documents of the chat sources it mined that wait for their channel, by reason:
-    `notice` (their channel's members were not told that a model reads it) or `no_entry`
-    (the source records no entry for their channel). Never raises."""
+    """`loom.knowledge.source.mining_held` from a decision mining pass of the process that
+    runs the deployment-wide part of the sharded workers: the unmined documents of the
+    chat sources it mined that wait for their channel, by reason: `notice` (their
+    channel's members were not told that a model reads it) or `no_entry` (the source
+    records no entry for their channel). Never raises."""
     if _mining_held is None:
         return
     try:

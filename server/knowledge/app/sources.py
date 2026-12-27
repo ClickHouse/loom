@@ -5443,11 +5443,13 @@ async def _set_mining(
     under the sources lease with its other controls and mining options carried, once every
     live process runs DECISION_MINING_MIGRATION (503 `rollout_incomplete` before: an older
     build's controls write would drop it); a value the source holds writes nothing. Turning
-    it on is refused for a source whose documents are never mined (`mining.refusal`)."""
+    it on is refused for a source whose documents are never mined (`mining.refusal`), once
+    the caller is known to administer the namespace, so the refusal tells no one else
+    whether the source may mine."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    _require_mined(src, on, None)
     await require_source_admin(input.org, input.namespace)
+    _require_mined(src, on, None)
     await source_controls.require_controls_fleet(assigned=True)
     await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
     async with sources_lease(input.org, input.namespace):

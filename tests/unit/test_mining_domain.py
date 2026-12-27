@@ -1,6 +1,6 @@
 """Which sources mine decisions and when a document is mined (`server.knowledge.domain.
 mining`), with the mining options a source's controls row stores
-(`source_controls.mining_switch`, `quiet_period_s`)."""
+(`source_controls.mining_switch`, `mining_json_of`)."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from server.knowledge.domain import mining
+from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
-from server.knowledge.domain.source_controls import mining_switch, quiet_period_s
+from server.knowledge.domain.source_controls import mining_switch
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.test_knowledge_sources import ATTESTED, FOLDER
 from tests.unit.test_source_uri_prefix import _assigned
@@ -38,11 +39,13 @@ def _native(**kw: object) -> KnowledgeSource:
 
 
 def test_a_native_source_mines_by_its_row_switch() -> None:
-    assert mining.eligible(_native()) and mining.mines(_native())
-    assert not mining.mines(_native(mine_decisions=False))
+    assert mining.eligible(_native()) and mining.mines(_native(), "")
+    assert mining.served_mines(_native())
+    assert not mining.mines(_native(mine_decisions=False), "")
     # Its controls' mining options are not read.
     assert not mining.mines(_native(mine_decisions=False), ON)
-    assert not mining.mines(_native(active=False))
+    assert not mining.served_mines(_native(mine_decisions=False))
+    assert not mining.mines(_native(active=False), "")
 
 
 def test_a_rolling_source_is_refused_with_why() -> None:
@@ -57,9 +60,11 @@ def test_an_assigned_source_mines_by_its_controls_switch_alone() -> None:
     src = _assigned()
     assert domain.is_assigned(src) and src.mine_decisions
     assert mining.eligible(src) and mining.refusal(src) == ""
-    assert not mining.mines(src)
+    assert not mining.mines(src, "")
     assert mining.mines(src, ON)
     assert not mining.mines(src, '{"mine_decisions": false}')
+    # A caller that reads no controls never takes it for a source that mines.
+    assert not mining.served_mines(src)
     assert not mining.mines(dataclasses.replace(src, active=False), ON)
 
 
@@ -91,19 +96,20 @@ def test_an_absent_or_unreadable_switch_reads_off(raw: str, on: bool) -> None:
     assert mining_switch(raw) is on
 
 
-@pytest.mark.parametrize(
-    ("raw", "quiet"),
-    [
-        ("", 21_600),
-        ('{"quiet_period_s": 600}', 600),
-        ('{"quiet_period_s": 0}', 0),
-        ('{"quiet_period_s": -1}', 21_600),
-        ('{"quiet_period_s": true}', 21_600),
-        ('{"quiet_period_s": "600"}', 21_600),
-    ],
-)
-def test_a_source_s_quiet_period_is_its_own_else_the_deployment_s(raw: str, quiet: int) -> None:
-    assert quiet_period_s(raw, 21_600) == quiet
+def test_a_controls_row_gives_its_mining_options_and_an_unreadable_one_none() -> None:
+    """Fails when a source with no controls row, or one that does not decode, reads as
+    having mining options: its switch would read from bytes this build cannot judge."""
+    from server.knowledge.store.source_controls import controls_row
+
+    src = _assigned()
+    controls = dataclasses.replace(
+        controls_domain.defaults(src.kind, src.source_id), mining_json=ON
+    )
+    row = controls_row(src, controls, "", actor="human:ana@acme.com", version=1)
+    of = {"kind": src.kind, "source_id": src.source_id}
+    assert controls_domain.mining_json_of(row, **of) == ON
+    assert controls_domain.mining_json_of(None, **of) == ""
+    assert controls_domain.mining_json_of({**row, "retention_scope": "nonsense"}, **of) == ""
 
 
 @pytest.mark.parametrize("origin", sorted(mining.THREAD_ORIGINS))

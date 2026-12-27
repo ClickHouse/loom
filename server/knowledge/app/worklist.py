@@ -22,7 +22,7 @@ from server.knowledge.domain import slack_follow
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
 from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
-from server.knowledge.domain.mining import mines
+from server.knowledge.domain.mining import served_mines
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
@@ -286,7 +286,7 @@ async def _channels(
             for s in slack
             if (item := waiting.item(s.items)) is not None
         ]
-        mined = [s for s in slack if mining and mines(s)]
+        mined = [s for s in slack if mining and served_mines(s)]
         if not found and not mined:
             return 0, False, []
         read = {s.source_id: s for s in [*(s for s, _ in found), *mined]}

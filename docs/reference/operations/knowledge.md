@@ -2529,7 +2529,7 @@ Record a request to sync one document source in its sync state.
 
 ## `knowledge.source.update`
 
-Add items to a registered document source or remove them, change a gdrive source's file kinds, turn a source's decision mining on or off (`mine_decisions`; for a source assigned to a worker, sent…
+Add items to a registered document source or remove them, change a gdrive source's file kinds, turn a source's decision mining on or off, alone for one assigned to a worker (`mine_decisions`), a…
 
 `POST /v1/knowledge.source.update` · MCP `loom_knowledge_source_update` · role `writer` · write · audited · not listed under the MCP `all` toolset · experimental
 

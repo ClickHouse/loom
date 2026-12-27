@@ -595,6 +595,23 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
         registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified("cd" * 32))}
 
 
+def test_an_assignment_never_writes_the_controls_that_hold_its_mining_switch(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later assignment of a source rewrites its controls row: the mining
+    switch a namespace administrator turned on lives there (`mining.switch_of`), while
+    every assignment rewrites the registration row's options."""
+    from server.knowledge.store import source_controls as controls_store
+
+    async def refuse(*_: Any, **__: Any) -> None:
+        raise AssertionError("an assignment wrote the source's controls")
+
+    monkeypatch.setattr(controls_store, "insert_controls", refuse)
+    _assign()
+    changed = _assign(generation=2, max_documents=10)
+    assert changed.changed and len(registry.written) == 2
+
+
 def _qualified(digest: str) -> dict[str, Any]:
     """A sync state whose record holds a live report of the revision `digest`."""
     report = {
