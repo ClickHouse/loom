@@ -231,7 +231,9 @@ When a topic includes a condition such as “while writes stay ordered” or
 name alone cannot establish how the code behaves under that condition.
 For common location questions such as “where is” and “where does”, the
 SDK withholds a suggestion when there are fewer paths than questions.
-The count alone cannot tell which path answers each question.
+A request such as “which two files” also rules out a list of one or
+three paths. A request for two methods needs more than one filename
+match. The count alone cannot tell which path answers each question.
 These are suggestions for what to inspect. Verify the relevant source
 before editing or explaining a dependency.
 
