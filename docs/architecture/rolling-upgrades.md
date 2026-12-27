@@ -22519,7 +22519,9 @@ in ClickHouse as before.
      the cascade decides the whole decision, as N-1 does. An older cascade still running
      beside N deletes under a privacy removal a decision N keeps in part: it removes only
      the extractor's own rows, and N keeps only versions another live source supports or
-     a person or a process stood behind.
+     a person or a process stood behind. It also turns a `kept` edge `live` again without
+     taking the `source_gone` mark off the versions that edge supports; N takes it off at
+     the decision's next removal plan, or when a placement's edge supports the version.
      **Rollback**: the versions, edges and proposals stay; N-1 serves the current version,
      and its next mining of a source of a decision with several sources acts on that
      decision as on one with a single source. N-1's world-time `memory.record.query`

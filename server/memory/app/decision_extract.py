@@ -173,7 +173,7 @@ from server.memory.domain.lineage import (
     quote_sha256,
 )
 from server.memory.domain.provenance import DeclaredSourceClass
-from server.memory.domain.quote_turns import locate_quotes, said_time
+from server.memory.domain.quote_turns import locate_quotes, said_time, speaker_keys
 from server.memory.domain.review_state import standing_reject
 from server.memory.domain.trust import confirmed, row_content_sha256, verification_state
 from server.memory.store import (
@@ -1231,6 +1231,7 @@ async def _wanted_edges(
                 fresh,
                 said_at=said_time(quotes, loc.item_time if loc else None),
                 speaker=quotes[0].speaker if quotes else "",
+                speaker_keys=speaker_keys(quotes, loc.turn_map if loc else None),
                 stance="states",
             )
         if flags.whole or stored is None:
@@ -3113,6 +3114,7 @@ def _place_context(
         cited=state.cited,
         classify=classify,
         widened=loc is not None and loc.widened,
+        turn_map=loc.turn_map if loc else None,
         check_flags=functools.partial(_placed_flags, org, t, loc),
         removals=source.removals,
     )
@@ -3134,7 +3136,7 @@ async def _placed_flags(
 def _source_of_versions(row: MemoryRow, state: _Kept) -> bool:
     """This document's edge on the row names the versions it supports: it stated one of
     the decision's versions or restated it, and another document's placement onto the
-    decision, or its own, named them (`decision_lineage_write._pinned`)."""
+    decision, or its own, named them (`decision_lineage_write._prepared`)."""
     edge = state.edges.get(row.memory_key)
     return _on_this_document(row, state) and edge is not None and bool(edge.record_ids)
 

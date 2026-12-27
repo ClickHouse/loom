@@ -360,6 +360,20 @@ def test_a_list_at_another_time_refuses_the_filters() -> None:
         past_time_list.asked(body)
 
 
+@pytest.mark.parametrize("field", ["owner", "decision_maker"])
+def test_an_empty_person_filter_at_another_time_is_refused(field: str) -> None:
+    """Fails when a list at another time takes an empty person filter as unsent: the list
+    is narrowed to decisions (`decisions_only` counts the filter as sent) and the filter
+    is then ignored, where today's list refuses the same value."""
+    from server.core.errors import PastTimeUnsupportedError
+    from server.memory.app import past_time_list
+
+    body = MemoryListInput(org=ORG, namespace=NS, agent="*", as_of=SINCE, **{field: ""})
+    assert app_filters.asked(body)
+    with pytest.raises(PastTimeUnsupportedError, match=field):
+        past_time_list.asked(body)
+
+
 @pytest.fixture
 def list_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
     from server.memory import store as memory_repo

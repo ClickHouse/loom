@@ -952,9 +952,11 @@ listed without its outcome, scenario, `content_sha256` and check flags, and with
 words of its quotes, which usually hold the same words: its quote keeps the speaker, the
 time and the link. Its row refuses each review that names the hash, with reason
 `sensitive`; the decision's read by id, which is audited, serves its text, its hash and
-those reviews. A row is served, judged and kept by `origin` as the source that speaks for
-its decision, which may be a later one than the meeting or conversation that lists it: its
-origin, its quote and the attendee list a confirm is offered on are that source's. A read that could
+those reviews. A row is served, judged and kept by `origin`, `has_check_flags` and
+`participant_mine` as the source that speaks for its decision, which may be a later one than
+the meeting or conversation that lists it: its origin, its quote, its check flags and the
+attendee list a confirm is offered on are that source's, and `total` counts the row by the
+one that lists it. A read that could
 not decide the actions, the read of that source among them, offers none and names
 `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 

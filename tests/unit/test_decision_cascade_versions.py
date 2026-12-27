@@ -274,7 +274,7 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
     assert world.named("settle_versions") == [(("v2",), "v1")]
     assert world.named("purge_versions") == [("v2",)]
     ((dropped, kw),) = world.named("drop_edges")
-    assert dropped == ["m.md"] and kw == {"wait": True, "removed": True}
+    assert dropped == ["m.md"] and kw == {"wait": True, "any_state": True}
     # The erase without the removed document first, then the set as the plan left it.
     assert world.named("links") == [(sorted(removed), True), ([], False)]
     assert batch.counts == Counter(versions_purged=1)

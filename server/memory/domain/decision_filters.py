@@ -33,7 +33,9 @@ _ORIGIN_STATES_SQL: Final = "state IN ('live', 'kept')"
 # Not an edge that names a proposal as its version, which a placement writes alone
 # (`decision_lineage_write._add_edge`): it supports a change waiting for a reviewer, not the
 # decision (`decision_trust.own_edge` leaves it out the same way). `{where}` is the
-# namespaces' condition on a bare `namespace` column; the table holds few rows a namespace.
+# namespaces' condition on a bare `namespace` column. The table keeps every proposal a
+# namespace's decisions had, settled ones included; the subquery reads its key columns
+# alone, by the `(org, namespace)` prefix of its sort key.
 _NOT_PROPOSAL_SQL: Final = (
     "NOT (length(record_ids) = 1 AND (namespace, memory_key, record_ids[1]) IN"
     " (SELECT namespace, memory_key, proposal_id FROM loom.decision_proposals"

@@ -7757,9 +7757,8 @@ settings:
   # reports (docs/architecture/security.md#environment-tiers). [live]
   # environment_tier: ""
 
-  # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
-  # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
-  # said there. [restart]
+  # The deployment's IANA time zone, such as Europe/Berlin: a relative due date in a
+  # mined conversation ("by Friday") counts from the day it was said there. [restart]
   # deployment_time_zone: "UTC"
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility
