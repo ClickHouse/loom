@@ -617,6 +617,7 @@ def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
         ({"floor", "advice"}, True),
         ({"sources", "advice"}, False),
         ({"sources", "floor"}, False),
+        ({"optout"}, False),
         (set(), False),
     ],
 )
