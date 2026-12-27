@@ -420,3 +420,21 @@ def test_a_process_does_not_authorize_a_different_copy(old, new):
     other = query.replace(old, new)
     assert not local.catalog.source_paths_for(other, expected_commit=_REV)
     assert not local.shortlist(other, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("verb", ["import", "load", "parse", "convert", "deserialize"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "When I {} with policy=KEEP, where are undeclared fields copied into the result?",
+        "I {} with policy=KEEP. Which method copies unexpected fields into the returned dict?",
+        "Where are unexpected keys copied into the returned dict when I {} with `policy=KEEP`?",
+    ],
+)
+def test_an_operation_named_at_the_assignment_cannot_match_export(verb, case):
+    query = case.format(verb)
+    local, _ = _catalog()
+    assert local.shortlist(query, expected_commit=_REV) == ("src/transform.py",)
+    for impl in ("export", "save", "dump", "serialize", "encode", "unknown"):
+        exporter, _ = _catalog(_IMPL.replace("convert", impl), fn=impl)
+        assert not exporter.shortlist(query, expected_commit=_REV)

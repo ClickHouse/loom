@@ -82,7 +82,7 @@ _PATTERN = re.compile(r"\b(?:pattern|regex|regexp|regular expression)\b", re.I)
 _INTERNAL = re.compile(
     r"\b(?:built[- ]?in|internal|default|automatic|standard|its own)\b|#'s own\b"
 )
-_RELATIVE = re.compile(r" (?:before|ahead of|in front of|at the front of|prior to) ")
+_RELATIVE = re.compile(r" (?:before|ahead of|first in|in front of|at the front of|prior to) ")
 _FRONT = re.compile(r" (?:first|at the front),?$")
 _QUEUE = re.compile(
     r"(?:(?:my(?: own| custom)?|(?:the )?(?:user(?:[- ](?:provided|supplied|defined))?"

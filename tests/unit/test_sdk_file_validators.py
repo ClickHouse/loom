@@ -802,3 +802,14 @@ def test_a_plural_can_name_an_input_documented_in_the_singular(word):
         assert local.shortlist(q, expected_commit=_SHA) == _FILES
         assert not local.shortlist(q.replace(noun, "objects"), expected_commit=_SHA)
     assert not local.shortlist(_CONTRAST.replace("values", word[:-1]), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("qualifier", ["the", "my", "the user-provided", "custom"])
+def test_first_in_still_identifies_the_queue(qualifier):
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local
+    q = _QUERY.replace("before custom rules", "first in " + qualifier + " rules")
+    assert local.shortlist(q, expected_commit=_SHA) == _FILES
+    assert not local.shortlist(q.replace(" rules", " steps"), expected_commit=_SHA)
+    assert not local.shortlist(q.replace("first", "third"), expected_commit=_SHA)

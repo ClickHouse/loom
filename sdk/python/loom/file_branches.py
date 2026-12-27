@@ -14,8 +14,8 @@ from loom.file_selection import _parts
 
 _SETTING = re.compile(
     r"(?<!\S)(?i:(?:(?:when|if) )?(?:with|using|for|i (?:use|set)|i've set|i'm using|"
-    r"i (?:load|import|parse|convert|deserialize) with)|when|if) "
-    r"(`?)(?P<name>[a-z][a-z_]*) *= *(?P<value>[A-Z][A-Z_]+)\1(?=[ ,]|$)"
+    r"i (?P<read>load|import|parse|convert|deserialize|decode) with)|when|if) "
+    r"(?P<tick>`?)(?P<name>[a-z][a-z_]*) *= *(?P<value>[A-Z][A-Z_]+)(?P=tick)(?=[ ,]|$)"
 )
 _EXTRA = re.compile(r"\b(?:unknown|unrecognized|unexpected|extra|additional|undeclared)\b")
 _INPUT = re.compile(
@@ -110,6 +110,7 @@ def copy_setting(query: str) -> bytes | None:
         text = " ".join(sentence.action.split())
         if option := _SETTING.search(text):
             key = _setting(option["name"], option["value"])
+            incoming |= bool(option["read"])
             before, after = text[: option.start()], text[option.end() :]
             if before and after:
                 return None
