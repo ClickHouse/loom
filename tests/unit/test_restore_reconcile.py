@@ -2462,13 +2462,14 @@ def test_a_clickhouse_reconcile_holds_back_an_open_erasure_of_an_org_whose_legal
     """Under the Postgres authority after a ClickHouse restore, the journal holds a legal
     hold's record of `org-a`, placed after the point, and the request record of `e2`, an
     open erasure of that org. The ledger lists `e1` of `org-a` as completed after the hold,
-    and `e2` of `org-a` and `e3` of `org-b` as open. With the hold's row absent from the restored
-    store the replay lists the hold `re-issue`, and the run holds back `e1` and `e2`: it
-    prints each as held back, the completed one first, lists both in the checklist, reads
-    the journal's record of `e2` as `re-issue`, replays none and requeues `e3` alone, which
-    is the one its `open_erasures` step and its record count; a dry run lists the same and
-    requeues none; either exits 3. With the hold's row in the restored store nothing is
-    held back: an apply replays `e1`, requeues both open ones and counts two."""
+    and `e2` of `org-a` and `e3` of `org-b` as open. With the hold's row absent from the
+    restored store the replay lists the hold `re-issue`, and the run holds back `e1` and
+    `e2`: it prints each as held back, the completed one first, lists both in the
+    checklist, reads the journal's record of `e2` as `re-issue`, replays none and requeues
+    `e3` alone, which is the one its `open_erasures` step and its record count; a dry run
+    lists the same and requeues none; either exits 3. With the hold's row in the restored
+    store nothing is held back: an apply replays `e1`, requeues both open ones and counts
+    two."""
     from server.cli import journal_replay
     from server.core import governance_journal, governance_replay
     from server.core import governance_journal_store as journal_store
@@ -2551,7 +2552,7 @@ def test_a_clickhouse_reconcile_holds_back_an_open_erasure_of_an_org_whose_legal
     held_lines = [line for line in out.splitlines() if "held back" in line]
     records = [(r.kind, r.status) for r in report.restrictive]
     open_rows = [step.rows for step in steps if step.step == "open_erasures"]
-    # Printed before the journal is read: every open one, held back or not.
+    # Printed before the journal's replay: every open one, held back or not.
     assert (
         "  erasures still open: 2, 0 of them abandoned since the point, left to the recovery "
         "worker unless the restored ledger shows them ended\n"
