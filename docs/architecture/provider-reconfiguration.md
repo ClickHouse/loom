@@ -85,15 +85,15 @@ work finished runs it once (for up to 7 s), on each row of its own kernel boot t
 judge ([where a stopped participant can be
 retired](#where-a-stopped-participant-can-be-retired)), and retires each process it proves
 gone. From the proof's text alone it skips a row of another boot, and a row of another PID
-namespace unless it runs in the host's initial one, where a container's row takes the
-census. So a server in a container spends next to nothing on the rows of commands run on its
-host. A server cannot prove a process outside its container stopped: the row of a command
-killed before its shutdown is retired by a later command on the same host, and a command run
-there as root also retires the row of a killed container. The workers leader's `/v1/health`
-lists every participant a transition would wait on as `provider_participants_stale`
-(`heartbeat_expired` or `queries_running`). `system.processes` is read over
-`clusterAllReplicas(LOOM_CH_CLUSTER)`; a server without that cluster answers for itself, and
-any other failure of the read counts the participant as running.
+namespace, except a container's row seen from the host's initial PID namespace, which takes
+the census. So a server in a container spends next to nothing on the rows of commands run on
+its host. A server cannot prove a process outside its container stopped: the row of a
+command killed before its shutdown is retired by a later command on the same host, and a
+command run there as root also retires the row of a killed container. The workers leader's
+`/v1/health` lists every participant a transition would wait on as
+`provider_participants_stale` (`heartbeat_expired` or `queries_running`). `system.processes`
+is read over `clusterAllReplicas(LOOM_CH_CLUSTER)`; a server without that cluster answers
+for itself, and any other failure of the read counts the participant as running.
 
 Permanent retirement uses a separate process gate that never reopens. The outer
 HTTP/WebSocket scope covers request-tail settlement; an inner scope covers actual

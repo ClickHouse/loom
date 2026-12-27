@@ -323,8 +323,8 @@ async def test_only_a_judgeable_dead_process_is_retired_and_the_loop_runs_betwee
     gone = _with(pid=pid)
     rows = [
         _row(me, pp.host_proof()),
-        _row(other_namespace, _with(container="", pidns="1", pid=pid)),
-        _row(other_boot, _with(boot="another-boot", pid=pid)),
+        _row(other_namespace, _with(container="", pidns="1", pid=_dead_pid())),
+        _row(other_boot, _with(boot="another-boot", pid=_dead_pid())),
         _row(dead, gone),
     ]
     monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
@@ -351,7 +351,7 @@ async def test_only_a_judgeable_dead_process_is_retired_and_the_loop_runs_betwee
         ticker.cancel()
         await asyncio.gather(ticker, return_exceptions=True)
     assert ticks > 1  # the loop ran while the rows were checked
-    assert set(probed) == {pid}
+    assert set(probed) == {pid}  # never the other rows' dead pids
     proof = barrier.record_retirement.await_args.args[0]
     assert proof.participant == dead and proof.after == 5
     assert proof.host_proof == pp.certified(gone) and proof.evidence == ""
@@ -411,6 +411,24 @@ async def test_a_command_whose_check_of_its_host_fails_still_succeeds(
     command._finish_participant.assert_awaited_once()
     # Running out of time is no failure: the next command goes on with the rows left.
     assert ("not retired" in caplog.text) is (failure is RuntimeError)
+
+
+@pytest.mark.asyncio
+async def test_a_command_whose_work_failed_does_not_check_its_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.insights.app import provider_command as command
+
+    _deployment(monkeypatch)
+    participants = AsyncMock(return_value=[])
+    monkeypatch.setattr(barrier, "participants", participants)
+    monkeypatch.setattr(command, "register_process", AsyncMock(side_effect=_enroll))
+    monkeypatch.setattr(command, "_finish_participant", AsyncMock())
+    with pytest.raises(RuntimeError, match="the work failed"):
+        async with command.participant_command():
+            raise RuntimeError("the work failed")
+    participants.assert_not_awaited()
+    command._finish_participant.assert_awaited_once()
 
 
 def _fresh_process_stat(
