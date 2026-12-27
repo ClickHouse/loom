@@ -17,7 +17,9 @@ hooks write a note labelled with what the session read and a rule a teammate rea
 
 Skips without LOOM_CH_HOST and on a server that does not require sign-in; the coding
 session also skips without node and git on PATH and under the Postgres authority, whose
-working-memory head the ClickHouse read of the stored note does not reach.
+working-memory head the ClickHouse read of the stored note does not reach. The plugin's
+hooks declare no session protection, so the coding session is marked `undeclared` and runs
+before any mirror is made on its database (`_session_protection`).
 """
 
 from __future__ import annotations
@@ -390,6 +392,9 @@ def _stored_note(ch_client: Any, note: dict[str, Any]) -> list[tuple[Any, ...]]:
     return rows
 
 
+# The plugin's hooks declare no session protection: the case needs a deployment without the
+# mirror latch, and runs before any mirror is made (`_session_protection`).
+@pytest.mark.undeclared
 def test_a_coding_agent_session_reads_and_writes_within_the_engineers_own_grants(
     control_plane_url: str,
     reach: Reach,
@@ -493,7 +498,8 @@ def test_a_coding_agent_session_reads_and_writes_within_the_engineers_own_grants
     ]
     assert all(body["derived_from_run"] == run for body in sent), sent
     note = sent[-1]
-    assert _stored_note(ch_client, note) == [(shadow_of(a_ns), [r_ns], run)]
+    # The stored label names R with its incarnation; the write's answer names R alone.
+    assert _stored_note(ch_client, note) == [(shadow_of(a_ns), [f"{r_ns}#0"], run)]
     block = {k: note[k] for k in ("org", "namespace", "agent", "block_key")}
     assert _ok(url, token, "working_memory.get", block)["found"] is True
     assert _ok(url, teammate, "working_memory.get", block)["found"] is False
