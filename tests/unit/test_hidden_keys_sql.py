@@ -115,9 +115,9 @@ async def _withheld(ch: _Answers, *asked: WriterKey) -> set[WriterKey]:
 
 async def test_a_key_is_hidden_when_no_live_row_of_it_is_read(local: _Answers) -> None:
     found = await reads.hidden_keys("acme", "team", _KEYS, ch=local)  # type: ignore[arg-type]
-    # Neither the deleted row's key nor the digest's is held.
-    held = set(_KEYS) - {"gone", "summary:s1"}
-    assert found == HiddenKeys({"lapsed", "labelled"}, held)
+    # Neither the deleted row's key nor the digest's is a live row's.
+    live = set(_KEYS) - {"gone", "summary:s1"}
+    assert found == HiddenKeys({"lapsed", "labelled"}, live)
     # `shared`'s rows of two users, under one label set, answer as one row.
     (answer,) = local.answers[-1:]
     assert [r["memory_key"] for r in answer].count("shared") == 1

@@ -224,7 +224,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. A deleted head
         # comes in the same read: a write goes above it too.
-        reads: list[Any] = await gather_or_cancel(
+        held, state.pinned_holders = await gather_or_cancel(
             memory_repo.memory_rows_by_identity_keys(
                 [*keys, *beside],
                 ch=ch,
@@ -239,7 +239,6 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
                 others=True,
             ),
         )
-        held, state.pinned_holders = reads
         for k in keys if beside else ():
             if protection.held_apart(held.get(k), held.pop(other_name(k), None)):
                 state.retry.protected.add(k[5])

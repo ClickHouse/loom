@@ -137,8 +137,8 @@ def hidden(monkeypatch: pytest.MonkeyPatch) -> list[set[Any]]:
     async def hidden_keys(org: str, namespace: str, keys: Any) -> HiddenKeys:
         assert (org, namespace) == ("o", "team")
         asked.append(set(keys))
-        held = {k for k in keys if not k.startswith("summary:") or k == "summary:weekly"}
-        return HiddenKeys({"secret", "vault", "gone"} & held, held)
+        live = {k for k in keys if not k.startswith("summary:") or k == "summary:weekly"}
+        return HiddenKeys({"secret", "vault", "gone"} & live, live)
 
     async def withheld_writer_keys(
         org: str, namespace: str, writer_keys: Any

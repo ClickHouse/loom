@@ -23,7 +23,7 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any, Literal
 
@@ -138,16 +138,11 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     # A link follows the items at its ends: one that names a row the caller does not read, or
     # a session digest the export leaves out, is left out, with nothing that says so.
     ends = {str(k) for r in rows for k in (r["from_key"], r["to_key"])}
-    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        _hidden_keys(input, ends),
-        _withheld_digests(input, ends),
+    keys, digests = await gather_or_cancel(
+        _hidden_keys(input, ends), _withheld_digests(input, ends)
     )
-    keys: HiddenKeys
-    digests: set[str]
-    keys, digests = await gather_or_cancel(*reads)
     # A `summary:` key names a session's digest only when no live row holds it.
-    hidden = keys.hidden | (digests - keys.held)
+    hidden = keys.hidden | (digests - keys.live)
     edges = [
         EvidenceEdge(
             from_key=str(r["from_key"]),
@@ -245,14 +240,9 @@ async def handle_memory_export_evidence(
     # says so.
     parents = [_parent(r) for r in rows]
     named_keys = [*(p.memory_key for p in parents), *(k for v in links.values() for k in v)]
-    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        _hidden_keys(input, named_keys),
-        _withheld_parents(input, parents),
+    keys, withheld = await gather_or_cancel(
+        _hidden_keys(input, named_keys), _withheld_parents(input, parents)
     )
-    keys: HiddenKeys
-    withheld: set[WriterKey]
-    keys, withheld = await gather_or_cancel(*reads)
     hidden = keys.hidden
     shown = [
         r

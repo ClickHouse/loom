@@ -702,20 +702,15 @@ out unless the session's latest digest is proved from rows the caller reads, sin
 link names the session and its place in the chain of digests. The `high` guard judges a
 chunk by every row it is linked to before those links are dropped.
 
-A session digest repeats its source rows word for word, and every read that serves one
-checks its text against those rows by exact identity
-(`summary_sources.current_summary_sources`). The reads a request makes (the export,
-`memory.digests`, `memory.outline`, the search's session leg and a context pack's `runs`
-section) pass the request's scope there, so a digest is left out when `admits` leaves
-out any of its source rows. A count of every live digest would tell of those left out,
-so for a caller whose label scope leaves out rows of the namespace `memory.outline`
-counts the digests that caller reads, to one past its page, in `sessions_total`. For
-such a caller the search's session leg reads a shortlist twice as long, so the digests it
-leaves out do not crowd out readable ones ranked below them. The background jobs that
-check digests serve no reader and pass `None`, which keeps a digest only while every
-source is a plain row with no removals (`labels.derivable`). The scope is a keyword with
-no default down to the check of each digest, so each call names the request's scope or
-`None`.
+A session digest is served only while its source rows are, as [derived rows](#derived-rows)
+describe: each read that serves one (the export, `memory.digests`, `memory.outline`, the
+search's session leg and a context pack's `runs` section) passes the request's scope to
+`summary_sources.current_summary_sources`, which takes it with no default, so each call
+names a scope or `None`. A count of every live digest would tell of those left out, so
+for a caller whose label scope leaves out rows of the namespace `memory.outline` counts
+the digests that caller reads, to one past its page, in `sessions_total`. For such a
+caller the search's session leg reads a shortlist twice as long, so the digests it leaves
+out do not crowd out readable ones ranked below them.
 
 The other labelled tables follow the same placement:
 

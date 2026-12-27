@@ -2433,18 +2433,18 @@ class WriterKey(NamedTuple):
 
 
 class HiddenKeys(NamedTuple):
-    """Of some keys, those a live row holds (`held`), and those of them the request reads
+    """Of some keys, those a live row holds (`live`), and those of them the request reads
     no live row of (`hidden`)."""
 
     hidden: set[str]
-    held: set[str]
+    live: set[str]
 
 
 async def hidden_keys(
     org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
 ) -> HiddenKeys:
     """Of `keys`, those a live row of the namespace or of its derived shadow holds, whatever
-    its status (`held`), and those of them whose live rows the request's label scope admits
+    its status (`live`), and those of them whose live rows the request's label scope admits
     none of (`hidden`). A key no live row holds is not hidden: a typed link or a chunk can
     name a digest or a deleted row. Reads as `_label_sets`."""
     if not keys:
@@ -2453,8 +2453,8 @@ async def hidden_keys(
     sets = await _label_sets(
         org, namespace, _KEY_LABELS_SQL, params, "keys", ch=ch, step="hidden_keys"
     )
-    held = {str(r["memory_key"]) for r, _ in sets}
-    return HiddenKeys(held - {str(r["memory_key"]) for r, admitted in sets if admitted}, held)
+    live = {str(r["memory_key"]) for r, _ in sets}
+    return HiddenKeys(live - {str(r["memory_key"]) for r, admitted in sets if admitted}, live)
 
 
 async def withheld_writer_keys(
