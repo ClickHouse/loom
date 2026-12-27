@@ -1665,7 +1665,12 @@ against it, one sentence per edge, newest first, each end with its kind and stat
 > exp:latency-run (experiment, done) refutes hyp:ledger-latency (hypothesis, refuted): "p99
 > rose to 80 ms with FINAL" (14 Dec, alice).
 
-Each sentence ends with **Open**, which opens the memory at the far end of the edge.
+From a mined decision the section also follows its lineage
+([a decision's history](tasks-and-decisions.md#a-decisions-history)): the decisions of
+other scopes it restates or revises, named `<key> in <namespace>`, and the versions it
+went through, named `<key> as said <day>`. Each sentence ends with **Open**, which opens
+the memory at the far end of the edge when that end is a memory of this namespace; a
+sentence whose far end is a decision of another namespace or a version offers none.
 **Show what rests on it** turns the section to the memories that rest on this one, under
 the heading **What rests on it**; pressed again, it turns back. Suggestions nobody accepted
 are listed apart under **Suggested (not accepted)** and are never drawn as an edge. A

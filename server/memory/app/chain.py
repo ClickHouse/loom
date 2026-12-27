@@ -17,11 +17,12 @@ a sentence leaves a copied from node's text out and names a copied node of no ki
 `memory` (`chain_text.COPIED_TYPE`), not by the type its writer chose.
 
 A decision leg then starts from each shown node that holds the extractor's mined decision
-(`decision_history.chain_ends`): on the why side the decisions of other scopes it restates
-or revises, its current version and the versions that version replaces; on the impact side
-the decisions that restate or revise it. Each is a node of its own keyed by namespace, key
-and version, at its start's hop plus its distance. An end the caller cannot read is no
-node, no edge and no count, and the leg's room on each side is what the walks left.
+(`decision_history.chain_ends`), on the side the walk placed it and the seed on each:
+on the why side the decisions of other scopes it restates or revises, its current version
+and the versions that version replaces; on the impact side the decisions that restate or
+revise it. Each is a node of its own keyed by namespace, key and version, at its start's
+hop plus its distance. An end the caller cannot read is no node, no edge and no count, and
+the leg's room on each side is what the walks left.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ from server.memory.api.models_kinds import KindAssessment, kind_state
 from server.memory.api.models_suggestions import Suggestion
 from server.memory.app import decision_history, link_suggestions
 from server.memory.app.decision import seed_decision
-from server.memory.app.decision_history import ChainEnd, ChainLink, NodeId
+from server.memory.app.decision_history import ChainEnd, ChainLink, NodeId, StartSide
 from server.memory.app.kind_records import no_live_row
 from server.memory.app.kind_status import assessing_experiments, edge_assessment
 from server.memory.app.serve_line import person_label
@@ -220,9 +221,12 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
             return await seed_decision(org, namespace, seed)
         return None
 
-    # Only the extractor's mined decision holds lineage links.
-    starts = {
-        DecisionRef(namespace, k): placed[k].hop if k in placed else 0
+    # Only the extractor's mined decision holds lineage links. A node the walks placed is
+    # followed on its own side, the seed on each.
+    starts: dict[DecisionRef, tuple[int, StartSide]] = {
+        DecisionRef(namespace, k): (
+            (placed[k].hop, placed[k].direction) if k in placed else (0, "seed")
+        )
         for k in keys
         if any(_mined(h) and h.memory_type == "decision" for h in heads[k].values())
     }
@@ -300,7 +304,7 @@ _NO_LEG: Final = _Leg({}, {}, [], False)
 async def _read_leg(
     org: str,
     namespace: str,
-    starts: Mapping[DecisionRef, int],
+    starts: Mapping[DecisionRef, tuple[int, StartSide]],
     heads: Mapping[str, Mapping[str, KindHead]],
     scope: ReadFilters,
     *,
@@ -323,7 +327,7 @@ async def _read_leg(
 async def _decision_leg(
     org: str,
     namespace: str,
-    starts: Mapping[DecisionRef, int],
+    starts: Mapping[DecisionRef, tuple[int, StartSide]],
     heads: Mapping[str, Mapping[str, KindHead]],
     scope: ReadFilters,
     *,
@@ -331,13 +335,14 @@ async def _decision_leg(
     limit: int,
     sides: Sequence[Direction],
 ) -> _Leg:
-    """The decisions and versions the decision links reach from `starts`, each at its
-    start's hop plus its distance, up to `depth`, `limit` at most a side
-    (`decision_history.chain_ends`), less those the walk shows (`heads`, its live rows in
-    the request's namespace by key and id). A decision end serves its live rows in its
-    namespace, read and labelled as the walk's are; a version serves the decision's mined
-    row with that version's outcome as its text (`_version_row`). An end with no such row
-    is dropped; each other namespace an end is served from is noted for the run's record."""
+    """The decisions and versions the decision links reach from `starts` (each with its
+    hop and side), each at its start's hop plus its distance, up to `depth`, `limit` at
+    most a side (`decision_history.chain_ends`), less those the walk shows (`heads`, its
+    live rows in the request's namespace by key and id). A decision end serves its live
+    rows in its namespace, read and labelled as the walk's are; a version serves the
+    decision's mined row with that version's outcome as its text (`_version_row`). An end
+    with no such row is dropped; each other namespace an end is served from is noted for
+    the run's record."""
     if not starts:
         return _NO_LEG
     chain = await decision_history.chain_ends(
@@ -419,7 +424,7 @@ def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
     outcome as its text ('' when the row reads high, or when `memory.history` serves no
     statement of the version), the version's class, and its said time (its ingest time
     when it states none) as when its claim was written."""
-    said = end.said.said_at or end.said.ingested_at if end.said else None
+    said = (end.said.said_at or end.said.ingested_at) if end.said else None
     return ChainRow(
         memory_id=head.memory_id,
         agent=head.agent,

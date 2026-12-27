@@ -11,10 +11,11 @@ A source's title, address and link are served only to a caller who reads its nam
 
 `chain_ends` answers `memory.chain`'s decision leg: on the why side the decisions of
 other scopes a decision restates or revises, its current version and the versions that
-version replaces; on the impact side the decisions that restate or revise it. Each is kept
-only as a links read keeps a link, so an end the caller cannot read is left out and
-counted nowhere, and a version serves its outcome only where `memory.history` would serve
-its statement. `current_across` names the version said latest among them.
+version replaces; on the impact side the decisions that restate or revise it, each
+decision followed on the side of the seed it was reached on alone. Each is kept only as a
+links read keeps a link, so an end the caller cannot read is left out and counted
+nowhere, and a version serves its outcome only where `memory.history` would serve its
+statement. `current_across` names the version said latest among them.
 """
 
 from __future__ import annotations
@@ -255,6 +256,8 @@ def _address(source_uri: str) -> str:
 # `supersedes` between two versions of one decision.
 CHAIN_RELATIONS: Final = ("restates", "revises", "supersedes")
 Side = Literal["why", "impact"]
+# The side of the seed a chain's start was reached on; `seed` for the seed, followed on each.
+StartSide = Literal["why", "impact", "seed"]
 # A chain node: (namespace, memory key, the record id of a version, '' for the decision).
 NodeId = tuple[str, str, str]
 # Why follows a link toward the end said earlier, out of the node; impact into it.
@@ -306,32 +309,35 @@ NO_CHAIN: Final = DecisionChain([], [], False)
 
 async def chain_ends(
     org: str,
-    starts: Mapping[DecisionRef, int],
+    starts: Mapping[DecisionRef, tuple[int, StartSide]],
     *,
     depth: int,
     limit: int,
     sides: Sequence[Side] = ("why",),
 ) -> DecisionChain:
     """The decisions and versions the decision links reach from `starts` (each decision
-    with the hop it is at), breadth first up to hop `depth`, on each of `sides`. A start is
+    with the hop it is at and the side it was reached on), breadth first up to hop `depth`,
+    on each of `sides`: the seed on each, any other start on its own side alone, since
+    what rests on a decision the seed rests on does not rest on the seed. A start is
     followed only when it resolves for the reader as a link end does, and a link is kept as
     a links read keeps it (`item_links_read.node_links`, over the scope a links read of the
     starts' namespace reads): the reader reads the decision that owns it, and its other end
     resolves for the reader through the decision resolver, a version only while the
-    decision holds it. So an end left out is counted nowhere. On the why side each start's
-    current version, resolved the same way, is an end one hop past it, which walks on to
-    the versions said before it, and is placed only beside a version it replaces: alone it
-    would repeat its decision. A version serves its outcome only where `memory.history`
-    serves its statement, and its stamp only where it lists it (`_served_versions`). Each
-    side places `limit` ends at most and says it was cut past that, or past a node with
-    more links than one read takes; a node both sides reach keeps its smaller hop, the why
-    side's at a tie. A start whose key no decision address can hold has no link, and before
-    every live replica reads the link tables there is none."""
-    nodes: dict[NodeId, int] = {}
-    for ref, hop in starts.items():
+    decision holds it. So an end left out is counted nowhere. The current version of each
+    start the why side follows, resolved the same way, is an end one hop past it, which
+    walks on to the versions said before it, and is placed only beside a version it
+    replaces: alone it would repeat its decision. A version serves its outcome only where
+    `memory.history` serves its statement, and its stamp only where it lists it
+    (`_served_versions`). Each side places `limit` ends at most and says it was cut past
+    that, or past a node with more links than one read takes; a node both sides reach
+    keeps its smaller hop, the why side's at a tie. A start whose key no decision address
+    can hold has no link, and before every live replica reads the link tables there is
+    none."""
+    nodes: dict[NodeId, tuple[int, StartSide]] = {}
+    for ref, (hop, side) in starts.items():
         node = _node(ref)
         if hop < depth and _address_of(*node) is not None:
-            nodes[node] = hop
+            nodes[node] = (hop, side)
     if not nodes or not await fleet_at_cached(LINK_STORE_MIGRATION):
         return NO_CHAIN
     started_s = int(time.time())
@@ -342,7 +348,10 @@ async def chain_ends(
         if not nodes:
             return NO_CHAIN
         walks = await asyncio.gather(
-            *(_walk(scope, nodes, current, side, depth=depth, limit=limit) for side in sides)
+            *(
+                _walk(scope, _of_side(nodes, side), current, side, depth=depth, limit=limit)
+                for side in sides
+            )
         )
     ends: dict[NodeId, ChainEnd] = {}
     for walked in walks:
@@ -413,6 +422,11 @@ def _placed_order(end: ChainEnd) -> tuple[int, NodeId]:
     return (end.hop, end.node)
 
 
+def _of_side(starts: Mapping[NodeId, tuple[int, StartSide]], side: Side) -> dict[NodeId, int]:
+    """The starts followed on `side`, with their hops: the seed and those reached on it."""
+    return {node: hop for node, (hop, of) in starts.items() if of in (side, "seed")}
+
+
 async def _active_records(
     org: str, keys: Mapping[str, Collection[str]]
 ) -> dict[NodeId, DecisionRecord]:
@@ -433,18 +447,21 @@ async def _active_records(
 
 
 async def _read_starts(
-    scope: LinkScope, starts: Mapping[NodeId, int], *, with_current: bool
-) -> tuple[dict[NodeId, int], dict[NodeId, ChainEnd]]:
+    scope: LinkScope, starts: Mapping[NodeId, tuple[int, StartSide]], *, with_current: bool
+) -> tuple[dict[NodeId, tuple[int, StartSide]], dict[NodeId, ChainEnd]]:
     """The starts the reader reads as decisions, each resolved as a link end is
-    (`item_links_read.resolve`), with their hops: a link a start owns is kept only when
-    the reader reads it. With `with_current`, each such start's current version too, as an
+    (`item_links_read.resolve`), with their hops and sides: a link a start owns is kept
+    only when the reader reads it. With `with_current`, each such start the why side
+    follows (the seed, and one reached on that side) has its current version too, as an
     end one hop past it, by the start: the active record of the mined decision at its key,
-    kept when its version address resolves the same way. One resolve, after one
-    active-record read a namespace for the current versions."""
+    kept when its version address resolves the same way. One active-record read a
+    namespace, then one resolve. The resolver reads those records again, but answers no
+    record id, and a version's address is built from one."""
     keys: dict[str, set[str]] = defaultdict(set)
-    for namespace, key, _ in starts:
-        keys[namespace].add(key)
-    records = await _active_records(scope.org, keys) if with_current else {}
+    for (namespace, key, _), (_, side) in starts.items():
+        if with_current and side != "impact":
+            keys[namespace].add(key)
+    records = await _active_records(scope.org, keys)
     wanted: dict[tuple[NodeId, str], str] = {}
     for start in starts:
         wanted[(start, "")] = decision_address(*start)
@@ -458,13 +475,13 @@ async def _read_starts(
             for (start, version), address in wanted.items()
         },
     )
-    read = {start: hop for start, hop in starts.items() if (start, "") in found}
+    read = {start: at for start, at in starts.items() if (start, "") in found}
     current = {
         start: ChainEnd(
             start[0],
             start[1],
             version,
-            read[start] + 1,
+            read[start][0] + 1,
             "why",
             end.title,
             end.source_class,
@@ -503,8 +520,9 @@ async def _walk(
     waiting: dict[NodeId, ChainEnd] = {}  # current versions read and not yet placed
     found: dict[tuple[NodeId, NodeId, str], ChainLink] = {}
     cut = False
-    for hop in range(min(frontiers, default=depth), depth):
-        nodes = sorted(frontiers.pop(hop, []))
+    # Hop by hop up to `depth`, while a node is left to read: a hop with none reads nothing.
+    while frontiers and (hop := min(frontiers)) < depth:
+        nodes = sorted(frontiers.pop(hop))
         if side == "why":
             for version in (current[n] for n in nodes if n in current):
                 if version.node not in seen:
@@ -588,15 +606,18 @@ async def _served_in(
     mined decision at its key. A version `memory.history` does not list serves neither
     its outcome nor its stamp: its key's history is hidden (the erasure fence, the head
     check), it was written before its key's current life began, or it cannot be read
-    again. A version it lists keeps its stamp and serves no outcome where an expiry
-    anonymized it (`_anonymized`) or the refusal policy matches its statement or outcome,
-    probed under the decision's user as `versions` probes. The versions are read without
-    their sources: the rest of the version read is what states a version's text as the
-    history states it."""
+    again. A version it lists keeps its stamp and serves no outcome where the key is
+    `high` in any version (the history audits each statement it serves of such a key,
+    and the chain audits no read), an expiry anonymized it (`_anonymized`) or the refusal
+    policy matches its statement or outcome, probed under the decision's user as
+    `versions` probes. The mined decision's versions are read without their sources: the
+    rest of the version read is what states a version's text as the history states it."""
     _agent, user_id, _session = EXTRACTOR_WRITER
     ids = {end.memory_key: (*EXTRACTOR_WRITER, end.memory_key) for end in ends}
     found, lives = await asyncio.gather(
-        decision_versions_read.versions(org, namespace, sorted(ids), with_edges=False),
+        decision_versions_read.versions(
+            org, namespace, sorted(ids), with_edges=False, writer=EXTRACTOR_WRITER
+        ),
         past_time.served_lives(org, namespace, sorted(ids.values()), started_s),
     )
     held = {
@@ -612,7 +633,7 @@ async def _served_in(
             out.append(replace(end, title="", said=None))
             continue
         listed = replace(end, said=VersionStamp(v.version_id, v.said_at, v.ingested_at))
-        if _anonymized(v, life.anonymized_through):
+        if life.high or _anonymized(v, life.anonymized_through):
             out.append(replace(listed, title=""))
         else:
             probed.append((listed, v))
