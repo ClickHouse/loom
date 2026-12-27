@@ -62,8 +62,8 @@ BOT_THREADS_MIGRATION = 415
 SOURCE_BACKFILL_MIGRATION = 421
 # The migration that adds a source's disclosure option: `off` is stored only once every live
 # replica runs it, since an older build rewrites a controls row without the column, which
-# would turn disclosure back on (schemas/migrations/481_source_disclosure.sql).
-DISCLOSURE_MIGRATION = 481
+# would turn disclosure back on (schemas/migrations/483_source_disclosure.sql).
+DISCLOSURE_MIGRATION = 483
 # A source's disclosure option: whether a person who holds the declassify role on its
 # collection, and whom an item's list admits, may publish a row drawn from its items to
 # readers the list does not admit. '' stores the default, `declassify_role`.

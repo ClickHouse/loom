@@ -23848,13 +23848,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_memory_set_after_answer.py`, which runs under Postgres too,
      check N's side; the mixed-version gate does not check this rule.
 
-965. **A person's disclosure, and a source's disclosure option, apply only once every live
-     build serves them** (`481_source_disclosure.sql`;
+969. **A person's disclosure, and a source's disclosure option, apply only once every live
+     build serves them** (`483_source_disclosure.sql`;
      `source_controls.DISCLOSURE_MIGRATION`, `labels.per_item_ready`). The migration adds
      `disclosure`, default '' (the declassify role), to `loom.knowledge_source_controls`.
      N-1 rewrites a controls row without the column, which would turn `off` back into the
      default, so `knowledge.source.update` stores the option only once
-     `machines.fleet_at` says every live process runs migration 481, and answers 503
+     `machines.fleet_at` says every live process runs migration 483, and answers 503
      `OVERLOADED`, reason `rollout_incomplete`, before. A disclosure's preview and confirm
      on `memory.set` and `memory.update_by_id` wait for the gate of a write that stores
      items (rules 928 and 956) and answer the same 503 before it, storing nothing. N-1
@@ -23874,7 +23874,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `memory.disclosed` row as any event. A rollback keeps the column, which N-1 never
      reads, but N-1 writes a source's controls without it on any change to them, and that
      row reads back as the default once N returns, turning disclosure back on:
-     `loom doctor --rollback-to` refuses a target below migration 481 while a registered
+     `loom doctor --rollback-to` refuses a target below migration 483 while a registered
      source stores `off` (`rollback_disclosure_off`). `tests/unit/test_source_controls.py`,
      `tests/unit/test_source_disclosure_option.py` (the 503 before the fleet mark, with
      nothing written, and the journal order), `tests/unit/test_disclosure_checks.py`,
