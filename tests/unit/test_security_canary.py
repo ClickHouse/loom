@@ -1046,6 +1046,22 @@ async def test_a_round_that_stops_on_its_own_failure_logs_it(
     assert "namespace loom-canary-a is not active" in caplog.text
 
 
+async def test_a_round_whose_first_revocation_fails_still_revokes_every_token(
+    round_env, monkeypatch
+) -> None:
+    # The revoked copy holds the probe's claims. Where its revocation did not land as the
+    # round started, the round's end revokes it with the other four.
+    async def revoke(jti, *, reason, **kw):
+        if reason == "security canary probe":
+            raise RuntimeError("the revocation was not stored")
+        round_env["revoked"].add(jti)
+
+    monkeypatch.setattr(app.revocation, "revoke", revoke)
+    await app.run_round(ORG, ROUND)
+    assert set(_results(round_env).values()) == {("not_run", canary.ERROR)}
+    assert len(round_env["revoked"]) == 5
+
+
 # ---------------------------------------------------------------- the principal and namespaces
 
 

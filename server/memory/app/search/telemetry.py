@@ -12,6 +12,7 @@ from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
@@ -74,6 +75,11 @@ def _build_trace_row(
     except Exception:  # noqa: BLE001 — fail closed: no consent answer, no query
         may_log_query = False
     return {
+        # When the search was served, not when the row lands: the insert runs after the
+        # response, and an erasure's census counts the rows stamped up to the second it was
+        # recorded, so a row stamped on landing could land after its step ran and go
+        # uncounted.
+        "ts": naive_utc_now(),
         "org": input.org,
         "namespace": input.namespace,
         "agent": input.agent,

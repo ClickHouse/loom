@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS
 from server.erasure.store import memory_names, pg_spellings, predicates, steps_pg
 from server.erasure.store.predicates import names_user, resolver_pattern
@@ -146,6 +147,44 @@ def test_a_value_that_lowers_to_a_spelling_adds_its_fold_under_c() -> None:
 def test_a_capital_ascii_letter_beyond_ascii_is_matched_too() -> None:
     """The Kelvin sign lowers to an ASCII k, which the fold under "C" leaves as it is."""
     assert pg_spellings.widened(["kim@x.io"], ["Kim@x.io"]) == ["kim@x.io", "Kim@x.io"]
+
+
+def _like(text: str, pattern: str) -> bool:
+    """Whether `text` is LIKE `pattern`, as Postgres reads it: `_` is one character, `%` any
+    run, and a backslash makes the next character itself."""
+    parts, chars = [], iter(pattern)
+    for c in chars:
+        if c == "\\":
+            parts.append(re.escape(next(chars)))
+        else:
+            parts.append({"_": ".", "%": ".*"}.get(c, re.escape(c)))
+    return re.fullmatch("".join(parts), text, re.DOTALL) is not None
+
+
+def _folds_into(text: str) -> bool:
+    """Whether `text` folded under "C" (`ascii_lower`) matches the pattern of the spelling
+    `str.lower()` lowers it to, or is that spelling when it has none."""
+    spelling, fold = text.lower(), ascii_lower(text)
+    pattern = pg_spellings.like_pattern(spelling)
+    return fold == spelling if pattern is None else _like(fold, pattern)
+
+
+def test_a_pattern_keeps_every_text_that_lowers_to_its_spelling() -> None:
+    """Each text that `str.lower()` lowers to a spelling, folded under "C", matches the
+    spelling's pattern, or is the spelling itself when it has none: checked for every
+    character with a lower case of its own, the Kelvin sign (lower case `k`) and the dotted
+    capital I (two characters in lower case) among them. A character LIKE reads as a
+    wildcard stands only for itself."""
+    for c in map(chr, range(sys.maxunicode + 1)):
+        if c.lower() != c:
+            assert _folds_into(f"a{c}b"), hex(ord(c))
+    kelvin = "\u212aemal.\u0130nce@x.io"
+    assert kelvin.lower() == "kemal.i\u0307nce@x.io" and len(kelvin) < len(kelvin.lower())
+    assert _folds_into(kelvin)
+    assert pg_spellings.like_pattern("王伟_1%\\@é.io") == "王伟\\_1\\%\\\\@_.io"
+    assert not _like("王伟x1y\\@é.io", "王伟\\_1\\%\\\\@_.io")
+    # No character of it is one another lowers to: each text lowering to it folds to it.
+    assert pg_spellings.like_pattern("王伟_1%\\@x.io") is None
 
 
 class _WideConn:

@@ -50,6 +50,7 @@ from server.memory.api.models_search import (
 )
 from server.memory.app import (
     decision_filters,
+    disclosure,
     labels,
     per_item_marks,
     private_notes,
@@ -398,6 +399,14 @@ def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | No
     )
 
 
+async def _label_views(org: str, rows: Sequence[MemoryRow]) -> dict[str, LabelView | None]:
+    """Each row's label view by memory id, the page's disclosure facts read together first
+    (`disclosure.prime_row_facts`)."""
+    lapses: labels.Lapses = {}
+    await disclosure.prime_row_facts(org, rows)
+    return {str(r.memory_id): await labels.view_of(org, r, lapses, disclosable=True) for r in rows}
+
+
 async def _handle_memory_list(
     input: MemoryListInput,
     decision_filter: DecisionFilter | None,
@@ -527,8 +536,7 @@ async def _handle_memory_list(
         input, identity, tag_filter, _served, scope, namespace_version, ids, decision_filter
     )
     preview_chars = _preview_chars(input)
-    lapses: labels.Lapses = {}
-    label_views = {str(r.memory_id): await labels.view_of(input.org, r, lapses) for r in rows}
+    label_views = await _label_views(input.org, rows)
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -1412,7 +1420,7 @@ async def handle_memory_bulk_get(
     # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
     # conflict verdict is left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
-    lapses: labels.Lapses = {}
+    label_views = await _label_views(input.org, rows)
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
@@ -1421,7 +1429,7 @@ async def handle_memory_bulk_get(
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),
-            label=await labels.view_of(input.org, r, lapses),
+            label=label_views[str(r.memory_id)],
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)

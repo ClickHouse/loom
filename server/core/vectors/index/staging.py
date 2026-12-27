@@ -1,13 +1,16 @@
 """The statements the index build sends on a plane's staging table (`IndexSpec`) that are
 the same for every plane: the table's active parts by partition, the mutation that builds
 a partition's graphs and its state since a read of ClickHouse's clock beside whether the
-partition's parts hold their graphs, the swap of a partition into the index table, and
-the namespaces that hold staging rows. The plane's store sends the ones that read its
-source table (`build.IndexStore`), and picks each one's table by `BuildReads`.
+partition's parts hold their graphs, the swap of a partition into the graph table the
+namespace's index is placed in, and the namespaces that hold staging rows. The plane's
+store sends the ones that read its source table (`build.IndexStore`), and picks each
+one's table by `BuildReads`.
 
 A partition id is checked to be hexadecimal before a mutation or a swap names it
 (`checked_ids`, the check the stores and the erasure step make too), and every table
-name is the spec's, never a request's.
+name is the spec's, never a request's. Every graph table of a class has the staging
+table's partition key, so a staging partition replaces the partition of its id in any
+of them.
 """
 
 from __future__ import annotations
@@ -72,12 +75,12 @@ def materialize_sql(spec: IndexSpec) -> str:
     )
 
 
-def replace_sql(spec: IndexSpec) -> str:
-    """The staging table's parts of one partition, graphs and all, in place of the index
-    table's partition of the same id: one atomic swap that searches never see half
-    done."""
+def replace_sql(spec: IndexSpec, table: str) -> str:
+    """The staging table's parts of one partition, graphs and all, in place of the
+    partition of the same id of `table`, one of the spec's graph tables: one atomic swap
+    that searches never see half done. Raises for any other table."""
     return (
-        f"ALTER TABLE {spec.index_table} REPLACE PARTITION ID {{pid:String}} "
+        f"ALTER TABLE {spec.checked_table(table)} REPLACE PARTITION ID {{pid:String}} "
         f"FROM {spec.staging_table}"
     )
 
@@ -92,7 +95,7 @@ def staged_sql(spec: IndexSpec) -> str:
 
 
 class BuildReads(NamedTuple):
-    """A store's statements that read or fill one table, the index table or its staging
+    """A store's statements that read or fill one table, a graph table or the staging
     table: the table, what a lacked row is, the fill, the partition ids and one stored
     key."""
 
@@ -104,17 +107,20 @@ class BuildReads(NamedTuple):
 
 
 class WalkReads(NamedTuple):
-    """A store's `BuildReads` of the index table and its staging table, by whether the
-    table is the staging table, and the same for a namespace whose rows expire, whose
-    read of lacked rows and fill leave out the rows past their expiry."""
+    """A store's `BuildReads` of each of its graph tables and its staging table, by
+    table, and the same for a namespace whose rows expire, whose read of lacked rows and
+    fill leave out the rows past their expiry."""
 
-    plain: Mapping[bool, BuildReads]
-    expiring: Mapping[bool, BuildReads]
+    plain: Mapping[str, BuildReads]
+    expiring: Mapping[str, BuildReads]
 
-    def of(self, staged: bool, days: int = 0) -> BuildReads:
-        """The statements on the staging table with `staged`, else the index table, in a
-        namespace whose rows expire `days` after their `created_at` (0: never)."""
-        return (self.expiring if days else self.plain)[staged]
+    def of(self, table: str, days: int = 0) -> BuildReads:
+        """The statements on `table` in a namespace whose rows expire `days` after their
+        `created_at` (0: never); raises ValueError for a table the store has none of."""
+        reads = (self.expiring if days else self.plain).get(table)
+        if reads is None:
+            raise ValueError(f"no build statements on {table}")
+        return reads
 
 
 def checked_ids(table: str, ids: Iterable[str]) -> list[str]:
@@ -197,14 +203,16 @@ async def materialize_state(
     }
 
 
-async def replace(spec: IndexSpec, pid: str, *, ch: _CHClient | None = None) -> None:
-    """Move the staging table's partition `pid` into the index table, in place of the
-    index table's partition of that id, within `FILL_SECONDS`: the build stamps the swap
-    as a fill."""
+async def replace(spec: IndexSpec, pid: str, *, table: str, ch: _CHClient | None = None) -> None:
+    """Move the staging table's partition `pid` into the graph table `table`, in place
+    of its partition of that id, within `FILL_SECONDS`: the build stamps the swap as a
+    fill."""
     (pid,) = checked_ids(spec.staging_table, [pid])
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            replace_sql(spec), params={"pid": pid}, settings={"max_execution_time": FILL_SECONDS}
+            replace_sql(spec, table),
+            params={"pid": pid},
+            settings={"max_execution_time": FILL_SECONDS},
         )
 
 

@@ -40,6 +40,7 @@ import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../
 import { useStore } from "../../lib/state";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
+import { DisclosureSetting } from "./DisclosureSetting";
 import { ExplainAccess } from "./ExplainAccess";
 import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
@@ -78,13 +79,15 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * may change its exclusion list: the legal holds that name it, who reads its copies, the
  * principals its bot mapping reads them as, its retention with the way to change it, and
  * the one list of what it excludes, with each exclusion rule and the opt-out reaction a
- * Slack source has, then how its documents were retired when the server answers it. Where
- * the source keeps an exclusion list, an excluded document is let back in through
- * `letInButton`. The place's administrator, and a platform administrator, ask there why a
- * person can or cannot read an item (`ExplainAccess`). The place's administrator sets there
- * the age past which a per-item source's copies are rechecked with the source before they
- * are shown (`RecheckAge`), and the source's environment tier with the override a namespace
- * admin recorded, whose reason the server shows them alone (`TierSetting`).
+ * Slack source has, then how its documents were retired when the server answers it. A
+ * namespace admin sets who may publish rows drawn from a mirrored source's items
+ * (`DisclosureSetting`). Where the source keeps an exclusion list, an excluded document is
+ * let back in through `letInButton`. The place's administrator, and a platform
+ * administrator, ask there why a person can or cannot read an item (`ExplainAccess`). The
+ * place's administrator sets there the age past which a per-item source's copies are
+ * rechecked with the source before they are shown (`RecheckAge`), and the source's
+ * environment tier with the override a namespace admin recorded, whose reason the server
+ * shows them alone (`TierSetting`).
  */
 export function Access({
   org,
@@ -239,6 +242,10 @@ export function Access({
         <PrivacySummary detail={detail} onEdit={onEditPrivacy} />
       ) : (
         cascade && <p className="text-sm text-text-muted">{cascade}</p>
+      )}
+      {/* A namespace admin's: who may publish rows drawn from a mirrored source's items. */}
+      {caller.admin && detail.access === "mirrored" && detail.disclosure !== undefined && (
+        <DisclosureSetting org={org} namespace={namespace} name={detail.name} value={detail.disclosure} />
       )}
       {exclusions && (
         <section>
