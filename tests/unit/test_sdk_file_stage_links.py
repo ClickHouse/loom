@@ -605,3 +605,145 @@ def test_both_word_orders_check_every_pattern_component(pattern, ok, first):
     q = prefix + " " + _ROUTE.replace("reader", "matcher")
     assert local and local.shortlist(q, expected_commit=_HEAD) == ((_PUT, _GET) if ok else ())
     assert catalog.source_paths_for(q, expected_commit=_HEAD) == (tuple(sources) if ok else ())
+
+
+_FILTER = {
+    _LIB: """mod build;
+mod apply;
+pub enum Mode { Exact, Mask, Other }
+pub struct Filter { mode: Mode, group: u32, lane: Option<u32> }
+pub struct Record { group: u32, lane: u32 }
+impl Filter {
+    pub fn parse(text: &str) -> Self {
+        build::create(text)
+    }
+    pub fn matches(&self, record: &Record) -> bool {
+        apply::accept(self, record)
+    }
+}
+""",
+    "src/build.rs": """use crate::{Filter, Mode};
+pub(crate) fn create(text: &str) -> Filter {
+    let lane = text.parse().ok();
+    Filter { mode: Mode::Mask, group: 3, lane }
+}
+""",
+    "src/apply.rs": """use crate::{Filter, Mode, Record};
+pub(crate) fn accept(f: &Filter, record: &Record) -> bool {
+    match f.mode {
+        Mode::Exact | Mode::Mask => same(f, record),
+        Mode::Other => false,
+    }
+}
+fn same(f: &Filter, record: &Record) -> bool {
+    if f.group != record.group { return false; }
+    if let Some(n) = f.lane {
+        if n != record.lane { return false; }
+    }
+    true
+}
+""",
+}
+_OBSERVED = (
+    "Both 3.1 and 3.8 satisfy my 3.* rule. How does the parser encode the mask, "
+    "and what does the matcher use to decide whether to compare the lane field?"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OBSERVED,
+        "3.2 and 3.6 match the 3.x pattern. How does the parser represent the mask "
+        "and what does the matcher use to determine whether to check the lane?",
+    ],
+)
+@pytest.mark.parametrize("condition", ["n != record.lane", "record.lane != n"])
+@pytest.mark.parametrize("prior", ["f.group != record.group", "record.group != f.group"])
+def test_the_reported_pattern_reaches_the_optional_comparison(query, condition, prior):
+    sources = dict(_FILTER)
+    sources["src/apply.rs"] = (
+        sources["src/apply.rs"]
+        .replace("n != record.lane", condition)
+        .replace("f.group != record.group", prior)
+    )
+    catalog = _catalog(sources)
+    reads = []
+    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(sources)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: reads.append(1) or sources, expected_commit=_HEAD),
+    ):
+        assert view
+        assert not view.shortlist(query, expected_commit="b" * 40)
+        assert view.shortlist(query, expected_commit=_HEAD) == ("src/build.rs", "src/apply.rs")
+    assert reads == [1]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("3.1", "4.1"),
+        ("3.8", "3.1"),
+        ("3.*", "3.1"),
+        ("3.*", "3.*.*"),
+        ("3.*", "3.q"),
+        ("satisfy", "violate"),
+        ("my 3.* rule", "my 3.* settings"),
+        ("my 3.* rule", "my 3.* rule after a retry"),
+        ("matcher", "parser"),
+        ("matcher", "reader"),
+        ("encode", "delete"),
+        ("compare", "ignore"),
+        ("mask", "lane"),
+        ("whether to", "whether not to"),
+        ("lane field", "lane field or rank"),
+    ],
+)
+def test_conflicting_stage_observations_do_not_request_the_checkout(old, new):
+    catalog = _catalog(_FILTER)
+    assert not catalog.source_paths_for(_OBSERVED.replace(old, new), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("if n != record.lane { return false; }", "let _ = (n, record.lane);"),
+        ("n != record.lane", "n != record.group"),
+        ("n != record.lane", "f.group != record.lane"),
+        ("f.group != record.group", "record.group != other.group"),
+        ("f.group != record.group", "record.group != f.region"),
+        ("return false; }\n    }", "let _ = false; }\n    }"),
+        (
+            "Mode::Exact | Mode::Mask => same(f, record)",
+            "Mode::Mask => true, Mode::Exact => same(f, record)",
+        ),
+        ("Mode::Mask =>", "Mode::Mask if false =>"),
+        ("same(f, record)", "same(record, f)"),
+        ("Some(n) = f.lane", "Some(n) = other.lane"),
+        ("if let Some", "let record = other; if let Some"),
+    ],
+)
+def test_a_field_mention_or_another_variant_cannot_establish_a_decision(old, new):
+    sources = dict(_FILTER)
+    assert old in sources["src/apply.rs"]
+    sources["src/apply.rs"] = sources["src/apply.rs"].replace(old, new)
+    local = _catalog(sources).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+
+
+def test_the_observed_variant_must_belong_to_one_shared_enum():
+    sources = dict(_FILTER)
+    sources[_LIB] += "pub enum Profile { Mask }\n"
+    for path, before in (("src/build.rs", "let lane ="), ("src/apply.rs", "true\n}")):
+        sources[path] = "use crate::Profile;\n" + sources[path].replace(
+            before, "let _ = Profile::Mask;\n    " + before
+        )
+    local = _catalog(sources).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("name", ["parse", "accept", "same"])
+def test_the_observed_comparison_requires_current_spans(name):
+    local = _catalog(_FILTER, stale=name).with_sources(_FILTER, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)

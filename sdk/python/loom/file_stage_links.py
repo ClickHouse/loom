@@ -51,8 +51,9 @@ _COMPARISON = re.compile(
 )
 _NUMBER = r"[0-9]+(?:\.[0-9]+)*"
 _OPERANDS = rf"(?:both )?(?P<left>{_NUMBER}) and (?P<right>{_NUMBER})"
+_KIND = r"(?:condition|constraint|format|pattern|requirement|rule|template)"
 _PATTERN = (
-    r"(?:the |an? )?(?:condition|constraint|format|pattern|requirement|rule|template) "
+    rf"(?:the |an? )?{_KIND} "
     r"(?P<pattern>(?:[0-9]+|[a-z*])(?:\.(?:[0-9]+|[a-z*]))+)"
 )
 _INPUTS = re.compile(
@@ -60,20 +61,39 @@ _INPUTS = re.compile(
     rf"(?P<verb>[a-z]+)(?: {_PATTERN})?"
 )
 _PATTERN_FIRST = re.compile(rf"why (?:does|can|would) {_PATTERN} (?P<verb>[a-z]+) {_OPERANDS}")
+_OBSERVED = re.compile(
+    rf"{_OPERANDS} (?:match|satisfy) (?:(?:my|our|the|an?) )?"
+    rf"(?P<pattern>{_NUMBER}\.[x*]) {_KIND}\. "
+)
+_REPRESENT = re.compile(rf"how does {_ROLE} (?:encode|represent|store|record) {_DETAIL}")
+_DECIDE = re.compile(
+    rf"what does {_ROLE} use to (?:decide|determine) whether to (?:compare|check) {_DETAIL}"
+)
 _Key = tuple[str, str]
+
+
+class _Request(NamedTuple):
+    first: str
+    second: str
+    left: str
+    right: str
+    decision: bool = False
 
 
 class Stage(NamedTuple):
     path: str
     words: frozenset[tuple[bytes, bytes]]
+    decisions: frozenset[tuple[bytes, bytes, bytes]]
 
 
 def _compares(text: str, roles: tuple[str, str]) -> bool:
     if example := _COMPARISON.fullmatch(text):
         return _root(example[1]) + "er" in roles
     inputs = _INPUTS.fullmatch(text) or _PATTERN_FIRST.fullmatch(text)
-    if not inputs or _root(inputs["verb"]) + "er" not in roles:
-        return False
+    return bool(inputs and _root(inputs["verb"]) + "er" in roles and _fits(inputs))
+
+
+def _fits(inputs: re.Match[str]) -> bool:
     if inputs["left"] == inputs["right"]:
         return False
     if inputs["pattern"]:
@@ -102,7 +122,7 @@ def _bind(text: str, subject: str | None = None) -> tuple[str, str] | None:
     return None
 
 
-def _request(query: str) -> tuple[str, str, str, str] | None:
+def _request(query: str) -> _Request | None:
     if len(query) > 256:
         return None
     query = query.replace("’", "'")
@@ -111,7 +131,12 @@ def _request(query: str) -> tuple[str, str, str, str] | None:
     lower = query.lower()
     text = " ".join(lower.split()).rstrip(".?")
     preface = ""
-    if text.startswith(("why ", "what ")):
+    observed = _OBSERVED.match(text)
+    if observed:
+        if not _fits(observed):
+            return None
+        text = text[observed.end() :]
+    elif text.startswith(("why ", "what ")):
         preface, _, text = text.partition("? ")
     command = re.match(r"(?:please )?(?:trace|follow|explain) ", text)
     if not command and not text.startswith("how "):
@@ -122,8 +147,16 @@ def _request(query: str) -> tuple[str, str, str, str] | None:
     if start:
         text = text[start.end() :]
     for split in (_THROUGH if start else _JOIN).finditer(text):
-        a = _bind(text[: split.start()], start["detail"] if start else None)
-        b = _bind(text[split.end() :])
+        left, right = text[: split.start()], text[split.end() :]
+        if not observed:
+            a = _bind(left, start["detail"] if start else None)
+            b = _bind(right)
+        else:
+            origin, decision = _REPRESENT.fullmatch(left), _DECIDE.fullmatch(right)
+            if not origin or not decision or decision["role"] != "matcher" or command:
+                continue
+            a = origin["role"], _root(origin["detail"])
+            b = decision["role"], _root(decision["detail"])
         if not a or not b or a[0] == b[0] or a[1] == b[1]:
             continue
         if (
@@ -134,7 +167,7 @@ def _request(query: str) -> tuple[str, str, str, str] | None:
             or (preface and not _compares(preface, (a[0], b[0])))
         ):
             return None
-        return a[0], b[0], a[1], b[1]
+        return _Request(a[0], b[0], a[1], b[1], bool(observed))
     return None
 
 
@@ -186,7 +219,7 @@ def can_stage(catalog: FileCatalog, query: str, paths: tuple[str, ...]) -> bool:
         return False
     entries = _entries(catalog)
     return (
-        any(role == request[0] and (owner, request[1]) in entries for owner, role in entries)
+        any(role == request.first and (owner, request.second) in entries for owner, role in entries)
         and _parser() is not None
     )
 
@@ -196,17 +229,21 @@ def stage_paths(
 ) -> tuple[str, ...]:
     if not stages or not (request := _request(query)):
         return ()
-    first, second, a, b = request
-    clues = {digest(a), digest(b)}
+    a, b = digest(request.left), digest(request.right)
     pairs = set()
     for (owner, role), left in stages.items():
-        if role != first or (owner, second) not in stages:
+        if role != request.first or (owner, request.second) not in stages:
             continue
-        right = stages[owner, second]
+        right = stages[owner, request.second]
         if not left or not right or left.path == right.path:
             return ()
-        if not clues <= {word for word, _ in left.words & right.words}:
+        shared = left.words & right.words
+        if not {a, b} <= {word for word, _ in shared}:
             return ()
+        if request.decision:
+            enums = [enum for word, enum in shared if word == a]
+            if len(enums) != 1 or (a, enums[0], b) not in right.decisions:
+                return ()
         pairs.add((left.path, right.path))
     return _locations(query, next(iter(pairs))) if len(pairs) == 1 else ()
 
@@ -460,6 +497,88 @@ def _linked(
     return _evidence(key, receiver, mod, root, digest)
 
 
+def _optional_fields(node: Node, left: str, right: str) -> set[str]:
+    """A present field must control a rejection against its peer on the other input."""
+    body = node.child_by_field_name("body")
+    fields = set()
+    if not body or _text(node.child_by_field_name("return_type")) != "bool":
+        return set()
+    for statement in _items(body):
+        text = " ".join(_text(statement).split())
+        if prior := re.fullmatch(r"if (\w+)\.(\w+) != (\w+)\.\2 \{ return false; \}", text):
+            if {prior[1], prior[3]} != {left, right}:
+                break
+            continue
+        check = re.fullmatch(
+            r"if let Some\((\w+)\) = (\w+)\.(\w+) \{ if "
+            r"(?:\1 != (\w+)\.\3|(\w+)\.\3 != \1) \{ return false; \} \}",
+            text,
+        )
+        if not check or check[1] in ("_", left, right) or check[2] != left:
+            break
+        if (check[4] or check[5]) != right:
+            break
+        fields.add(check[3])
+    return fields
+
+
+def _decisions(
+    mod: _Module, seen: set[str], digest: Callable[[str], bytes]
+) -> frozenset[tuple[bytes, bytes, bytes]]:
+    """Bind a variant to its own comparison helper, not a sibling match arm."""
+    found = set()
+    remaining = 32
+    checked: dict[str, set[str]] = {}
+    for name in seen:
+        words, calls = mod.facts[name]
+        if not calls or not any(enum for _, enum in words):
+            continue
+        fn = mod.functions[name]
+        params = _text(fn.child_by_field_name("parameters"))
+        args = re.fullmatch(r"\((\w+): &\w+, (\w+): &\w+\)", params)
+        body = fn.child_by_field_name("body")
+        if not args or not body or _text(fn.child_by_field_name("return_type")) != "bool":
+            continue
+        left, right = args.groups()
+        steps = list(_items(body))
+        if left == right or len(steps) != 1 or steps[0].type != "expression_statement":
+            continue
+        branch = steps[0].named_children[0]
+        arms = branch.child_by_field_name("body")
+        if not arms or branch.type != "match_expression":
+            continue
+        subject = re.fullmatch(r"(\w+)\.\w+", _text(branch.child_by_field_name("value")))
+        if not subject or subject[1] != left:
+            continue
+        taken: set[str] = set()
+        for arm in _items(arms):
+            pattern = _text(arm.child_by_field_name("pattern"))
+            if not re.fullmatch(r"\w+::\w+(?: \| \w+::\w+)*", pattern):
+                break
+            variants = set(pattern.split(" | ")) - taken
+            taken.update(variants)
+            value = _text(arm.child_by_field_name("value"))
+            call = re.fullmatch(r"(\w+)\((\w+), (\w+)\)", value)
+            if not call or call.groups()[1:] != (left, right):
+                continue
+            if call[1] not in calls or call[1] not in seen:
+                continue
+            target = mod.functions[call[1]]
+            if params != _text(target.child_by_field_name("parameters")):
+                continue
+            if call[1] not in checked:
+                checked[call[1]] = _optional_fields(target, left, right)
+            remaining -= len(checked[call[1]]) * len(variants)
+            if remaining < 0:
+                return frozenset()
+            for variant in variants:
+                enum, word = variant.split("::")
+                for field in checked[call[1]]:
+                    if (field, "") in mod.facts[call[1]][0]:
+                        found.add((digest(_root(word)), digest(enum), digest(_root(field))))
+    return frozenset(found)
+
+
 def _evidence(
     key: str, receiver: str, mod: _Module, root: _Module, digest: Callable[[str], bytes]
 ) -> Stage | None:
@@ -485,7 +604,7 @@ def _evidence(
                     words.add((digest(_root(word)), digest(enum)))
             following.extend(calls)
         todo = following
-    return Stage("src/" + receiver + ".rs", frozenset(words))
+    return Stage("src/" + receiver + ".rs", frozenset(words), _decisions(mod, seen, digest))
 
 
 ModuleLoader = Callable[[str], _Module | None]
