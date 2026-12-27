@@ -451,7 +451,37 @@ describe("its name and data", () => {
     expect(within(screen.getByRole("table")).getByText('["eu","west"]')).toBeInTheDocument();
   });
 
-  it("bounds its title in characters, as the server does, not in UTF-16 units", () => {
+  it("names a null or empty category and series, so no band, legend entry or cell goes without a name", async () => {
+    draw(
+      specOf(
+        "bar",
+        [
+          { x: "eu", y: 1, color: "gold" },
+          { x: null, y: 2, color: null },
+          { x: "", y: 3, color: "" },
+        ],
+        { x: "region", color: "plan" },
+      ),
+    );
+    expect(tickTexts("x")).toEqual(["eu", "(empty)", "(empty)"]);
+    const legend = screen.getByRole("list", { name: "plan" });
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["gold", "(empty)"]);
+    await userEvent.click(screen.getByRole("button", { name: SHOW_DATA }));
+    const rows = [...screen.getByRole("table").querySelectorAll("tbody tr")].map((tr) =>
+      [...tr.children].map((c) => c.textContent),
+    );
+    expect(rows).toEqual([
+      ["eu", "1", "gold"],
+      ["(empty)", "2", "(empty)"],
+      ["(empty)", "3", "(empty)"],
+    ]);
+  });
+
+  it("bounds its title in characters, as the server counts them, not in UTF-16 units", () => {
     const titled = (title: string) => ({ ...specOf("bar", MONTHS), title });
     expect(chartModel(titled("📈".repeat(200)))?.title).toBe("📈".repeat(200));
     expect(chartModel(titled("📈".repeat(201)))).toBeNull();

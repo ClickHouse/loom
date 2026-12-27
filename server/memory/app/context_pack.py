@@ -954,6 +954,9 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
 
 
 async def _pack_profile(st: _PackState) -> None:
+    """The profile section: the render serves, counts and names the sections that carry
+    per-item entries under the pack's per-item scope, so the answer's `include_per_item`
+    entry counts what it left out and names the caller's own such sections it served."""
     input = st.input
     if not st.wanted("profile"):
         return
@@ -2994,7 +2997,7 @@ _PACK_SECTIONS: tuple[str, ...] = (
     "runs",
 )
 # The sections whose reads count what the request's per-item scope leaves out.
-_COUNTING_SECTIONS = ("memory_stack", "knowledge")
+_COUNTING_SECTIONS = ("profile", "memory_stack", "knowledge")
 # The sections a `reviewed_only` pack never serves: every one but the memory search, whose
 # check filters its rows. Listings and other planes hold no review by another person and
 # are cut before a filter could run.

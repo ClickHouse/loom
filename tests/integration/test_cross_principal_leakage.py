@@ -2582,6 +2582,89 @@ async def test_a_decision_mined_from_another_namespaces_meeting_links_it_only_fo
         assert (decision, "decided_in") in {(e["to"], e["relation"]) for e in graph["edges"]}
 
 
+@pytest.mark.usefixtures("ch_target_required")
+async def test_answer_decision_link_leakage(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A team revises a company decision under the same key, both mined in this process.
+    An answer of a reader of both namespaces follows `memory.chain` from the company's
+    decision to the team's revision, reads it where its node names and cites it there. An
+    answer of a reader of the company namespace alone is sent no node, edge or count of the
+    revision, and nothing it shows or its model was sent holds the revision's words, its
+    namespace or its version; its citation is the company's decision."""
+    from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
+    from tests.integration import _scripted_answer_asgi as scripted
+    from tests.integration import _versions as v
+
+    org, tag = unique_org("leak-decision-answer"), uuid.uuid4().hex[:6]
+    company, team = f"co-{tag}", f"priv-{tag}"
+    _mined_decisions(monkeypatch, linked=(company, team))
+
+    def person(namespaces: list[str], subject: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=["viewer"],
+            subject=subject,
+            is_service_account=False,
+            session_id=uuid.uuid4().hex,
+            ttl_seconds=1800,
+        )
+
+    both, company_only = person([company, team], "bea"), person([company], "cal")
+    key, now = v.key(), datetime.now(UTC).replace(microsecond=0)
+    question = "How many times do writes retry?"
+    chain = ("loom_memory_chain", {"memory_key": key, "direction": "both"})
+    async with scripted.served(monkeypatch) as client:
+        await v.mine(org, company, "notes/plan.md", v.doc(v.THREE), at=now - timedelta(days=3))
+        await v.mine(org, team, "notes/review.md", v.doc(v.FIVE), at=now - timedelta(days=1))
+        version = {ns: str((await v.head(org, ns, key)).version) for ns in (company, team)}
+
+        read = await scripted.run_case(
+            client,
+            monkeypatch,
+            both,
+            company,
+            [
+                scripted.Turn(calls=[("loom_search", {"query": "writes retry"})]),
+                scripted.Turn(calls=[chain]),
+                scripted.Turn(calls=[("loom_memory_get", {"memory_key": key, "namespace": team})]),
+                f"Five times, since the team's review [memory:{key}@v{version[team]}].",
+            ],
+            question=question,
+            namespaces=[team],
+        )
+        (chained,) = read.results("loom_memory_chain")
+        revisions = [e for e in chained["edges"] if e["relation"] == "revises"]
+        assert [e.get("from_namespace") for e in revisions] == [team], chained
+        (cited,) = read.checked["citations"]
+        assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, team, key), cited
+        assert cited["decision"]["version"] == version[team]
+
+        alone = await scripted.run_case(
+            client,
+            monkeypatch,
+            company_only,
+            company,
+            [
+                scripted.Turn(calls=[("loom_search", {"query": "writes retry"})]),
+                scripted.Turn(calls=[chain]),
+                scripted.Turn(calls=[("loom_memory_get", {"memory_key": key})]),
+                f"Three times [memory:{key}@v{version[company]}].",
+            ],
+            question=question,
+            namespaces=[],
+        )
+        (chained,) = alone.results("loom_memory_chain")
+        assert not [e for e in chained["edges"] if e["relation"] in CHAIN_RELATIONS], chained
+        assert chained["not_shown"] == 0
+        (cited,) = alone.checked["citations"]
+        assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, company, key)
+        assert alone.checked["decision_history"] == []
+        for trace in (team, "five times", version[team]):
+            assert trace not in alone.wire, trace
+
+
 async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_out(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
@@ -2738,6 +2821,57 @@ def test_knowledge_source_list_unresolved(control_plane_url, mint_test_token, ch
 
     for named in ({"org": org, "unresolved": True}, {"unresolved": True}):
         assert answered(named, eng) == answered(named, nobody)
+
+
+def test_knowledge_source_list_unresolved_lapsed(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`knowledge.source.list` with `unresolved`, over check rows that carry a removal
+    which lapsed. An admin of `eng` who does not read the removed namespace is shown no
+    count and no sample of a link whose row carries it, and a target only rows hidden from
+    it hold counts unresolved under the link's own address, while one a plain row holds
+    stays resolved; an admin who reads the removed namespace is shown the hidden link and
+    the held target resolved, so the report is no empty read."""
+    from tests.integration._sources import seed_source
+
+    base, tag, nonce = control_plane_url, uuid.uuid4().hex[:6], _canary()
+    org = unique_org("leak-unresolved-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    seed_source(ch_client, org, eng, "tracker")
+    entry = lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    hidden = f"issue://example/{nonce}"
+    held = f"https://wiki.example.com/{tag}/held"
+    plain = f"https://wiki.example.com/{tag}/plain"
+    rows = [
+        _check_row(org, eng, f"kb://{tag}/a.md", hidden, "unresolved", [])
+        | {"reach_removed": [entry]},
+        _check_row(org, eng, f"kb://{tag}/a.md", held, "resolved", [eng])
+        | {"holder_removed": [entry]},
+        _check_row(org, eng, f"kb://{tag}/b.md", plain, "resolved", [eng]),
+    ]
+    ch_client.insert(
+        "loom.link_target_checks", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    at = {"org": org, "namespace": eng, "unresolved": True}
+    # A list may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    def report(token: str) -> tuple[dict[str, Any], str]:
+        r = _post(base, token, "knowledge.source.list", at)
+        assert r.status_code == 200, r.text[:300]
+        (entry_of,) = r.json()["sources"]
+        return entry_of["unresolved"], r.text
+
+    admin = mint_test_token(org=org, namespaces=[eng], roles=["admin"], subject="ada")
+    shown, text = report(admin)
+    assert (shown["links"], shown["unresolved"]) == (2, 1), shown
+    assert [a for g in shown["groups"] for a in g["samples"]] == [held]
+    assert nonce not in text and removed not in text, text[:300]
+    both = mint_test_token(org=org, namespaces=[eng, removed], roles=["admin"], subject="ivy")
+    inside, _ = report(both)
+    assert (inside["links"], inside["unresolved"]) == (3, 1), inside
+    assert [a for g in inside["groups"] for a in g["samples"]] == [hidden]
 
 
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
@@ -23718,6 +23852,84 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
     assert counted == {"service_accounts": "1 added", "delegation_consents": "1 added"}
 
 
+def test_an_audit_row_whose_subject_leaves_a_name_out_answers_no_row_hash(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A row's `row_hash` covers its stored subject. T's default label names K and J, then
+    J alone, and `audit.list` answers the two `namespace.label_settings` rows to a viewer
+    of T who reads J and not K with K left out: both answer `row_hash` as `''`, at the time
+    and request id the org admin's rows carry. The controls: the org admin, who reads K,
+    gets the 64 hex characters of each, and the viewer gets T's other rows, whose subjects
+    are answered as stored, with the hash the org admin gets."""
+    event = "namespace.label_settings"
+    org, tag = unique_org("label-hash"), uuid.uuid4().hex[:6]
+    t, k, j = (f"{name}-{tag}" for name in ("team", "board", "finance"))
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    viewer = person(f"val-{tag}@example.com", [t, j], "viewer")
+
+    def register(namespace: str, **fields: Any) -> dict[str, Any]:
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject, **fields}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    for namespace in (t, k, j):
+        register(namespace)
+    acl_change_adopted()
+    for default_label in ([k, j], [j]):
+        dry = register(t, default_label=default_label, dry_run=True)
+        value = str(dry["label_preview"]["preview_sha256"])
+        assert register(t, default_label=default_label, preview_sha256=value)["registered"]
+        acl_change_adopted()
+
+    def listed(token: str, who: str) -> httpx.Response:
+        """`audit.list`'s 200 to `token` for T's rows, once it holds both label changes
+        and a registration: a row lands after its call answers."""
+        got: list[httpx.Response] = []
+
+        def both() -> bool:
+            body = {"org": org, "namespace": t, "limit": 100}
+            got.append(_past_own_pace(control_plane_url, token, "audit.list", body))
+            if got[-1].status_code != 200:
+                return False
+            events = [row["event_type"] for row in got[-1].json()["rows"]]
+            return events.count(event) == 2 and "namespace.register" in events
+
+        wait_until(both, max_wait=30, interval=0.5, description=f"{who} reads T's rows")
+        return got[-1]
+
+    def hashes(answer: httpx.Response) -> dict[tuple[str, str, str], str]:
+        """Each row's `row_hash` by its event, time and request id."""
+        rows = answer.json()["rows"]
+        return {(r["event_type"], r["ts"], r["request_id"]): r["row_hash"] for r in rows}
+
+    # The viewer first: every row it is answered is in the org admin's later answer.
+    scoped = listed(viewer, "the viewer of T")
+    assert k not in scoped.text, scoped.text[:300]
+    whole = hashes(listed(boss, "the org admin"))
+    # The positive control: the org admin reads every row with its hash.
+    assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in whole.values()), whole
+    changes = [key for key in whole if key[0] == event]
+    assert len(changes) == 2
+    served = hashes(scoped)
+    assert [served[key] for key in changes] == ["", ""]
+    # The viewer's other rows are answered as stored, with the hash the row stores.
+    others = {key: h for key, h in served.items() if key[0] != event}
+    assert "namespace.register" in {key[0] for key in others}
+    assert others == {key: whole[key] for key in others}
+
+
 def test_a_label_settings_audit_row_names_only_the_label_namespaces_its_reader_reads(
     control_plane_url: str, mint_test_token
 ) -> None:
@@ -27133,3 +27345,49 @@ def test_a_public_clients_page_and_consent_name_no_restricted_namespace_of_its_c
     held = _live_consent(org, bot, lee.email)
     assert held is not None and [ns for ns, _ in held.roles] == [n]
     assert r not in json.dumps(jwt.decode(token, options={"verify_signature": False}))
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_clients_refresh_never_continues_under_another_orgs_registration(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """The client's URL registered in org A and in org B, each to a bot of its own. A person
+    of org B approves B's bot through it; once org B no longer registers the URL (its bot
+    disabled), the client's refresh is refused `delegation_required` with no token, on an
+    answer that names neither org A nor its bot or namespace, though org A still registers
+    the URL, and no consent of the person's is recorded in org A."""
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org_a, org_b = unique_org("leak-pc-refresh-a"), unique_org("leak-pc-refresh-b")
+    ns_a, ns_b, bot_a, bot_b = f"desk-a-{tag}", f"desk-b-{tag}", f"pra{tag}", f"prb{tag}"
+    url = host.publish(f"journal-{tag}")
+    # Before each org's first call: the server reads its directory once and keeps it.
+    for org, ns in ((org_a, ns_a), (org_b, ns_b)):
+        _open_namespace(org, ns)
+    pat = _password_person(org_b, "pat")
+    _grant(org_b, ns_b, pat.email, "viewer", by="owner@example.com")
+    _public_client_bot(base, mint_test_token, org_a, bot_a, url, [ns_a])
+    _public_client_bot(base, mint_test_token, org_b, bot_b, url, [ns_b])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(pat)
+    assert page.status_code == 200 and f"<b>{bot_b}</b> of {org_b}" in page.text, page.text[:600]
+    tokens = flow.tokens(flow.approve(page))
+    assert tokens["refresh_token"], tokens
+
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    disabled = _post(base, operator, "admin/bots.disable", {"name": bot_b})
+    assert disabled.status_code == 200 and disabled.json()["disabled"] is True, disabled.text
+    refused = flow.refresh(tokens["refresh_token"])
+    assert refused.status_code == 400, refused.text[:300]
+    answer = refused.json()
+    assert (answer["error"], answer["reason"]) == ("invalid_grant", "delegation_required")
+    assert "access_token" not in answer
+    for trace in (org_a, bot_a, ns_a):
+        assert trace not in refused.text, trace
+    assert _live_consent(org_a, bot_a, pat.email) is None

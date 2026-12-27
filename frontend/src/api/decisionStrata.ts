@@ -1,6 +1,6 @@
 // The decision sample client: a namespace's measurement task of mined decisions, which an
 // admin draws, reads, reports on and closes (`decisionSample`), and the sampled items a
-// writer claims, labels, adjudicates and gives back (`decisionLabel`). Mirrors
+// writer claims, reads, labels, adjudicates and gives back (`decisionLabel`). Mirrors
 // server/knowledge/api/models_decision_strata.py; imported by path, so it loads with the
 // Review queue's Decisions tab, the Regression suites page and Health, not at
 // boot.

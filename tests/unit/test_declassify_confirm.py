@@ -330,6 +330,11 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
     async def store_edit(now: Any, row: Any, *a: Any, **kw: Any) -> None:
         stored.append(now.source_uri)
 
+    owners: list[tuple[str, str, int]] = []
+
+    async def relabel_owner(org: str, ns: str, uri: str, label: Any) -> None:
+        owners.append((ns, uri, int(label["label_set_id"])))
+
     async def record_write(*a: Any, **kw: Any) -> None:
         return None
 
@@ -341,8 +346,12 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
     monkeypatch.setattr(writes.source_claims, "heads_under_claim", heads_under_claim)
     monkeypatch.setattr(writes.document_gate, "admit", admit)
     monkeypatch.setattr(writes, "_store_edit", store_edit)
+    monkeypatch.setattr(writes.item_links_write, "relabel_owner", relabel_owner)
     out = await _confirm()
     assert (out.count, out.declassified, stored) == (3, 2, ["notes/1.md", "notes/3.md"])
+    # Fails when a document relabelled in place keeps the rows it owns under its old label.
+    narrowed = set_ids.set_id(("hr#0",))
+    assert owners == [("team~derived", f"notes/{i}.md", narrowed) for i in (1, 3)]
     ((_, subject),) = world["audit"]
     assert subject["rows"] == {"document": ["d1", "d3"]}
 

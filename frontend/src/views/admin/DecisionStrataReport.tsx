@@ -27,8 +27,9 @@ export const FIGURES: readonly (readonly [keyof OriginFigures, string])[] = [
   ["lineage_recall", "Lineage recall"],
 ];
 
-/** A figure's state as a badge: a pass, below the gate, over too few items to compare
- *  (which never alerts), or not measured (the miner stated none of the field). */
+/** A figure's state as a badge: a pass, below the gate, or over too few items to compare
+ *  (which never alerts). Not measured shows only on a report stored before every people
+ *  field could be corrected. */
 const STATES: Record<FigureState, { text: string; state: BadgeState }> = {
   pass: { text: "Pass", state: "success" },
   fail: { text: "Below the gate", state: "danger" },

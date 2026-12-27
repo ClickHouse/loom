@@ -17,6 +17,7 @@ from fastapi import HTTPException
 
 from server.core import governance_journal, label_scope, naming, request_work
 from server.core.errors import GovernanceOutboxUnavailable
+from server.core.per_item_scope import Rows
 from server.memory import store as mr
 from server.memory.api.models_crud import (
     MemoryDeleteInput,
@@ -159,6 +160,72 @@ async def test_a_delete_retires_what_follows_the_key(
         ("summaries", SHADOW),
         ("vectors", SHADOW),
     ]
+
+
+X = "x@example.com"
+# x's kept label: an item and x's kept entry.
+KEPT = LabelSet(("r1#0", label_scope.kept_entry(X)), (), "person", "person")
+
+
+def _kept_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request reads as x, and reads x's kept label set, which the shadow holds."""
+    kept = KEPT.label_set_id
+    shadows = {SHADOW: (kept,)}
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        request_work.note_admitted(shadows, {})
+        return label_scope.LabelScope(
+            targets=targets, shadows=shadows, kept={SHADOW: frozenset({kept})}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+
+
+@pytest.mark.parametrize("beside", [True, False])
+async def test_a_kept_delete_beside_the_shared_version_keeps_what_follows_the_key(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, beside: bool
+) -> None:
+    """Fails when x's delete of their kept procedure, beside the shared version every other
+    reader reads, clears the key's run ledger or judges the summaries that cite the key:
+    the shared version they rest on is unchanged. Only the kept version's vectors go. With
+    no other version left, the ledger and the summaries go with it, as for any delete."""
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_procedure("check the logs", "page the owner"))
+    shared = _live(store)[NS]
+    kept = {
+        **shared,
+        "namespace": SHADOW,
+        "version": int(shared["version"]) + 1,
+        "label_set_id": KEPT.label_set_id,
+        "input_namespaces": list(KEPT.entries),
+    }
+    store.insert("loom.memory", [kept])
+    if not beside:
+        gone = datetime(2030, 1, 1, tzinfo=UTC)
+        store.insert("loom.memory", [{**shared, "version": kept["version"], "tombstoned_at": gone}])
+    _kept_scope(monkeypatch)
+    retired = _retired(monkeypatch)
+
+    async def live_keys(org: str, namespace: str, keys: list[str], **_kw: Any) -> set[str]:
+        return {k for k in keys if _live(store, k)}
+
+    monkeypatch.setattr(mr, "live_source_keys", live_keys)
+    out = await mem.handle_memory_delete(
+        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
+    )
+    assert out.tombstoned is True
+    if beside:
+        assert {ns: r["version"] for ns, r in _live(store).items()} == {NS: shared["version"]}
+        assert retired == [("vectors", SHADOW)]
+        assert (out.dependents_tombstoned, out.dependents_downgraded) == (0, 0)
+    else:
+        assert _live(store) == {}
+        assert sorted(retired) == [
+            ("procedure_runs", NS),
+            ("summaries", SHADOW),
+            ("vectors", SHADOW),
+        ]
 
 
 def _row(namespace: str, memory_type: str = "semantic", **cols: Any) -> mr.MemoryRow:
@@ -633,7 +700,9 @@ async def test_under_postgres_a_set_is_held_to_the_head_it_is_not_served(
     monkeypatch.setattr(mr, "get_by_key", scoped)
     monkeypatch.setattr(conflicts, "start_write_config", lambda *_a: None)
     monkeypatch.setattr(write, "_key_holder", no_holder)
-    _cfg, head, _holder, pair, label = await write._set_fetch_existing(_body("mine"), None)
+    _cfg, head, _holder, pair, label, _compared = await write._set_fetch_existing(
+        _body("mine"), None
+    )
     assert (pair.served, pair.hidden, label) == (None, (hidden,), None)
     assert head is hidden
     row = {"pinned": False, "version": hidden.version + 1, "content_sha256": "b" * 64}

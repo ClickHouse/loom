@@ -139,6 +139,7 @@ import { docsText } from "../lib/docsText";
 import { isOwnPlace, kindOf } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { roleOnNamespace } from "../lib/namespaceRole";
+import { isOpAbsent } from "../lib/opAbsent";
 import { PRIVATE_TAG } from "../lib/privateNotes";
 import { ACCESS_LOADING, callReason, canCallPage, codeMember } from "../lib/callReason";
 import {
@@ -4267,7 +4268,7 @@ const APPLY_EVERYWHERE_REASONS: Partial<Record<string, string>> = {
 /** What a refused apply everywhere says, or null for an error the toast words itself. */
 function applyEverywhereRefusal(e: unknown): string | null {
   if (!(e instanceof ApiError)) return null;
-  if (e.status === 404) return "Apply everywhere is not on this server yet; try again after the upgrade.";
+  if (isOpAbsent(e)) return "Apply everywhere is not on this server yet; try again after the upgrade.";
   if (e.status !== 409) return null;
   if (e.code === "PRECONDITION_FAILED") return "This memory changed since it was read; reload it.";
   if (e.code === "PINNED_CONFLICT")

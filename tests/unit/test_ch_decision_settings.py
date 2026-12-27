@@ -263,11 +263,13 @@ from server.memory.app import (
     decision_lineage_write,
     decision_people_read,
     decision_purge,
+    decision_sample,
     decision_versions_read,
     declassify,
     derived_erasure,
     entity_person_erasure,
     labels,
+    link_ends,
     person_identity,
     run_reads,
     speaker_decisions,
@@ -277,14 +279,17 @@ from server.memory.domain.lineage import LineageEdge
 from server.memory.store import (
     Identity,
     MemoryRow,
+    WriterKey,
     decision_sources,
     entity_records,
+    hidden_keys,
     history,
     label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
     label_sets,
     review_gate,
+    withheld_writer_keys,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
@@ -631,6 +636,32 @@ async def _conversation_marks(client: _SettingsRecorder) -> None:
     # The recorder keeps a statement's first 120 characters, which end before the state
     # read's table: it is the one statement that selects a slot.
     assert any(sql.startswith("SELECT namespace, slot, value") for sql, _ in client.sent)
+
+
+async def _entry_list(client: _SettingsRecorder) -> None:
+    """The spellings a user erasure matches an entry of another caller's ledger row by,
+    read from the saga: the ties of the user's account in any state, the accounts that
+    hold each spelling, the verified aliases of that account and at its addresses, and
+    the accounts that decide an alias's admission. The recorder answers one account for
+    the user id and one verified alias of it, so all four are sent."""
+    record = client.query_all
+    account = {"owner_email": "ada", "contact_email": "ada@example.com"}
+    alias = {"org": "acme", "person": "ada", "address": "ada@old.example.com"}
+    alias |= {"origin": alias_rows.ADMIN, "state": alias_rows.VERIFIED, "version": 1}
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await record(sql, params, settings, **kw)
+        if "FROM loom.person_aliases" in sql:
+            return [alias]
+        return [account | {"active": True, "verified": True}]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        named = await saga_steps.naming_spellings("acme", "ada", ["ada"])
+    assert named == ["ada", "ada@example.com", "ada@old.example.com"]
+    assert len(client.sent) == 4
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -2057,6 +2088,24 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
 
 
+async def _decision_sample_rows(client: _SettingsRecorder) -> None:
+    """Whether a decision sample lists a precision item, or releases a claim on it: the
+    read of the sampled rows by id, which locates their keys and reads those keys' heads."""
+    read = client.query_all
+    located = {"agent": "loom-decisions", "user_id": "-", "session_id": "-", "memory_key": "k"}
+
+    async def rows(sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
+        await read(sql, params, **kwargs)
+        return [located] if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql else []
+
+    mid = "00000000-0000-0000-0000-000000000001"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", rows)
+        served = await decision_sample.served_decisions("acme", "policies", [("decision:k", mid)])
+    assert served == set()
+    assert len(client.sent) == 2, client.sent
+
+
 async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     """The reads that decide which rows a provider's terms purge with a decision and how:
     the edges into its key, a derived decision's own terms marks, the edges a wait between
@@ -2386,6 +2435,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
+    "decision sample rows": _decision_sample_rows,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
@@ -2699,6 +2749,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erased user's alias addresses": lambda c: alias_rows.addresses_of(
         "acme", ["ada", "ada@example.com"], c
     ),
+    # The accounts that hold each spelling of an erased user: which spellings name the user
+    # and nobody else, and so match an entry of another caller's ledger row.
+    "erased user's spelling holders": lambda c: alias_rows.holders_of(
+        "acme", ["ada", "ada@example.com"], c
+    ),
+    # The whole entry list, as the ledger step of a user erasure asks for it.
+    "erased user's entry list": _entry_list,
     # The org identity source's directory: whose account a record's primary is, the
     # directory aliases a retirement picks and the re-read that keeps one changed since.
     "directory record persons": lambda c: alias_rows.persons_of("acme", ["ada@example.com"]),
@@ -3625,6 +3682,23 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("acme", "team", "a", "-", "-", "k1")],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The rows an evidence export's links and chunks name decide which it leaves out, and
+    # the digests of the sessions a served link names which links are left out.
+    "hidden keys of exported evidence": lambda c: hidden_keys(
+        "acme",
+        "team",
+        ["k1", "k2"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "withheld parents of exported chunks": lambda c: withheld_writer_keys(
+        "acme",
+        "team",
+        [WriterKey("a", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "session digests named by served links": lambda c: _through(
+        link_ends, link_ends.withheld_digests("acme", "team", ["summary:s1"]), c
+    ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",
         "team",
@@ -3702,6 +3776,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A label's items, which decide whether a row whose label carries them is served, the
     # namespace each item's reach is checked on, and the sets that hold an item that left.
     "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    # The label sets of a key's heads a capped shadow's load did not reach: whether a head
+    # is a person's kept version, which no write removes in passing.
+    "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]

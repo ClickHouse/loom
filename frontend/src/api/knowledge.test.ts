@@ -289,8 +289,15 @@ describe("uploading a file", () => {
   });
 
   it("reads a server that predates knowledge.formats as listing nothing", async () => {
-    stubFetch(404, '{"detail":{"code":"NOT_FOUND"}}');
+    stubFetch(404, '{"detail":{"code":"UNKNOWN_OP","message":"no such operation"}}');
     await expect(knowledgeFormats(id)).resolves.toBeNull();
+  });
+
+  // Fails if a 404 that carries a code, which a server that serves the op answers, reads
+  // as a server that predates it.
+  it("rejects a knowledge.formats 404 that carries a code", async () => {
+    stubFetch(404, '{"detail":{"code":"NAMESPACE_NOT_FOUND","message":"no namespace team"}}');
+    expect((await rejection(knowledgeFormats(id))).code).toBe("NAMESPACE_NOT_FOUND");
   });
 });
 

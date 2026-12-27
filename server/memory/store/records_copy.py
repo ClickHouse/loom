@@ -19,22 +19,26 @@ from server.memory.store.pg_records import (
     _INSERT_HEAD,
     _SELECT_FIELD,
     _SELECT_HEAD,
+    _WRITER_LABEL,
     _field,
     _field_values,
     _head_values,
     _record,
+    _writer_label,
 )
 from server.memory.store.rows import next_version
 
 # ------------------------------------------------- the projection's pages and reads
 
-# The columns a copied head holds, as loom.memory_records holds them. record_id, schema_id
-# and memory_id stay UUID columns: an alias toString(record_id) AS record_id would shadow
-# the column in the WHERE.
+# The columns a copied head holds, as loom.memory_records holds them, and its label
+# columns, which a version closed from the row carries. record_id,
+# schema_id and memory_id stay UUID columns: an alias toString(record_id) AS record_id
+# would shadow the column in the WHERE.
 _COPIED_RECORD = (
     "record_id, org, namespace, schema_id, schema_name, memory_key, memory_id, "
     "identity_agent, user_id, session_id, record_json, status, valid_at, valid_to, version, "
-    "created_at, updated_at, tombstoned_at, source_class"
+    "created_at, updated_at, tombstoned_at, source_class, input_namespaces, label_set_id, "
+    "reach_removed, derived_from_run"
 )
 _COPIED_FIELD = (
     "org, namespace, record_id, field_name, field_type, value_string, value_number, "
@@ -220,8 +224,8 @@ async def copy_heads(
 ) -> int:
     """One page of the boot's copy of the active keyed records: each of `heads` inserted,
     a head Postgres already holds left as it is, and the `closed` versions of the other
-    active records of their heads in ready `record.publish` jobs, one for each (org,
-    namespace), since a job is an org's. The heads written."""
+    active records of their heads, each with its own label, in ready `record.publish`
+    jobs, one for each (org, namespace), since a job is an org's. The heads written."""
     if heads:
         await conn.executemany(
             _INSERT_HEAD + " ON CONFLICT DO NOTHING", [_head_values(h) for h in heads]
@@ -230,7 +234,8 @@ async def copy_heads(
     for row in closed:
         groups.setdefault((row["org"], row["namespace"]), []).append(row)
     for (org, namespace), rows in sorted(groups.items()):
-        payload = pg_records.encode_payload(rows)
+        bare, labels = pg_records.labels_beside(rows)
+        payload = pg_records.encode_payload(bare, labels=labels)
         await jobs.enqueue(org, pg_records.KIND, payload, namespace=namespace, conn=conn)
     return len(heads)
 
@@ -259,11 +264,13 @@ async def head_keys_since(after: datetime) -> list[tuple[str, str, str, str]]:
 async def heads_of_keys(
     org: str, namespace: str, keys: Sequence[tuple[str, str]], *, conn: Any = None
 ) -> dict[tuple[str, ...], pg_records.Prior]:
-    """The heads of the (schema_name, memory_key) pairs, with their field rows, by
-    `pg_records.head_key`; read in `conn` when given."""
+    """The heads of the (schema_name, memory_key) pairs, with their field rows and their
+    writers' labels (`pg_records._WRITER_LABEL`), by `pg_records.head_key`; read in `conn`
+    when given."""
     fetch = pg.fetch if conn is None else conn.fetch
     rows = await fetch(
-        f"SELECT {_SELECT_HEAD} FROM loom.records WHERE org = $1 AND namespace = $2 "
+        f"SELECT {_SELECT_HEAD}, w.* FROM loom.records r {_WRITER_LABEL} "
+        "WHERE org = $1 AND namespace = $2 "
         "AND (schema_name, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
         org,
         namespace,
@@ -283,7 +290,9 @@ async def heads_of_keys(
         for f in found:
             fields.setdefault(f["rid"], []).append(_field({k: f[k] for k in _FIELD[2:]}))
     return {
-        pg_records.head_key(r): pg_records.Prior(_record(r), fields.get(r["record_id"], []))
+        pg_records.head_key(r): pg_records.Prior(
+            _record(r), fields.get(r["record_id"], []), _writer_label(r)
+        )
         for r in rows
     }
 
@@ -293,24 +302,39 @@ async def republish(
     namespace: str,
     heads: Sequence[tuple[pg_records.Prior, int]],
     closed: Sequence[tuple[Mapping[str, Any], str | None]],
+    relabelled: Sequence[pg_records.Prior] = (),
 ) -> tuple[int, int]:
     """The reconcile's repair of one namespace, in one transaction under the keys' record
     locks, its rows in a ready `record.publish` job. Each of `heads` (with the newest
-    version the projection holds of it) is raised above that version and sent again,
-    unless a write replaced it since. Each `closed` version is sent unless its key's head
-    changed since the repair read it (it comes with that head's record id, None for none).
-    Returns the heads sent and the records closed."""
+    version the projection holds of it) is raised above that version and sent again with
+    its field rows and its writer's label, unless a write replaced it since. Each of
+    `relabelled` is sent again at its version with its field rows and its writer's label
+    as the key's head holds them now, unless a write replaced it since: both record tables
+    keep the last row inserted of a version under FINAL. Each `closed` version is sent
+    with its own label unless its key's head changed since the repair read it (it comes
+    with that head's record id, None for none). Returns the heads sent and the records
+    closed."""
     closed_keys = [_key_of(r) for r, _ in closed]
-    records: list[Mapping[str, Any]] = []
+    reread = closed_keys + [_key_of(p.record) for p in relabelled]
+    records: list[dict[str, Any]] = []
     fields: list[dict[str, Any]] = []
+    labels: dict[str, Mapping[str, Any] | None] = {}
     async with pg.transaction() as conn:
-        locked = [_key_of(p.record) for p, _ in heads] + closed_keys
+        locked = [_key_of(p.record) for p, _ in heads] + reread
         await pg_records.lock_keys(conn, org, namespace, locked)
-        if closed:
-            now = await heads_of_keys(org, namespace, closed_keys, conn=conn)
-            ids = {key: head.record["record_id"] for key, head in now.items()}
-            records += [r for r, seen in closed if ids.get(pg_records.head_key(r)) == seen]
+        now = await heads_of_keys(org, namespace, reread, conn=conn) if reread else {}
+        ids = {key: head.record["record_id"] for key, head in now.items()}
+        bare, own = pg_records.labels_beside(
+            [r for r, seen in closed if ids.get(pg_records.head_key(r)) == seen]
+        )
+        records += bare
+        labels.update(own)
         shut = len(records)
+        for prior in relabelled:
+            held = now.get(pg_records.head_key(prior.record))
+            read = (prior.record["record_id"], prior.record["version"])
+            if held is not None and (held.record["record_id"], held.record["version"]) == read:
+                _send(held, held.record["version"], records, fields, labels)
         for prior, above in heads:
             version = max(next_version(), above + 1)
             raised = await conn.fetchval(
@@ -321,27 +345,39 @@ async def republish(
                 prior.record["record_id"],
                 version,
             )
-            if raised is None:
-                continue  # replaced since the read: its writer's job carries it
-            record = {**prior.record, "version": version}
-            records.append(record)
-            fields += [
-                {
-                    **f,
-                    "org": org,
-                    "namespace": namespace,
-                    "schema_name": record["schema_name"],
-                    "record_id": record["record_id"],
-                    "version": version,
-                    "created_at": record["created_at"],
-                    "tombstoned_at": None,
-                }
-                for f in prior.fields
-            ]
+            if raised is not None:  # else replaced since the read: its writer's job carries it
+                _send(prior, version, records, fields, labels)
         if records:
-            payload = pg_records.encode_payload(records, fields)
+            payload = pg_records.encode_payload(records, fields, labels=labels)
             await jobs.enqueue(org, pg_records.KIND, payload, namespace=namespace, conn=conn)
     return len(records) - shut, shut
+
+
+def _send(
+    head: pg_records.Prior,
+    version: int,
+    records: list[dict[str, Any]],
+    fields: list[dict[str, Any]],
+    labels: dict[str, Mapping[str, Any] | None],
+) -> None:
+    """`head` at `version`, with its field rows and its writer's label, added to the
+    rows of a `record.publish` job."""
+    record = {**head.record, "version": version}
+    records.append(record)
+    labels[str(record["record_id"])] = head.label
+    fields.extend(
+        {
+            **f,
+            "org": record["org"],
+            "namespace": record["namespace"],
+            "schema_name": record["schema_name"],
+            "record_id": record["record_id"],
+            "version": version,
+            "created_at": record["created_at"],
+            "tombstoned_at": None,
+        }
+        for f in head.fields
+    )
 
 
 def _key_of(record: Mapping[str, Any]) -> tuple[str, str]:

@@ -14,10 +14,10 @@ token, before it is served (`record_replay`).
 
 Whether and where a call records is decided before its handler runs (`recording`), so a
 refusal that does not depend on the answer comes before the call changes anything. A call
-that writes (`content_writes.WRITES`) is never refused after its handler: its write has
+that writes (`content_writes.writes`) is never refused after its handler: its write has
 landed, and a client told to resend it would write again. Its record not stored marks its
 run keys incomplete, whoever made it, and its reply is served. Any other content call is
-a read, an audited one or one above the viewer role included.
+a read, a dry run of a write, an audited one and one above the viewer role included.
 
 Nothing is written unless every live replica runs the table's migration (`gate`): an
 older replica's erasure has no step for it, so a row written while one serves could outlive
@@ -99,9 +99,9 @@ from server.memory.domain.run_reads import (
 from server.memory.store import run_reads as store
 from server.memory.store import run_reads_pg
 from server.observability import metrics, run_context
+from server.operations import content_writes
 from server.operations.base import Role
 from server.operations.content import returns_content
-from server.operations.content_writes import WRITES
 from server.settings import settings
 from server.settings.catalog import token_run_window_cap_s
 
@@ -442,8 +442,9 @@ class Recording:
     org and writer, the identity of its rows, the audience its reads are served for, the
     run keys they go under, the caller's own session run that has no begin row yet ('' for
     none), whose begin row goes with the first read recorded under it, the writer identity
-    key its item reads go under ('' while items are not recorded, `writer_key`), and the
-    person they are read as (`person_read_as`)."""
+    key its item reads go under ('' while items are not recorded, `writer_key`), the
+    person they are read as (`person_read_as`), and whether the call writes
+    (`content_writes.writes`)."""
 
     org: str
     principal: Principal
@@ -453,6 +454,7 @@ class Recording:
     begins: str = ""
     writer: str = ""
     person: str = ""
+    writes: bool = False
 
 
 async def recorded_writer(
@@ -516,7 +518,8 @@ async def recording(
                 room=run_reads_pg.NAMESPACE_ROOM,
             )
     person = person_read_as(auth) if writer and auth is not None else ""
-    return Recording(org, p, ident, audience, tuple(keys), begins, writer, person)
+    writes = content_writes.writes(op.name, input_obj)
+    return Recording(org, p, ident, audience, tuple(keys), begins, writer, person, writes)
 
 
 async def record_reply(
@@ -526,13 +529,13 @@ async def record_reply(
     leaves, as `recording` decided. A read whose record was not stored raises
     `RunLabelUnavailableError` for a bot that can write; a person's is served once each
     run key is marked incomplete, and refused when no marker lands either. A call that
-    writes (`content_writes.WRITES`) has written by now: its record not stored marks the
+    writes (`content_writes.writes`) has written by now: its record not stored marks the
     run keys, whoever made it, and its reply is served. An answer too large to read its
     namespaces from refuses a bot that can write as a request to narrow (`refuse`). Each
     item it serves is recorded too (`items_of`); one whose item reads could be neither
     recorded nor marked lost is refused, a person's too."""
     if served.unknown:
-        await _failed(rec, op, "served_unknown", item_keys=await _lost_item_keys(rec))
+        await _failed(rec, "served_unknown", item_keys=await _lost_item_keys(rec))
         return
     await _record_served(rec, op, namespace, served, answer)
 
@@ -571,7 +574,7 @@ async def _record_served(
     try:
         names = served_names(op, namespace, served, answer) | set(checked)
     except AnswerTooLarge:
-        await _failed(rec, op, ANSWER_TOO_LARGE, item_keys=await _lost_item_keys(rec))
+        await _failed(rec, ANSWER_TOO_LARGE, item_keys=await _lost_item_keys(rec))
         return
     if replay:
         await _replayed(rec.org, served, names)
@@ -579,12 +582,12 @@ async def _record_served(
         # A handler that noted no row may still have served one of each shadow its label
         # scopes let in: every set the request reads there.
         served.fallback_shadows.update(served.admitted)
-    await _record(rec, op, names, served)
+    await _record(rec, names, served)
 
 
 # The answer fields that hold every row a reply of these content ops serves: a keyed
-# read's `found`, the items of a search, a history or a timeline. An answer whose fields
-# are all empty served no row (`_served_none`).
+# read's `found`, the items of a search, a history or a timeline, the sections of a
+# profile. An answer whose fields are all empty served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
     "memory.search": ("results", "taken_up_results", "private_results"),
@@ -592,6 +595,7 @@ _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.timeline": ("events",),
     "knowledge.get": ("found",),
     "knowledge.search": ("results", "rows", "facet_counts", "glossary"),
+    "profile.render": ("labels",),
 }
 
 
@@ -622,7 +626,7 @@ async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
         served.capped.setdefault(shadow, set()).update(entries)
 
 
-async def _record(rec: Recording, op: Operation, names: set[str], served: Served) -> None:
+async def _record(rec: Recording, names: set[str], served: Served) -> None:
     """Store `names`, and what the label columns of the rows of `served` add
     (`label_entries`), as the reads of `rec`'s run keys, and each item served (`items_of`,
     a served task or run line's included) under the keys its reads go under
@@ -649,7 +653,7 @@ async def _record(rec: Recording, op: Operation, names: set[str], served: Served
             served.items |= await items_of(rec.org, Served(), served.item_sets)
         items = await items_of(rec.org, served, item_sets) if item_keys else set()
     except namespace_labels.LabelStateUnavailable as e:
-        await _failed(rec, op, "label_state", e, item_keys=item_keys)
+        await _failed(rec, "label_state", e, item_keys=item_keys)
         return
     reader = _reader(p, ident)
     # Every erasure step that deletes these rows moves this: a user or session erasure
@@ -682,7 +686,7 @@ async def _record(rec: Recording, op: Operation, names: set[str], served: Served
         await _store(rows, [*(row for _, row in item_rows), *lost])
     except RunReadsUnavailable as e:
         marked = item_keys if item_rows or lost else ()
-        await _failed(rec, op, "store_unavailable", e, item_keys=marked)
+        await _failed(rec, "store_unavailable", e, item_keys=marked)
         return
     for pair in fresh:
         _seen.put(seen[pair], True)
@@ -1163,7 +1167,6 @@ def _row(
 
 async def _failed(
     rec: Recording,
-    op: Operation,
     cause: metrics.RunReadsIncompleteReason,
     error: BaseException | None = None,
     *,
@@ -1173,10 +1176,11 @@ async def _failed(
     served once each run key is marked incomplete and each key its item reads go under
     (`item_keys`) marked `item_incomplete`. A read whose markers do not land either is
     refused, a person's too, with cause `items` when item reads were lost; a call that
-    wrote is served unmarked. Each served reply is counted by cause and by whether its
+    wrote (`Recording.writes`) is served unmarked; a dry run, which made none of the
+    write's changes, is a read. Each served reply is counted by cause and by whether its
     runs were marked."""
     p = rec.principal
-    wrote = op.name in WRITES
+    wrote = rec.writes
     if not wrote and p.rule == "bot":
         refuse(p, cause, error)
     try:

@@ -387,7 +387,7 @@ describe("Coverage, Not read, in a source's details", () => {
   const fetchMock = vi.fn(async (path: string, _init?: RequestInit) => {
     const json = (body: unknown, status: number, headers: Record<string, string> = {}) =>
       new Response(JSON.stringify(body), { status, headers });
-    if (path !== INSPECT) return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+    if (path !== INSPECT) return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
     if (inspected) return json(inspected, 200);
     return json({ detail: { code: "INTERNAL_ERROR", message: "internal error" } }, 500, { "X-Request-Id": "rq-7f3a" });
   });

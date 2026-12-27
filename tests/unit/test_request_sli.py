@@ -1592,6 +1592,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
+        # The writer check of a review queue list of the owner_inactive kind, which names
+        # whose account left: it refuses the whole list `writer_required` and serves no
+        # part of it without the check, and an unverified verdict refuses and marks.
+        ("server/memory/app/review_queue.py", "departed_owner_tags", cond),
         # The admin check that adds the suggestions naming an entity address to the first
         # page of its `entity.history`: an unread check leaves them out and marks (also
         # named in `degraded`: `identity: address_suggestions_unverified`).
@@ -1799,6 +1803,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # named in `degraded` (`memory.list: restore_refusals_unread`); `memory.restore` still
         # decides.
         ("server/memory/app/restore_marks.py", "_marked", never),
+        # The admin check of the stored versions a snapshot restore names, which verify a
+        # row's label: an unread grant refuses the whole restore 503 `derivation_pending`,
+        # which counts as the server's, and writes nothing.
+        ("server/memory/app/snapshot_rows.py", "_by_version", never),
         # A source is listed either way; this picks whether its pending changes and
         # exclusion rules are shown, which only an admin of the namespace sees.
         ("server/knowledge/app/source_controls.py", "is_admin", never),
@@ -1823,12 +1831,18 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/change_requests.py", "list_cards", never),
         # A labelled answer is listed either way; this picks whether its notes and cited
         # items are shown. An unread grant withholds them and is named in `degraded`
-        # (`identity: answer_reach_unverified`). A close it leaves unverified refuses with a
-        # 503 (BACKEND_UNAVAILABLE), which the request's row already counts as the server's.
+        # (`identity: answer_reach_unverified`).
+        ("server/assistant/app/feedback.py", "handle_assistant_feedback_list", never),
+        # A close it leaves unverified refuses with a 503 (BACKEND_UNAVAILABLE), which the
+        # request's row already counts as the server's.
         ("server/assistant/app/feedback.py", "_reach_of", never),
         # A person's `wrong` is stored either way; this picks whether review drafts are
         # filed in a cited item's namespace, which they are only where the labeler reads now.
         ("server/knowledge/app/reports.py", "_takes_drafts", never),
+        # A person's `correct` or `partly_correct` is stored either way; this picks whether the
+        # items cited in a namespace are credited, which they are only where the labeler
+        # reads now.
+        ("server/assistant/app/feedback.py", "_namespace_credits", never),
         # A gate (`CachedGate`) over a listing or a default the caller did not scope: the
         # namespaces a call reads, which MCP resolves on every call, an org-wide view's
         # repositories, and where an unaddressed search or call lands.

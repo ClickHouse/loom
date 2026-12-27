@@ -3833,7 +3833,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("memory.update", &[("entity_types", "")]),
-    ("memory.update_by_id", &[("entity_types", "")]),
+    (
+        "memory.update_by_id",
+        &[("entity_types", ""), ("per_item_outcome", "")],
+    ),
     (
         "memory.bulk_set",
         &[
@@ -15231,6 +15234,13 @@ pub struct WayForward {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SharedUnchanged {
+    pub memory_id: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Withheld {
     pub reason: WithheldReason,
     pub message: String,
@@ -15242,6 +15252,8 @@ pub struct Withheld {
     pub items: Option<Vec<String>>,
     #[serde(default = "default_withheld_items_total")]
     pub items_total: Option<Integer>,
+    #[serde(default = "default_withheld_shared_unchanged")]
+    pub shared_unchanged: Option<SharedUnchanged>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16866,6 +16878,17 @@ pub enum CitationDecisionOwnerBasis {
     VSelf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "")]
+    Empty,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CitationDecision {
@@ -16894,6 +16917,8 @@ pub struct CitationDecision {
     pub owner_resolved: bool,
     #[serde(default = "default_citation_decision_version")]
     pub version: String,
+    #[serde(default = "default_citation_decision_state")]
+    pub state: CitationDecisionState,
     #[serde(default = "default_citation_decision_line")]
     pub line: String,
 }
@@ -17060,6 +17085,41 @@ pub struct Clarification {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum HistoryVersionState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HistoryVersion {
+    pub citation: Integer,
+    pub memory_key: String,
+    #[serde(default = "default_history_version_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_history_version_version")]
+    pub version: String,
+    #[serde(default = "default_history_version_said_at")]
+    pub said_at: String,
+    #[serde(default = "default_history_version_state")]
+    pub state: HistoryVersionState,
+    #[serde(default = "default_history_version_line")]
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionHistory {
+    #[serde(default = "default_decision_history_versions")]
+    pub versions: Vec<HistoryVersion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AssistantCompletionCostStatus {
     #[serde(rename = "reported")]
     Reported,
@@ -17168,6 +17228,8 @@ pub struct AssistantAskOutput {
     pub charts_dropped: Vec<ChartDropped>,
     #[serde(default = "default_assistant_ask_output_clarification")]
     pub clarification: Option<Clarification>,
+    #[serde(default = "default_assistant_ask_output_decision_history")]
+    pub decision_history: Vec<DecisionHistory>,
     #[serde(default = "default_assistant_ask_output_completion")]
     pub completion: Option<AssistantCompletion>,
     #[serde(default = "default_assistant_ask_output_namespaces_read")]
@@ -49253,9 +49315,13 @@ impl DecisionRecordInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionReviewOutput {
+    #[serde(default = "default_decision_review_output_audience")]
+    pub audience: Option<String>,
     pub changed: bool,
     pub memory_id: String,
     pub namespace: String,
+    #[serde(default = "default_decision_review_output_source_class")]
+    pub source_class: String,
     pub version: Integer,
     pub content_sha256: String,
     pub status: String,
@@ -49274,8 +49340,8 @@ pub struct DecisionReviewOutput {
     pub reopened: bool,
     #[serde(default = "default_decision_review_output_as_admin")]
     pub as_admin: bool,
-    #[serde(default = "default_decision_review_output_people")]
-    pub people: Option<DecisionPeopleOut>,
+    #[serde(default = "default_decision_review_output_stored_people")]
+    pub stored_people: Option<DecisionPeopleOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49469,6 +49535,12 @@ pub struct DecisionReviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -49510,10 +49582,17 @@ pub struct DecisionReviewInput {
         deserialize_with = "present_value"
     )]
     pub proposed_revision_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl DecisionReviewInput {
     pub fn new(memory_id: impl Into<String>, action: DecisionReviewInputAction) -> Self {
         Self {
+            audience: None,
             org: None,
             namespace: None,
             memory_id: memory_id.into(),
@@ -49523,7 +49602,16 @@ impl DecisionReviewInput {
             reason: None,
             note: None,
             proposed_revision_id: None,
+            include_per_item: None,
         }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -49555,6 +49643,14 @@ impl DecisionReviewInput {
     }
     pub fn proposed_revision_id(mut self, proposed_revision_id: impl Into<String>) -> Self {
         self.proposed_revision_id = Some(proposed_revision_id.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -104093,6 +104189,10 @@ pub struct ChainNode {
     pub hop: Integer,
     pub direction: ChainNodeDirection,
     pub rows: Vec<ChainRow>,
+    #[serde(default = "default_chain_node_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_chain_node_version_id")]
+    pub version_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104101,6 +104201,14 @@ pub struct ChainEdge {
     pub from_key: String,
     pub to_key: String,
     pub relation: String,
+    #[serde(default = "default_chain_edge_from_namespace")]
+    pub from_namespace: String,
+    #[serde(default = "default_chain_edge_to_namespace")]
+    pub to_namespace: String,
+    #[serde(default = "default_chain_edge_from_version")]
+    pub from_version: String,
+    #[serde(default = "default_chain_edge_to_version")]
+    pub to_version: String,
     #[serde(default = "default_chain_edge_author")]
     pub author: String,
     pub at: String,
@@ -124898,6 +125006,10 @@ impl MemoryUpdateInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryUpdateByIdOutput {
+    #[serde(default = "default_memory_update_by_id_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_memory_update_by_id_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     pub updated: bool,
     #[serde(default = "default_memory_update_by_id_output_new_version")]
     pub new_version: Integer,
@@ -124926,6 +125038,15 @@ pub enum MemoryUpdateByIdInputEvidenceClass {
     Reported,
     #[serde(rename = "inferred")]
     Inferred,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryUpdateByIdInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124998,6 +125119,12 @@ pub struct MemoryUpdateByIdInput {
         deserialize_with = "present_nullable"
     )]
     pub evidence_class: Option<Option<MemoryUpdateByIdInputEvidenceClass>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<MemoryUpdateByIdInputPerItemOutcome>,
 }
 impl MemoryUpdateByIdInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
@@ -125014,6 +125141,7 @@ impl MemoryUpdateByIdInput {
             relations: None,
             entity_types: None,
             evidence_class: None,
+            per_item_outcome: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -125082,6 +125210,13 @@ impl MemoryUpdateByIdInput {
     }
     pub fn evidence_class_null(mut self) -> Self {
         self.evidence_class = Some(None);
+        self
+    }
+    pub fn per_item_outcome(
+        mut self,
+        per_item_outcome: MemoryUpdateByIdInputPerItemOutcome,
+    ) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
         self
     }
     pub async fn send(
@@ -147287,6 +147422,8 @@ pub struct ProfileRenderOutput {
     pub total_chars: Integer,
     #[serde(default = "default_profile_render_output_labels")]
     pub labels: Vec<String>,
+    #[serde(default = "default_profile_render_output_applied")]
+    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171330,6 +171467,9 @@ fn default_withheld_items() -> Option<Vec<String>> {
 fn default_withheld_items_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_withheld_shared_unchanged() -> Option<SharedUnchanged> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_set_output_withheld() -> Option<Withheld> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -171764,6 +171904,9 @@ fn default_citation_decision_owner_resolved() -> bool {
 fn default_citation_decision_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_citation_decision_state() -> CitationDecisionState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_citation_decision_line() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -171814,6 +171957,27 @@ fn default_assistant_ask_output_charts_dropped() -> Vec<ChartDropped> {
 }
 fn default_assistant_ask_output_clarification() -> Option<Clarification> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_history_version_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_history_version_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_history_version_said_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_history_version_state() -> HistoryVersionState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_history_version_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_history_versions() -> Vec<HistoryVersion> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_ask_output_decision_history() -> Vec<DecisionHistory> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_assistant_usage_reasoning() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
@@ -177000,6 +177164,12 @@ fn default_decision_record_output_degraded() -> Vec<String> {
 fn default_decision_record_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_decision_review_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_review_output_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_review_output_review_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -177021,7 +177191,7 @@ fn default_decision_review_output_reopened() -> bool {
 fn default_decision_review_output_as_admin() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_decision_review_output_people() -> Option<DecisionPeopleOut> {
+fn default_decision_review_output_stored_people() -> Option<DecisionPeopleOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_review_queue_output_audience() -> Option<String> {
@@ -186223,6 +186393,24 @@ fn default_kind_assessment_by() -> String {
 fn default_chain_row_assessments() -> Vec<KindAssessment> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_chain_node_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_node_version_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_edge_from_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_edge_to_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_edge_from_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_edge_to_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_chain_edge_author() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -189342,6 +189530,12 @@ fn default_memory_update_output_idempotent_replay() -> String {
 fn default_memory_update_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_update_by_id_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_update_by_id_output_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_update_by_id_output_new_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -192146,6 +192340,9 @@ fn default_profile_render_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_profile_render_output_labels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_profile_render_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_profile_structured_output_audience() -> Option<String> {

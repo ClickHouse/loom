@@ -11,6 +11,11 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
+from server.assistant.domain.decision_history import (
+    HISTORY_GROUPS_MAX,
+    HISTORY_VERSIONS_MAX,
+    VersionState,
+)
 from server.assistant.domain.feedback import (
     MAX_LIST_LIMIT,
     MAX_NOTE_CHARS,
@@ -155,7 +160,8 @@ class AskOptions(BaseModel):
         default=None,
         description=(
             "Namespaces to read besides the home namespace (`@me`: your personal "
-            "collection); omitted reads its default answer set, [] the home namespace only."
+            "collection); omitted reads the home namespace's default answer set, [] the "
+            "home namespace only."
         ),
     )
     live: bool | None = Field(
@@ -290,10 +296,12 @@ class CitationDocSet(BaseModel):
 
 
 class CitationDecision(BaseModel):
-    """The decision a verified memory citation names, as the read it matched served it."""
+    """The decision a verified memory citation names, read off every read that holds its version."""
 
     origin: Origin = Field(
-        description="Where the decision came from: meeting, chat, document or recorded."
+        description=(
+            "Where the decision came from: meeting, chat, email, issue, document or recorded."
+        )
     )
     source_title: Annotated[str, CONTENT] = Field(
         default="",
@@ -356,11 +364,55 @@ class CitationDecision(BaseModel):
     version: str = Field(
         default="", description="The memory version the citation names, as a decimal string."
     )
+    state: VersionState = Field(
+        default="",
+        description=(
+            "Whether the version is the decision's current one or a later one superseded "
+            "it, as a memory.history read gives it; '' when no read the citation matched says."
+        ),
+    )
     line: Annotated[str, CONTENT] = Field(
         default="",
         description=(
             "The line every client shows; each name and title in it is folded to NFKC, "
             "without double quotes, semicolons or their look-alikes, and cut to 80 characters."
+        ),
+    )
+
+
+class HistoryVersion(BaseModel):
+    """One cited version of a decision in its change history."""
+
+    citation: int = Field(
+        ge=1, description="The 1-based number of the citation it rests on in `citations`."
+    )
+    memory_key: Annotated[str, CONTENT] = Field(description="The decision's memory key.")
+    namespace: str = Field(default="", description="The namespace the version was read in.")
+    version: str = Field(default="", description="The memory version cited, as a decimal string.")
+    said_at: str = Field(
+        default="", description="When the version's quote was said, ISO UTC; '' when unknown."
+    )
+    state: VersionState = Field(
+        default="", description="current or superseded, as its read gave it; '' when it did not."
+    )
+    line: Annotated[str, CONTENT] = Field(
+        default="",
+        description="The line every client shows: `Version <n>[, <state>]: <decision line>`.",
+    )
+
+
+class DecisionHistory(BaseModel):
+    """One decision's cited versions, in the order they were said.
+
+    The answer's citations name one decision by one memory key, or by keys a decision link
+    it read joins."""
+
+    versions: list[HistoryVersion] = Field(
+        default_factory=list,
+        max_length=HISTORY_VERSIONS_MAX,
+        description=(
+            "The versions in the order they were said, one with no said time last, at most "
+            f"{HISTORY_VERSIONS_MAX}."
         ),
     )
 
@@ -384,7 +436,7 @@ class AssistantCitation(BaseModel):
     # encodes as a JSON string's body (`quotes.held_form`); one a provider citation span
     # verified carries the read text the span cites. It sets no length bound: an MCP
     # answer fences it, and a fenced string runs longer than the text it holds.
-    quote: str = ""
+    quote: Annotated[str, CONTENT] = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""
@@ -549,10 +601,10 @@ class AssistantUsage(BaseModel):
 
 
 class AssistantCompletion(BaseModel):
-    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and
-    whether its run takes a label.
+    """How an answer ran, and whether its run takes a label.
 
-    Sent once the answer ended and its checks passed."""
+    Its cost, time, usage, steps, tool calls, ids and outcome, sent once the answer ended
+    and its checks passed."""
 
     cost_usd: float | None = Field(
         ge=0,
@@ -720,6 +772,12 @@ class ChartDropped(BaseModel):
     )
 
 
+DECISION_HISTORY_DESCRIPTION: Final = (
+    "The change history of each decision the answer cites two or more versions of, in the "
+    f"order of its first citation, at most {HISTORY_GROUPS_MAX}; empty by default."
+)
+
+
 # Why the outbound screen withheld an answer for an audience wider than its asker: `block`
 # (it found what the org keeps out of a shared audience) or `unavailable` (it could not
 # run); '' when it did not.
@@ -859,6 +917,11 @@ class AssistantAskOutput(AudienceEcho):
             }
         ],
     )
+    decision_history: list[DecisionHistory] = Field(
+        default_factory=list,
+        max_length=HISTORY_GROUPS_MAX,
+        description=DECISION_HISTORY_DESCRIPTION,
+    )
     completion: AssistantCompletion | None = Field(
         default=None,
         description="How the answer ran: its cost, time, usage, ids and outcome.",
@@ -916,9 +979,9 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
-    # Review drafts (knowledge reports on the items the answer cited) this submit filed or
-    # found, whatever their state, on the items still at their cited version in a
-    # namespace the labeler reads; 0 for any label but a person's wrong.
+    # Review drafts this submit filed or found, whatever their state, on the cited items that
+    # pass every check now: still at their cited version, in a namespace the labeler reads
+    # whose rules admit the call; 0 for any label but a person's wrong.
     drafts_opened: int = 0
     # True when the label waits for the home namespace's admins as an answer report.
     answer_report: bool = False

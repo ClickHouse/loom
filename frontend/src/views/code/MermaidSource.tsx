@@ -11,7 +11,7 @@ import { DIAGRAM_CAUSE_WORDS, TIER_WORDS } from "../../lib/diagramWords";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { focusViewHeading } from "../../lib/place";
 
 /** A Mermaid block GitHub draws when pasted in a comment. */
@@ -148,7 +148,7 @@ export function ChangeDiagram({ id, pr, auto }: { id: CodeId; pr: number; auto: 
     );
   if ("error" in read) {
     // A server that draws no diagrams yet shows nothing.
-    if (isOpAbsentNotMissing(read.error)) return null;
+    if (isOpAbsent(read.error)) return null;
     return (
       <div className="flex flex-wrap items-center gap-2 py-2 text-xs">
         <span className="text-danger">Couldn't draw the change diagram: {errorLine(read.error, { read: true })}</span>
@@ -176,7 +176,7 @@ export function CallsDiagram({ id, unit }: { id: CodeId; unit: CodeUnit }) {
   const diagram = read && "diagram" in read ? read.diagram : null;
   const which = `${unit.symbol} at ${unit.path}:${unit.start_line}`;
   // A server that draws no diagrams yet shows nothing, and the button pressed goes with it.
-  const absent = read !== null && "error" in read && isOpAbsentNotMissing(read.error);
+  const absent = read !== null && "error" in read && isOpAbsent(read.error);
   useLayoutEffect(() => {
     if (absent) landFocus(null);
   }, [absent]);

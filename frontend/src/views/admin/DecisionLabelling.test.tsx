@@ -297,7 +297,9 @@ describe("Decision labelling, writer", () => {
   });
 
   it("says once that the server lacks the op, and offers nothing", async () => {
-    vi.mocked(decisionLabel).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such op" }));
+    vi.mocked(decisionLabel).mockRejectedValue(
+      new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such op" }),
+    );
     page();
     expect(await screen.findByText(LABELLING_ABSENT)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Take sets" })).toBeNull();
@@ -1116,13 +1118,15 @@ describe("Decision labelling, admin", () => {
     for (const n of ["100", "12", "37", "3", "1"]) expect(within(meetings).getByText(n)).toBeInTheDocument();
     expect(screen.getByText(/^Reported/)).toBeInTheDocument();
     const figures = screen.getByRole("table", { name: "Meetings figures" });
-    const recall = within(figures).getByText("Decision recall").closest("[role=row], tr") as HTMLElement;
-    expect(within(recall).getByText("50%")).toBeInTheDocument();
-    expect(within(recall).getByText("35%–65%")).toBeInTheDocument();
-    expect(within(recall).getByText("20 of 40")).toBeInTheDocument();
-    expect(within(recall).getByText("Below the gate")).toBeInTheDocument();
-    expect(within(figures).getAllByText("Not measured").length).toBeGreaterThan(0);
-    expect(within(figures).getAllByText("Too few").length).toBeGreaterThan(0);
+    const row = (name: string) => within(within(figures).getByText(name).closest("[role=row], tr") as HTMLElement);
+    const recall = row("Decision recall");
+    expect(recall.getByText("50%")).toBeInTheDocument();
+    expect(recall.getByText("35%–65%")).toBeInTheDocument();
+    expect(recall.getByText("20 of 40")).toBeInTheDocument();
+    expect(recall.getByText("Below the gate")).toBeInTheDocument();
+    expect(row("Due precision").getByText("Not measured")).toBeInTheDocument();
+    for (const name of ["Decision-maker precision", "Lineage precision", "Lineage recall"])
+      expect(row(name).getByText("Too few")).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Figures by source" })).toHaveTextContent("acme-meetings");
     expect(screen.getByText("Loom's public stratum passed: Meetings.")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);

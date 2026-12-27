@@ -970,9 +970,9 @@ def _target_refusal() -> int:
         print(
             f"loom backup restore: {db} already holds {tables} tables: a restore goes into a "
             f"fresh database. Restore on another ClickHouse, or RENAME DATABASE {db} TO "
-            f"{db}_damaged, drop its KeeperMap tables, and keep it until the reconcile and "
-            f"the census pass. Only a database that a restore cut short wrote is dropped: "
-            f"DROP DATABASE {db} SYNC, then run it again",
+            f"{db}_damaged, drop its KeeperMap tables and materialized views, and keep it "
+            f"until the reconcile and the census pass. Only a database that a restore cut "
+            f"short wrote is dropped: DROP DATABASE {db} SYNC, then run it again",
             file=sys.stderr,
         )
         return 2

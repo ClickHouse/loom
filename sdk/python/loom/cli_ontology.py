@@ -62,7 +62,9 @@ facts stored under its aliases and inverse read as the relation; `--no-memory-fa
 it and `--inherit-memory-facts` returns to the org's choice where the org layer sets
 the relation, else to the seed's default, not used. A seed relation
 is hidden, never retired, and a decision relation (decided_in, supersedes, restates,
-revises) is never hidden.
+revises) is never hidden. `show` says when a relation is a decision relation, and when
+links do not read a relation as the namespace stores it because a spelling of it is a
+decision relation's, with what to change; `list` names such relations under its table.
 
 `verbs` lists the verbs the namespace's facts store that no term of its vocabulary holds,
 as stored (lemmatised), with how many facts and memories state each.
@@ -429,7 +431,8 @@ def add_parser(sub: Any) -> None:
     listing.add_argument(
         "--reach",
         action="store_true",
-        help="with --scope org: a REACH column, the namespaces that copy, hide or shadow each term",
+        help="with --scope org: a REACH column, the namespaces that copy, hide or shadow each "
+        "term the org layer holds a row of",
     )
     listing.add_argument(
         "--tree",
@@ -961,10 +964,11 @@ def render_list(
     reach: bool = False,
 ) -> str:
     """The table, then what keeps the namespace's terms from agents, when the answer's
-    `delivery` says so; with `tree`, the entity types in `tree_order`, each NAME indented
-    two spaces a parent type above it; with `counts`, an ENTITIES column after STATE; with
-    `reach` (an org list), a REACH column last: the namespaces that copy, hide or shadow
-    each term."""
+    `delivery` says so, and the relations links read a spelling of as a decision
+    relation's (`shadowed`); with `tree`, the entity types in `tree_order`, each NAME
+    indented two spaces a parent type above it; with `counts`, an ENTITIES column after
+    STATE; with `reach` (an org list), a REACH column last: the namespaces that copy, hide
+    or shadow each term the org layer holds a row of."""
     entries = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     if stale:
         entries = [e for e in entries if e.get("possibly_stale")]
@@ -1011,13 +1015,34 @@ def render_list(
             "raise the limit."
         )
     lines += [_line(w.get("text")) for w in answer.get("section_warnings") or ()]
+    if shadowed := [_line(e.get("name")) for e in entries if e.get("shadowed")]:
+        lines.append(
+            f"Links read a spelling of {', '.join(shadowed)} as one of Loom's decision "
+            "relations; `show` says what to change."
+        )
     return "\n".join(lines)
+
+
+# What `show` says of a decision relation.
+_RESERVED = "links under this name are written only by Loom, from decision lineage"
+# What `show` says of a relation links read otherwise than the namespace stores it
+# (`shadowed`): the namespace's copy of a decision relation's fields, and a relation one of
+# whose spellings is a decision relation's.
+_SHADOWED_RESERVED = (
+    "this namespace's own copy of the relation's fields; register the relation under another "
+    "name, point source profiles and schemas at that name, then drop the copy with `follow`"
+)
+_SHADOWED = (
+    "its name, inverse or an alias spells one of Loom's decision relations, which links read "
+    "in its place; register it under another name or give it another inverse or alias"
+)
 
 
 def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
     """Every field of a term that holds a value, one per line under its heading line; each
-    code ref with its state and what changed, the last confirmation, and `confirm`, the
-    confirm line of a possibly stale term."""
+    code ref with its state and what changed, the last confirmation, whether it is a
+    decision relation and why links do not read it as stored (`shadowed`), and `confirm`,
+    the confirm line of a possibly stale term."""
     lines = [f"{_kind_word(entry.get('kind'))} {_line(entry.get('name'))} ({status_word(entry)})"]
 
     def field(label: str, value: object) -> None:
@@ -1060,6 +1085,10 @@ def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
             copied = "copied here" if entry.get("copy_of") else "following its fields"
             field("origin", f"Loom's seed vocabulary, {copied}")
         field("changed", f"{entry.get('updated_at')} by {entry.get('created_by') or '-'}")
+    if entry.get("reserved"):
+        field("decision relation", _RESERVED)
+    if entry.get("shadowed"):
+        field("not read by links", _SHADOWED_RESERVED if entry.get("reserved") else _SHADOWED)
     for warning in entry.get("warnings") or ():
         field("warning", warning.get("text"))
     if confirm:
@@ -1909,8 +1938,10 @@ def _inherited_refusal(
 
 def _retire_note(args: argparse.Namespace, agent: Any, detail: Mapping[str, Any]) -> str:
     """The retire of the namespace's own relation that holds the spelling a
-    `relation_spelling_taken` refusal names, the way out its text gives; '' for another
-    refusal, and for a seed relation holding it, which is never retired."""
+    `relation_spelling_taken` refusal names, which frees the spelling: the way out the text
+    gives for a `set_inherited` refusal and for an inverse or alias taken from the seed, and
+    a second one beside the text's "choose another spelling" for a spelling the save sent;
+    '' for another refusal, and for a seed relation holding it, which is never retired."""
     other = str(detail.get("other") or "")
     if detail.get("reason") != "relation_spelling_taken" or not other:
         return ""
@@ -2733,9 +2764,10 @@ def _plan_refused(e: ValidationError, then: str = _REFUSAL_TEXT["plan_refused"])
     return _Stop(1, f"{said}; nothing was written: {then}")
 
 
-# A starter's terms have no usage notes, so they change extraction alone.
+# A starter's terms have no usage notes, so they change extraction alone. {them} is "it"
+# for one term written.
 _STARTER_REACH = (
-    "Extraction uses them within a minute; agents are told nothing new until a term has "
+    "Extraction uses {them} within a minute; agents are told nothing new until a term has "
     "usage notes."
 )
 # What --starter refuses beside it: a starter only adds terms the namespace does not hold.
@@ -2778,7 +2810,7 @@ def _starter_sentence(args: argparse.Namespace, agent: Any, answer: Mapping[str,
         else:
             which = f"{pending} of them are pending; accept them"
         return f"{said} {which} with `{command}`."
-    return f"{said} {_STARTER_REACH}"
+    return f"{said} {_STARTER_REACH.format(them='it' if written == 1 else 'them')}"
 
 
 def _apply_body(args: argparse.Namespace, namespace: str) -> dict[str, Any]:

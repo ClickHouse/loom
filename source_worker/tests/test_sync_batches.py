@@ -576,32 +576,70 @@ async def test_a_list_read_again_into_a_new_revision_spends_no_upload() -> None:
     assert batch_server.uploaded() == put_server.uploaded() == list("abcdefg")
 
 
-def _changed_at_no_revision() -> tuple[_Server, _Upstream]:
-    """Five copies of a mirrored source stored at no revision, whose documents changed
-    since and are listed at none."""
-    upstream = _Upstream({key: "text " + key for key in "abcde"}, page_size=5)
-    upstream.revisions = upstream.fetched_revisions = False
-    upstream.access = dict.fromkeys("abcde", _LIST)
-    server = _Server()
-    server.features, server.access, server.lag_bound_s = ["access_lists"], "mirrored", 3600
-    for key in "abcde":
-        server.hold(key, "", "text before")
-    return server, upstream
+def _at_no_revision(*, changed: bool, checked_at: str) -> Callable[[], tuple[_Server, _Upstream]]:
+    """Five copies of a mirrored source stored at no revision, of documents listed at
+    none: each holding an older text when `changed`, else the document's own, with its
+    list read at `checked_at` ('' for no time, a list due)."""
+
+    def scene() -> tuple[_Server, _Upstream]:
+        upstream = _Upstream({key: "text " + key for key in "abcde"}, page_size=5)
+        upstream.revisions = upstream.fetched_revisions = False
+        upstream.access = dict.fromkeys("abcde", _LIST)
+        server = _Server()
+        server.features, server.access, server.lag_bound_s = ["access_lists"], "mirrored", 3600
+        for key in "abcde":
+            text = "text before" if changed else "text " + key
+            server.hold(key, "", text, checked_at=checked_at)
+        return server, upstream
+
+    return scene
 
 
 async def test_a_changed_text_at_no_revision_spends_an_upload() -> None:
     """A mirrored turn that may send two uploads, of five documents whose copies hold no
-    revision and older text. Fails when a copy written again at no revision spends none
-    of the bound, as a list sent again at its copy's revision does in either lane: no
-    revision names the text a copy holds, so the turn would upload every changed
-    document past its bound."""
+    revision, older text and a list read when the upstream read it. Fails when a copy
+    written again at no revision spends none of the bound, as a list sent again at its
+    copy's revision does in either lane: no revision names the text a copy holds, so the
+    turn would upload every changed document past its bound."""
     (by_put, put_server, _), (by_batch, batch_server, _) = await _both_lanes(
-        _changed_at_no_revision, SyncLimits(documents_per_turn=2)
+        _at_no_revision(changed=True, checked_at=_LIST.checked_at),
+        SyncLimits(documents_per_turn=2),
     )
 
     assert by_batch.counts == by_put.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 2}
     assert by_batch.listing == by_put.listing == "partial"
     assert batch_server.uploaded() == put_server.uploaded() == ["a", "b"]
+
+
+async def test_a_list_due_at_no_revision_spends_no_upload_in_either_lane() -> None:
+    """A mirrored turn that may send two uploads, of five documents whose copies hold no
+    revision, the same text and a list due. A put writes each list to its copy alone and
+    answers `unchanged`, a batch writes the copy whole and answers `stored`. Fails when
+    the batching turn counts those against the bound: it would read at most two lists a
+    turn, and a large source's lists would age past what readers trust."""
+    (by_put, put_server, _), (by_batch, batch_server, _) = await _both_lanes(
+        _at_no_revision(changed=False, checked_at=""), SyncLimits(documents_per_turn=2)
+    )
+
+    assert by_put.counts == {**_NO_COUNTS, "listed": 5, "unchanged": 5}
+    assert by_batch.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 5}
+    assert by_batch.listing == by_put.listing == "complete"
+    assert batch_server.uploaded() == put_server.uploaded() == list("abcde")
+
+
+async def test_a_changed_text_at_no_revision_whose_list_is_due_spends_no_upload() -> None:
+    """A mirrored turn that may send two uploads, of five documents whose copies hold no
+    revision, older text and a list due. With no revision the worker cannot tell a list
+    sent again from a changed text, so it takes each upload for its list and both lanes
+    store all five. Fails when either lane counts them against the bound: their lists
+    would be read again only turns later, past what readers trust."""
+    (by_put, put_server, _), (by_batch, batch_server, _) = await _both_lanes(
+        _at_no_revision(changed=True, checked_at=""), SyncLimits(documents_per_turn=2)
+    )
+
+    assert by_batch.counts == by_put.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 5}
+    assert by_batch.listing == by_put.listing == "complete"
+    assert batch_server.uploaded() == put_server.uploaded() == list("abcde")
 
 
 @pytest.mark.parametrize("stop", ["over_cap", "over_budget"])

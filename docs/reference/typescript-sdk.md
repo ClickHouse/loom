@@ -361,7 +361,11 @@ server), the `quote` a doc, memory or live citation ends with
 ([quotes](../architecture/assistant.md#quotes)), and `decision`, a `CitationDecision`
 for a citation of a decision
 ([decision citations](../architecture/assistant.md#decision-citations); null for any
-other citation and from an older server)), and its `support` (`AssistantSupport`:
+other citation and from an older server)), its `decisionHistory`, one `DecisionHistory`
+per decision it cites two or more versions of, each `HistoryVersion` naming its
+`citation`'s 1-based number
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`[]` from an older server), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
 `AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL
@@ -448,9 +452,11 @@ caller's label, which takes no note. Send it once the answer's
 `completion.feedbackRecorded` is true. The label is stored under the person the token
 stands for (or acts for) and replaces their earlier label on the run. A run the caller
 cannot read, of another org, past retention or with no record throws the 404
-`RESOURCE_NOT_FOUND` of a missing run. A note longer than `completion.feedbackNoteChars`
-(the server's `answer_feedback_note_chars`, 2,000 by default) throws the 422 with `reason`
-`note_too_long` and the `limit`; it is never cut. It resolves to the server's output
+`RESOURCE_NOT_FOUND` of a missing run. A note longer than the server's
+`answer_feedback_note_chars` at submit (2,000 by default; `completion.feedbackNoteChars` is
+its value when the answer finished, so a later change of the setting can move the bound)
+throws the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
+resolves to the server's output
 (`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`,
 `recorded_at`, `drafts_opened`, the review drafts a person's `wrong` filed or found on the
 cited items, and `answer_report`, whether the label waits for the namespace's admins). An

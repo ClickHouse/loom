@@ -38,7 +38,9 @@ An `applied` entry:
 The `include_per_item` entry's `served` is `{items, rows}`: which per-item documents the
 read served (`none`, `admitted`) and which rows carrying per-item entries (`none`, `own`,
 `admitted`) ([which reads serve per-item
-content](../architecture/access-lists.md#which-reads-serve-per-item-content)). Its
+content](../architecture/access-lists.md#which-reads-serve-per-item-content)). It adds
+`own_sections`, the labels of the profile sections the caller wrote that carry per-item
+entries, when the read served any. Its
 `left_out` counts what a read that served those documents would gather before its page
 is cut. The count does not read their text, so it can differ from what a call that sends
 `true` gathers where that read decides by the documents it found: a search that reads

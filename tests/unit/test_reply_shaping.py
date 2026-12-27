@@ -29,6 +29,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.api.models_live_search import KnowledgeLiveHit, KnowledgeLiveResults
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_loom_search import (
     SEARCH_HIT_FIELDS,
     SEARCH_HIT_MODELS,
@@ -566,6 +567,29 @@ def test_a_projected_document_read_fences_what_came_from_outside():
     assert payload["source_class"] == "external" and "title" not in payload
     for read in _model_reads(payload):
         assert _fenced(read["content"], "content")
+
+
+@pytest.mark.parametrize("model", [KnowledgeGetOutput, FetchItemOut])
+def test_a_projected_document_read_keeps_the_label_of_a_labelled_document(
+    model: type[KnowledgeGetOutput] | type[FetchItemOut],
+) -> None:
+    """Fails when `knowledge.get`'s `fields` drop a labelled document's `label` from the
+    answer of a read of one or an item of a read of several, whose text then reads as
+    hidden from no reader, or when a document with no label answers one."""
+
+    def served(label: LabelView | None) -> dict[str, Any]:
+        answer = model(
+            found=True, source_uri="handbook/1.md", title="Refunds", content="text", label=label
+        )
+        answer._projection = read_projection.resolve(
+            model, ["title"], always=read_projection.FETCH_ALWAYS
+        )
+        return answer.model_dump(mode="json")
+
+    labelled = served(LabelView(namespaces=["hr"]))
+    assert labelled["label"] == {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+    assert labelled["title"] == "Refunds" and "content" not in labelled
+    assert "label" not in served(None)
 
 
 # ------------------------------------------------------------------ the fit

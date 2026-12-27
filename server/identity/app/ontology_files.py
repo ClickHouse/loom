@@ -104,13 +104,21 @@ def _comments(
     org: str, terms: dict[Key, TermEntry], org_rows: Mapping[Key, Mapping[str, Any]]
 ) -> dict[Key, str]:
     """The comment above each follow and copy of a seed relation or an org term: the
-    inherited term's shared fields as they are at export, which the entry does not hold."""
+    inherited term's shared fields as they are at export, which the entry does not hold. A
+    seed relation's are the seed's under the fields its org row sets, so the comment names
+    the org too when that row changes one."""
     out: dict[Key, str] = {}
     for key, entry in terms.items():
-        if entry.layer in ("follow", "copy_of"):
-            if shared := ontology_layers.inherited_fields(*key, org_rows.get(key)):
-                source = f"org {org}" if entry.layer_of == "org" else entry.layer_of
-                out[key] = ontology_doc.inherited_comment(source, shared)
+        if entry.layer not in ("follow", "copy_of"):
+            continue
+        org_row = org_rows.get(key)
+        if not (shared := ontology_layers.inherited_fields(*key, org_row)):
+            continue
+        source = f"org {org}"
+        if entry.layer_of == "seed":
+            seed_alone = org_row is None or shared == ontology_layers.inherited_fields(*key)
+            source = "seed" if seed_alone else f"seed and org {org}"
+        out[key] = ontology_doc.inherited_comment(source, shared)
     return out
 
 

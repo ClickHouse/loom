@@ -30,6 +30,7 @@ import {
   type Choices,
   planSummary,
   reviewable,
+  showRows,
   ticked,
   typesAfter,
   withRefusedRows,
@@ -98,15 +99,16 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * vocabularies Loom ships (`namespace.list_ontology_starters`), the latest version of each,
  * one picked and planned against the namespace (`namespace.plan_ontology` with `starter`),
  * and the review table with a checkbox per term to add. A refused term starts unticked and
- * locked, so it never holds Add back; Add applies the ticked terms (`only`) with the plan's
- * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
- * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
- * pending term changes nothing until it is accepted, and the table and Add are hidden until
- * that plan answers. A pick and Add as leave the focus on their radio, and only the answer
- * to the latest plan is shown. A plan refused as busy goes once more after the server's
- * wait. Above the picker, a starter whose newer version adds terms the namespace does not
- * store says so, from the listed terms' sources, with no call. A viewer previews: Add is
- * unavailable with the apply op's role reason.
+ * locked, so it never holds Add back, and "1 refused: show it" ("{n} refused: show them")
+ * applies the Refused chip and focuses the first refused row; Add applies the ticked terms
+ * (`only`) with the plan's `expect`, and a term the apply refuses comes back in the table
+ * as refused, unticked and locked, for the next Add to leave out. "Add as" Accepted or
+ * Pending plans again, since a pending term changes nothing until it is accepted, and the
+ * table and Add are hidden until that plan answers. A pick and Add as leave the focus on
+ * their radio, and only the answer to the latest plan is shown. A plan refused as busy goes
+ * once more after the server's wait. Above the picker, a starter whose newer version adds
+ * terms the namespace does not store says so, from the listed terms' sources, with no call.
+ * A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -246,6 +248,7 @@ export function StarterDialog({
     }),
   }));
   const writing = plan ? ticked(plan, off) : null;
+  const refused = plan ? plan.rows.filter((r) => r.action === "refused") : [];
   const sending = writing ? writing.rows.filter((r) => r.action === "add").length : 0;
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
   const failure = (err: unknown, read: boolean) => {
@@ -376,9 +379,9 @@ export function StarterDialog({
           ))}
       </div>
       <ModalFooter>
-        {plan && plan.rows.some((r) => r.action === "refused") && (
-          <Button type="secondary" htmlType="button" onClick={() => setFilter("refused")}>
-            {docsCount("ui.structure.review.refused_open", plan.rows.filter((r) => r.action === "refused").length)}
+        {refused.length > 0 && (
+          <Button type="secondary" htmlType="button" onClick={() => showRows(setFilter, "refused", refused)}>
+            {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}
         <Button type="secondary" htmlType="button" onClick={onClose}>

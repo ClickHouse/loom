@@ -583,6 +583,18 @@ not read `include_per_item` from the MCP URL ignores it there. The plugin cannot
 URL Claude Code connects to, so where `server_url` names another value than the option (none
 counts as `own`), the SessionStart primer says so.
 
+When the start pack serves profile sections you wrote that carry per-item content, the
+SessionStart primer names them, and no item, or counts them when their names are too long to
+list, in one line: loading them is a per-item read, so the session's writes carry their
+items, and readers the items' access lists leave out cannot read those writes, whether a
+write is kept in your own scope or labelled. The line gives the ways to end that: the option
+at `false` (and `include_per_item=false` in `server_url`, or in the MCP server's URL under
+Codex and a hand-wired client), or deleting the sections, and a new session. A per-item read
+counts toward the writes of your sign-in session, bot or token for
+[`LOOM_LABELS_TOKEN_RUN_WINDOW_S`](../../reference/configuration.md), so the new session's
+writes stop carrying those items once that window has passed since the sections were last
+loaded. They are your own rows, so the session is not flagged.
+
 **The session rule.** An answer that served per-item content carries `mirrored: true`, and
 one that served only your own rows does not. Once a session has seen such an answer, from
 one of its hooks' reads, from a Loom tool the agent called or from a plugin command the

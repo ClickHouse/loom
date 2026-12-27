@@ -995,11 +995,26 @@ async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
-    from server.memory.store import reads
+    from server.memory.app import link_ends
+    from server.memory.store import operator_edges, reads
 
     # memory.keys' one read of the namespace, and the write fence's reads before an insert:
     # the versions above, then the column hashes of a copy and the row it copies
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
+    # memory.export_evidence's reads of the rows its links and chunks name, by key and by a
+    # chunk's writer and parent key
+    await M.hidden_keys(ORG, NS, ["k1", "k2"], ch=ch)
+    parents = [M.WriterKey(AGENT, "-", "k1"), M.WriterKey(AGENT, "u1", "k2")]
+    await M.withheld_writer_keys(ORG, NS, parents, ch=ch)
+    # the check of the session digests the links of an export page or of memory.backlinks
+    # name: the latest digest of each session
+    await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"])
+    # memory.backlinks' links into and out of a key: a first page, and one past a cursor
+    for direction in ("in", "out"):
+        for after in (None, ("2026-01-01 00:00:00", "k2", "supports")):
+            await operator_edges.key_links(
+                ORG, NS, "k1", direction=direction, limit=10, after=after, ch=ch
+            )
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)
@@ -1265,7 +1280,18 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         hits=_memory_hits(c),
         max_chars_per_memory=800,
         max_chars_total=4000,
+        held_out=True,
         ch=ch,
+    )
+
+
+async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The user turns that hold a value a count question names, with and without the
+    turns the ask's probation holds."""
+    from server.memory.app.ask_literal_evidence import fetch_turns_with_literal
+
+    await fetch_turns_with_literal(
+        org=ORG, namespace=NS, literal="Chicago", limit=5, held_out=c["held"], ch=ch
     )
 
 
@@ -1844,6 +1870,13 @@ def cases() -> list[Case]:
             DE,
             _deep_evidence,
             {"hits": ("named", "record", "both"), "asked": (False, True)},
+            rows=_LINK_ROWS,
+        ),
+        Case(
+            "literal_turns",
+            "server.memory.app.ask_literal_evidence",
+            _literal_turns,
+            {"held": (False, True)},
         ),
         Case(
             "source_bodies",

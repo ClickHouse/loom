@@ -213,10 +213,10 @@ there too. No count moves with a copy it leaves out: a hidden copy is not counte
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
 catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
 document) asks only the read check, so a reader who holds the link still opens the
-document. A source profile's dry run (`knowledge.source.update` with `dry_run`) draws
-copies its caller did not name, so it keeps a mirrored copy of its sample under the same
-filter, once, at the check that admits the copy: the proof it retains renews the read
-check before the answer is sent, not this filter.
+document. A source profile's dry run (`knowledge.source.update` with `dry_run`) takes its
+sample of a mirrored source from the listing's selection, which applies this filter where
+it admits each copy: the proof the dry run retains renews the read check before the
+answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
@@ -241,8 +241,9 @@ checks is one it draws: the other end of a link, the item that asserts a link or
 a search hit that `expand.links` reads and a candidate of `not_linked`. It keeps such a
 copy under the same filter, once, at the check that admits the copy
 (`item_links_read.visible`), after the read check and before any source is asked about the
-copy, so no `recheck_unavailable` is counted for a copy it leaves out. That check is the
-one behind `knowledge.get` with `links`, the links a derived rule computes, a search's
+copy, so no `recheck_unavailable` is counted for a copy it leaves out. The candidate bound
+of `not_linked` counts the copies that check keeps. That check is the one behind
+`knowledge.get` with `links`, the links a derived rule computes, a search's
 `expand.links`, `linked_to` and `not_linked`, a tracker read's edges, the code plane's
 closure, the bisect's read of an issue's causes, an entity suggestion's example, the dry
 run of an entity decision and a link audit's sample. A link whose asserter or other end
@@ -288,11 +289,13 @@ entries ([labels](labels.md#per-item-entries)): under `none` items it admits no 
 the call serves no row that carries one, and a collection limit leaves out more of them
 ([collection limits](#collection-limits)).
 
-The document search of `knowledge.search`, `search.query` and `context.pack`, and the
-knowledge passages of the pack's memory stack, count what the call leaves out, and the
-answer carries one `applied` entry, `{field: "include_per_item", requested, served,
-reason: "left_out", left_out}`. `served` is `{items, rows}`, the answer's items (`none`,
-`admitted`) and rows (`none`, `own`, `admitted`). `left_out` counts the left-out copies
+The document search of `knowledge.search`, `search.query` and `context.pack`, the
+knowledge passages of the pack's memory stack and the profile render count what the call
+leaves out, and the answer carries one `applied` entry, `{field: "include_per_item",
+requested, served, reason: "left_out", left_out}`. `served` is `{items, rows}`, the
+answer's items (`none`, `admitted`) and rows (`none`, `own`, `admitted`), with
+`own_sections` when the call served profile sections the caller wrote whose labels carry
+items. `left_out` counts the left-out copies
 a search that served them would gather before the page is cut
 (`source_search.count_left_out`): on each leg, the first ones its statement ranks that
 the caller's per-item check admits and search would show, as many as a served leg takes,
@@ -378,11 +381,26 @@ TypeScript SDKs carry the server's version, which only the release pull request 
 the tag run's `check`; until that release a build from `main` names the release already
 out and is served as an earlier client, which serves less.
 
-A profile render (`profile.render`, and the profile that `context.pack`, the memory stack
-and the MCP session primer inline) reads every section the caller's per-item check
-admits, serves a section whose label carries items as the answer's rows say (under
-`"own"` only one the caller wrote, under `none` none) and counts the sections it leaves
-out in the same entry.
+A profile render (`profile.render`, the profile section of `context.pack`, the profile
+layer of `memory.stack`, and so of the pack's memory stack, and the profile the MCP
+session primer inlines) reads every section the caller's per-item check admits, serves a
+section whose label carries items as the answer's rows say (under `"own"` only one the
+caller wrote, under `none` none) and counts the sections it leaves out in the same entry,
+each once however many of the request's reads render it. Under a scope that serves no
+document and counts (`"own"`, `none`), a check under that scope would admit no item, so
+the render would read neither the caller's own sections nor the ones it counts. When the
+namespace's shadow holds a label set that carries items, the render first reads the label
+sets the namespace's profile sections carry, and checks the items of those sets alone
+under a scope bound for that (`PerItemScope.checks_rows`); when they carry more sets than
+one shadow's term binds (`SHADOW_IDS_BOUND_MAX`), it checks every set, as any read does. That scope
+serves no copy, so the answer is not marked `mirrored: true` ([session
+rule](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)), and
+the request's record of its reads takes the sets of the sections the render served, not
+every set the check admits. A `namespace.snapshot` under `"own"` or `false` checks the
+items of every row it reads under such a scope too, and is not marked either. The entry's
+`served` names the caller's own such sections it served (`own_sections`). A
+`memory.stack` answer carries no `applied`, so a direct call that sends `false` or
+`"own"` leaves such sections out without a count.
 
 The profile the MCP session primer inlines is a read the server makes on its own, in
 every surface that serves the primer (`initialize` and `server/discover` instructions, the
