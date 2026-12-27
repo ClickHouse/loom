@@ -72,6 +72,18 @@ def open_table_fd(path: str) -> int:
     return open_private(path, os.O_RDWR | os.O_CREAT)
 
 
+def _size_table(fd: int, size: int) -> None:
+    """Make the backing file `size` bytes with its blocks allocated. A sparse
+    table on a filesystem that fills kills the process that next touches an
+    unbacked page (SIGBUS); reserved here, a full filesystem raises OSError and
+    the limiter falls back to per-process buckets. macOS has no posix_fallocate,
+    so the table stays sparse there."""
+    if hasattr(os, "posix_fallocate"):
+        os.posix_fallocate(fd, 0, size)
+    else:
+        os.ftruncate(fd, size)
+
+
 @dataclass(frozen=True)
 class SharedCheck:
     """Outcome of one multi-tier acquire against the shared table."""
@@ -119,7 +131,14 @@ class SharedBucketStore:
             try:
                 st = os.fstat(fd)
                 if st.st_size < HEADER_SIZE:
-                    os.ftruncate(fd, size)
+                    try:
+                        _size_table(fd, size)
+                    except OSError:
+                        # A filesystem that fills part way can leave the file
+                        # longer with no header; emptied, the next opener with
+                        # room creates the table instead of refusing its header.
+                        os.ftruncate(fd, 0)
+                        raise
                     os.pwrite(fd, _HEADER.pack(MAGIC, VERSION, self.slots), 0)
                 else:
                     magic, ver, hslots = _HEADER.unpack(os.pread(fd, _HEADER.size, 0))
@@ -129,7 +148,7 @@ class SharedBucketStore:
                             f"this process wants v{VERSION} slots={self.slots}"
                         )
                     if st.st_size < size:
-                        os.ftruncate(fd, size)
+                        _size_table(fd, size)
             finally:
                 fcntl.lockf(fd, fcntl.LOCK_UN, HEADER_SIZE, 0)
             self._mm = mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
