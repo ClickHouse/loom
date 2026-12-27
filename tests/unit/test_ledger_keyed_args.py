@@ -22,7 +22,13 @@ people: a default label, the replacements of an archived namespace, a default an
 and the attribution opt-out lists. The settings read names a namespace of them only to a
 reader who reaches it, and a person never whole, and the op's audit row keeps how many
 each list names (`attribution_settings.audit_subject`). Their inputs mark each list
-`LEDGER_HIDDEN` too, so the digest covers none of them."""
+`LEDGER_HIDDEN` too, so the digest covers none of them.
+
+`knowledge.move` names the namespace its documents go to and `governance.declassify` the
+namespaces it drops from labels. The ledger row of each is filed under the namespace the
+call addresses and keeps neither name, and the audit row names them only to a reader of
+them (`audit_naming.NAMING_EVENTS`). Their inputs mark the field `LEDGER_HIDDEN`, so the
+digest covers no namespace the row does not name."""
 
 from __future__ import annotations
 
@@ -145,6 +151,13 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
         "crawl_options",
         {**_SCOPE, "name": "people"},
         (_CRAWL, {**_CRAWL, "directory_subject": "other@example.com"}),
+    ),
+    ("knowledge.move", "to_namespace", {**_SCOPE, "source_uris": ["doc://a"]}, ("vault", "board")),
+    (
+        "governance.declassify",
+        "drop_namespaces",
+        {**_SCOPE, "run": "r1"},
+        (["vault"], ["board", "finance"]),
     ),
     (
         "knowledge.suites.add_draft",

@@ -133,6 +133,9 @@ def test_a_page_serves_whole_tie_groups() -> None:
     # A group longer than the page, which the read returned whole.
     same = [{"k": "a"}] * 4
     assert page_cut(same, 2, key) == (same, ("a",))
+    # The same group with rows after it, as a page filled from several reads holds them:
+    # the group alone, the rest left to the next page.
+    assert page_cut([*same, {"k": "b"}, {"k": "c"}], 2, key) == (same, ("a",))
     assert page_cut(rows[:2], 2, key) == (rows[:2], None)
 
 
@@ -294,39 +297,145 @@ async def test_a_per_user_section_walks_each_user_in_turn_by_their_id(
         await h._user_page(export, "memory", {"u": "u3", "k": []})
 
 
-async def test_a_persons_audit_row_naming_two_of_their_user_ids_is_served_once(
-    held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The audit section matches each user id as a substring of a row's subject, so a row
-    naming the second id, which holds the first, or naming both, matches both reads: the
-    second read leaves out what names the first."""
-    subjects = ['{"user_id":"ana"}', '{"user_id":"ana.ruiz"}', '{"from":"ana","to":"bo"}']
-    stored = [
-        {"namespace": "ns", "event_type": "memory.set", "ts": AS_OF, "request_id": f"r{i}",
-         "subject": subject} for i, subject in enumerate(subjects)
-    ]  # fmt: skip
+def _audited(n: int, subject: dict[str, Any]) -> dict[str, Any]:
+    """An audit row of `ns`, the `n`-th in `AUDIT_KEY` order."""
+    return {"namespace": "ns", "event_type": "memory.set", "ts": AS_OF.replace(tzinfo=None),
+            "request_id": f"r{n:02d}", "subject": json.dumps(subject, sort_keys=True)}  # fmt: skip
 
-    async def _audit(org, needle, *, limit, shown, after, as_of, earlier):
+
+@pytest.fixture
+def audited(held: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """An audit log the store reads by substring in `AUDIT_KEY` order (`rows`, each read
+    kept in `reads` as its position and limit), answered to a caller who is served no row
+    marked `labelled` and no `source`."""
+    state: dict[str, Any] = {"rows": [], "reads": []}
+
+    async def _audit(org, needle, *, limit, shown, after, as_of):
+        state["reads"].append((after, limit))
         return [
             r
-            for r in stored
-            if needle in r["subject"] and not any(e in r["subject"] for e in earlier)
-        ][: limit + 1]
+            for r in state["rows"]
+            if needle in r["subject"] and (after is None or AUDIT_KEY.of(r) > tuple(after))
+        ][:limit]
 
-    async def _as_read(org, events, audited):
-        return events, audited
+    def _answered(subject: dict[str, Any]) -> str:
+        return json.dumps(subject | {"source": ""} if "source" in subject else subject)
+
+    async def _as_read(org, events, rows):
+        subjects = [(r, json.loads(r["subject"])) for r in rows]
+        return events, [
+            {**r, "subject": _answered(subject)}
+            for r, subject in subjects
+            if not subject.get("labelled")
+        ]
 
     monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", _audit)
     monkeypatch.setattr(h, "_as_the_caller_reads", _as_read)
-    export = _person_export()
-    export = replace(export, subjects=(("user_id", "ana"), ("user_id", "ana.ruiz")))
+    return state
+
+
+def _user_export(limit: int, *users: str) -> h._Export:
+    """An export of `users`, one user's own or a person's, with pages of `limit` rows."""
+    request = ErasureExportInput(
+        org=ORG, scope_type="user_id", scope_value=users[0], requester="ops@example.com",
+        section_limit=limit,
+    )  # fmt: skip
+    subjects = tuple(("user_id", user) for user in users)
+    export = h._Export(request, store_exports.Shown(), AS_OF.replace(tzinfo=None), subjects)
+    return export if len(users) == 1 else replace(export, person=_person_export().person)
+
+
+def _position(n: int) -> dict[str, Any]:
+    return {"k": key_json(AUDIT_KEY.of(_audited(n, {})))}
+
+
+async def test_a_users_audit_page_fills_with_the_rows_whose_answered_subject_names_them(
+    audited: dict[str, Any],
+) -> None:
+    """A user's audit section matches the user id as a substring of a row's stored
+    subject, and the caller is answered only a part of some subjects. Fails when the page
+    serves a row whose subject, as the caller is answered it, does not hold the id, when
+    such a row or one the caller is served nothing of takes a place on the page, or when
+    a row is served twice or skipped across the pages."""
+    named, elsewhere = {"user_id": "ana"}, {"source": "ana", "user_id": "bo"}
+    subjects = [
+        named,
+        elsewhere,
+        {"labelled": True, "user_id": "ana"},
+        named,
+        {"source": "banana"},
+        named,
+        named,
+        elsewhere,
+    ]
+    audited["rows"] = [_audited(n, subject) for n, subject in enumerate(subjects)]
+    export = _user_export(3, "ana")
+    rows, after = await h._user_page(export, "audit_log", None)
+    assert [r["request_id"] for r in rows] == ["r00", "r03", "r05"]
+    assert all(json.loads(r["subject"]) == named for r in rows)
+    assert after == _position(5)
+    rows, after = await h._user_page(export, "audit_log", after)
+    assert [r["request_id"] for r in rows] == ["r06"] and after is None
+
+
+async def test_a_users_audit_page_stops_at_its_bound_of_reads_and_the_walk_reads_on(
+    audited: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page reads at most `_USER_AUDIT_READS` pages of stored rows, each after the
+    first of `_USER_AUDIT_BATCH` rows or `section_limit` when that is more. Fails when a
+    page of rows the caller is answered none of reads past the bound, when the page that
+    stops there has no next position, or when the walk does not reach the row past them."""
+    monkeypatch.setattr(h, "_USER_AUDIT_BATCH", 4)
+    monkeypatch.setattr(h, "_USER_AUDIT_READS", 3)
+    audited["rows"] = [
+        *(_audited(n, {"source": "ana"}) for n in range(20)),
+        _audited(20, {"user_id": "ana"}),
+    ]
+    export = _user_export(2, "ana")
+    rows, after = await h._user_page(export, "audit_log", None)
+    # The first read is of a page of `section_limit` rows and one more, which says whether
+    # another follows, the next two of `_USER_AUDIT_BATCH` and one more.
+    assert rows == [] and after == _position(9)
+    assert [limit for _after, limit in audited["reads"]] == [3, 5, 5]
+    served, pages = [], 1
+    while after is not None:
+        audited["reads"].clear()
+        rows, after = await h._user_page(export, "audit_log", after)
+        served += [r["request_id"] for r in rows]
+        pages += 1
+        assert len(audited["reads"]) <= 3
+    assert served == ["r20"] and pages == 3
+
+
+async def test_a_persons_audit_row_naming_two_of_their_user_ids_is_served_once(
+    audited: dict[str, Any],
+) -> None:
+    """The audit section matches each user id as a substring of a row's subject as the
+    caller is answered it, so a row naming the second id, which holds the first, or
+    naming two of them, matches two reads: the later read leaves out what names an
+    earlier id. Fails when a row is served under two ids or under none, or when a row
+    that holds an earlier id only in a part the caller is not answered is served under
+    that id, or left out under the id the caller is answered."""
+    subjects = [
+        {"user_id": "ana"},
+        {"user_id": "ana.ruiz"},
+        {"from": "ana", "to": "bo.li"},
+        {"source": "ana", "user_id": "bo.li"},
+    ]
+    audited["rows"] = [_audited(n, subject) for n, subject in enumerate(subjects)]
+    export = _user_export(10, "ana", "ana.ruiz", "bo.li")
+    under = [
+        [r["request_id"] for r in (await h._user_rows(export, "audit_log", i, None))[0]]
+        for i in range(3)
+    ]
+    assert under == [["r00", "r01", "r02"], [], ["r03"]]
     served, after = [], None
     while True:
         rows, after = await h._user_page(export, "audit_log", after)
         served += [r["request_id"] for r in rows]
         if after is None:
             break
-    assert sorted(served) == ["r0", "r1", "r2"]
+    assert served == ["r00", "r01", "r02", "r03"]
 
 
 async def test_a_scopes_own_section_names_no_user(held: dict[str, Any]) -> None:

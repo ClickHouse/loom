@@ -1852,9 +1852,10 @@ exist:
   run's `out_from_namespace`), and the original's namespace a `skill.fork` ledger row
   keeps, that `erasure.export` answers, and the lineage of a `namespace.snapshot` row. Any
   other caller gets the name blank, so a blank does not tell whether the source is
-  restricted, and a check that fails withholds the name and marks the request. A preview
-  or run refused for the source says the caller cannot read the rule's source and does not
-  name it.
+  restricted, and a check that fails withholds the name and marks the request. Beside a
+  blank `from_namespace` a ledger row's `_sha256`, the digest of the call's arguments,
+  which covers the name, is blank too. A preview or run refused for the source says the
+  caller cannot read the rule's source and does not name it.
 - The namespaces of a default label are named by the same rule in the audit row of a
   label settings change (`namespace.label_settings`): `audit.list`, `erasure.export` and
   a snapshot's audit tail name in its `default_label`, before and after, only the ones
@@ -1876,6 +1877,12 @@ exist:
   row that leaves a name out carries the confirm's `preview_sha256`, a hash over the
   entries dropped, as its length alone ([declassify](labels.md#declassify)). A check
   that fails withholds the name and marks the request.
+- A user's export matches the user id in the subject its caller is answered.
+  `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
+  the id as a substring, answers each by the rules above, and serves a row only when its
+  subject still holds the id. A row that holds the id only in a name the caller is not
+  answered is not in that caller's export and takes no place on a page
+  ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)).
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -5932,20 +5939,22 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `knowledge.source.exclude`, the rules of `knowledge.source.set_rules`, the cases of
   `knowledge.suites.publish` and `knowledge.suites.add_draft`, the `crawl_options` of
   `knowledge.source.add` and `knowledge.source.update`, the `preview_sha256` of
-  `grants.create`, the `alias_id` of `person.alias_confirm`, and the lists of
+  `grants.create`, the `alias_id` of `person.alias_confirm`, the lists of
   `namespace.register` and `collection.settings_set` that name namespaces or people
   (`default_label`, `preferred_namespaces`, `assistant_default_namespaces`,
-  `attribution_opt_out_add`, `attribution_opt_out_remove`). The op's audit row holds an
-  address or a text of such a field only as a hash keyed by the root secret (a principal
-  requester, `user:<id>`, it names in clear, as it names its actor), and such a list as
-  the number of entries it names. An alias's id is an unkeyed hash of the org, the person
-  and the address (`alias_rows.alias_id`). The audit rows of the alias's add and removal
-  hold that address only keyed, so the ledger leaves the id out as it does the address,
-  and the proof's audit row holds nothing of either. The ledger row has other readers and
-  a longer life than the records that hold the value: a namespace admin reads the row
-  through `erasure.export` but cannot read a crawl source's selectors, and an erasure
-  keeps the row's `_sha256` after a suite's cases are gone. A reader of the row tests no
-  guess of such a value against it. A field an op marks `LedgerWithheld`
+  `attribution_opt_out_add`, `attribution_opt_out_remove`), the `to_namespace` of
+  `knowledge.move` and the `drop_namespaces` of `governance.declassify`. The op's audit
+  row holds an address or a text of such a field only as a hash keyed by the root secret
+  (a principal requester, `user:<id>`, it names in clear, as it names its actor), such a
+  list as the number of entries it names, and the namespace a move names or a
+  declassification drops only for a reader of it. An alias's id is an unkeyed hash of the
+  org, the person and the address (`alias_rows.alias_id`). The audit rows of the alias's
+  add and removal hold that address only keyed, so the ledger leaves the id out as it does
+  the address, and the proof's audit row holds nothing of either. The ledger row has other
+  readers and a longer life than the records that hold the value: a namespace admin reads
+  the row through `erasure.export` but cannot read a crawl source's selectors, and an
+  erasure keeps the row's `_sha256` after a suite's cases are gone. A reader of the row
+  tests no guess of such a value against it. A field an op marks `LedgerWithheld`
   holds text that a secret's screen stores masked or the `high` tier keeps from a reader
   ([Sensitivity](#sensitivity)). Where its mark withholds the text sent there, the map and
   the digest leave the field out and keep only its length, under `_withheld`, and the row

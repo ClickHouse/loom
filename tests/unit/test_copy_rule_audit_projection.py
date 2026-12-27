@@ -297,3 +297,34 @@ async def test_a_copys_ledger_row_names_its_source_only_to_a_reader_of_it(
         {"out_from_namespace": "", "rule_id": "r"},
     ]
     assert [copy_rule_audit.scoped_ledger_row(row, readable) for row in others] == others
+
+
+@pytest.mark.parametrize("op", ["memory.copy_to", "memory.cross_promote", "memory.copy_rule.set"])
+def test_a_copys_ledger_row_keeps_its_digest_only_beside_the_source_it_covers(op: str) -> None:
+    """A ledger row holds a digest of the call's arguments (`_sha256`), which covers the
+    source a copy names in `from_namespace` and no part of an answer. Fails when a row
+    answered with that source blank keeps the digest, or when a row whose source the
+    caller reads, a run's row, whose call names a rule, or another op's row loses it."""
+    digest = "0f" * 8
+    readable = frozenset({"notes"})
+
+    def answered(operation: str, **args: str) -> dict[str, str]:
+        row = {"operation": operation, "args": {**args, "_sha256": digest}}
+        return copy_rule_audit.scoped_ledger_row(row, readable)["args"]
+
+    assert answered(op, from_namespace="hidden", memory_key="k") == {
+        "from_namespace": "",
+        "memory_key": "k",
+        "_sha256": "",
+    }
+    assert answered(op, from_namespace="hidden", out_from_namespace="hidden")["_sha256"] == ""
+    assert answered(op, from_namespace="notes", memory_key="k")["_sha256"] == digest
+    assert answered(RUN_EVENT, out_from_namespace="hidden", rule_id="r") == {
+        "out_from_namespace": "",
+        "rule_id": "r",
+        "_sha256": digest,
+    }
+    assert answered("memory.set", from_namespace="hidden")["_sha256"] == digest
+    # A row with no digest, as a call with nothing left to digest stores it, gains none.
+    bare = {"operation": op, "args": {"from_namespace": "hidden"}}
+    assert copy_rule_audit.scoped_ledger_row(bare, readable)["args"] == {"from_namespace": ""}

@@ -19,6 +19,7 @@ from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.labels import ItemKind
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 # The most items, tags and namespaces one call names.
@@ -116,7 +117,9 @@ class GovernanceDeclassifyInput(PerItemInput, AudienceInput):
         default=None, description="The rows this run wrote; '' for rows written in no run."
     )
     filter: DeclassifyFilter | None = Field(default=None, description="The rows that match.")
-    drop_namespaces: list[NamespaceName] = Field(
+    # The call's ledger row is filed under the target, whose admin may read none of
+    # these, so the row and its digest keep nothing of them.
+    drop_namespaces: Annotated[list[NamespaceName], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=DROP_MAX,
         description=(

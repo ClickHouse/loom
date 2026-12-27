@@ -746,12 +746,11 @@ async def _export_audit_log(
     shown: erasure_exports.Shown,
     after: Sequence[Any] | None = None,
     as_of: datetime | None = None,
-    earlier: Sequence[str] = (),
 ) -> _KeyPage:
-    """Audit rows about this subject. A namespace scope filters by tag, each name of a
-    list's; user_id scope filters by substring over the JSON `subject` blob (no native
-    user_id column) — coarse but adequate for an export — less the rows naming one of
-    `earlier`, the user ids read before it."""
+    """A page of the audit rows stored about this subject. A namespace scope filters by
+    tag, each name of a list's; a user_id scope by substring over the stored JSON
+    `subject` (the table has no user_id column), which reads the candidates
+    `_user_audit_page` keeps or leaves out."""
     if scope_type != "user_id":
         rows = await erasure_exports.export_audit_namespaces(
             org,
@@ -769,7 +768,6 @@ async def _export_audit_log(
             shown=shown,
             after=after,
             as_of=as_of,
-            earlier=earlier,
         )
     return _page(rows, limit, erasure_exports.AUDIT_KEY)
 
@@ -781,10 +779,10 @@ async def _as_the_caller_reads(
     labelled row only when the caller's label scope admits its label
     (`audit_label.served`), an erasure failure an older build wrote with the driver's text
     is cut, a copy's source is named only to a caller who reads it, with one check per
-    source of the rows given (each call passes one page of one section), the namespaces
-    of a changed default label, the namespace at the other end of a document move and
-    the namespaces a declassification dropped only to one who reads them, and a
-    repository group edit's members, or a trunk access change's branches, only to one
+    source of the rows given (each call passes the rows of one read of one section), the
+    namespaces of a changed default label, the namespace at the other end of a document
+    move and the namespaces a declassification dropped only to one who reads them, and
+    a repository group edit's members, or a trunk access change's branches, only to one
     `code.repos` lists them to."""
     shown = await audit_label.served(org, [str(r.get("subject")) for r in aud_rows])
     aud_rows = [r for r, kept in zip(aud_rows, shown, strict=True) if kept]
@@ -802,6 +800,54 @@ async def _as_the_caller_reads(
         for r, (event, subject) in zip(aud_rows, events, strict=True)
     ]
     return ledger, audited
+
+
+# The stored rows one page of a user's audit section reads: at most `_USER_AUDIT_READS`
+# reads, the first of `section_limit` rows and each later one of `_USER_AUDIT_BATCH`, or
+# `section_limit` when that is more. Constants, not settings: they bound the reads of one
+# call, and a page that stops at the bound names the position the next call reads on from.
+_USER_AUDIT_BATCH = 1_000
+_USER_AUDIT_READS = 8
+
+
+async def _user_audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
+    """One page of the audit section of the user at index `subject`: the rows whose
+    subject, as the caller is answered it, names the user id.
+
+    The store matches the id as a substring of the stored subject, which can hold a name
+    this caller is not answered (`_as_the_caller_reads`), so a stored match only makes a
+    row a candidate: one whose answered subject does not hold the id is not served and
+    takes no place on the page. A row whose answered subject names several of a person's
+    user ids, or one id inside another, is served under the first of them alone. The
+    page reads on until it holds `section_limit` rows or the rows end, within the bound
+    above; at the bound it serves the rows it has, with the position it read to."""
+    limit, key = export.limit, erasure_exports.AUDIT_KEY
+    user = export.subjects[subject][1]
+    earlier = [value for _type, value in export.subjects[:subject]]
+    served: list[dict[str, object]] = []
+    last: tuple[Any, ...] | None = None
+    batch = limit
+    for _ in range(_USER_AUDIT_READS):
+        rows, last = await _export_audit_log(
+            export.org,
+            "user_id",
+            user,
+            limit=batch,
+            shown=export.shown,
+            after=after,
+            as_of=export.as_of,
+        )
+        _, answered = await _as_the_caller_reads(export.org, [], rows)
+        for row in answered:
+            text = str(row.get("subject"))
+            if user in text and not any(other in text for other in earlier):
+                served.append(row)
+        if len(served) > limit:
+            return erasure_exports.page_cut(served, limit, key)
+        if last is None or len(served) == limit:
+            return served, last
+        after, batch = last, max(limit, _USER_AUDIT_BATCH)
+    return served, last
 
 
 async def _user_rows(
@@ -834,17 +880,10 @@ async def _user_rows(
         )
         ledger, _ = await _as_the_caller_reads(org, rows, [])
         return ledger, last
-    # A row whose subject names several of a person's user ids (or one id inside
-    # another) is served under the first of them alone.
+    if scope_type == "user_id":
+        return await _user_audit_page(export, subject, after)
     rows, last = await _export_audit_log(
-        org,
-        scope_type,
-        scope_value,
-        limit=limit,
-        shown=shown,
-        after=after,
-        as_of=export.as_of,
-        earlier=[value for _type, value in export.subjects[:subject]],
+        org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=export.as_of
     )
     _, audited = await _as_the_caller_reads(org, [], rows)
     return audited, last

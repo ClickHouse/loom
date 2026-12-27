@@ -31,6 +31,7 @@ from server.memory.domain.copy_rules import (
     SOURCE_NAMING_EVENTS,
     unnamed_source,
 )
+from server.observability.event_args import DIGEST_KEY
 
 
 def _audit_source(event_type: str, subject: str) -> str:
@@ -92,7 +93,13 @@ async def readable_names(
 
 def scoped_ledger_row(row: dict[str, Any], readable: frozenset[str]) -> dict[str, Any]:
     """An agent_events row as a caller reads it: a copy's names its source in its
-    arguments and its answer only when the source is in `readable` (`readable_names`)."""
+    arguments and its answer only when the source is in `readable` (`readable_names`).
+    The digest of the call's arguments (`DIGEST_KEY`) covers the source the call named,
+    so it is blank beside a blank `from_namespace`, as `audit.list` blanks a row's hash
+    beside a subject it cut; an answer's `out_from_namespace` is in no digest."""
     if set(_ledger_sources(row)) <= readable:
         return row
-    return {**row, "args": unnamed_source(row["args"], LEDGER_SOURCE_FIELDS)}
+    args = unnamed_source(row["args"], LEDGER_SOURCE_FIELDS)
+    if row["args"].get("from_namespace") and DIGEST_KEY in args:
+        args[DIGEST_KEY] = ""
+    return {**row, "args": args}
