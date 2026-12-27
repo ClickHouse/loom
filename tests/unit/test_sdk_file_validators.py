@@ -878,3 +878,61 @@ def test_admission_needs_the_same_inserted_rule_and_exception():
         catalog, texts = _catalog(owner, rule)
         local = catalog.with_sources(texts, expected_commit=_SHA)
         assert local and local.shortlist(_ADMITTED, expected_commit=_SHA) == expected
+
+
+_LET_CONTRAST = (
+    "Why does GroupCode let a code ending in ~pilot through even though its suffix "
+    "does not match the pattern? Where is the default check put before user rules?"
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "description"),
+    [
+        (
+            _ADMITTED.replace("A GroupCode field lets", "GroupCode cannot let"),
+            "A code field that cannot be empty.",
+        ),
+        (
+            _LET_CONTRAST.replace("GroupCode let", "GroupCode not let"),
+            "A code field that must not be empty.",
+        ),
+        (
+            _SCHEDULED.replace("a GroupCode field", "GroupCode not"),
+            "A code field that must not be empty.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "might let"),
+            "A code field that might be empty.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "sometimes lets"),
+            "A code field that sometimes receives empty values.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "cache lets"),
+            "A code field with a cache.",
+        ),
+    ],
+)
+def test_a_qualifier_in_the_owner_position_cannot_trigger_a_read(query, description):
+    catalog, texts = _catalog(_FIELD.replace("A code field.", description))
+    eager = catalog.with_sources(texts, expected_commit=_SHA)
+    deferred = catalog.defer_sources(
+        lambda *_: pytest.fail("unexpected read"), expected_commit=_SHA
+    )
+    assert eager and deferred
+    assert not eager.shortlist(query, expected_commit=_SHA)
+    assert not catalog.source_paths_for(query, expected_commit=_SHA)
+    assert not deferred.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("role", ["field", "validator", "filter"])
+def test_a_verified_owner_can_let_through_a_value_that_does_not_match(role):
+    catalog, texts = _catalog(_FIELD.replace("code field", "code " + role))
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    query = _LET_CONTRAST.replace("GroupCode let", f"the GroupCode {role} let")
+    assert local and local.shortlist(query, expected_commit=_SHA) == _FILES[::-1]
+    catalog, texts = _catalog()
+    unsupported = catalog.with_sources(texts, expected_commit=_SHA)
+    assert unsupported and not unsupported.shortlist(query, expected_commit=_SHA)

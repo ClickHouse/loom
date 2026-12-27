@@ -96,7 +96,11 @@ _PLACE = re.compile(
 _PLACED = re.compile(
     r"(?:inserted|put|placed|added|registered|scheduled|set|made)?(?: ?(?:to )?(?:run|execute)s?)?"
 )
-_OWNER = re.compile(r"(?:(?:the|an?|my) )?#(?: ([a-z]{3,}))?|the ([a-z]{3,})|it")
+_NAMED = r"(?:(?:the|an?|my) )?#"
+# An arbitrary word after the class name could negate or qualify the verb.
+_OWNER = re.compile(
+    rf"{_NAMED}|it|(?:{_NAMED}|the) (field|validator|filter|checker|rule|schema|constraint)"
+)
 _TARGET = re.compile(
     r"(?:(?:the|its|an?) )?(?:(?:usual|normal|default|standard) )?(?:([a-z]{3,}) )?"
     r"(?:pattern|regex|regexp|regular expression)(?: check)?"
@@ -123,7 +127,7 @@ def _precedence(clause: str) -> tuple[str, str] | None:
     if actor:
         if not verb or not (owner := _OWNER.fullmatch(actor)):
             return None
-        kind = owner[1] or owner[2] or ""
+        kind = owner[1] or ""
     operation, _, action = left[internal.end() :].strip().partition(" ")
     if (
         not re.fullmatch("[a-z]{3,}", operation)
@@ -215,7 +219,7 @@ def _accepted(clause: str) -> tuple[str, str, str] | None:
     value = _value(action[1] or action[2])
     if not owner or not value:
         return None
-    return owner[1] or owner[2] or "", value[0], value[1]
+    return owner[1] or "", value[0], value[1]
 
 
 class _Request(NamedTuple):
