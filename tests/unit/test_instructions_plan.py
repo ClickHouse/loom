@@ -707,6 +707,27 @@ async def test_a_rule_on_items_the_callers_removals_leave_out_is_not_named(
     assert [r.memory_id for r in out.restricted] == [mid(3)]
 
 
+async def test_a_key_the_plan_adds_is_not_named_restricted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept row's disclosure copies it into the target and leaves the kept row as it was,
+    so the plan locates the copy while the kept row still carries its items at the same
+    key; a named memory may share a key with such a row too. Fails when `restricted`
+    names a key the plan adds, which the plugin prints both as added and as left out."""
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
+    _admitted(monkeypatch, {SHADOW: frozenset({2})})
+    for i, key, value in (
+        (1, "rules/kept", "Deploy only from the release branch."),
+        (4, "rules/named", "Tag every release with its version."),
+    ):
+        world.memory(i, value, key=key, user_id="x", located=i == 1)
+        world.memory(i + 1, key=key, ns=SHADOW, label_set_id=2, located=False, user_id="x")
+    world.memory(9, ns=SHADOW, label_set_id=2, located=False, user_id="x")
+    out = await plan(user_id="x", memory_ids=[mid(4)])
+    assert sorted(added_ids(out)) == [mid(1), mid(4)]
+    assert [(r.memory_id, r.key) for r in out.restricted] == [(mid(9), "rules/k9")]
+
+
 @pytest.mark.parametrize(
     ("loaded", "removed"),
     [

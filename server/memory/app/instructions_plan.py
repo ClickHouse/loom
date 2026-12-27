@@ -552,9 +552,11 @@ class _Planner:
         removal the caller does not hold (`namespace_labels.scope_with_items`): id, key and
         namespace, never an item, and in no count. A caller no list admits, a namespace
         token among them, gets none, and a count_only plan, which names no entry, reads
-        nothing. As for the locate, a rule filed under another user is not this plan's. The
-        names are advisory, since the plan adds no such rule either way: a read past the
-        locate ceiling or one that fails names none and notes it."""
+        nothing. As for the locate, a rule filed under another user is not this plan's, and
+        a key the plan located live or was named is not named again: a kept row's disclosure
+        copies it into the target and leaves the kept row as it was. The names are advisory,
+        since the plan adds no such rule either way: a read past the locate ceiling or one
+        that fails names none and notes it."""
         if self.input.count_only:
             return
         label = await namespace_labels.scope_with_items(self.org, self.namespaces)
@@ -576,9 +578,12 @@ class _Planner:
         except Exception as e:  # noqa: BLE001 — advisory names; the plan stands without them
             degradations.partial(_PLAN, "restricted_unread", e)
             return
+        planned = {(target_of(r.namespace), r.memory_key) for r in self.located if r.live}
+        planned |= {(target_of(m.namespace), m.memory_key) for _, m in self.named}
         self.out.restricted = [
             InstructionRestricted(memory_id=memory_id, key=key, namespace=target_of(shadow))
             for shadow, key, memory_id in found
+            if (target_of(shadow), key) not in planned
         ]
 
     def index(self) -> None:
@@ -770,14 +775,15 @@ class _Planner:
         with traced("instructions.moved"):
             stored = await label_heads_by_identity_keys(list(moved))
             sets = await namespace_labels.shadow_sets(self.org, {k[1] for k in stored})
-        items = {
-            shadow: {s.label_set_id: s.item_set_id for s in held.sets}
+        # Each shadow's loaded sets that carry no item: a head under any other set moved.
+        plain = {
+            shadow: {s.label_set_id for s in held.sets if not s.item_set_id}
             for shadow, held in sets.items()
         }
         self.moved.update(
             moved[key]
             for key, row in stored.items()
-            if items[key[1]].get(int(row["label_set_id"] or 0), True)
+            if int(row["label_set_id"] or 0) not in plain[key[1]]
         )
 
     async def read_out_of_date(self) -> None:

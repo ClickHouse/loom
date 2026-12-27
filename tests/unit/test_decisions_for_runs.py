@@ -326,3 +326,39 @@ def test_the_keys_a_pr_block_leaves_out_for_items_are_read_as_a_read_would_serve
         "decision:plain",
         "decision:removed",
     ]
+
+
+def test_under_postgres_a_left_out_record_counts_while_a_head_holds_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse's projection can lag a record the heads already retired: under Postgres
+    the keys a PR block leaves out for their items name only records a head of the shadow
+    holds, each key once. Fails when the count holds a decision the block's own read of
+    the heads no longer serves."""
+    from server.core.label_scope import LabelScope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    asked: list[tuple[str, list[str]]] = []
+
+    async def current_records(
+        org: str, namespace: str, schema_name: str, ids: list[str]
+    ) -> list[dict[str, Any]]:
+        asked.append((namespace, list(ids)))
+        return [{"rec": i, "memory_key": "-", "made": T} for i in ids if i != "retired"]
+
+    monkeypatch.setattr(records.pg, "enabled", lambda: True)
+    monkeypatch.setattr(records.pg_records, "current_records", current_records)
+    projected = [
+        {"rec": "a", "memory_key": "decision:a"},
+        {"rec": "a2", "memory_key": "decision:a"},
+        {"rec": "retired", "memory_key": "decision:retired"},
+    ]
+    ch = RecordingCH().on("AS rec, memory_key", projected)
+    label = LabelScope(("n",), per_item={"n~derived": frozenset({21})})
+    keys = asyncio.run(
+        records.per_item_run_keys(
+            "o", "n~derived", ["r1"], label, scope=WHOLE_NAMESPACE, per_run=50, ch=ch
+        )
+    )
+    assert keys == ["decision:a"]
+    assert asked == [("n~derived", ["a", "a2", "retired"])]

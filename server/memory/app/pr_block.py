@@ -10,7 +10,8 @@ caller's read scope; then selected (`pr_block_select`), rendered and spliced (`p
 The block reaches readers no item's list was checked for, so it reads no row whose label
 carries items; the runs' decisions it leaves out for that are counted in
 `withheld.restricted` for a caller every item's list admits, and in no text it renders. A
-count that cannot be read is null there, and no client refuses for it.
+failed read of them is a null count, and no client refuses for it; label or list state
+that cannot be read counts none.
 A read: nothing is stored, and the logs hold counts and ids, never body text. A part that
 cannot be read names itself in `degraded`, and the answer still renders.
 """

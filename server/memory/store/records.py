@@ -283,15 +283,15 @@ ORDER BY created_at DESC
 LIMIT {RUN_RECORDS_MAX} BY rid
 LIMIT {{lim:UInt32}}"""
 
-# The keys of the current decision records the named runs wrote in one derived shadow under
-# one of the label sets bound, less those the request's removal entries leave out: the rows
-# a pull request's block, which reads under a `none` per-item ceiling, leaves out and counts
-# for its caller alone. The run-id field rows name the records, each run's share as
-# `_RUN_FIELD_ROWS` reads it; the PREWHERE names sort-key columns only, so FINAL merges
-# every version of a record before its state and label columns are tested. Keys only: no
-# record text is read.
+# The ids and keys of the current decision records the named runs wrote in one derived
+# shadow under one of the label sets bound, less those the request's removal entries leave
+# out: the rows a pull request's block, which reads under a `none` per-item ceiling, leaves
+# out and counts for its caller alone. The run-id field rows name the records, each run's
+# share as `_RUN_FIELD_ROWS` reads it; the PREWHERE names sort-key columns only, so FINAL
+# merges every version of a record before its state and label columns are tested. No
+# record text is read. `AS rec`, never `AS record_id`: the alias would shadow the column.
 _PER_ITEM_RUN_KEYS = f"""
-SELECT DISTINCT memory_key
+SELECT toString(record_id) AS rec, memory_key
 FROM loom.memory_records FINAL
 PREWHERE org = {{org:String}}
   AND namespace = {{shadow:String}}
@@ -1166,8 +1166,9 @@ async def per_item_run_keys(
     `shadow` under one of the label sets that carry items `label` lets in there
     (`per_item`), less those its removal entries leave out (`label_scope.removals_and`),
     inside `scope`, at most `per_run` a run on average: what a pull request's block left
-    out because their label carries items. ClickHouse's projection under either authority,
-    as `key_row_facts` reads; keys only."""
+    out because their label carries items. Keys only. Under Postgres a record counts only
+    while a head holds it, as the block judges its own records (`_run_records`): the
+    projection can lag a record the heads already retired."""
     sets = label.per_item.get(shadow)
     if not run_ids or not sets:
         return []
@@ -1182,7 +1183,13 @@ async def per_item_run_keys(
     removals = label_scope.removals_and(label, naming.target_of(shadow), params)
     sql = _PER_ITEM_RUN_KEYS.replace("/*scope*/", scope_and(scope, params) + removals)
     rows = await (ch or _default_client()).query_all(sql, params)
-    return [str(r["memory_key"]) for r in rows]
+    if pg.enabled() and rows:
+        held = await pg_records.current_records(
+            org, shadow, SCHEMA_NAME, [str(r["rec"]) for r in rows]
+        )
+        current = {str(r["rec"]) for r in held}
+        rows = [r for r in rows if str(r["rec"]) in current]
+    return list(dict.fromkeys(str(r["memory_key"]) for r in rows))
 
 
 async def _run_records(
