@@ -1865,9 +1865,10 @@ them and asks no server or provider:
 PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/prefix_dims_scifact.3072.json bench/results/prefix_dims_scifact.1024.json --arm-field dims
 ```
 
-`tests/unit/test_bench_prefix_dims.py` fails when a row of these tables is not what the
-gate and the reports give. The [run commands](./running.md#vector-width) are in the
-running page.
+`tests/unit/test_bench_prefix_dims.py` fails when a count, mean or delta in these tables
+is not what the reports give, or when the gate's verdict or interval at 1,024 dimensions
+on SciFact or NFCorpus is not the one shown. The [run commands](./running.md#vector-width)
+are in the running page.
 
 ### Memory at scale
 

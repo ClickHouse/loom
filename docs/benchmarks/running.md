@@ -1059,7 +1059,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
 document search at the first DIMS coordinates of the embedder's vectors, renormalised,
 answers as well as search at their full width. It asks no server:
 
-- each document is cut into the windows a write cuts plain text into;
+- each document is cut into the windows a first write of it cuts;
 - each window and each judged query are embedded once, at the full width, by the embedder
   the settings name (`LOOM_EMBEDDING_MODEL`);
 - each query ranks every window by an exact cosine scan twice, at the full width and at
@@ -1068,9 +1068,11 @@ answers as well as search at their full width. It asks no server:
 The two reports go beside `--out` (`scifact.3072.json` and `scifact.1024.json`) and differ
 in `params.dims` alone, so `retrieval_gate.py --arm-field dims` judges them. The harness
 prints that verdict and exits as the gate does. A fake embedder, a prefix not below the
-model's width and a BEIR corpus of discussions are refused. The vectors stay under
-`bench/datasets/vectors/` (git-ignored), named by model, width and texts, so a second run
-or another width embeds nothing. With the provider key in the environment:
+model's width and the flags of a server run (`--param`, `--op`, `--setting`, `--phase`,
+`--namespace`) are refused. The vectors stay under `bench/datasets/vectors/`
+(git-ignored), each batch named by model, width and texts, so a second run or another
+width embeds nothing and a stopped run embeds only the batches it had not kept. With the
+provider key in the environment:
 
 ```bash
 export LOOM_EMBEDDING_MODEL=text-embedding-3-large

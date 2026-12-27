@@ -82,11 +82,10 @@ import zipfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from bench import prefix_dims
 from bench._http import post_json
 from bench.bench_namespaces import (
     SyncPost,
@@ -112,9 +111,11 @@ from bench.knowledge_retrieval import (
 )
 from bench.quality import run_metadata
 from bench.retrieval_gate import QUERY_RERANK_SETTING
-from server.embedding.embedder import Embedder, get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.domain.discussion import discussion_kind
+
+if TYPE_CHECKING:
+    from server.embedding.embedder import Embedder
 
 RELEASE = "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip"
 # The small datasets and the MD5 the BEIR release publishes for each archive.
@@ -346,11 +347,9 @@ def prefix_reports(
     store: Path,
 ) -> tuple[dict, dict]:
     """The reports of an exact scan at `embedder`'s full width and at its `dims`-prefix
-    (`prefix_dims.rank_both`), scored as `search` scores a search's hits. A corpus whose
-    passages are discussions is refused: a write windows those by turn, which the scan's
-    windows do not."""
-    if any("metadata" in d for d in docs):
-        raise SystemExit("--prefix-dims windows plain text: this corpus holds discussions")
+    (`prefix_dims.rank_both`), scored as `search` scores a search's hits."""
+    from bench import prefix_dims  # the write path's import: seconds a server run never needs
+
     ids = list(queries)
     ranked = prefix_dims.rank_both(embedder, docs, [queries[q] for q in ids], dims, DEPTH, store)
     instrument = {
@@ -360,27 +359,25 @@ def prefix_reports(
         "corpus": digest(docs),
         "queries": digest(queries),
         "qrels": digest(qrels),
-        "windows": ranked.windows,
+        "chunks": ranked.chunks,
         "op": "exact",  # the scan, no op
     }
-    reports = []
-    for width, hits in ranked.hits.items():
+
+    def report(width: int, hits: list[list[dict[str, str]]]) -> dict:
         rows = []
         for qid, found in zip(ids, hits, strict=True):
             in_order = ranked_docs(found, qid)
             metrics = {**score(in_order, qrels[qid]), "depth": float(len(in_order))}
             rows.append({"id": qid, "cluster": qid, "metrics": metrics})
-        reports.append(
-            {
-                "instrument": instrument,
-                "params": {prefix_dims.ARM: width},
-                "settings": {},
-                "metrics": means(rows),
-                "queries": rows,
-            }
-        )
-    full, prefix = reports
-    return full, prefix
+        return {
+            "instrument": instrument,
+            "params": {prefix_dims.ARM: width},
+            "settings": {},
+            "metrics": means(rows),
+            "queries": rows,
+        }
+
+    return report(ranked.full, ranked.full_hits), report(dims, ranked.prefix_hits)
 
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
@@ -426,14 +423,13 @@ def main() -> int:
         "--prefix-dims",
         type=int,
         metavar="DIMS",
-        help="offline: rank by an exact scan at the embedder's full width and at its "
+        help="no Loom server: rank by an exact scan at the embedder's full width and at its "
         "DIMS-prefix, write both reports beside --out and print the prefix's verdict",
     )
     ap.add_argument(
         "--vectors",
         type=Path,
-        default=prefix_dims.VECTORS,
-        help="where --prefix-dims keeps the vectors it embedded",
+        help="where --prefix-dims keeps the vectors it embedded (default bench/datasets/vectors/)",
     )
     args = ap.parse_args()
     if args.fetch:
@@ -442,9 +438,14 @@ def main() -> int:
     if not args.data:
         ap.error("--data (a dataset directory) or --fetch is required")
     if args.prefix_dims is not None:
+        from bench import prefix_dims
+        from server.embedding.embedder import get_embedder
+
+        prefix_dims.refuse_server_flags(ap, args)
+        store = args.vectors or prefix_dims.VECTORS
         docs, queries, qrels = load(args.data)
         full, prefix = prefix_reports(
-            get_embedder(), docs, queries, qrels, args.data.name, args.prefix_dims, args.vectors
+            get_embedder(), docs, queries, qrels, args.data.name, args.prefix_dims, store
         )
         return prefix_dims.finish(full, prefix, args.out)
     if args.phase != "both" and not args.namespace:

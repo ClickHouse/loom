@@ -6,7 +6,7 @@
   "corpus": "837e383704c3",
   "queries": "90ba131ae136",
   "qrels": "761f6ed18a57",
-  "windows": 7335,
+  "chunks": 7335,
   "op": "exact"
  },
  "params": {

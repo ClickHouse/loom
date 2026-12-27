@@ -9,6 +9,7 @@ import json
 import math
 import random
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -18,9 +19,10 @@ from bench import knowledge_retrieval as kr
 from bench import prefix_dims as pd
 from bench.retrieval_gate import check_pair, gate
 from server.core.vectors.prefix import project
-from server.knowledge.app.writes import chunk_text, embedding_texts
-from server.knowledge.domain.chunking import TextShape
+from server.knowledge.api.models_knowledge import _KnowledgeBulkEntry
+from server.knowledge.app.writes import chunk_text, embedding_texts, shape_of
 from server.observability import cost_accumulator
+from server.settings import settings
 
 
 class Embedder:
@@ -87,18 +89,24 @@ def test_the_scan_is_exact_cosine_at_the_width_with_ties_in_window_order() -> No
     assert len(pd.rank(questions, windows[:4], 16, depth=10)[0]) == 4
 
 
-def test_windows_are_the_writes_chunks_and_their_embedding_input() -> None:
+def test_windows_are_the_writes_chunks_and_their_embedding_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # chat windows smaller than prose ones: a discussion cut as prose would be one window
+    monkeypatch.setattr(settings, "knowledge_window_tokens_chat", 32)
     embedder = Embedder()
     long = " ".join(f"word{i}" for i in range(1200))
+    thread = " ".join(f"reply{i}" for i in range(200))
     docs = [
         {"source_uri": "a.md", "title": "Refunds", "content": "Refunds take 14 days."},
         {"source_uri": "b.md", "title": "Long", "description": "Many words", "content": long},
+        {"source_uri": "c", "content": thread, "metadata": {"source_item_type": "issue_thread"}},
+        {"source_uri": "d", "content": thread},
     ]
     got = pd.windows(docs, embedder)
     for doc in docs:
-        shape = TextShape(
-            title=doc["title"], description=doc.get("description", ""), name=doc["source_uri"]
-        )
+        # the shape a first `knowledge.bulk_add` of the document windows it by
+        shape = shape_of(_KnowledgeBulkEntry(**doc), None)
         chunks = chunk_text(doc["content"], shape=shape, counter=embedder)
         mine = [w for w in got if w["source_uri"] == doc["source_uri"]]
         assert [w["content"] for w in mine] == [c.text for c in chunks]
@@ -106,9 +114,12 @@ def test_windows_are_the_writes_chunks_and_their_embedding_input() -> None:
     # the title heads the embedded text, and a long document is several windows
     assert got[0]["input"].startswith("Refunds\n\n")
     assert sum(w["source_uri"] == "b.md" for w in got) > 1
+    # the thread is cut in chat windows, the same text without its metadata in one
+    assert sum(w["source_uri"] == "c" for w in got) > 1
+    assert sum(w["source_uri"] == "d" for w in got) == 1
 
 
-def test_vectors_are_embedded_once_and_read_back_by_model_and_texts(
+def test_vectors_are_embedded_once_and_read_back_by_model_width_and_texts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     embedder = Embedder()
@@ -123,19 +134,67 @@ def test_vectors_are_embedded_once_and_read_back_by_model_and_texts(
     for one, other in zip(first, again, strict=True):
         assert one.dtype == np.float32 and np.array_equal(one, other)
     assert first[0].shape == (2, 8) and first[1].shape == (1, 8)
-    # another model, or another text, is embedded anew
-    pd.embed(Embedder(model="acme-embed-2"), docs, questions, tmp_path)
+    # another model, another width or another text is embedded anew
+    for other in (Embedder(model="acme-embed-2"), Embedder(dim=12)):
+        vecs, asked = pd.embed(other, docs, questions, tmp_path)
+        assert other.documents == docs and other.questions == questions
+        assert vecs.shape == (2, other.dim) and asked.shape == (1, other.dim)
     pd.embed(embedder, [*docs, "harbor"], questions, tmp_path)
     assert embedder.documents == [*docs, *docs, "harbor"]
+    # every file was moved into place whole
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_run_stopped_part_way_embeds_again_only_what_it_had_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "BATCH", 1)
+    monkeypatch.setattr(pd, "CONCURRENT", 1)
+    docs, questions = ["refund days", "regions eu us", "harbor"], ["how many days"]
+
+    class Stops(Embedder):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            if texts == ["harbor"]:
+                raise RuntimeError("the provider went away")
+            return await super().embed_many(texts)
+
+    with pytest.raises(RuntimeError, match="went away"):
+        pd.embed(Stops(), docs, questions, tmp_path)
+    embedder = Embedder()
+    vecs, _ = pd.embed(embedder, docs, questions, tmp_path)
+    assert embedder.documents == ["harbor"]  # the two kept batches are read back
+    assert np.array_equal(vecs, pd.embed(Embedder(), docs, questions, tmp_path)[0])
+
+
+def test_a_write_cut_short_leaves_no_file_to_read_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cut(file: Any, vecs: np.ndarray) -> None:
+        file.write(b"\x93NUMPY")  # the start of a file, then the run dies
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pd.np, "save", cut)
+    with pytest.raises(KeyboardInterrupt):
+        pd.embed(Embedder(), ["refund days"], ["how many days"], tmp_path)
+    assert not list(tmp_path.glob("*.npy"))
+    monkeypatch.undo()
+    embedder = Embedder()
+    vecs, asked = pd.embed(embedder, ["refund days"], ["how many days"], tmp_path)
+    assert embedder.documents == ["refund days"] and vecs.shape == (1, 8)
 
 
 def test_a_fake_embedder_or_a_width_not_below_the_models_is_refused(tmp_path: Path) -> None:
     docs = [{"source_uri": "a.md", "title": "", "content": "refund days"}]
+    fake = Embedder(model="fake-ngram-8")
     with pytest.raises(SystemExit, match="fake"):
-        pd.rank_both(Embedder(model="fake-ngram-8"), docs, ["refund"], 4, 10, tmp_path)
+        pd.rank_both(fake, docs, ["refund"], 4, 10, tmp_path)
+    assert fake.documents == [] and fake.questions == []
     for dims in (0, 8, 9):
+        embedder = Embedder()
         with pytest.raises(SystemExit, match="dims"):
-            pd.rank_both(Embedder(), docs, ["refund"], dims, 10, tmp_path)
+            pd.rank_both(embedder, docs, ["refund"], dims, 10, tmp_path)
+        # refused before anything is embedded
+        assert embedder.documents == [] and embedder.questions == []
 
 
 def _beir(root: Path) -> Path:
@@ -159,7 +218,7 @@ def test_the_beir_mode_writes_two_reports_that_differ_in_their_width(tmp_path: P
     assert full["params"] == {"dims": 8} and prefix["params"] == {"dims": 4}
     assert full["instrument"] == prefix["instrument"]
     assert full["instrument"]["embedding_model"] == "acme-embed"
-    assert full["instrument"]["embedding_dim"] == 8 and full["instrument"]["windows"] == 3
+    assert full["instrument"]["embedding_dim"] == 8 and full["instrument"]["chunks"] == 3
     check_pair(full, prefix, arm_field="dims")  # one measurement, one arm
     assert [r["id"] for r in full["queries"]] == ["q1", "q2"]
     # every question's own document ranks first at either width on this corpus
@@ -170,24 +229,43 @@ def test_the_beir_mode_writes_two_reports_that_differ_in_their_width(tmp_path: P
     assert len(embedder.questions) == 2 and len(embedder.documents) == 3
 
 
-def test_the_beir_mode_refuses_a_corpus_of_discussions(tmp_path: Path) -> None:
-    docs, queries, qrels = bk.load(_beir(tmp_path / "toy"))
-    docs[0]["metadata"] = {"source_item_type": "issue_thread"}
-    with pytest.raises(SystemExit, match="discussion"):
-        bk.prefix_reports(Embedder(), docs, queries, qrels, "toy", 4, tmp_path / "v")
-
-
-def test_the_fixture_mode_scores_by_kind_with_the_harness_scorer(tmp_path: Path) -> None:
+def test_the_fixture_mode_scores_by_kind_with_the_harness_scorer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     docs, queries = kr.load_fixture(kr.FIXTURE)
-    full, prefix = kr.prefix_reports(Embedder(), docs, queries, 4, tmp_path)
+    full, prefix = kr.prefix_reports(Embedder(), docs, queries, 4, tmp_path / "v")
     check_pair(full, prefix, arm_field="dims")
     answerable = [q for q in queries if q["gold"]]
     assert [r["id"] for r in full["queries"]] == [q["id"] for q in answerable]
     assert full["instrument"]["fixture"] == kr.fixture_tag(docs)
     assert full["instrument"]["op"] == "exact"
     assert set(full["metrics"]) == {"all", *(q["kind"] for q in answerable)}
-    # the harness's comparison pairs the two reports
-    assert "all" in kr.compare(full, [prefix])
+    # `--compare` pairs the two reports as the run wrote them
+    pd.finish(full, prefix, tmp_path / "fx.json")
+    capsys.readouterr()
+    kr.print_comparison([tmp_path / "fx.8.json", tmp_path / "fx.4.json"])
+    printed = capsys.readouterr().out
+    assert '  params {"dims": 4}' in printed and "top_similarity" not in printed
+    assert f"all (n={len(answerable)})" in printed
+
+
+def test_a_prefix_run_refuses_the_flags_of_a_server_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for harness, extra in ((kr, []), (bk, ["--data", "toy"])):
+        for flags in (
+            ["--param", "rerank=off"],
+            ["--op", "search.query"],
+            ["--setting", "search_fusion_rrf_k"],
+            ["--phase", "search"],
+            ["--namespace", "bench-kr-toy"],
+        ):
+            argv = ["prog", "--prefix-dims", "4", *extra, *flags]
+            monkeypatch.setattr("sys.argv", argv)
+            with pytest.raises(SystemExit) as stopped:
+                harness.main()
+            assert stopped.value.code == 2
+            assert f"{flags[0]} would be ignored" in capsys.readouterr().err
 
 
 def test_a_run_writes_each_arm_beside_out_and_exits_on_the_verdict(
@@ -231,23 +309,34 @@ def _page_rows() -> set[tuple[str, ...]]:
     }
 
 
+def _mean(report: dict) -> float:
+    return sum(q["metrics"]["ndcg@10"] for q in report["queries"]) / len(report["queries"])
+
+
 def test_the_committed_reports_give_the_published_tables() -> None:
+    """Every count, mean and delta of the tables from the reports, and the gate's verdict
+    and interval at 1,024 on the two smallest sets: its bootstrap takes seconds a set on
+    the others."""
     rows = _page_rows()
+    ndcg = {row[0]: row for row in rows if len(row) == 8 and row[0] in SETS.values()}
     for name, label in SETS.items():
         full = _committed(name, 3072)
-        ndcg = [label, f"{len(full['queries']):,}", f"{full['instrument']['windows']:,}"]
-        recall: dict[str, list[str]] = {"recall@10": [], "recall@100": []}
+        got = [label, f"{len(full['queries']):,}", f"{full['instrument']['chunks']:,}"]
+        got.append(f"{_mean(full):.3f}")
         for width in (1536, 1024):
             prefix = _committed(name, width)
             check_pair(full, prefix, arm_field="dims")
-            (verdict,) = gate(full, prefix, arm_field="dims")
-            assert verdict.verdict == "pass", (name, width)
-            if width == 1536:
-                ndcg.append(f"{verdict.baseline:.3f}")
-            interval = f"({verdict.lb_pp:+.2f} to {verdict.ub_pp:+.2f})"
-            ndcg += [f"{verdict.treatment:.3f}", f"{verdict.delta_pp:+.2f} {interval}"]
+            got += [f"{_mean(prefix):.3f}", f"{100 * (_mean(prefix) - _mean(full)):+.2f}"]
+        shown = list(ndcg[label])
+        shown[5], shown[7] = shown[5].split(" (")[0], shown[7].split(" (")[0]
+        assert got == shown, label
+        recall: dict[str, list[str]] = {"recall@10": [], "recall@100": []}
         for width in (3072, 1536, 1024):
             for metric, cells in recall.items():
                 cells.append(f"{_committed(name, width)['metrics'][metric]:.3f}")
-        assert tuple(ndcg) in rows, ndcg
         assert (label, *recall["recall@10"], *recall["recall@100"]) in rows, label
+    for name in ("scifact", "nfcorpus"):
+        (verdict,) = gate(_committed(name, 3072), _committed(name, 1024), arm_field="dims")
+        assert verdict.verdict == "pass", name
+        interval = f"({verdict.lb_pp:+.2f} to {verdict.ub_pp:+.2f})"
+        assert ndcg[SETS[name]][7] == f"{verdict.delta_pp:+.2f} {interval}", name

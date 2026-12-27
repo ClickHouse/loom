@@ -101,11 +101,10 @@ import secrets
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, get_args
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
 import httpx
 
-from bench import prefix_dims
 from bench._http import post_json
 from bench.bench_namespaces import (
     SyncPost,
@@ -117,9 +116,11 @@ from bench.bench_namespaces import (
 from bench.bootstrap import paired_bootstrap
 from bench.quality import run_metadata
 from bench.retrieval_gate import QUERY_RERANK_SETTING, served_default_reranker
-from server.embedding.embedder import Embedder, get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_loom_search import SearchInput
+
+if TYPE_CHECKING:
+    from server.embedding.embedder import Embedder
 
 FIXTURE = Path(__file__).parent / "fixtures" / "knowledge_retrieval"
 KS = (1, 5, 10)
@@ -622,6 +623,8 @@ def prefix_reports(
     """The reports of an exact scan at `embedder`'s full width and at its `dims`-prefix
     (`prefix_dims.rank_both`) over the answerable queries, scored as `search` scores a
     search's hits."""
+    from bench import prefix_dims  # the write path's import: seconds a server run never needs
+
     answerable = [q for q in queries if q["gold"]]
     asked = [q["query"] for q in answerable]
     ranked = prefix_dims.rank_both(embedder, docs, asked, dims, TOP_K, store)
@@ -630,11 +633,11 @@ def prefix_reports(
         "embedding_dim": ranked.full,
         "fixture": fixture_tag(docs),
         "queries": digest(queries),
-        "chunks": ranked.windows,
+        "chunks": ranked.chunks,
         "op": "exact",  # the scan, no op
     }
-    reports = []
-    for width, hits in ranked.hits.items():
+
+    def report(width: int, hits: list[list[dict[str, str]]]) -> dict:
         rows = [
             {
                 "id": q["id"],
@@ -644,17 +647,15 @@ def prefix_reports(
             }
             for q, found in zip(answerable, hits, strict=True)
         ]
-        reports.append(
-            {
-                "instrument": instrument,
-                "params": {prefix_dims.ARM: width},
-                "settings": {},
-                "metrics": mean_by_kind(rows),
-                "queries": rows,
-            }
-        )
-    full, prefix = reports
-    return full, prefix
+        return {
+            "instrument": instrument,
+            "params": {prefix_dims.ARM: width},
+            "settings": {},
+            "metrics": mean_by_kind(rows),
+            "queries": rows,
+        }
+
+    return report(ranked.full, ranked.full_hits), report(dims, ranked.prefix_hits)
 
 
 # What makes two reports one measurement: the corpus, the query set, the chunking, the
@@ -710,14 +711,16 @@ def compare(baseline: dict, treatments: list[dict]) -> dict[str, dict]:
 
 
 def print_comparison(paths: list[Path]) -> None:
-    """What `--compare` prints: each report's instrument, arm and top-hit similarity,
-    then `compare` by query kind, the paired delta in percentage points."""
+    """What `--compare` prints: each report's instrument, arm and top-hit similarity (a
+    `--prefix-dims` report has none), then `compare` by query kind, the paired delta in
+    percentage points."""
     reports = [json.loads(p.read_text()) for p in paths]
     result = compare(reports[0], reports[1:])
     for i, (path, report) in enumerate(zip(paths, reports, strict=True)):
         print(f"{'treatment' if i else 'baseline'} {path}")
         for field in ("instrument", "params", "top_similarity"):
-            print(f"  {field} {json.dumps(report[field])}")
+            if field in report:
+                print(f"  {field} {json.dumps(report[field])}")
     for kind, block in result.items():
         print(f"{kind} (n={block['n']})")
         for metric, row in block["metrics"].items():
@@ -767,22 +770,26 @@ def main() -> int:
         "--prefix-dims",
         type=int,
         metavar="DIMS",
-        help="offline: rank by an exact scan at the embedder's full width and at its "
+        help="no Loom server: rank by an exact scan at the embedder's full width and at its "
         "DIMS-prefix, write both reports beside --out and print the prefix's verdict",
     )
     ap.add_argument(
         "--vectors",
         type=Path,
-        default=prefix_dims.VECTORS,
-        help="where --prefix-dims keeps the vectors it embedded",
+        help="where --prefix-dims keeps the vectors it embedded (default bench/datasets/vectors/)",
     )
     args = ap.parse_args()
     if args.compare:
         print_comparison(args.compare)
         return 0
     if args.prefix_dims is not None:
+        from bench import prefix_dims
+        from server.embedding.embedder import get_embedder
+
+        prefix_dims.refuse_server_flags(ap, args)
+        store = args.vectors or prefix_dims.VECTORS
         docs, queries = load_fixture(FIXTURE)
-        full, prefix = prefix_reports(get_embedder(), docs, queries, args.prefix_dims, args.vectors)
+        full, prefix = prefix_reports(get_embedder(), docs, queries, args.prefix_dims, store)
         return prefix_dims.finish(full, prefix, args.out)
     if args.phase != "both" and not args.namespace:
         ap.error(f"--phase {args.phase} needs a --namespace (one ingest, many searches)")
