@@ -74,6 +74,7 @@ async def test_a_new_key_answers_pending_and_reads_back_at_once(
     assert "team" in stored["tags"]
 
 
+@pytest.mark.skipif(pg.enabled(), reason="under Postgres a key's next value waits for its verdict")
 @pytest.mark.asyncio
 async def test_no_search_serves_the_value_a_keys_next_value_replaced(
     control_plane_url: str, mint_test_token: Any
