@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Final, NamedTuple, TypeGuard
 
@@ -53,15 +53,16 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.provenance import deciding_actor
 from server.memory.app.use_guidance import guidance_source_states
-from server.memory.domain import memory_stage, trust
+from server.memory.domain import decision_versions, memory_stage, trust
 from server.memory.domain.decision_people import People, PeopleAddresses, read_people
-from server.memory.domain.decision_versions import said_order
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.lineage import (
+    AUTHOR_STANCES,
     DISCUSSION_ORIGINS,
     EXTRACTOR_AGENT,
     REMOVAL_CAUSES,
     SUPPORTING_STATES,
+    CheckFlag,
     LineageEdge,
     MemoryKey,
     Quote,
@@ -91,7 +92,7 @@ from server.memory.domain.review_state import (
     unconfirmed_kind,
 )
 from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guidance_for_row
-from server.memory.store import MemoryRow, decision_reviews, decision_sources
+from server.memory.store import MemoryRow, decision_proposals, decision_reviews, decision_sources
 from server.memory.store.reads import guidance_heads
 from server.memory.store.records import active_decision_records
 from server.observability import degradations
@@ -284,31 +285,62 @@ def review_choice(
     )
 
 
+def served_flags(
+    speaking: LineageEdge, stating: LineageEdge | None
+) -> list[tuple[LineageEdge, CheckFlag]]:
+    """The check flags a mined decision serves, each with the edge that holds it, a
+    meeting's alone (a chat's words were typed, a document's were not heard): those on its
+    text from the edge that stated the text (`stating`, else `speaking`), since a later
+    source that restated the decision flags the same text by its own speakers or none,
+    then those on its quote from `speaking`, whose quote is served; each edge's in their
+    stored order."""
+    text = stating or speaking
+    return [
+        *((text, f) for f in text.check_flags if f.field != "quote" and text.origin == "meeting"),
+        *(
+            (speaking, f)
+            for f in speaking.check_flags
+            if f.field == "quote" and speaking.origin == "meeting"
+        ),
+    ]
+
+
 def check_flags_out(
-    edge: LineageEdge, confirmation: Confirmation, *, files: int
+    speaking: LineageEdge,
+    stating: LineageEdge | None,
+    confirmation: Confirmation,
+    *,
+    files: Mapping[DocAddress, int],
 ) -> list[CheckFlagOut]:
-    """The served check flags of a meeting decision's edge, in their stored order: each
-    with the recording file of the quote its time comes from (`flag_quote`) and where to
-    listen in it, read against the item's `files` recording files (0 when not known), and
-    checked once a person confirmed or edited the decision at its current content; [] for
-    any other origin."""
-    if edge.origin != "meeting":
-        return []
+    """The served check flags of a mined decision (`served_flags`): each with the
+    recording file of the quote of its own edge its time comes from (`flag_quote`) and
+    where to listen in it, read against the `files` recording files of the edge's document
+    (0 when not known), and checked once a person confirmed or edited the decision at its
+    current content."""
     checked = confirmation.state in ("confirmed", "corrected")
     out = []
-    for f in edge.check_flags:
+    for edge, f in served_flags(speaking, stating):
         q = flag_quote(f, edge.quotes)
         file = q.recording_file if q is not None else 0
         precision = precision_of("meeting", q) if q is not None else "section"
+        count = files.get(edge.address, 0)
         out.append(
             CheckFlagOut(
                 **asdict(f),
                 reviewed=checked,
                 recording_file=file,
-                offset_text=quote_offset_text(f.offset_ms, precision, file=file, files=files),
+                offset_text=quote_offset_text(f.offset_ms, precision, file=file, files=count),
             )
         )
     return out
+
+
+def recording_files(
+    facts: Mapping[DocAddress, ItemFacts], readable: Collection[str]
+) -> dict[DocAddress, int]:
+    """The recording file count of each document of `facts` the caller may read, by its
+    address: a flag's offset names the count to a reader of its document alone."""
+    return {a: f.recording_files for a, f in facts.items() if a[0] in readable}
 
 
 def cited_facts(
@@ -351,9 +383,11 @@ def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> N
     when `t` is None."""
     if t is None:
         return
-    for name in declared_trust_fields(type(model)) - PEOPLE_WIRE:
-        if hasattr(t, name):
-            setattr(model, name, getattr(t, name))
+    # A read of the people alone worked out no origin (`_people_only`): it sets them alone.
+    if not isinstance(t, TrustFields) or t.origin:
+        for name in declared_trust_fields(type(model)) - PEOPLE_WIRE:
+            if hasattr(t, name):
+                setattr(model, name, getattr(t, name))
     people: People | DecisionPeopleFields | None
     addresses: PeopleAddresses | None
     if isinstance(t, TrustFields):
@@ -433,26 +467,138 @@ def is_mined(row: Row) -> bool:
     return _mined_key(_key(row))
 
 
-def _speaking_edge(edges: Iterable[LineageEdge]) -> LineageEdge | None:
-    """The edge among `edges` that speaks for its row: by state (`_EDGE_RANK`), then an
-    edge that holds a quote before one that holds none (a folded edge, or one whose quotes
-    an erasure emptied), then the newest said (`said_order`), so its quote is the latest
-    one the decision's sources hold. An edge with no quote yields only to an edge of its
-    state or a better one. None without one."""
+def _names_proposal(edge: LineageEdge, proposals: Collection[str]) -> bool:
+    """Whether `edge` names a proposal of its decision as its version, which a placement
+    writes alone: it supports a change waiting for a reviewer, so it is no source of the
+    decision (`decision_filters.edge_rows_sql` leaves it out of an origin alike)."""
+    return len(edge.record_ids) == 1 and edge.record_ids[0] in proposals
+
+
+def _speaking_edge(edges: Iterable[LineageEdge], active_id: str) -> LineageEdge | None:
+    """The edge among `edges`, sources of one decision, that speaks for it: one that
+    supports its active record `active_id` ('' when unread: an edge that names no version)
+    before one of another version, so its quote states the text the decision serves; then
+    by state (`_EDGE_RANK`): a source still read, whose quote a reader can open, before one
+    a person kept after its document left every read, which would serve the decision as
+    gone; then one that holds a quote before one that holds none (a folded edge, or one
+    whose quotes an erasure emptied); then the newest said (`said_order`), so its quote is
+    the latest the decision's sources hold. None without one."""
     return min(
         edges,
         key=lambda e: (
+            not decision_versions.supports(e, active_id, active_id=active_id),
             _EDGE_RANK.get(e.state, len(_EDGE_RANK)),
             not e.quotes,
-            *(-at.timestamp() for at in said_order(e)),
+            *(-at.timestamp() for at in decision_versions.said_order(e)),
         ),
         default=None,
     )
 
 
-def own_edge(memory_id: str, edges: Sequence[LineageEdge]) -> LineageEdge | None:
-    """The row's own edge (`memory_id` its own) that speaks for it; None without one."""
-    return _speaking_edge(e for e in edges if e.memory_id == memory_id)
+def own_edge(
+    memory_id: str | None,
+    edges: Iterable[LineageEdge],
+    *,
+    active_id: str,
+    proposals: Collection[str],
+    stated: bool = False,
+) -> LineageEdge | None:
+    """The row's own edge (`memory_id` its own; any of the key's for None, a row not
+    read) that speaks for it (`_speaking_edge`, by the row's active record `active_id`),
+    never one that names one of the key's `proposals`; with `stated` the one among those
+    that stated a version (`AUTHOR_STANCES`), whose flags mark the text the row serves.
+    None without one."""
+    return _speaking_edge(
+        (
+            e
+            for e in edges
+            if memory_id in (None, e.memory_id)
+            and not _names_proposal(e, proposals)
+            and (not stated or e.stance in AUTHOR_STANCES)
+        ),
+        active_id,
+    )
+
+
+class Versions(NamedTuple):
+    """What tells which of a decision's edges speaks for it (`own_edge`), by key."""
+
+    active: Mapping[MemoryKey, str]  # its active record's id
+    proposals: Mapping[MemoryKey, frozenset[str]]  # the ids of its stored proposals
+
+    def edge(
+        self,
+        memory_id: str | None,
+        key: MemoryKey,
+        edges: Iterable[LineageEdge],
+        *,
+        stated: bool = False,
+    ) -> LineageEdge | None:
+        """`own_edge` of the row `memory_id` of `key` among `edges`."""
+        return own_edge(
+            memory_id,
+            edges,
+            active_id=self.active.get(key, ""),
+            proposals=self.proposals.get(key, frozenset()),
+            stated=stated,
+        )
+
+
+def names_versions(edges: Iterable[LineageEdge]) -> bool:
+    """Whether any of `edges` names the versions it supports; one that names none supports
+    the active one and no proposal, so its decision's versions need no read."""
+    return any(e.record_ids for e in edges)
+
+
+async def edge_versions(
+    org: str, edges: Mapping[MemoryKey, Sequence[LineageEdge]], active: Mapping[MemoryKey, str]
+) -> Versions:
+    """The `Versions` of the keys of `edges` whose edges name versions (`names_versions`):
+    their proposals' ids, and their active records' where `active` (key -> active record
+    id, read by the caller) does not hold them, read side by side. Raises when a read
+    fails."""
+    named = [k for k, es in edges.items() if names_versions(es)]
+    if not named:
+        return Versions(active, {})
+    found, proposals = await asyncio.gather(
+        _active_ids(org, [k for k in named if k not in active]), _proposal_ids(org, named)
+    )
+    return Versions({**active, **found}, proposals)
+
+
+def _by_namespace(keys: Iterable[MemoryKey]) -> dict[str, list[str]]:
+    by_ns: dict[str, set[str]] = {}
+    for key in keys:
+        by_ns.setdefault(key[0], set()).add(key[4])
+    return {ns: sorted(names) for ns, names in by_ns.items()}
+
+
+async def _active_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, str]:
+    """key -> the id of its writer's active decision record, one read per namespace."""
+    if not keys:
+        return {}
+    by_ns = _by_namespace(keys)
+    found = await asyncio.gather(
+        *(active_decision_records(org, ns, names) for ns, names in by_ns.items())
+    )
+    return {
+        (ns, *rec.identity, rec.memory_key): rec.record_id
+        for ns, records in zip(by_ns, found, strict=True)
+        for rec in records
+    }
+
+
+async def _proposal_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, frozenset[str]]:
+    """key -> the ids of its stored proposals, in any state, one read per namespace."""
+    by_ns = _by_namespace(keys)
+    found = await asyncio.gather(
+        *(decision_proposals.stored_of(org, ns, names) for ns, names in by_ns.items())
+    )
+    out: dict[MemoryKey, set[str]] = {}
+    for stored in found:
+        for proposal in (p for of_key in stored.values() for p in of_key):
+            out.setdefault(proposal.key, set()).add(proposal.proposal_id)
+    return {k: frozenset(ids) for k, ids in out.items()}
 
 
 async def _bounded[T](read: Awaitable[T], timeout_s: float | None) -> T:
@@ -700,6 +846,7 @@ async def trust_fields(
     with_actions: bool = False,
     want: frozenset[str] | None = None,
     timeout_s: float | None = None,
+    active: Mapping[MemoryKey, str] | None = None,
 ) -> dict[str, TrustFields]:
     """memory_id -> the trust fields of each decision among `rows` (MemoryRows, or head
     dicts with the identity tuple, `memory_id`, `memory_type` and `source_resource_id`;
@@ -713,9 +860,12 @@ async def trust_fields(
     `with_actions` serves the review actions the caller may take, reading the facts of
     the documents the speaking edges quote, else of the cited ones (a namespace the caller
     cannot read only for its participant emails), the caller's spellings and their write
-    role. `timeout_s` bounds the reads together: past it a read counts as failed, and an
-    extractor row with no edge read is left out, its people fields with it, since the
-    fallback read is not made. Never raises."""
+    role. A mined decision whose edges name the versions they support speaks by its active
+    record and never by a proposal's edge (`own_edge`): those are read once its edges are
+    (`edge_versions`), the active records the people read found or `active` (key -> active
+    record id, read by the caller) holds excepted. `timeout_s` bounds the reads together:
+    past it a read counts as failed, and an extractor row with no edge read is left out,
+    its people fields with it, since the fallback read is not made. Never raises."""
     decisions = [r for r in rows if _field(r, "memory_type") == "decision"]
     wanted = TRUST_WIRE if want is None else (TRUST_WIRE | PEOPLE_WIRE) & want
     if not decisions or not wanted:
@@ -736,7 +886,7 @@ async def trust_fields(
     with_facts = with_links or actions
     cited = _cited_uris(cites.values()) if actions or "quote" in wanted else {}
     # A page of recorded decisions reads their review records alone.
-    (edges, docs), reviews, people = await asyncio.gather(
+    (edges, docs), reviews, records = await asyncio.gather(
         _read_round(
             org,
             mined,
@@ -753,11 +903,14 @@ async def trust_fields(
         )
         if reviewed
         else skipped(None),
-        _people_round(org, decisions, with_addresses=with_addresses, timeout_s=timeout_s)
+        _records_round(org, decisions, with_addresses=with_addresses, timeout_s=timeout_s)
         if wanted & PEOPLE_WIRE
-        else skipped({}),
+        else skipped(_Records({}, {})),
     )
-    own = {mid: own_edge(mid, edges.get(_key(r), [])) for mid, r in mined.items()}
+    edges, versions = await _versions_round(
+        org, edges, {**records.active, **(active or {})}, _left(deadline)
+    )
+    own = {mid: versions.edge(mid, _key(r), edges.get(_key(r), [])) for mid, r in mined.items()}
     # A row whose citation was not read is left out rather than read as a document.
     edgeless = {
         mid: cites[mid]
@@ -769,10 +922,11 @@ async def trust_fields(
     # edge's origin is judged (`row_docs`), as decision.review judges it.
     quoting = with_facts and "quote" in wanted
     speaking = [e for e in own.values() if e is not None and (actions or (quoting and e.quotes))]
-    left = None if deadline is None else deadline - time.monotonic()
     fallback, quoted = await asyncio.gather(
         fallback_origins(org, edgeless) if edgeless and deadline is None else skipped({}),
-        speaking_documents(org, speaking, cited, docs, page, for_emails=actions, timeout_s=left),
+        speaking_documents(
+            org, speaking, cited, docs, page, for_emails=actions, timeout_s=_left(deadline)
+        ),
     )
     out: dict[str, TrustFields] = {}
     for r in decisions:
@@ -786,8 +940,8 @@ async def trust_fields(
             out[mid].lineage_folded = folded_count(own_edges(mid, edges.get(_key(mined[mid]), [])))
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
-        if mid in out and mid in people:
-            out[mid].people, out[mid].people_addresses = people[mid]
+        if mid in out and mid in records.people:
+            out[mid].people, out[mid].people_addresses = records.people[mid]
     # Each mined decision's facts of the document its speaking edge quotes, else of the one
     # it cites, for whether the caller took part; absent where they could not be read.
     row_docs = (
@@ -804,40 +958,75 @@ async def trust_fields(
             org, out, decisions, reviews, with_reviews=with_reviews, row_docs=row_docs
         )
     if "check_flags" in wanted:
+        files = recording_files(quoted.facts, quoted.readable | page)
         for mid, edge in own.items():
             if edge is not None and mid in out:
+                key = _key(mined[mid])
+                stating = versions.edge(mid, key, edges.get(key, []), stated=True)
                 t = out[mid]
-                files = t.quote.recording_files if t.quote is not None else 0
-                t.check_flags = check_flags_out(edge, t.confirmation, files=files)
+                t.check_flags = check_flags_out(edge, stating, t.confirmation, files=files)
     return out
+
+
+def _left(deadline: float | None) -> float | None:
+    """The time a read has left until `deadline`; None for no bound."""
+    return None if deadline is None else deadline - time.monotonic()
+
+
+async def _versions_round(
+    org: str,
+    edges: dict[MemoryKey, list[LineageEdge]],
+    active: Mapping[MemoryKey, str],
+    timeout_s: float | None,
+) -> tuple[dict[MemoryKey, list[LineageEdge]], Versions]:
+    """`edges` with their `Versions` (`edge_versions`), read under `timeout_s` when an edge
+    names a version. A read that fails or runs past its bound leaves out the edges of each
+    key whose edges name versions, as its sources cannot be told from a proposal's edge,
+    and names `decision_trust: edges_unread` in `degraded`."""
+    if not any(names_versions(es) for es in edges.values()):
+        return edges, Versions(active, {})
+    try:
+        return edges, await _bounded(edge_versions(org, edges, active), timeout_s)
+    except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
+        degradations.partial("decision_trust", "edges_unread", e)
+        return {k: es for k, es in edges.items() if not names_versions(es)}, Versions(active, {})
 
 
 async def _people_only(
     org: str, decisions: Sequence[Row], *, with_addresses: bool, timeout_s: float | None
 ) -> dict[str, TrustFields]:
     """The trust fields of a read that wants the people fields alone: each decision's
-    people (`_people_round`), with no edge, review or document read. Every other field
-    keeps its default, as a field no read wants does, and a mined decision's origin reads
-    `document`, as for a row no edge names."""
-    people = await _people_round(org, decisions, with_addresses=with_addresses, timeout_s=timeout_s)
+    people (`_records_round`), with no edge, review or document read. Its origin is ''
+    since none was worked out, so `apply_trust` sets the people alone."""
+    records = await _records_round(
+        org, decisions, with_addresses=with_addresses, timeout_s=timeout_s
+    )
     out: dict[str, TrustFields] = {}
     for r in decisions:
         mid = str(_field(r, "memory_id"))
-        out[mid] = t = TrustFields(origin="document" if is_mined(r) else "recorded")
-        if mid in people:
-            t.people, t.people_addresses = people[mid]
+        out[mid] = t = TrustFields(origin="")
+        if mid in records.people:
+            t.people, t.people_addresses = records.people[mid]
     return out
 
 
-async def _people_round(
+class _Records(NamedTuple):
+    """What the read of the decisions' active records found."""
+
+    active: dict[MemoryKey, str]  # key -> its active record's id
+    people: dict[str, tuple[People, PeopleAddresses | None]]  # memory_id -> its people
+
+
+async def _records_round(
     org: str, decisions: Sequence[Row], *, with_addresses: bool, timeout_s: float | None
-) -> dict[str, tuple[People, PeopleAddresses | None]]:
-    """memory_id -> the people fields of each decision's active record, its writer's, as
-    `read_people` serves them, and `with_addresses` their addresses for the reader (one
-    lookup for the page, `served_addresses`): one record read per namespace, side by side,
-    each under `timeout_s`. A decision whose record was not found is absent. A read that
-    fails, or runs past its bound, leaves the page's people unset and names
-    `decision_trust: people_unread` in `degraded`."""
+) -> _Records:
+    """The active record of each decision, its writer's: its id, the version a mined
+    decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
+    them, with `with_addresses` their addresses for the reader (one lookup for the page,
+    `served_addresses`): one record read per namespace, side by side, each under
+    `timeout_s`. A decision whose record was not found is absent. A read that fails, or
+    runs past its bound, finds none and names `decision_trust: people_unread` in
+    `degraded`."""
     by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}
     for r in decisions:
         ns, agent, user_id, session_id, key = _key(r)
@@ -855,19 +1044,23 @@ async def _people_round(
         )
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "people_unread", e)
-        return {}
+        return _Records({}, {})
+    active: dict[MemoryKey, str] = {}
     people: dict[str, People] = {}
     for ns, records in zip(names, found, strict=True):
         for rec in records:
             mid = by_ns[ns].get((*rec.identity, rec.memory_key))
             if mid is not None:
+                active[(ns, *rec.identity, rec.memory_key)] = rec.record_id
                 people[mid] = read_people(
                     parse_record_json(rec.record_json), writer_agent=rec.identity[0]
                 )
     if not with_addresses:
-        return {mid: (p, None) for mid, p in people.items()}
+        return _Records(active, {mid: (p, None) for mid, p in people.items()})
     addresses = await served_addresses(org, list(people.values()))
-    return {mid: (p, a) for (mid, p), a in zip(people.items(), addresses, strict=True)}
+    return _Records(
+        active, {mid: (p, a) for (mid, p), a in zip(people.items(), addresses, strict=True)}
+    )
 
 
 async def skipped[T](value: T) -> T:
@@ -1210,12 +1403,14 @@ async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[st
     await apply_page_trust(org, rows)
 
 
-async def unread_row_origins(org: str, keys: Iterable[MemoryKey]) -> dict[MemoryKey, TrustFields]:
-    """The trust fields of each extractor key among `keys` whose row was not read (a
-    decision record whose writer's row is gone): the origin its speaking edge names, else
-    `document`, so a mined decision never reads `recorded`. Other keys are absent. Never
-    raises."""
-    mined = [k for k in keys if _mined_key(k)]
+async def unread_row_origins(
+    org: str, active: Mapping[MemoryKey, str]
+) -> dict[MemoryKey, TrustFields]:
+    """The trust fields of each extractor key of `active` (key -> its active record id)
+    whose row was not read (a decision record whose writer's row is gone): the origin its
+    speaking edge names among every edge of the key (`own_edge`), else `document`, so a
+    mined decision never reads `recorded`. Other keys are absent. Never raises."""
+    mined = [k for k in active if _mined_key(k)]
     if not mined:
         return {}
     try:
@@ -1223,9 +1418,10 @@ async def unread_row_origins(org: str, keys: Iterable[MemoryKey]) -> dict[Memory
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "edges_unread", e)
         edges = {}
+    edges, versions = await _versions_round(org, edges, active, None)
     out: dict[MemoryKey, TrustFields] = {}
     for k in mined:
-        edge = _speaking_edge(edges.get(k, ()))
+        edge = versions.edge(None, k, edges.get(k, ()))
         out[k] = TrustFields(origin=edge.origin if edge else "document")
     return out
 
@@ -1423,11 +1619,13 @@ __all__ = [
     "ROW_PEOPLE_WIRE",
     "TRUST_WIRE",
     "CitedDocs",
+    "DocAddress",
     "ReviewChoice",
     "ReviewOffer",
     "ReviewTexts",
     "RowTrust",
     "TrustFields",
+    "Versions",
     "apply_head_trust",
     "apply_page_trust",
     "apply_row_trust",
@@ -1438,17 +1636,20 @@ __all__ = [
     "cited_facts",
     "decision_guidance",
     "declared_trust_fields",
+    "edge_versions",
     "facts_of",
     "fallback_origins",
     "guidance_head",
     "is_mined",
     "own_edge",
     "quote_out",
+    "recording_files",
     "review_choice",
     "review_offer",
     "review_versions",
     "row_facts",
     "row_trust",
+    "served_flags",
     "skipped",
     "source_gone_of",
     "speaking_documents",

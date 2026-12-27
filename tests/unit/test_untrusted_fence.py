@@ -823,7 +823,12 @@ async def test_a_decision_read_names_the_class_of_a_copied_row_alone() -> None:
     from server.memory.app import decision
 
     recs = {
-        k: {"scenario": "Deploy", "stage": "decided", "_identity": ("a", "-", "-")}
+        k: {
+            "scenario": "Deploy",
+            "stage": "decided",
+            "record_id": f"r-{k}",
+            "_identity": ("a", "-", "-"),
+        }
         for k in ("copied", "ours")
     }
     heads = {
@@ -843,7 +848,14 @@ async def test_a_decision_read_names_imported_for_a_row_that_names_no_class(stor
     text is fenced. Fails when the decision names no class and is served as written."""
     from server.memory.app import decision
 
-    recs = {"old": {"scenario": "Deploy", "stage": "decided", "_identity": ("a", "-", "-")}}
+    recs = {
+        "old": {
+            "scenario": "Deploy",
+            "stage": "decided",
+            "record_id": "r",
+            "_identity": ("a", "-", "-"),
+        }
+    }
     rows = await decision._decision_rows("o", "n", recs, {}, {"old": _decision_head("old", stored)})
     assert rows["old"].source_class == "imported"
     served = {"decisions": [rows["old"].model_dump(mode="json")]}
@@ -874,7 +886,12 @@ async def test_a_decision_read_takes_the_class_of_a_writer_row_it_does_not_serve
     monkeypatch.setattr(kind_records, "request_scope", lambda: ReadFilters("own_user", "ana", None))
     monkeypatch.setattr(decision, "admitted_heads", admitted)
     recs = {
-        k: {"scenario": "Deploy", "stage": "decided", "_identity": ("a", user, "-")}
+        k: {
+            "scenario": "Deploy",
+            "stage": "decided",
+            "record_id": f"r-{k}",
+            "_identity": ("a", user, "-"),
+        }
         for k, user in writers.items()
     }
     served = await decision._decision_rows("o", "n", recs, {})
@@ -4365,6 +4382,69 @@ def test_a_table_s_rows_are_fenced_as_the_items_they_stand_for() -> None:
     assert fenced["results"]["columns"] is table["columns"] and table == before
     trusted = {**table, "rows": [table["rows"][1]]}
     assert fence_untrusted(trusted, NONCE) == (trusted, 0)
+
+
+def test_a_table_s_decision_person_cells_are_fenced_as_the_hits_fields_are() -> None:
+    """Fails when a decision hit list sent as a table carries a name a source gave (a basis
+    no writer gives) unfenced on a row of a class written in Loom, in a row's cell or in
+    the constants that stand in for every row, while the hit's own field is fenced."""
+    table = {
+        "columns": ["memory_key", "owner", "owner_basis", "source_class"],
+        "rows": [
+            ["decision:a", "Bo Chen", "field", "derived"],
+            ["decision:b", "Ana Ruiz", "asserted", "asserted"],
+        ],
+        "constants": {"decision_maker": _MINED_MAKER, "decision_maker_basis": "stated"},
+    }
+    fenced, count = fence_untrusted({"results": table}, NONCE)
+    mined, recorded = fenced["results"]["rows"]
+    assert mined[1] == _fenced("owner", "Bo Chen") and recorded[1] == "Ana Ruiz"
+    assert fenced["results"]["constants"]["decision_maker"] == _fenced(
+        "decision_maker", _MINED_MAKER
+    )
+    assert count == 2
+    recorded_only = {**table, "rows": [table["rows"][1]], "constants": {}}
+    assert fence_untrusted(recorded_only, NONCE) == (recorded_only, 0)
+
+
+def test_a_list_projected_to_a_decision_s_people_keeps_their_basis_and_fences_them() -> None:
+    """Fails when memory.list's `fields` keeps a decision's owner or maker without the basis
+    beside it: the fence tells a name a source gave by that basis, so a mined decision's
+    owner would reach a model unfenced, and a name its writer gave would be fenced."""
+    from server.memory.api.models_crud import MemoryListOutput, _MemoryListEntry
+    from server.memory.app.decision_trust import TrustFields, apply_trust
+    from server.memory.domain.decision_people import read_people
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+    from server.operations import read_projection
+
+    entry = _MemoryListEntry(
+        memory_key=_MINED_KEY,
+        memory_type="decision",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        source_class="derived",
+    )
+    people = read_people(
+        {
+            "owner": "Bo Chen",
+            "owner_basis": "field",
+            "decision_maker": "Ada Park",
+            "decision_maker_basis": "asserted",
+        },
+        writer_agent=EXTRACTOR_AGENT,
+    )
+    apply_trust(entry, TrustFields(origin="meeting", people=people))
+    entry._projection = read_projection.resolve(
+        _MemoryListEntry, ["owner", "decision_maker"], always=read_projection.LIST_ENTRY_ALWAYS
+    )
+    served = MemoryListOutput(entries=[entry], truncated=False).model_dump(mode="json")
+    (row,) = served["entries"]
+    assert (row["owner_basis"], row["decision_maker_basis"]) == ("field", "asserted")
+    fenced, count = fence_untrusted(served, NONCE)
+    (got,) = fenced["entries"]
+    assert (got["owner"], got["decision_maker"]) == (_fenced("owner", "Bo Chen"), "Ada Park")
+    assert count == 1
 
 
 def test_a_table_s_constants_are_fenced_when_a_row_they_stand_in_is_untrusted() -> None:

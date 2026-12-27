@@ -185,11 +185,12 @@ async def _decision_rows(
     row copied from outside Loom (`copied_class`), `imported` for a row that stores no
     class or one Loom does not know (`fenced_class`), and trust fields: one `trust_fields`
     call for the page, over `heads` (`writer_heads` of `recs`, read here when None), which
-    reads no record again: each row's people fields are its record's (`_row`). A record
-    with no head serves `memory_id` '', and its origin from its edges when the extractor
-    wrote it. A record whose writer's row the read or label scope leaves out still takes
-    its class from that row, so a copied record's text is fenced, and the row's id is not
-    served. One whose writer's row is gone names no class: the delete retires the record
+    reads no record again: each row's people fields are its record's (`_row`), and its
+    sources speak by that record (`decision_trust.own_edge`). A record with no head
+    serves `memory_id` '', and its origin from its edges when the extractor wrote it. A
+    record whose writer's row the read or label scope leaves out still takes its class
+    from that row, so a copied record's text is fenced, and the row's id is not served.
+    One whose writer's row is gone names no class: the delete retires the record
     (`tombstone_kind_records`), so only a retire that failed leaves one."""
     from server.memory.app.decision_trust import (
         PEOPLE_WIRE,
@@ -206,6 +207,7 @@ async def _decision_rows(
         heads = await admitted_heads(org, namespace, in_read_scope(writers))
     else:
         writers = heads
+    active = {(namespace, *rec["_identity"], k): str(rec["record_id"]) for k, rec in recs.items()}
     headless = {k: (namespace, *rec["_identity"], k) for k, rec in recs.items() if k not in heads}
     people = [read_people(rec, writer_agent=rec["_identity"][0]) for rec in recs.values()]
     trust, unread, addresses = await asyncio.gather(
@@ -214,8 +216,9 @@ async def _decision_rows(
             [heads[key] for key in recs if key in heads],
             with_links=True,
             want=TRUST_WIRE - PEOPLE_WIRE,
+            active=active,
         ),
-        unread_row_origins(org, list(headless.values())),
+        unread_row_origins(org, {k: active[k] for k in headless.values()}),
         decision_people_resolve.served_addresses(org, people),
     )
     rows: dict[str, DecisionRow] = {}

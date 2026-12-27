@@ -16,10 +16,12 @@ analyzer do not evaluate it."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -183,6 +185,7 @@ class _Queue:
         self.records: list[ReviewRecord] = []
         self.over_cap: set[str] = set()
         self.decisions: list[DecisionRecord] = []
+        self.proposals: dict[MemoryKey, list[str]] = {}  # key -> its stored proposals' ids
         self.facts: dict[tuple[str, str], ItemFacts] = {}
         self.maps: dict[tuple[str, str, int], TurnMap] = {}
         self.texts: dict[tuple[str, str, int], str] = {}
@@ -275,6 +278,14 @@ class _Queue:
             await done("decision_records")
             return [d for d in q.decisions if d.memory_key in keys]
 
+        async def stored_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
+            raising("proposals")
+            return {
+                key[4]: [SimpleNamespace(key=key, proposal_id=pid) for pid in ids]
+                for key, ids in q.proposals.items()
+                if key[0] == ns and key[4] in keys
+            }
+
         async def viewer_reach(org: str, ns: str, role: Any) -> bool | None:
             raising(f"reads {ns}")
             return ns in q.readable
@@ -312,6 +323,7 @@ class _Queue:
         monkeypatch.setattr(rq.decision_reviews, "records_of", records_of)
         monkeypatch.setattr(rq.decision_sources, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(rq, "active_decision_records", active_decision_records)
+        monkeypatch.setattr(decision_trust.decision_proposals, "stored_of", stored_of)
         monkeypatch.setattr(decision_trust, "row_reach", viewer_reach)
         monkeypatch.setattr(rq, "row_reach", writer_reach)
         monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
@@ -735,6 +747,53 @@ async def test_a_waiting_row_is_served_and_judged_as_the_edge_that_speaks(
     if origin == "document":
         assert served.review_refusals["confirm"] == "writer_required"
     assert queue.calls.count(f"facts {NS}") == 2, "the page's meeting, then the quoted one"
+
+
+async def test_a_waiting_row_is_filtered_by_the_origin_of_the_edge_that_speaks(
+    queue: _Queue,
+) -> None:
+    """The page lists a meeting decision by its meeting, and a later chat restated it and
+    speaks for it: a list of meeting decisions leaves the row out rather than serve it as
+    a chat decision, as the marked view filters."""
+    row = queue.add(1)
+    later = _edge(row, origin="chat", source_uri="slack://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    assert (await _list(origin="meeting")).rows == []
+    (served,) = (await _list(origin="chat")).rows
+    assert served.origin == "chat"
+
+
+async def test_a_waiting_row_never_speaks_by_the_edge_of_a_proposal(queue: _Queue) -> None:
+    """A later chat proposed a change that waits for a reviewer: the row is served by the
+    meeting that stated its text, and its proposals are read once for the page."""
+    row = queue.add(1, record_ids=("rec-1",), stance="states")
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json=json.dumps({"outcome": "ship Friday"}),
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    proposed = _edge(
+        row,
+        origin="chat",
+        source_uri="slack://later",
+        quotes=(_quote(turn_id=7),),
+        record_ids=("p-1",),
+        stance="changes",
+        said_at=NOW - timedelta(hours=2),
+    )
+    queue.edges[_key(row)].append(proposed)
+    queue.proposals[_key(row)] = ["p-1"]
+    (served,) = (await _list()).rows
+    assert served.origin == "meeting"
+    assert served.quote is not None and served.quote.turn_id == 1
+    assert queue.calls.count("proposals") == 1
 
 
 @pytest.mark.parametrize("read", ["records", "heads"])

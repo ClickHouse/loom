@@ -279,10 +279,19 @@ as a later source that restated the decision, has that document's facts read nex
 namespace of a decision the search served counts as read; a grant that cannot be read counts as none and names
 `identity: decision_source_unverified` in `degraded`.
 
-The block is built from the row's own edge that speaks for it: a `live` edge before a `kept` one before a `refused` one;
-within a state, an edge that holds a quote before one that holds none (a `folded` one, or one whose quotes an erasure
-emptied); then the newest said (its `said_at`, else its document's item time). A live folded edge therefore speaks over
-a retired one, and the decision serves no quote rather than a gone source's. The block holds that edge's first quote,
+The block is built from the row's own edge that speaks for it. An edge that names a proposal of the decision as its
+version never speaks: it supports a change that waits for a reviewer, not the text the decision serves. Among the
+others, an edge that supports the decision's active record comes first, so the quote states the text served; an outcome
+or a correction writes an active record that no edge names, and then every edge ranks alike on this. Then a `live` edge
+before a `kept` one before a `refused` one; within a state, an edge that holds a quote before one that holds none (a
+`folded` one, or one whose quotes an erasure emptied); then the newest said (its `said_at`, else its document's item
+time). A live folded edge therefore speaks over a retired one, and the decision serves no quote rather than a gone
+source's. The active record and the ids of the stored proposals are read only for a decision whose edges name the
+versions they support: the active record comes from the people read, or from the caller that read the records, else
+from one statement per namespace beside one on `loom.decision_proposals`. A read of them that fails leaves those
+decisions' edges out and names `decision_trust: edges_unread`, as a failed edge read does. The flags on the decision's
+text come from the edge that stated it (stance `states` or `changes`), ranked the same way, and the flags on the quote
+from the edge that speaks, whose quote is served. The block holds that edge's first quote,
 the speaker, time, offset and link `quote_out` serves, and the quoted document's title and address. It is served only
 when that document's facts were read and the caller reads its namespace, so a hit never names a document its caller
 cannot read, and a copy the namespace's reads withhold has no facts. The quoted words stay on the single-row reads. With
@@ -312,9 +321,10 @@ filters (`server/memory/domain/decision_filters.py`):
   with no decision answer alike. A lookup that fails fails the read: an empty page would read as a person with no
   decision.
 - **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
-  namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads.
-  `recorded` keeps decisions with no such edge: those `decision.record` wrote, and mined ones whose sources are all
-  gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags. The row's key
+  namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads. An
+  edge that names a proposal as its version is no source of the decision, as for the edge that speaks (above), so the
+  edges' condition leaves out those whose one version is a proposal of the namespaces read. `recorded` keeps decisions
+  with no such edge: those `decision.record` wrote, and mined ones whose sources are all gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags. The row's key
   is held in `identity()`, so the edges filter the rows without going to the primary index: ClickHouse prepares a
   subquery's set for the index at a cost that grows faster than the set, and an origin's edges can be most of a
   namespace's decisions.
@@ -323,7 +333,10 @@ filters (`server/memory/domain/decision_filters.py`):
 
 The `origin` a decision serves is its speaking edge's (above), not the one a filter kept it by: a meeting decision
 restated later in a chat serves `chat` under `origin=meeting`, and a mined decision whose edges are all retired is
-kept by `recorded` and serves the origin of a retired edge.
+kept by `recorded` and serves the origin of a retired edge. A `kept` edge keeps its decision under its origin, yet
+never speaks over a `live` one, even said later: a person kept the decision after that edge's document left every
+read, so its quote can no longer be opened and the decision would read as gone while a source of it is still read.
+A decision kept by a `kept` meeting edge therefore serves the origin of a `live` chat edge.
 
 `memory.list` applies the filters in its page statement and in its counts, so `total` counts what passes. Its counts
 are not cached under `origin`, since an edge changes state with no memory write. A filter sent with no `memory_type`

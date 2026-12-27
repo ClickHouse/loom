@@ -188,6 +188,9 @@ def reads(monkeypatch):
         records={},
         record_calls=[],
         head_rows={},
+        proposals={},
+        proposal_calls=[],
+        proposal_error=None,
     )
 
     async def edges_of_decisions(org, keys):
@@ -226,11 +229,23 @@ def reads(monkeypatch):
     async def no_records(org, ns, keys):
         return []
 
+    async def stored_of(org, ns, keys):
+        state.proposal_calls.append((ns, sorted(keys)))
+        if state.proposal_error:
+            raise state.proposal_error
+        return {
+            k: [SimpleNamespace(key=key, proposal_id=pid) for pid in ids]
+            for key, ids in state.proposals.items()
+            if key[0] == ns and (k := key[4]) in keys
+        }
+
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
     # The people read, which `records` scripts: here no decision record is found.
     monkeypatch.setattr(decision_trust, "active_decision_records", no_records)
+    # The ids of each key's stored proposals, which `proposals` scripts by key.
+    monkeypatch.setattr(decision_trust.decision_proposals, "stored_of", stored_of)
     return state
 
 
@@ -618,7 +633,9 @@ async def test_a_record_whose_row_is_gone_reads_its_origin_from_its_edges(reads)
     writer's key is absent."""
     gone, bare, recorded = _row("gone"), _row("bare"), _row("by-agent", agent="claude-code")
     _with_edge(reads, gone, _edge(gone, state="refused", memory_id="id-old"))
-    got = await unread_row_origins(ORG, [_key(gone), _key(bare), _key(recorded)])
+    got = await unread_row_origins(
+        ORG, {_key(r): f"r-{r['memory_key']}" for r in (gone, bare, recorded)}
+    )
     assert got == {
         _key(gone): TrustFields(origin="meeting"),
         _key(bare): TrustFields(origin="document"),
@@ -631,14 +648,33 @@ async def test_a_record_whose_edges_are_unread_reads_document_and_says_so(reads)
     gone = _row("gone")
     reads.edge_error = RuntimeError("down")
     with degradations.scoped() as noted:
-        got = await unread_row_origins(ORG, [_key(gone)])
+        got = await unread_row_origins(ORG, {_key(gone): "r-gone"})
     assert got == {_key(gone): TrustFields(origin="document")}
     assert any("decision_trust: edges_unread" in n for n in noted)
 
 
 @pytest.mark.asyncio
+async def test_a_record_whose_row_is_gone_never_reads_a_proposals_origin(reads):
+    """Fails when a pending change a later chat proposed names the decision's origin: its
+    edge supports the proposal, which waits for a reviewer."""
+    gone = _row("gone")
+    stating = replace(_edge(gone, memory_id="id-old"), record_ids=("r-gone",), stance="states")
+    proposed = replace(
+        _edge(gone, origin="chat", uri="slack://c", memory_id="id-old"),
+        record_ids=("p-1",),
+        stance="changes",
+        said_at=LATER.said_at,
+    )
+    _with_edge(reads, gone, stating, proposed)
+    reads.proposals[_key(gone)] = ["p-1"]
+    got = await unread_row_origins(ORG, {_key(gone): "r-gone"})
+    assert got == {_key(gone): TrustFields(origin="meeting")}
+    assert reads.proposal_calls == [(NS, ["gone"])]
+
+
+@pytest.mark.asyncio
 async def test_no_recorded_key_reads_edges(reads):
-    assert await unread_row_origins(ORG, [_key(_row("by-agent", agent="claude-code"))]) == {}
+    assert await unread_row_origins(ORG, {_key(_row("by-agent", agent="claude-code")): "r"}) == {}
     assert reads.edge_calls == 0
 
 
@@ -1109,6 +1145,151 @@ async def test_a_live_folded_edge_speaks_over_a_retired_one(reads):
     assert (t.origin, t.quote, t.source_gone) == ("meeting", None, False)
 
 
+# ------------------------------------------------------------------ versions and proposals
+
+
+def _versioned(
+    row: dict[str, Any], record_id: str, stance: str, *, said: Quote = QUOTE, **kw: Any
+) -> LineageEdge:
+    """An edge of `row` that supports the version `record_id` with `stance`, said when
+    `said` was."""
+    edge = _edge(row, quotes=(said,), **kw)
+    return replace(edge, record_ids=(record_id,), stance=stance, said_at=said.said_at)
+
+
+@pytest.mark.asyncio
+async def test_an_edge_that_names_a_proposal_never_speaks(reads, records):
+    """Fails when a pending change a later chat proposed speaks for the decision: its
+    quote, origin and flags would describe text the decision does not serve."""
+    row = _row()
+    records.by_ns[NS] = [_people_record(row)]
+    stating = _versioned(row, "r-beta-date", "states")
+    proposed = _versioned(
+        row,
+        "p-1",
+        "changes",
+        said=LATER,
+        origin="chat",
+        uri="slack://c",
+        check_flags=(_flag(),),
+    )
+    _with_edge(reads, row, proposed, stating)
+    reads.proposals[_key(row)] = ["p-1"]
+    t = await _one(row)
+    assert (t.origin, t.quote.turn_id, t.check_flags) == ("meeting", QUOTE.turn_id, [])
+    assert reads.proposal_calls == [(NS, ["beta-date"])]
+    assert records.calls == [(NS, ["beta-date"])], "the people read found the active record"
+
+
+@pytest.mark.asyncio
+async def test_an_edge_of_the_active_record_speaks_before_a_newer_one_of_an_older_version(
+    reads, records
+):
+    """A chat restated the first version after a meeting, said before it but read after,
+    changed the decision: the meeting states the text served, so its quote speaks."""
+    row = _row()
+    records.by_ns[NS] = [_people_record(row)]
+    current = _versioned(row, "r-beta-date", "changes")
+    restated = _versioned(row, "r-v1", "restates", said=LATER, origin="chat", uri="slack://c")
+    _with_edge(reads, row, restated, current)
+    t = await _one(row)
+    assert (t.origin, t.quote.turn_id) == ("meeting", QUOTE.turn_id)
+
+
+@pytest.mark.asyncio
+async def test_a_decision_rewritten_after_its_sources_speaks_by_its_newest(reads, records):
+    """An outcome or a correction writes an active record no edge names: its sources still
+    speak, the newest said first, so the decision keeps its origin and quote."""
+    row = _row()
+    records.by_ns[NS] = [_people_record(row)]
+    first = _versioned(row, "r-v1", "states")
+    later = _versioned(row, "r-v2", "changes", said=LATER, uri="zoom://n")
+    _with_edge(reads, row, first, later)
+    t = await _one(row)
+    assert (t.origin, t.quote.turn_id) == ("meeting", LATER.turn_id)
+
+
+@pytest.mark.asyncio
+async def test_the_active_record_is_read_when_no_people_field_is_wanted(reads, records):
+    row = _row()
+    records.by_ns[NS] = [_people_record(row)]
+    current = _versioned(row, "r-beta-date", "changes")
+    restated = _versioned(row, "r-v1", "restates", said=LATER, uri="zoom://n")
+    _with_edge(reads, row, restated, current)
+    t = await _one(row, want=frozenset({"origin", "quote"}))
+    assert t.quote.turn_id == QUOTE.turn_id
+    assert records.calls == [(NS, ["beta-date"])]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_read_the_active_record_saves_its_read(reads, records):
+    row = _row()
+    current = _versioned(row, "r-beta-date", "changes")
+    restated = _versioned(row, "r-v1", "restates", said=LATER, uri="zoom://n")
+    _with_edge(reads, row, restated, current)
+    want = frozenset({"origin", "quote"})
+    t = await _one(row, want=want, active={_key(row): "r-beta-date"})
+    assert t.quote.turn_id == QUOTE.turn_id and records.calls == []
+
+
+@pytest.mark.asyncio
+async def test_edges_that_name_no_version_read_no_proposal(reads, records):
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    await _one(row, want=frozenset({"origin", "quote"}))
+    assert reads.proposal_calls == [] and records.calls == []
+
+
+@pytest.mark.asyncio
+async def test_unread_proposals_leave_the_edges_that_name_versions_out(reads):
+    """Fails when a decision whose proposals were not read speaks by an edge that may be a
+    proposal's: its edges are left out, and the cited document gives its origin."""
+    row = _row()
+    _with_edge(reads, row, _versioned(row, "p-1", "changes", origin="chat", uri="slack://c"))
+    reads.proposal_error = RuntimeError("down")
+    reads.heads["zoom://m"] = _head({"ingested_format": "transcript"})
+    with degradations.scoped() as noted:
+        t = await _one(row, want=frozenset({"origin", "quote"}))
+    assert (t.origin, t.quote) == ("meeting", None)
+    assert any("decision_trust: edges_unread" in n for n in noted), noted
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_decision_restated_in_a_chat_keeps_its_text_flags(reads):
+    """The chat speaks, so its quote and origin are served; the flags on the text come
+    from the meeting that stated it, and the meeting's quote flags go with its quote."""
+    row = _row()
+    outcome, quoted = _flag(field="outcome", quote_index=None), _flag()
+    stating = replace(
+        _versioned(row, "r-v1", "states", check_flags=(outcome, quoted)), record_ids=()
+    )
+    restated = replace(
+        _versioned(row, "r-v1", "restates", said=LATER, origin="chat", uri="slack://c"),
+        record_ids=(),
+    )
+    _with_edge(reads, row, restated, stating)
+    t = await _one(row)
+    assert t.origin == "chat"
+    assert [(f.field, f.recording_file) for f in t.check_flags] == [("outcome", 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_that_restates_a_chat_serves_its_quote_flags_alone(reads):
+    row = _row()
+    outcome, quoted = _flag(field="outcome", quote_index=None), _flag()
+    stating = replace(
+        _versioned(row, "r-v1", "states", origin="chat", uri="slack://c"), record_ids=()
+    )
+    restated = replace(
+        _versioned(row, "r-v1", "restates", said=LATER, check_flags=(outcome, quoted)),
+        record_ids=(),
+    )
+    _with_edge(reads, row, stating, restated)
+    t = await _one(row)
+    assert t.origin == "meeting"
+    assert [(f.field, f.recording_file) for f in t.check_flags] == [("quote", 2)]
+
+
 # ------------------------------------------------------------------ the people fields
 
 
@@ -1174,6 +1355,12 @@ async def test_a_read_of_the_people_alone_reads_no_edge(reads, records):
     assert reads.edge_calls == reads.head_calls == 0
     assert reads.facts_calls == reads.record_calls == []
     assert [got[m].people.owner.name for m in ("id-a", "id-b")] == ["Ann Lee", "Ben"]
+    # No origin was worked out, so none is set: a mined decision never reads `document`.
+    assert {got[m].origin for m in ("id-a", "id-b")} == {""}
+    entry = _list_entry("a")
+    apply_trust(entry, got["id-a"])
+    dumped = entry.model_dump(mode="json")
+    assert dumped["owner"] == "Ann Lee" and "origin" not in dumped
 
 
 def test_a_question_precedent_takes_the_people_of_its_decision_row():

@@ -515,11 +515,12 @@ listed = await agent.memory.list(since=datetime(2026, 3, 1, tzinfo=UTC))
   cannot identify keeps no decision, so the answer is the same empty page as for one who owns or made none.
 - **`recorded`** keeps the decisions `decision.record` wrote and mined decisions whose sources are all gone; a mined
   origin keeps a decision while one of its sources of that origin is still read or kept.
-- **The served `origin`** is the source that speaks for the decision, whose quote it serves: its live sources before
-  its kept ones before the others, among those one that holds a quote before one that holds none, then the latest
-  said. A meeting decision restated later in a chat serves `chat` under `origin="meeting"`, unless an erasure emptied
-  the chat's quotes, and a mined decision kept by `recorded` because its sources are all gone serves the origin of a
-  gone source.
+- **The served `origin`** is the source that speaks for the decision, whose quote it serves: a source of the text
+  the decision serves before a source of an earlier version, then its live sources before its kept ones before the
+  others, among those one that holds a quote before one that holds none, then the latest said. A source whose change
+  waits for a reviewer is none, for the filter as for the served origin. A meeting decision restated later in a chat
+  serves `chat` under `origin="meeting"`, unless an erasure emptied the chat's quotes, and a mined decision kept by
+  `recorded` because its sources are all gone serves the origin of a gone source.
 - **`top_k`** of `decision.precedents` counts the decisions the filters keep.
 - **`memory.list`** lists decisions only under a filter: sent with no `memory_type`, a filter narrows the list to
   `decision` and the answer says so in `applied` (`field` `memory_type`, `served` `decision`, `reason`
@@ -685,7 +686,9 @@ the other row reads), read from the decisions' records in one statement per name
 stored, `decision_maker` included; a read of the records that fails leaves them all out and names
 `decision_trust: people_unread` in `degraded`, and a read that serves a decision without `origin`, since it could not
 work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A `fields`
-whitelist that names none of them reads no record, and one that names only them reads no lineage. A decision the
+whitelist that names none of them reads no record for them, `search.query`'s included, and one that names only them
+reads no lineage. One that keeps `owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to
+tell a name a source gave from one a writer gave. A decision the
 extractor recorded names no decision maker unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
@@ -839,9 +842,11 @@ quote's do: `0:05 into recording 2 of 2`, or empty when no turn holds the words.
 A confirm or an edit of the decision at its current content reviews every flag: each reads `reviewed: true`, the
 `decision.review` answer counts them in `check_flags_reviewed`, and `use_guidance` no longer names `check_flags_open`. A
 new version of the decision opens them again. A Slack decision has none, since its words were typed, and neither does a
-document or a recorded decision. A decision serves the flags of the source that speaks for it, whose quote it serves: a
-source that restated or changed a decision holds none, so a meeting decision restated later, in a meeting or in another
-kind of source, serves none and its `use_guidance` names no `check_flags_open`. A meeting decision an older build mined
+document or a recorded decision. A decision serves the flags on its text of the source that stated that text, else
+of the one that speaks for it, and the flags on its quote of the source that speaks for it, whose quote it serves,
+each a meeting's alone: a meeting decision restated later in a chat keeps the flags on its outcome, and a chat
+decision restated later in a meeting serves that meeting's flags on its quote alone. A meeting decision an older build
+mined
 gets its flags the next time its transcript is mined. When the glossary or the entity graph cannot be read, the run
 names `decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge
 holds; a new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A
@@ -947,9 +952,9 @@ listed without its outcome, scenario, `content_sha256` and check flags, and with
 words of its quotes, which usually hold the same words: its quote keeps the speaker, the
 time and the link. Its row refuses each review that names the hash, with reason
 `sensitive`; the decision's read by id, which is audited, serves its text, its hash and
-those reviews. A row is served and judged as the source that speaks for its decision,
-which may be a later one than the meeting or conversation that lists it: its origin, its
-quote and the attendee list a confirm is offered on are that source's. A read that could
+those reviews. A row is served, judged and kept by `origin` as the source that speaks for
+its decision, which may be a later one than the meeting or conversation that lists it: its
+origin, its quote and the attendee list a confirm is offered on are that source's. A read that could
 not decide the actions, the read of that source among them, offers none and names
 `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 

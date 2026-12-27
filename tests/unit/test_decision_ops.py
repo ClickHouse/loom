@@ -2019,6 +2019,7 @@ def test_a_mined_decision_whose_writer_row_is_gone_reads_its_edges_origin(env, m
             said_at=None,
             item_time=None,
             changed_at=None,
+            record_ids=(),
         )
     )
     assert node_origin() == "meeting"

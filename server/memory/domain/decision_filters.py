@@ -8,7 +8,8 @@ and the same judgement on rows already read.
 A person is matched through the people tags a decision's row carries, one per person key
 of its owner and of its decision maker; an origin through the decision's live and kept
 lineage edges, which store it: no origin tag is written, since a tags-only write is a new
-memory version of every decision it tags."""
+memory version of every decision it tags. An edge that names a proposal as its version is
+no source of the decision: it supports a change waiting for a reviewer."""
 
 from __future__ import annotations
 
@@ -29,6 +30,15 @@ from server.memory.domain.lineage import EXTRACTOR_ROWS_SQL
 RECORDED: Final = "recorded"
 # The edges that give a decision an origin: one still read, or one a person kept.
 _ORIGIN_STATES_SQL: Final = "state IN ('live', 'kept')"
+# Not an edge that names a proposal as its version, which a placement writes alone
+# (`decision_lineage_write._add_edge`): it supports a change waiting for a reviewer, not the
+# decision (`decision_trust.own_edge` leaves it out the same way). `{where}` is the
+# namespaces' condition on a bare `namespace` column; the table holds few rows a namespace.
+_NOT_PROPOSAL_SQL: Final = (
+    "NOT (length(record_ids) = 1 AND (namespace, memory_key, record_ids[1]) IN"
+    " (SELECT namespace, memory_key, proposal_id FROM loom.decision_proposals"
+    " WHERE org = {{org:String}} AND {where}))"
+)
 
 PersonForm = Literal["address", "email"]
 
@@ -64,25 +74,36 @@ def person_form(value: str) -> PersonForm | None:
 
 def passes(f: DecisionFilter, dated_at: datetime, of_origin: bool, tags: Collection[str]) -> bool:
     """Whether a row passes `f`, as `filter_sql` decides it in a statement: `dated_at` is
-    the row's `valid_at`, else its write time, `of_origin` whether its live or kept edges
-    hold `f.origin` (any origin, for `RECORDED`), and `tags` its tags."""
+    the row's `valid_at`, else its write time, `of_origin` whether its sources
+    (`edge_rows_sql`) hold `f.origin`, or any origin for `RECORDED`, and `tags` its tags."""
     if any(not set(tags).intersection(group) for group in f.tag_groups):
         return False
     if f.window is not None and not f.window.holds(dated_at):
         return False
-    return not f.origin or of_origin != (f.origin == RECORDED)
+    if not f.origin:
+        return True
+    if f.origin == RECORDED:
+        return not of_origin  # `recorded` keeps a decision with no source left
+    return of_origin
 
 
-def edge_rows_sql(origin: str, params: dict[str, Any], *, names: str) -> str:
-    """The condition on `loom.decision_sources` of the live and kept edges, in the
-    namespaces `names` names (a condition on a bare `namespace` column), of `origin` or,
-    for '' or `RECORDED`, of any origin. The edges are the extractor's rows alone. Reads
-    the statement's `org` and binds `df_origin`."""
-    where = ["org = {org:String}", names, EXTRACTOR_ROWS_SQL, _ORIGIN_STATES_SQL]
+def edge_rows_sql(origin: str, params: dict[str, Any], *, where: str) -> str:
+    """The condition on `loom.decision_sources` of the sources of the extractor's
+    decisions in the namespaces `where` keeps (a condition on a bare `namespace` column),
+    of `origin` or, for '' or `RECORDED`, of any origin: their live and kept edges, but one
+    that names a proposal as its version (`_NOT_PROPOSAL_SQL`). Reads the statement's
+    `org` and binds `df_origin`."""
+    parts = [
+        "org = {org:String}",
+        where,
+        EXTRACTOR_ROWS_SQL,
+        _ORIGIN_STATES_SQL,
+        _NOT_PROPOSAL_SQL.format(where=where),
+    ]
     if origin and origin != RECORDED:
-        where.append("origin = {df_origin:String}")
+        parts.append("origin = {df_origin:String}")
         params["df_origin"] = origin
-    return " AND ".join(where)
+    return " AND ".join(parts)
 
 
 def origin_sql(origin: str, label: LabelScope, params: dict[str, Any], *, alias: str = "") -> str:
@@ -101,14 +122,14 @@ def origin_sql(origin: str, label: LabelScope, params: dict[str, Any], *, alias:
     col = f"{alias}." if alias else ""
     key = f"({col}namespace, {col}agent, {col}user_id, {col}session_id, {col}memory_key)"
     op = "NOT IN" if origin == RECORDED else "IN"
-    edges = edge_rows_sql(origin, params, names=label_scope.key_sql(label, params, prefix="dfk"))
+    edges = edge_rows_sql(origin, params, where=label_scope.key_sql(label, params, prefix="dfk"))
     return (
         f"identity({key}) {op} (SELECT namespace, agent, user_id, session_id, memory_key"
         f" FROM loom.decision_sources FINAL WHERE {edges})"
     )
 
 
-def kept_sql(
+def people_origin_sql(
     f: DecisionFilter, label: LabelScope, params: dict[str, Any], *, alias: str = ""
 ) -> list[str]:
     """The predicates of `f`'s people and origin over a table of memory rows (`alias.` on
@@ -131,10 +152,10 @@ def filter_sql(
 ) -> list[str]:
     """The predicates of `f` over a table of memory rows (`alias.` on each column; "" for
     none), their values bound in `params` under `df_` names: its people's and its origin's
-    (`kept_sql`), and the row's date, its `valid_at` else its write time, inside the
+    (`people_origin_sql`), and the row's date, its `valid_at` else its write time, inside the
     window. Reads the statement's `org`."""
     col = f"{alias}." if alias else ""
-    parts = kept_sql(f, label, params, alias=alias)
+    parts = people_origin_sql(f, label, params, alias=alias)
     if f.window is not None:
         dated = f"ifNull({col}valid_at, {col}created_at)"
         if f.window.since is not None:
@@ -153,8 +174,8 @@ __all__ = [
     "edge_rows_sql",
     "filter_of",
     "filter_sql",
-    "kept_sql",
     "origin_sql",
     "passes",
+    "people_origin_sql",
     "person_form",
 ]

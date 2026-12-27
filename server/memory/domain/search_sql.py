@@ -12,7 +12,7 @@ from server.core import bm25, label_scope
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
-from server.memory.domain.decision_filters import DecisionFilter, kept_sql
+from server.memory.domain.decision_filters import DecisionFilter, people_origin_sql
 from server.memory.domain.fact_scope import same_repository_sql
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchQuery, TypeNames
@@ -93,9 +93,9 @@ def decision_filter_where(
 ) -> list[str]:
     """The predicates of a decision read's people and origin over a leg's rows (`alias.` on
     each column; "" for none), [] for no filter: the people tags' `hasAny` and the origin's
-    semi-join on the edges of the names `label` reads (`decision_filters.kept_sql`). Its
+    semi-join on the edges of the names `label` reads (`decision_filters.people_origin_sql`). Its
     window is the search's own `since` and `until`. `params` gains the values it binds."""
-    return kept_sql(f, label, params, alias=alias) if f is not None else []
+    return people_origin_sql(f, label, params, alias=alias) if f is not None else []
 
 
 def agent_filter(agent: Any) -> str:

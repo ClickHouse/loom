@@ -24,7 +24,6 @@ from server.memory.app import person_identity
 from server.memory.domain.decision_filters import DecisionFilter, filter_of, person_form
 from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
-from server.memory.domain.person_identity import PersonIdentity
 
 # The filters that name a person, each with the people tag prefix it matches.
 _PERSON_FILTERS: Final = {"owner": OWNER_TAG, "decision_maker": MAKER_TAG}
@@ -85,17 +84,11 @@ async def resolve_filters(org: str, input: DecisionFilterFields) -> DecisionFilt
 
 
 async def _person_keys(org: str, value: str) -> tuple[str, ...]:
-    """The person keys of `value`, a person address or an email: the keys a filter by the
-    address matches for the caller (`keys_of_address`), or those of every spelling an
-    account, active or not, holds verified beside the email (`identify_principal`); none
-    for a person neither identifies."""
-    identity: PersonIdentity | None
-    if person_form(value) == "address":
-        identity = await person_identity.keys_of_address(org, value)
-    else:
-        identity = await person_identity.identify_principal(
-            org, value.strip(), include_inactive=True
-        )
+    """The person keys of `value`, a person address or an email (`person_identity.
+    identity_of`): the keys a filter by the address matches for the caller, or those of
+    every spelling an account, active or not, holds verified beside the email; none for a
+    person neither identifies. Raises when the lookup fails."""
+    identity = await person_identity.identity_of(org, value.strip(), include_inactive=True)
     return identity.keys if identity is not None else ()
 
 

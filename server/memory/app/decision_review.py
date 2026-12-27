@@ -74,11 +74,12 @@ from server.memory.app.decision import DecisionChangedError, NoActiveDecisionErr
 from server.memory.app.decision_trust import (
     caller_aliases,
     cited_facts,
+    edge_versions,
     fallback_origins,
     is_mined,
-    own_edge,
     review_offer,
     row_facts,
+    served_flags,
     skipped,
 )
 from server.memory.app.id_namespace import live_head_by_id, namespace_for_id, refuse_wildcard_row
@@ -673,6 +674,10 @@ class _ReviewReads(NamedTuple):
     head: MemoryRow | None  # gone or past its expiry: None
     records: store.RecordsRead
     edges: list[LineageEdge]  # every edge of a mined decision's key, any state
+    # The row's own edge that speaks for it, for a mined decision (`decision_trust.own_edge`),
+    # and the one that stated the text it serves, whose check flags mark that text.
+    edge: LineageEdge | None
+    stating: LineageEdge | None
     cite: tuple[str, list[str]] | None  # its citation: (doc_namespace, candidate uris)
     # the facts of the document the speaking edge quotes, else of the cited one, for the
     # participant match
@@ -680,11 +685,6 @@ class _ReviewReads(NamedTuple):
     aliases: list[str]  # the caller's lower-cased spellings
     may_write: bool | None  # the caller's write grant on the namespace; None: unread
     may_admin: bool | None  # the caller's admin grant on the namespace; None: unread
-
-    @property
-    def edge(self) -> LineageEdge | None:
-        """The row's own edge that speaks for it, for a mined decision."""
-        return own_edge(str(self.head.memory_id), self.edges) if self.head is not None else None
 
 
 async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOutput:
@@ -837,7 +837,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         raise pending  # committed and converged; ClickHouse does not hold the version yet
     before = derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor)
     out = await _answer(after or head, stored, record, changed=changed, sha=sha, action=action)
-    flags = len(reads.edge.check_flags) if reads.edge is not None and origin == "meeting" else 0
+    flags = len(served_flags(reads.edge, reads.stating)) if reads.edge is not None else 0
     if before.state not in _CHECKED and out.confirmation.state in _CHECKED:
         out.check_flags_reviewed = flags
     return out
@@ -847,11 +847,12 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
     """The head, the records, the edges of a mined decision's key, the cited document's
     facts, the caller's spellings and whether they may write and administer the decision's
     namespace, side by side, each read where the decision's last write went; then, when
-    the edge that speaks for the decision quotes another document, that one's facts: the
-    caller's part is judged on the document the decision's origin comes from. A document
-    in a namespace the caller cannot read is read for its participant emails only. A grant
-    that could not be read is no grant, and marks only a refusal it decided as the
-    server's (`_note_unread_grant`)."""
+    its edges name versions, its active record and proposals, which tell the edge that
+    speaks for it (`decision_trust.edge_versions`); then, when that edge quotes another
+    document, that one's facts: the caller's part is judged on the document the decision's
+    origin comes from. A document in a namespace the caller cannot read is read for its
+    participant emails only. A grant that could not be read is no grant, and marks only a
+    refusal it decided as the server's (`_note_unread_grant`)."""
     org, ns, mid = row.org, row.namespace, str(row.memory_id)
     key = _key_of(row)
     mined = is_mined(row)
@@ -866,14 +867,18 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
             asyncio.gather(row_reach(org, ns, Role.WRITER), row_reach(org, ns, Role.ADMIN)),
         )
         key_edges = edges.get(key, [])
-        edge = own_edge(mid, key_edges)
+        versions = await edge_versions(org, {key: key_edges}, {})
+        edge = versions.edge(mid, key, key_edges)
+        stating = versions.edge(mid, key, key_edges, stated=True)
         by_address = {(cite[0], uri): f for uri, f in docs.items()} if cite else {}
         if edge is not None and edge.address not in by_address:
             quoted_ns, uri = edge.address
             found = await discussion_reads.item_facts(org, quoted_ns, [uri])
             by_address |= {(quoted_ns, u): f for u, f in found.items()}
     document = cited_facts(edge, cite, by_address)
-    return _ReviewReads(head, read, key_edges, cite, document, spellings, may_write, may_admin)
+    return _ReviewReads(
+        head, read, key_edges, edge, stating, cite, document, spellings, may_write, may_admin
+    )
 
 
 def _key_of(row: MemoryRow) -> MemoryKey:

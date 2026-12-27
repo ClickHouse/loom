@@ -962,13 +962,14 @@ async def kept_edges(
 async def keys_of_origin(
     org: str, namespace: str, keys: Collection[str], origin: str, *, ch: _CHClient | None = None
 ) -> set[str]:
-    """The keys among `keys`, the extractor's decisions in `namespace`, with a live or kept
-    edge of `origin` (any origin for '' or `recorded`): those a decision filter by that
-    origin keeps, and by `recorded` leaves out (`decision_filters.edge_rows_sql`)."""
+    """The keys among `keys`, the extractor's decisions in `namespace`, with a source of
+    `origin` (any origin for '' or `recorded`), a live or kept edge that names no proposal:
+    those a decision filter by that origin keeps, and by `recorded` leaves out
+    (`decision_filters.edge_rows_sql`)."""
     if not keys:
         return set()
     params: dict[str, Any] = {"org": org, "ns": namespace, "keys": sorted(set(keys))}
-    edges = edge_rows_sql(origin, params, names="namespace = {ns:String}")
+    edges = edge_rows_sql(origin, params, where="namespace = {ns:String}")
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""SELECT DISTINCT memory_key FROM loom.decision_sources FINAL

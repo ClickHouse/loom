@@ -50,6 +50,7 @@ from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
     CitedDocs,
+    DocAddress,
     ReviewChoice,
     TrustFields,
     caller_aliases,
@@ -57,9 +58,10 @@ from server.memory.app.decision_trust import (
     cited_documents,
     cited_facts,
     decision_guidance,
+    edge_versions,
     is_mined,
-    own_edge,
     quote_out,
+    recording_files,
     review_choice,
     row_facts,
     skipped,
@@ -124,12 +126,13 @@ def _writer(head: MemoryRow) -> _Writer:
 
 
 class _Parts(NamedTuple):
-    """A decision record's statement parts and its people fields."""
+    """A decision record's statement parts, its people fields and its id."""
 
     outcome: str
     category: str
     scenario: str
     people: People = People()
+    record_id: str = ""
 
 
 @dataclass(slots=True)
@@ -142,6 +145,8 @@ class _Kept:
     confirmation: Confirmation
     origin: str = "recorded"
     edge: LineageEdge | None = None
+    # The edge that stated the text the row serves, whose check flags mark that text.
+    stating: LineageEdge | None = None
     cite: tuple[str, list[str]] | None = None
     page_time: datetime | None = None  # the time S-Q1 ordered it by
 
@@ -310,10 +315,12 @@ async def _waiting_rows(
         _documents(org, ns, cited),
         _grants(org, ns),
     )
+    versions = await edge_versions(org, edges, _active(ns, parts))
     kept: list[_Kept] = []
     for k in keys:
         head = heads.get(k.memory_id)
-        key_edges = edges.get(_mined_key(ns, k.memory_key), [])
+        mined = _mined_key(ns, k.memory_key)
+        key_edges = edges.get(mined, [])
         if head is None or head.status != "active" or _purge_pending(key_edges):
             continue
         # The edge the page row names, gone since (a cascade pass retired it): the row
@@ -331,10 +338,14 @@ async def _waiting_rows(
             continue
         if input.needs_evidence not in (None, row.confirmation.needs_evidence):
             continue
-        # The page lists the row by that edge; it is served and judged as the edge that
-        # speaks for it, as every read of the decision and decision.review take it.
-        speaking = own_edge(k.memory_id, key_edges) or edge
+        # The page lists the row by that edge; it is served, judged and filtered by origin
+        # as the edge that speaks for it, as every read of the decision and decision.review
+        # take it, and as the marked view filters.
+        speaking = versions.edge(k.memory_id, mined, key_edges) or edge
+        if input.origin not in (None, speaking.origin):
+            continue
         row.edge, row.origin, row.page_time = speaking, speaking.origin, k.item_time
+        row.stating = versions.edge(k.memory_id, mined, key_edges, stated=True)
         kept.append(row)
     # The speaking edge may quote a document the page's edge does not name.
     edges_read = [r.edge for r in kept if r.edge is not None]
@@ -398,8 +409,11 @@ async def _marked_rows(
         _documents(org, ns, cited),
         _grants(org, ns),
     )
+    versions = await edge_versions(org, edges, _active(ns, parts))
     for r in mined:
-        r.edge = own_edge(str(r.head.memory_id), edges.get(_mined_key(ns, r.head.memory_key), []))
+        mid, key = str(r.head.memory_id), _mined_key(ns, r.head.memory_key)
+        r.edge = versions.edge(mid, key, edges.get(key, []))
+        r.stating = versions.edge(mid, key, edges.get(key, []), stated=True)
         # A mined decision is never `recorded`, edge or none.
         r.origin = r.edge.origin if r.edge is not None else "document"
     shown = [r for r in kept if input.origin in (None, r.origin)]
@@ -411,6 +425,11 @@ async def _marked_rows(
 
 def _mined_key(namespace: str, memory_key: str) -> MemoryKey:
     return (namespace, EXTRACTOR_AGENT, "-", "-", memory_key)
+
+
+def _active(namespace: str, parts: Mapping[_Writer, _Parts]) -> dict[MemoryKey, str]:
+    """key -> the id of its writer's active record, as `_statement_parts` read them."""
+    return {(namespace, *writer): p.record_id for writer, p in parts.items()}
 
 
 def _fold(head: MemoryRow, read: decision_reviews.RecordsRead) -> _Kept | None:
@@ -428,8 +447,8 @@ def _fold(head: MemoryRow, read: decision_reviews.RecordsRead) -> _Kept | None:
 
 
 async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dict[_Writer, _Parts]:
-    """The outcome, category, scenario and people fields of the active decision record of
-    every writer under `keys`."""
+    """The outcome, category, scenario, people fields and id of the active decision record
+    of every writer under `keys`."""
     if not keys:
         return {}
     found = await active_decision_records(org, namespace, sorted(set(keys)))
@@ -441,6 +460,7 @@ async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dic
             str(rec.get("category") or ""),
             str(rec.get("scenario") or ""),
             read_people(rec, writer_agent=r.identity[0]),
+            r.record_id,
         )
     return out
 
@@ -520,10 +540,11 @@ async def _served(
     facts: dict[str, _Facts] = {}
     trusted: dict[str, TrustFields] = {}
     people: dict[str, People] = {}
+    files = recording_files(docs.facts, docs.readable)
     for r in kept:
         mid = str(r.head.memory_id)
         facts[mid] = _facts_of(r, docs)
-        trusted[mid] = _trust(r, facts[mid].shown)
+        trusted[mid] = _trust(r, files)
         if not r.high and (part := parts.get(_writer(r.head))) is not None:
             people[mid] = part.people
     left = min(GUIDANCE_TIMEOUT_S, request_time_left_s(_OP))
@@ -560,16 +581,15 @@ def _facts_of(r: _Kept, docs: CitedDocs) -> _Facts:
     return _Facts(judged, readable, docs.facts.get(r.edge.address) if readable else None)
 
 
-def _trust(r: _Kept, shown: ItemFacts | None) -> TrustFields:
+def _trust(r: _Kept, files: Mapping[DocAddress, int]) -> TrustFields:
     """The trust fields a row serves and its guidance is decided with: a high decision
-    serves no check flags. A flag's offset names its recording file against the item's
-    file count from the `shown` facts, unknown without them."""
+    serves no check flags. A flag's offset names its recording file against its
+    document's file count among `files`, those the caller may read, unknown without it."""
     edge = r.edge
     if edge is None or r.high:
         flags = []
     else:
-        files = shown.recording_files if shown is not None else 0
-        flags = check_flags_out(edge, r.confirmation, files=files)
+        flags = check_flags_out(edge, r.stating, r.confirmation, files=files)
     return TrustFields(
         origin=r.origin,
         check_flags=flags,

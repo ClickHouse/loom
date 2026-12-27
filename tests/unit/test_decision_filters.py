@@ -27,8 +27,8 @@ from server.memory.domain.decision_filters import (
     edge_rows_sql,
     filter_of,
     filter_sql,
-    kept_sql,
     passes,
+    people_origin_sql,
     person_form,
 )
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -81,7 +81,7 @@ def test_each_person_is_one_tag_group_of_its_keys() -> None:
     two persons' groups are ORed (owner and decision maker narrow together)."""
     params: dict[str, Any] = {}
     f = DecisionFilter(tag_groups=(ANA, ("decision:maker:kc",)))
-    assert kept_sql(f, LABEL, params, alias="e") == [
+    assert people_origin_sql(f, LABEL, params, alias="e") == [
         "hasAny(e.tags, {df_tags0:Array(String)})",
         "hasAny(e.tags, {df_tags1:Array(String)})",
     ]
@@ -93,8 +93,8 @@ def test_a_person_no_one_identifies_keeps_no_row_in_the_same_statement() -> None
     the two apart) rather than binding an empty group."""
     known: dict[str, Any] = {}
     unknown: dict[str, Any] = {}
-    shape = kept_sql(DecisionFilter(tag_groups=(ANA,)), LABEL, known)
-    assert kept_sql(DecisionFilter(tag_groups=((),)), LABEL, unknown) == shape
+    shape = people_origin_sql(DecisionFilter(tag_groups=(ANA,)), LABEL, known)
+    assert people_origin_sql(DecisionFilter(tag_groups=((),)), LABEL, unknown) == shape
     assert unknown == {"df_tags0": []}
 
 
@@ -112,6 +112,7 @@ def test_a_mined_origin_keeps_rows_among_its_live_and_kept_edges() -> None:
     assert "agent = 'loom-decisions'" in clause
     assert "namespace IN {dfk_n:Array(String)}" in clause and params["dfk_n"] == [NS]
     assert "origin = {df_origin:String}" in clause and params["df_origin"] == "chat"
+    assert "FROM loom.decision_proposals WHERE org = {org:String} AND namespace IN" in clause
 
 
 def test_recorded_keeps_rows_with_no_live_or_kept_edge() -> None:
@@ -125,10 +126,21 @@ def test_recorded_keeps_rows_with_no_live_or_kept_edge() -> None:
 
 def test_the_edges_are_the_extractors_rows_of_the_names_read() -> None:
     params: dict[str, Any] = {}
-    sql = edge_rows_sql("", params, names="namespace IN {dfk_n:Array(String)}")
+    sql = edge_rows_sql("", params, where="namespace IN {dfk_n:Array(String)}")
     assert "namespace IN {dfk_n:Array(String)}" in sql
     assert "user_id = '-'" in sql and "session_id = '-'" in sql
     assert params == {}
+
+
+def test_an_edge_that_names_a_proposal_is_no_source() -> None:
+    """Fails when a pending change a later source proposed gives the decision its origin:
+    its edge is live, but it supports the proposal, not the decision as it stands."""
+    sql = edge_rows_sql("chat", {}, where="namespace = {ns:String}")
+    assert (
+        "NOT (length(record_ids) = 1 AND (namespace, memory_key, record_ids[1]) IN"
+        " (SELECT namespace, memory_key, proposal_id FROM loom.decision_proposals"
+        " WHERE org = {org:String} AND namespace = {ns:String}))"
+    ) in sql
 
 
 def test_the_window_bounds_valid_at_else_the_write_time() -> None:
@@ -750,6 +762,7 @@ async def test_keys_of_origin_reads_the_edges_of_the_keys() -> None:
     [stmt] = ch.statements("FROM loom.decision_sources FINAL")
     assert "namespace = {ns:String}" in stmt.sql and "state IN ('live', 'kept')" in stmt.sql
     assert "agent = 'loom-decisions'" in stmt.sql
+    assert "proposal_id FROM loom.decision_proposals" in stmt.sql, "a proposal's edge is none"
     assert stmt.params["keys"] == ["decision:a", "decision:b"]
     assert stmt.params["df_origin"] == "chat"
 

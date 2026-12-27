@@ -5,6 +5,7 @@ with read access; a refusal or an error never names an email."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -102,6 +103,7 @@ class _Op:
         self.world = world
         self.held: dict[str, str] = {MID: "ns"}
         self.edge: LineageEdge | None = _edge()
+        self.restating: list[LineageEdge] = []  # later sources of the decision, after `edge`
         self.facts: ItemFacts | None = _facts("ana@acme.com")
         self.later: ItemFacts | None = None  # a later document's, which the edge may quote
         self.facts_reads: list[list[str]] = []
@@ -119,7 +121,7 @@ class _Op:
             return op.held.get(mid)
 
         async def edges(org: str, keys: Any) -> dict[Any, list[LineageEdge]]:
-            return {keys[0]: [op.edge]} if op.edge is not None else {}
+            return {keys[0]: [op.edge, *op.restating]} if op.edge is not None else {}
 
         async def item_facts(org: str, ns: str, uris: Any) -> dict[str, ItemFacts]:
             op.facts_reads.append(sorted(uris))
@@ -323,6 +325,16 @@ async def test_a_meetings_participant_confirms_with_read_access(op: _Op) -> None
     assert out.check_flags_reviewed == 2
     # A repeat checks no flag again.
     assert (await _review(ANA)).check_flags_reviewed == 0
+
+
+async def test_a_confirm_checks_the_flags_of_the_meeting_that_stated_the_text(op: _Op) -> None:
+    """A chat restated a meeting decision and speaks for it: the flags the meeting set on
+    the text are served, so a confirm checks them."""
+    op.edge = replace(_edge(flags=2), stance="states", said_at=T0)
+    op.restating = [
+        replace(_edge("chat", uri="slack://c"), stance="restates", said_at=T0 + timedelta(hours=1))
+    ]
+    assert (await _review(BEN)).check_flags_reviewed == 2
 
 
 @pytest.mark.parametrize(

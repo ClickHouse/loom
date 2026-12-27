@@ -758,43 +758,66 @@ def _fenced_table(
     item it stands for (`_fenced_cells`), and how many strings were fenced. A row is
     untrusted by its `source_class` cell, else by the one `constants` holds, else as the
     table is, a cell or constant of `unknown` naming none (`_untrusted_class`); the
-    constants, which every row shares, are untrusted when a row is."""
+    constants, which every row shares, are untrusted when a row is. A decision's people
+    field a source may have given is fenced as on the item (`_sourced_cells`): in a row
+    where it holds, and in `constants` where it holds in any row."""
     rows: list[Any] = table["rows"]
     held = table.get("constants")
     shared: Mapping[Any, Any] = held if isinstance(held, Mapping) else {}
     at = columns.index("source_class") if "source_class" in columns else len(columns)
     by_table = _untrusted_class(shared.get("source_class"), untrusted)
     marks = [_untrusted_class(row[at] if at < len(row) else None, by_table) for row in rows]
+    people = any(name in PEOPLE_BASIS_FIELDS for name in (*columns, *shared))
+    sourced = [_sourced_cells(columns, row, shared) if people else frozenset() for row in rows]
     fenced = [
-        _fenced_cells(columns, row, nonce, mark) for row, mark in zip(rows, marks, strict=True)
+        _fenced_cells(columns, row, nonce, mark, by_source)
+        for row, mark, by_source in zip(rows, marks, sourced, strict=True)
     ]
     count = sum(n for _, n in fenced)
     changed: dict[str, Any] = {"rows": [row for row, _ in fenced]} if count else {}
     if shared:
         names = [str(name) for name in shared]
         mark = any(marks) if rows else by_table
-        cells, n = _fenced_cells(names, list(shared.values()), nonce, mark)
+        held_by = frozenset[str]().union(*sourced)
+        if people and not rows:
+            held_by = _sourced_cells([], [], shared)
+        cells, n = _fenced_cells(names, list(shared.values()), nonce, mark, held_by)
         if n:
             changed["constants"] = dict(zip(shared, cells, strict=True))
             count += n
     return changed, count
 
 
+def _sourced_cells(
+    columns: Sequence[str], row: Sequence[Any], shared: Mapping[Any, Any]
+) -> frozenset[str]:
+    """The columns of a table's row, and the constants beside it, that hold a decision's
+    people field a source may have given, read on the item the row stands for
+    (`_sourced`)."""
+    item = {**shared, **dict(zip(columns, row, strict=False))}
+    return frozenset(name for name in item if _sourced(item, name, "", ()))
+
+
 def _fenced_cells(
-    names: Sequence[str], cells: Sequence[Any], nonce: str, untrusted: bool
+    names: Sequence[str],
+    cells: Sequence[Any],
+    nonce: str,
+    untrusted: bool,
+    sourced: Collection[str] = (),
 ) -> tuple[Sequence[Any], int]:
     """`cells`, one item's values under the column `names`, fenced as the item's fields
     are: the cell of a text column (`_text_label`) when the item is untrusted, under the
     label its field takes in the item, the cell of a column fenced on an item of any class
-    (`_any_class_label`) whatever the item's class, a record or a list in any other as held
-    under its column (`_fence`, as a trusted item's own JSON under a column of
-    `UNTRUSTED_KEYED_FIELDS`); and how many strings were fenced."""
+    (`_any_class_label`) or of a people field a source may have given (`sourced`) whatever
+    the item's class, a record or a list in any other as held under its column (`_fence`,
+    as a trusted item's own JSON under a column of `UNTRUSTED_KEYED_FIELDS`); and how many
+    strings were fenced."""
     out: list[Any] | None = None
     count = 0
     for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
         if untrusted and (label := _text_label(name)) is not None:
             new, n = _fenced_text(cell, label, nonce)
-        elif label := _any_class_label(name):
+        elif label := _any_class_label(name) or (name if name in sourced else ""):
             new, n = _fenced_text(cell, label, nonce)
         elif isinstance(cell, Mapping | list | tuple):
             own = not untrusted and name.partition(".")[0] in UNTRUSTED_KEYED_FIELDS
