@@ -94,6 +94,9 @@ def event_sql(monkeypatch: pytest.MonkeyPatch) -> Iterator[EventSQL]:
         AsyncMock(return_value={"org": "acme", "inbox": "warnings", "owner_namespace": "shop"}),
     )
     monkeypatch.setattr(common, "_in_scope", AsyncMock(return_value=True))
+    # No task of these events carries a labelled line, so a cursor read with auth on
+    # leaves none of their events out.
+    monkeypatch.setattr(repo, "task_line_sets", AsyncMock(return_value={}))
     yield ch
     ch.db.close()
 
