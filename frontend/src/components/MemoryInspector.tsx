@@ -140,8 +140,7 @@ import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { PRIVATE_TAG } from "../lib/privateNotes";
-import { canCall } from "../lib/canCall";
-import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
+import { ACCESS_LOADING, callReason, canCallPage, codeMember } from "../lib/callReason";
 import {
   clearedMarks,
   NO_PERSON_HERE,
@@ -154,6 +153,7 @@ import {
 import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
+import { useRepositoryRoleRead } from "../lib/useGrantRows";
 import { historyChange, previousVersion } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
@@ -891,9 +891,6 @@ export function MemoryInspector({
   const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
   // Tags print as the list's chips print them; a chip still filters by the stored tag.
   const userSaid = !!detail?.tags?.includes(USER_TAG);
-  const roleRead = useNamespaceRoleRead(identity.namespace);
-  const { role } = roleRead;
-  const conflictsReadable = canCall("conflicts.list", role, whoami);
   // A repository's trunk, by its `owner/name` ("" elsewhere): the drawer offers its review
   // alone there (decide, edit or delete), and every reason names its maintainer, the one
   // role a repository grants that its writes need. Until code.repos answers the drawer
@@ -903,6 +900,13 @@ export function MemoryInspector({
   const trunk = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
+  // On a trunk the role is the repository's own, as the trunk's page reads it: an org or
+  // platform admin's own reach covers no repository.
+  const namespaceRead = useNamespaceRoleRead(identity.namespace);
+  const repositoryRead = useRepositoryRoleRead(identity.org, identity.namespace, !!repository);
+  const roleRead = repository ? repositoryRead : namespaceRead;
+  const { role } = roleRead;
+  const conflictsReadable = canCallPage("conflicts.list", role);
   const showActions = !reading && detail?.found;
   useLayoutEffect(() => {
     // A refresh can remove the menu without firing its close handler.

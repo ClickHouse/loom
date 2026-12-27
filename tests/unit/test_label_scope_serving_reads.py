@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming, pg
+from server.core import label_scope, naming, per_item_scope, pg
 from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.identity.app import namespace_validate
@@ -477,6 +477,9 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     the target that holds a label set the request reads, so a reader of a labelled row gets
     the snapshot's refusal until every build carries its label and the row after, under
     either authority, and a reader of none of the shadow's sets reads the target alone."""
+    # No per-item scope: the label condition alone decides, and no kept row is counted
+    # (`test_snapshot_per_item.py` holds the per-item rows).
+    per_item_scope.bind(per_item_scope.UNBOUND)
     shadow = f"{NS}~derived"
     heads = {
         NS: [{"namespace": NS, "created_at": datetime(2026, 1, 1), "k": 1, "reach_removed": []}],
@@ -515,11 +518,11 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     assert (read, refused.value.extra["reason"]) == ([NS, shadow], "labels_not_in_release")
     read.clear()
     gate["at"] = True
-    rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    rows = (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows
     assert (read, [r["k"] for r in rows]) == ([NS, shadow], [1, 2])
     read.clear()
     monkeypatch.setattr(label_scope, "_loader", reads_none)
-    rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    rows = (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows
     assert (read, [r["k"] for r in rows]) == ([NS], [1])
 
     # Under ClickHouse the statement reads the shadow and the set the request reads, and
@@ -549,8 +552,12 @@ async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
         # The namespace's heads; its derived shadow holds none.
         return pages[0 if after is None and namespace == NS else 1]
 
+    async def no_kept_head(org: str, shadow: str) -> int:
+        return 0  # the shadow, whose rows the scope reads none of, holds no kept row
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(pg_memory, "kept_head_count", no_kept_head)
     monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
-    rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    rows = (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows
     assert [r["k"] for r in rows] == [1]

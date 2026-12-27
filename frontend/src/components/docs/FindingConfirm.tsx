@@ -8,7 +8,7 @@ import { humanizeError } from "../../lib/errorWords";
 import type { Finding } from "../../lib/findings";
 import { actorName } from "../../lib/grantSubject";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { useStore } from "../../lib/state";
 import { confirmAction } from "../ConfirmDialog";
 import { Unavailable } from "../ui";
@@ -67,7 +67,7 @@ export function FindingConfirm({ org, finding, onConfirmed, describedBy }: Findi
       onConfirmed("");
     } catch (e) {
       if (changed(e)) onConfirmed(docsText("ui.item_links.finding.changed"));
-      else setLine(isOpAbsentNotMissing(e) ? docsText("ui.item_links.finding.not_served") : humanizeError(e));
+      else setLine(isOpAbsent(e) ? docsText("ui.item_links.finding.not_served") : humanizeError(e));
     } finally {
       pressed.current = false;
       setBusy(false);

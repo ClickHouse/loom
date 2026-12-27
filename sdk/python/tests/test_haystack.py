@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import warnings
 from pathlib import Path
 
 os.environ["HAYSTACK_TELEMETRY_ENABLED"] = "false"
@@ -18,7 +19,7 @@ from haystack.dataclasses import ByteStream
 from haystack.document_stores.errors import DuplicateDocumentError, MissingDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 from haystack.utils import Secret
-from loom import LoomPerItemWarning, per_item
+from loom import LoomKeptWriteWarning, LoomPerItemWarning, per_item
 from loom.integrations.haystack import LoomDocumentStore, LoomRetriever
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -163,12 +164,65 @@ def test_retriever_runs_in_pipeline_and_deduplicates_full_documents(fake):
     search = next(body for op, body, _ in calls if op == "knowledge.search")
     assert search["namespace_scope"] == "this" and search["search_mode"] == "lexical"
     assert search["top_k"] == 100 and search["uri_prefix"] == [db._prefix]
-    # The search is the client's own read; the writes and the get of the hit after it are not.
-    assert [(op, body.get("read")) for op, body, _ in calls[-2:]] == [
+    # The search is the client's own read; the writes, the writer's duplicate check and the
+    # get of the hit after it are not.
+    assert [(op, body.get("read")) for op, body, _ in calls] == [
+        ("knowledge.get", None),
+        ("knowledge.upsert", None),
+        ("knowledge.get", None),
+        ("knowledge.upsert", None),
         ("knowledge.search", "automatic"),
         ("knowledge.get", None),
     ]
-    assert [op for op, body, _ in calls if "read" in body] == ["knowledge.search"]
+
+
+def test_a_document_kept_outside_the_namespace_warns(monkeypatch):
+    kept = {"kept_in": {"namespace": "personal", "user_id": "alice"}, "ways_forward": []}
+    answers = {"knowledge.get": {"found": False}, "knowledge.upsert": {"withheld": kept}}
+    monkeypatch.setattr(LoomDocumentStore, "_call", lambda self, op, **fields: answers[op])
+    with pytest.warns(LoomKeptWriteWarning) as caught:
+        assert store().write_documents([Document(id="one", content="aisle")]) == 1
+    assert str(caught[0].message) == (
+        "LoomDocumentStore: 1 saved row was kept in namespace 'personal' under user 'alice', "
+        "a scope it does not read back"
+    )
+    # Kept in the store's own namespace, under any user, it reads the document back.
+    answers["knowledge.upsert"] = {
+        "withheld": {**kept, "kept_in": {"namespace": "n", "user_id": "alice@example.com"}}
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LoomKeptWriteWarning)
+        store().write_documents([Document(id="two", content="window")])
+
+
+@pytest.mark.parametrize("setting", ["own", False, True])
+def test_the_existence_checks_find_a_kept_document_at_every_setting(monkeypatch, setting):
+    kept = Document(id="kept", content="aisle")
+    sent = []
+
+    def call(self, op, **fields):
+        # A plain get serves a document this token kept, whatever the store's setting.
+        sent.append((op, fields))
+        if op == "knowledge.get":
+            return {"found": True, "metadata": {"haystack_document": 1}}
+        assert op == "knowledge.bulk_delete", f"{op} sent over a kept document"
+        return {}
+
+    def read(self, op, **fields):
+        raise AssertionError(f"{op} read as an automatic read")
+
+    monkeypatch.setattr(LoomDocumentStore, "_call", call)
+    monkeypatch.setattr(LoomDocumentStore, "_read", read)
+    monkeypatch.setattr(
+        LoomDocumentStore, "_download", lambda self, uri: json.dumps(kept.to_dict()).encode()
+    )
+    db = store(automatic_per_item=setting)
+    with pytest.raises(DuplicateDocumentError):
+        db.write_documents([kept])
+    assert db.write_documents([kept], DuplicatePolicy.SKIP) == 0
+    db.delete_documents(["kept"])
+    assert [op for op, _ in sent] == ["knowledge.get"] * 3 + ["knowledge.bulk_delete"]
+    assert not any("include_per_item" in fields for _, fields in sent)
 
 
 def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serialization(monkeypatch):
@@ -351,6 +405,7 @@ class _SDKWire:
                     "mirrored": self.mirrored,
                     "rows": [{"source_uri": uri} for uri in uris[start:end]],
                     "next_cursor": str(end) if end < len(uris) else None,
+                    **self.ignored(fields),
                 },
             )
         if path == "/v1/knowledge.get":
@@ -707,6 +762,24 @@ def test_retrieval_from_a_server_a_release_behind_returns_the_documents(wire):
     sent = {path: body for _, path, body in wire.requests}
     assert sent["/v1/knowledge.search"]["include_per_item"] == "own"
     assert "include_per_item" not in sent["/v1/knowledge.get"]
+    wire.assert_closed()
+
+
+def test_the_store_works_against_a_server_a_release_behind(wire):
+    # Its list sends `include_per_item`, which no SDK checks there; its gets send none.
+    wire.older = True
+    db = _wire_store()
+    assert db.write_documents([_document()]) == 1
+    assert [document.id for document in db.filter_documents()] == ["seat"]
+    db.delete_documents(["seat"])
+    assert db.count_documents() == 0
+    assert {(path, body.get("include_per_item")) for _, path, body in wire.requests} == {
+        ("/v1/knowledge.get", None),
+        ("/v1/knowledge.upsert", None),
+        ("/v1/knowledge.list", "own"),
+        ("/v1/knowledge.download", None),
+        ("/v1/knowledge.bulk_delete", None),
+    }
     wire.assert_closed()
 
 

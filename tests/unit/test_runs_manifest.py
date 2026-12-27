@@ -128,6 +128,44 @@ async def test_fetch_scopes_to_the_identity_and_reads_digests_for_seen_sessions(
 
 
 @pytest.mark.asyncio
+async def test_a_session_is_listed_without_a_digest_of_a_memory_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A digest repeats its memories word for word: a session whose digest repeats a memory
+    carrying a removal the caller does not hold is listed without it."""
+    from server.core import label_scope
+    from server.memory.store import summary_sources
+    from tests.unit.memory_store import seed_summary_sources
+
+    lapsed = "ops#1:public"
+    digests = [
+        {"org": "o", "namespace": "n", "session_id": s, "summary_text": f"worked on {s}"}
+        for s in ("s-new", "s-old")
+    ]
+    seed_summary_sources(monkeypatch, digests)
+    seeded = summary_sources.memory_rows_by_identity_keys
+
+    async def heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        found = await seeded(keys, **kw)
+        removed = {"reach_removed": [lapsed]}
+        return {k: h.model_copy(update=removed) if k[4] == "s-old" else h for k, h in found.items()}
+
+    async def scope_of(org: str, targets: Any) -> label_scope.LabelScope:
+        assert (org, list(targets)) == ("o", ["n"])
+        return label_scope.LabelScope(targets=("n",), unheld={"n": (lapsed,)})
+
+    monkeypatch.setattr(summary_sources, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    rows = await rm.fetch_manifest_rows(
+        _CH([OBS, [], digests]), org="o", namespace="n", agent="*", user_id="-", limit=12
+    )
+    assert [(r.session_id, r.digest) for r in rows] == [
+        ("s-new", "worked on s-new"),
+        ("s-old", ""),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_wildcard_agent_and_dash_user_drop_their_predicates() -> None:
     ch = _CH([[], [], []])
     await rm.fetch_manifest_rows(ch, org="o", namespace="n", agent="*", user_id="-", limit=5)

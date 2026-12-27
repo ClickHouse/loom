@@ -26,7 +26,7 @@ import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { lapseWords, unreadableCited, unreadableLabels } from "../../lib/labelWords";
 import { canSeeReads } from "../../lib/namespaceUpdate";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
 
 /** The lists, each read for one namespace: a label namespace's for the first two, a
@@ -123,7 +123,7 @@ export function LabelledOutputsPanel() {
   const seesReads = canSeeReads(whoami, mine);
 
   if (error)
-    return isOpAbsentNotMissing(error) ? (
+    return isOpAbsent(error) ? (
       <p className="m-0 text-sm text-text-muted">This server does not list labelled outputs yet.</p>
     ) : (
       <ListState kind="error" things="labelled outputs" error={error} onRetry={() => setReads((n) => n + 1)} />

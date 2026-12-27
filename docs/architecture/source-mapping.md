@@ -190,7 +190,11 @@ upstream or from the registration.
 
 **A result may be plain text.** `result` is `structured` (the result's structured
 content), `json_text` (exactly one text block that parses as JSON) or `text` (exactly
-one text block, which is the document). A listing is never `text`.
+one text block, which is the document). A listing is never `text`. An HTTP request
+reads the answer as its own `result` says, `json` or `text` (in the character set the
+answer declares). A request that names none reads a `text` call's answer as text and
+another's as JSON; a `text` call's request that names `json`, or a `structured` one's
+that names `text`, is refused when the mapping loads.
 
 ## Version 2
 
@@ -1252,24 +1256,24 @@ A turn, in order:
    request after a commit of the turn landed. A turn whose claim answer lists
    `put_batch` stops listing and fetching sooner, by the 180 seconds a batch may take to
    answer (`BATCH_TIMEOUT_S`) or by half its reading time when that is less: the time
-   the batch its deadline cuts, and the one a reader failure sends, have to answer before
-   the last commit's 30 seconds. A claim of 390 seconds or more
+   the batch its deadline cuts, and the one a reader failure sends, have to answer
+   before the last commit's 30 seconds. A claim of 390 seconds or more
    (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 600 by default) keeps the whole 180
    seconds, so a call answered at its first try lands before them; a shorter one keeps
    half its reading time, which a slower answer can outlast. An entry's wait that would
    end after the turn stops reading ends the turn as a rate limit does; a client wait, a
-   resend or a split can still outlast the claim. The turn then ends
-   `lost`, and the next turn finds in `stored` what was written. When the uploads reach
-   the bound while a batch holds some of them, the batch is sent and the bound read
-   again, so a mirrored refresh spends none of it, as by `put`. The page that
-   was cut is not committed, so the next turn lists it again, and the turn ends with
-   `listing: partial`. A reader that stops at its own bound leaves `more` true on its
-   last page. That page is committed, and the turn ends with `listing: partial` too, so
-   the source is due again at once and the next turn goes on from the cursor. Time that
-   ends once the listing's last page is committed cuts no page: the listing is complete,
-   and only the absence check that follows it is cut. That check sends no batch, so it
-   reads until the last commit's 30 seconds in every turn, and so does the
-   qualification of a turn that binds a revision of the spec, which lists nothing.
+   resend or a split can still outlast the claim. The turn then ends `lost`, and the
+   next turn finds in `stored` what was written. When the uploads reach the bound while
+   a batch holds some of them, the batch is sent and the bound read again, so a mirrored
+   refresh spends none of it, as by `put`. The page that was cut is not committed, so
+   the next turn lists it again, and the turn ends with `listing: partial`. A reader
+   that stops at its own bound leaves `more` true on its last page. That page is
+   committed, and the turn ends with `listing: partial` too, so the source is due again
+   at once and the next turn goes on from the cursor. Time that ends once the listing's
+   last page is committed cuts no page: the listing is complete, and only the absence
+   check that follows it is cut. That check sends no batch, so it reads until the last
+   commit's 30 seconds in every turn, and so does the qualification of a turn that binds
+   a revision of the spec, which lists nothing.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
    page's checkpoint is committed with the last of them. A commit that fails moves no
    cursor: the last commit carries the checkpoint of the last commit that landed, so the
@@ -1466,7 +1470,9 @@ upstream is a new revision, so a copy at the listed one holds the newest list th
 A document such a reader lists at a new revision of the content its copy holds, which
 its `content_revision` names, is sent for its list alone, and on a mirrored turn spends
 none of `documents_per_turn` either. A revision that is empty names no content, so a copy
-written again at one counts as an upload.
+written again at one counts as an upload, except while its list is due: the engine cannot
+tell a list sent again from a changed text, and on a mirrored turn spends none of
+`documents_per_turn` on either, so at most one upload a due list passes the bound.
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against

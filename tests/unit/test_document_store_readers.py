@@ -257,6 +257,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "encode_row",
             "failed",
             "follow_clickhouse",
+            "heads_answer",  # probes availability without returning a document
             "hold_for_republish",
             "hold_heads",
             "hold_tombstones",

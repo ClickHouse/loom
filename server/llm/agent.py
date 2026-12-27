@@ -90,6 +90,10 @@ class Turn:
     thinking: str = ""
     # Ask the provider to clear old tool results from its context (`CLEARING_PROVIDERS`).
     clear_tool_results: bool = False
+    # The marker to put on the request's prompt prefix (`cache_marker`) on a route of
+    # `CACHE_MARKER_PROVIDERS`, None for none: the one the answer loop priced the turn's
+    # cost reservation at, so the request asks for the cache lifetime that was reserved.
+    cache_marker: dict[str, str] | None = None
     # A turn that reasoned: its reasoning blocks as the provider sent them and the place of
     # each tool call among them (`{"type": "tool_use", "id": ...}`), in order, which the
     # next request sends back with the reasoning unchanged. Never shown, stored or logged.
@@ -269,7 +273,9 @@ class FakeAgentModel:
         del tools, max_tokens
         turn.mark_sent()
         turn.text = FAKE_ANSWER
-        turn.usage = Usage(input=len(json.dumps(messages).encode()), output=10)
+        # Counted as the answer loop sizes a request (`ensure_ascii=False`), so the input it
+        # books stays within the bytes the turn reserved.
+        turn.usage = Usage(input=len(json.dumps(messages, ensure_ascii=False).encode()), output=10)
         turn.usage_complete = True
         turn.stop = "stop"
         yield turn.text

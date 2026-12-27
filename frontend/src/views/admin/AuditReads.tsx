@@ -25,7 +25,7 @@ import { isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
 import { utcDate } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { adminEverywhere, hasOrgAdminClaim, rowRole, tokenRolesUnread } from "../../lib/role";
+import { adminOn, hasOrgAdminClaim, rowRole, tokenRolesUnread } from "../../lib/role";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
 
 const PAGE_SIZE = 50;
@@ -81,15 +81,19 @@ export function firstInput(org: string, f: ReadFilters, since: Date, until: Date
   return input;
 }
 
-/** The namespaces the Namespace filter offers: those list_mine says the caller administers,
- *  or every active row for an admin claim the dashboard reads as admin everywhere, and while
- *  list_mine could not read the token's own roles (`tokenRolesUnread`), where the server
- *  decides. */
+/** The namespaces the Namespace filter offers: those list_mine says the caller administers
+ *  (`rowRole`) and those an admin claim reaches (`adminOn`), or every active row for an org
+ *  admin claim, and while list_mine did not read the token's own roles
+ *  (`tokenRolesUnread`), where the server decides. */
 function administered(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null): string[] {
   if (!whoami || !mine) return [];
-  const everywhere = adminEverywhere(whoami) || hasOrgAdminClaim(whoami) || tokenRolesUnread(whoami, mine);
+  const everywhere = hasOrgAdminClaim(whoami) || tokenRolesUnread(whoami, mine);
   const names = mine
-    .filter((row) => row.status !== "pending" && (everywhere || rowRole(whoami, row) === "admin"))
+    .filter(
+      (row) =>
+        row.status !== "pending" &&
+        (everywhere || adminOn(whoami, row.namespace) || rowRole(whoami, row, mine) === "admin"),
+    )
     .map((row) => row.namespace);
   return [...new Set(names)].sort();
 }

@@ -12,7 +12,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import fail_closed
+from server.auth import fail_closed, reach
 from server.auth.context import set_current_auth
 from server.core import request_work
 from server.core.errors import (
@@ -35,6 +35,7 @@ from server.memory.store import MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import gates
 from server.transport.arg_check import ignored_block
 from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
 from tests.unit.test_memory_verify import _sha, _token
@@ -234,6 +235,134 @@ def test_the_op_authorizes_on_the_row_and_is_hidden_from_agents() -> None:
     assert decl.skip_namespace_authz and decl.row_scoped and decl.audit and decl.idempotent
     assert decl.required_role is Role.VIEWER
     assert "decision.review" in _MCP_HIDDEN_OPS and "decision.review" in _INSTEAD
+
+
+async def test_an_audience_is_echoed_when_it_does_not_narrow_and_refused_when_it_does(
+    op: _Op,
+) -> None:
+    """decision.review answers the decision's stored people, so it takes an audience as
+    every content read does: the caller's own person is served and echoed, and an audience
+    that narrows the read is refused 403 `audience_unsupported` before the handler runs, as
+    for the other decision writes."""
+    decl = OPERATIONS_BY_NAME["decision.review"]
+    self_audience = reach.Audience("user", name="ben@acme.com", sent="user:ben@acme.com")
+    with reach.bound(reach.Reach(org="o", person="ben@acme.com", audience=self_audience)):
+        out = gates.echoed(decl, await _review(BEN))
+    assert out.audience == "user:ben@acme.com" and out.changed
+    body = DecisionReviewInput(
+        org="o", namespace="ns", memory_id=MID, action="confirm", audience="group:g"
+    )
+    group = reach.Audience("group", name="g", sent="group:g")
+    with (
+        reach.bound(reach.Reach(org="o", audience=group)),
+        pytest.raises(AuthInsufficientError) as refused,
+    ):
+        gates.read_scope(decl, _token("ben@acme.com"), body)
+    assert refused.value.status_code == 403
+    assert refused.value.to_detail()["reason"] == "audience_unsupported"
+
+
+async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_missing(
+    op: _Op, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision mined from a mirrored document is held in its namespace's derived shadow
+    under a label set that carries the document (a per-item row). decision.review reads it
+    by `live_head_by_id`, whose `WHOLE_NAMESPACE` is the read scope of user and session
+    only: the store keeps the row through the request's label scope, which reads a set that
+    carries items only when the item check admits them, and under `include_per_item:
+    false` the check the knowledge plane installs admits none (`source_access.prepare`
+    serves no mirrored copy). The review answers 404 as for an id no namespace holds and
+    writes nothing; with the field unset and the document's list admitting the caller, the
+    same review finds the row."""
+    from server.auth import authz, namespace_labels
+    from server.auth.context import current_auth
+    from server.auth.namespace_labels import ShadowSet, ShadowSets
+    from server.core import label_scope, naming, per_item_scope
+    from server.core.label_scope import ItemRef, ItemsChecked, LabelScope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.knowledge.app import item_check
+    from server.memory import store as memory_repo
+    from server.memory.app import id_namespace
+
+    mirror = "acl-" + "a" * 24
+    doc = ItemRef(mirror, "https://docs.example.com/plan")
+    shadow = naming.shadow_of("ns")
+    mined = _decision(namespace=shadow, label_set_id=21)
+    op.world.heads[MID] = mined
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        # A set of the document alone, which names no namespace a gate decides.
+        return {s: ShadowSets((ShadowSet(21, (), 101, 1),) if s == shadow else ()) for s in shadows}
+
+    async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        return [(101, doc.mirror, doc.source_uri)] if 101 in ids else []
+
+    async def by_id(memory_id: str, *, org: str, namespace: str, **kw: Any) -> MemoryRow | None:
+        # The store's statement keeps a row as `label_scope.admits` does.
+        assert kw["scope"] is WHOLE_NAMESPACE
+        held = await label_scope.scope(org, [namespace])
+        return mined if memory_id == MID and label_scope.admits(mined, held) else None
+
+    async def loader(org: str, targets: Any) -> LabelScope:
+        return await namespace_labels._with_shadows(org, LabelScope(targets=targets))
+
+    async def collections_of(org: str, mirrors: Any) -> dict[str, str]:
+        return dict.fromkeys(mirrors, "docs")
+
+    async def reach_all(org: str, name: str, role: Any = None) -> bool:
+        return True
+
+    answers: list[ItemsChecked | None] = []
+
+    async def checked(org: str, items: Any) -> ItemsChecked | None:
+        # The check the knowledge plane installs, with what it answered.
+        answers.append(await item_check.check(org, items))
+        return answers[-1]
+
+    async def admitting(org: str, items: Any) -> ItemsChecked:
+        return ItemsChecked(frozenset(items))
+
+    monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    monkeypatch.setattr(item_check, "collections_of", collections_of)
+    monkeypatch.setattr(authz, "row_reach", reach_all)
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    label_scope.install(loader)
+    decl = OPERATIONS_BY_NAME["decision.review"]
+
+    def body(**sent: Any) -> DecisionReviewInput:
+        return DecisionReviewInput(
+            org="o", namespace="ns", memory_id=MID, action="confirm", if_match_sha256=SHA, **sent
+        )
+
+    _as(BEN)
+    try:
+        refused = body(include_per_item=False)
+        gates.per_item(decl, current_auth(), refused, transport="http")
+        assert per_item_scope.current().items is per_item_scope.Items.NONE
+        with pytest.raises(NotFoundError) as hidden:
+            await dr.handle_decision_review(refused)
+        op.held.clear()
+        with pytest.raises(NotFoundError) as missing:
+            await dr.handle_decision_review(refused)
+        assert answers and all(a == ItemsChecked(frozenset()) for a in answers)
+        assert hidden.value.status_code == 404
+        assert hidden.value.to_detail() == missing.value.to_detail()
+        assert (op.world.records, op.world.leases, op.writes) == ([], [], [])
+
+        op.held[MID] = "ns"
+        monkeypatch.setattr(label_scope, "_item_check", admitting)
+        found = body()
+        gates.per_item(decl, current_auth(), found, transport="http")
+        assert per_item_scope.current().items is per_item_scope.Items.ADMITTED
+        out = await dr.handle_decision_review(found)
+    finally:
+        per_item_scope.clear()
+    # The handler names the row's own namespace; the transport presents a shadow the
+    # request's label scope let in as its target (`label_scope.present_answer`).
+    assert out.changed and out.namespace == shadow and [w["actor"] for w in op.writes] == [BEN]
 
 
 def test_the_four_review_actions_are_taken_and_other_fields_are_named_ignored() -> None:

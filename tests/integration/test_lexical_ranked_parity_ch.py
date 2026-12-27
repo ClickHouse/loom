@@ -423,7 +423,7 @@ async def _logged(ch: Any, tag: str, *, table: str = "loom.chunks") -> list[dict
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     return await ch.query_all(
         """
-        SELECT query, read_rows, read_bytes, columns,
+        SELECT query, read_rows, read_bytes, memory_usage, columns,
             ProfileEvents['OSCPUVirtualTimeMicroseconds'] AS cpu_us
         FROM system.query_log
         WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, {table:String})

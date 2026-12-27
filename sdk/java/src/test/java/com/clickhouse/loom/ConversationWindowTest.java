@@ -343,6 +343,40 @@ class ConversationWindowTest {
   }
 
   @Test
+  void everyReadOfTheThreadIsAnAutomaticRead() {
+    window.replace("t", List.of(U1, A1));
+    window.read("t");
+    window.threadIds();
+    window.delete("gone"); // a 404, then the check that the thread reads as not found
+    for (FakeLoom.Call c : loom.calls()) {
+      boolean read = c.op().equals("conversation.get") || c.op().equals("conversation.threads");
+      JsonNode setting = c.body().get("include_per_item");
+      assertEquals(read ? "automatic" : null, c.read(), c.op());
+      assertEquals(read ? "own" : null, setting == null ? null : setting.asText(), c.op());
+    }
+    assertEquals(3, loom.calls("conversation.get").size()); // replace, read and the delete's check
+    assertEquals(1, loom.calls("conversation.threads").size());
+  }
+
+  @Test
+  void theClientsSettingIsSent() {
+    LoomClient none =
+        LoomClient.builder()
+            .baseUrl(loom.url())
+            .token("")
+            .org("dev")
+            .namespace("local")
+            .agent("java-test")
+            .automaticPerItem(AutomaticPerItem.NONE)
+            .build();
+    new ConversationWindow(none, NotStored.FAIL).read("t");
+    JsonNode get = loom.calls("conversation.get").get(0).body();
+    assertEquals(false, get.get("include_per_item").asBoolean(true));
+    assertEquals(1000, get.get("limit").asInt());
+    assertTrue(get.get("include_messages").asBoolean());
+  }
+
+  @Test
   void aBlankConversationIdIsRefused() {
     assertThrows(IllegalArgumentException.class, () -> window.read(" "));
   }

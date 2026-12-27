@@ -1,14 +1,13 @@
 """knowledge.suites.decision_sample action=report on the real schema: a fresh task reports
-every figure `too_few`, or `not_measured` for a people field no review corrects, and
-nothing below the gate, and stores one report row, every column of it as the answer, the
-token and the task say, which `get` reads back without writing; forty sampled chat
-decisions, ten of them marked wrong, put chat below the gate and in the gauge's count
-until the task closes, and change no source; the miner's located quotes pair with gold
-spans a labeller marked in their turns, one turn holding two cues of one speaker, for a
-recall of four of five; a mined decision quoting a linked set's meeting and chat thread is
-the one pair its lineage joins; a per-item document counts the decision mined in its
-mirror and is named to no admin off its list. A namespace with no task answers `none` and
-writes nothing.
+every figure `too_few` and nothing below the gate, and stores one report row, every
+column of it as the answer, the token and the task say, which `get` reads back without
+writing; forty sampled chat decisions, ten of them marked wrong, put chat below the gate
+and in the gauge's count until the task closes, and change no source; the miner's
+located quotes pair with gold spans a labeller marked in their turns, one turn holding
+two cues of one speaker, for a recall of four of five; a mined decision quoting a linked
+set's meeting and chat thread is the one pair its lineage joins; a per-item document
+counts the decision mined in its mirror and is named to no admin off its list. A
+namespace with no task answers `none` and writes nothing.
 
 Documents, decisions, the items a link or a mirror adds to a task and the gauge's statement
 run in-process; the ops go to the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -53,8 +52,6 @@ SHIP = "We ship the export on Friday."
 DEMO = "The customer demo is on Monday."
 LAUNCH = "We move the launch to May."
 NO_PEOPLE = json.dumps({"maker": False, "owner": False, "due": False})
-# No review corrects a people field yet, so these figures read `not_measured`.
-PEOPLE_PRECISION = ("maker_precision", "owner_precision", "due_precision")
 
 
 def _admin(mint: Callable[..., str], org: str, namespace: str) -> tuple[str, str]:
@@ -227,10 +224,10 @@ def _counts(figure: dict[str, Any]) -> tuple[int, int]:
 async def test_a_fresh_task_reports_nothing_below_the_gate_and_get_reads_it_back(
     org: str, client: httpx.AsyncClient, mint_test_token: Callable[..., str]
 ) -> None:
-    """Fails when a fresh task's figure reads other than `too_few`, or a people figure
-    other than `not_measured`, an origin is below the gate, the report row differs from
-    the answer, the token or the task, a get after it answers other figures or writes, or
-    a closed task's report stays in the alert's query."""
+    """Fails when a fresh task's figure reads other than `too_few`, an origin is below the
+    gate, the report row differs from the answer, the token or the task, a get after it
+    answers other figures or writes, or a closed task's report stays in the alert's
+    query."""
     ns, _ = await _namespace(org)
     admin, subject = _admin(mint_test_token, org, ns)
     drawn = await _ok(client, admin, org, ns, action="draw", rule=RULE)
@@ -242,9 +239,8 @@ async def test_a_fresh_task_reports_nothing_below_the_gate_and_get_reads_it_back
     assert out["task_id"] == drawn["task_id"]
     assert list(out["figures"]) == RULE["origins"]
     for figs in out["figures"].values():
-        assert {key: f["state"] for key, f in figs.items()} == {
-            key: "not_measured" if key in PEOPLE_PRECISION else "too_few" for key in figs
-        }, out["figures"]
+        states = {key: f["state"] for key, f in figs.items()}
+        assert states == dict.fromkeys(figs, "too_few"), out["figures"]
     assert (out["below_gate"], out["by_source"]) == ([], {})
     task, stored = await _task_and_report(org, ns)
     _check_stored(stored, task, out, subject)
@@ -266,10 +262,10 @@ async def test_reviews_below_the_gate_count_chat_until_the_task_closes_and_chang
 ) -> None:
     """Fails when thirty confirmed and ten marked-wrong chat decisions read other than a
     decision precision of 0.75 with its interval and `fail`, when another chat figure
-    reads other than `too_few`, or a people figure other than `not_measured`, when an
-    origin other than chat is below the gate, when the report row differs from the
-    answer, the token or the task, when the gauge's statement does not count the namespace
-    under chat alone until the task closes, or when the report changes a source."""
+    reads other than `too_few`, when an origin other than chat is below the gate, when
+    the report row differs from the answer, the token or the task, when the gauge's
+    statement does not count the namespace under chat alone until the task closes, or
+    when the report changes a source."""
     from server.knowledge.store.sources import list_sources
 
     ns, _ = await _namespace(org, meetings=1, threads=0)
@@ -315,9 +311,7 @@ async def test_reviews_below_the_gate_count_chat_until_the_task_closes_and_chang
     assert (*_counts(precision), precision["value"], precision["state"]) == (30, 40, 0.75, "fail")
     assert (precision["ci_low"], precision["ci_high"]) == pytest.approx(wilson_interval(30, 40))
     others = {key: f["state"] for key, f in chat.items() if key != "decision_precision"}
-    assert others == {
-        key: "not_measured" if key in PEOPLE_PRECISION else "too_few" for key in others
-    }, chat
+    assert others == dict.fromkeys(others, "too_few"), chat
     assert out["below_gate"] == ["chat"]
     assert list(out["by_source"]) == ["slack"]
     assert _counts(out["by_source"]["slack"]["decision_precision"]) == (30, 40)
