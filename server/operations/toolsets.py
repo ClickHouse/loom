@@ -565,7 +565,7 @@ CONTEXT_TOOLSET = "context"
 _MCP_CONTEXT_OPS: tuple[str, ...] = ("search.query", "knowledge.get", "live.query")
 # The toolsets whose `loom_op` routes read ops only: a connection routes writes when any
 # part of its toolset is not one of them.
-READ_ONLY_TOOLSETS: frozenset[str] = frozenset({"readonly", CONTEXT_TOOLSET, RECALL_TOOLSET})
+READ_ONLY_TOOLSETS: frozenset[str] = frozenset({"readonly", CONTEXT_TOOLSET})
 
 
 # Every toolset name `settings.mcp_toolset` and the per-request `?toolset=`

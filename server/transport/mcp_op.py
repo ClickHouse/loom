@@ -47,8 +47,10 @@ from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import (
+    ASSISTANT_TOOLSET,
     CONTEXT_TOOLSET,
     READ_ONLY_TOOLSETS,
+    RECALL_TOOLSET,
     hidden_from_mcp,
     resolve_toolset,
     toolset_parts,
@@ -126,15 +128,19 @@ def _resolved_parts(toolset: str | None) -> tuple[str, ...]:
     return toolset_parts(resolve_toolset(toolset, settings.mcp_toolset))
 
 
+def _has_router(parts: tuple[str, ...]) -> bool:
+    """The two fixed read rosters accept their tools by name alone."""
+    return parts not in ((ASSISTANT_TOOLSET,), (RECALL_TOOLSET,))
+
+
 def _reads_only(parts: tuple[str, ...]) -> bool:
     return all(part in READ_ONLY_TOOLSETS for part in parts)
 
 
 def routes_writes(toolset: str | None) -> bool:
-    """Whether `loom_op` on this connection's ``?toolset=`` routes a write op: not when
-    every part of the resolved toolset is read-only (`readonly`, `context`), so
-    `core+context` routes writes by role and `context` alone does not."""
-    return not _reads_only(_resolved_parts(toolset))
+    """Whether the connection has a router and at least one part routes writes."""
+    parts = _resolved_parts(toolset)
+    return _has_router(parts) and not _reads_only(parts)
 
 
 def is_hidden(name: str) -> bool:
@@ -148,7 +154,8 @@ def is_hidden(name: str) -> bool:
 
 def reachable(op: Operation, toolset: str | None) -> bool:
     """Whether `loom_op` on this connection routes ``op``: never a hidden op."""
-    return _routed(op, routes_writes(toolset))
+    parts = _resolved_parts(toolset)
+    return _has_router(parts) and _routed(op, not _reads_only(parts))
 
 
 def _routed(op: Operation, writes: bool) -> bool:
@@ -1214,9 +1221,7 @@ def route(
     args = params.get("arguments") or {}
     if not isinstance(args, dict):
         return req, None  # `_call_tool` answers INVALID_PARAMS
-    from server.transport.mcp_tools import assistant_connection, recall_connection
-
-    if assistant_connection(toolset) or recall_connection(toolset):
+    if not _has_router(_resolved_parts(toolset)):
         return req, None  # Fixed read rosters refuse the router itself in `_call_tool`.
     name = str(args.get("op") or "").strip()
     if name.lower() in LOOM_OP_HELP_NAMES:

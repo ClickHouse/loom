@@ -52,6 +52,17 @@ def test_reader_lists_two_reads_even_with_code_tools(monkeypatch, profile):
         assert len(json.dumps(tools, separators=(",", ":")).encode()) < 1800
 
 
+@pytest.mark.parametrize("roster", ["recall", "assistant"])
+def test_fixed_read_rosters_have_no_operation_router(monkeypatch, roster):
+    monkeypatch.setattr(settings, "mcp_toolset", roster)
+    read = mcp_op.TOOLS_BY_NAME["loom_memory_get"]
+    assert mcp_op.reachable(read, "core")
+    assert mcp_op.reachable(read, "readonly")
+    for toolset in (None, roster):
+        assert not mcp_op.reachable(read, toolset)
+        assert not mcp_op.routes_writes(toolset)
+
+
 def test_reader_starts_without_a_pack_or_profile(monkeypatch):
     monkeypatch.setattr(settings, "mcp_toolset", "recall")
 
