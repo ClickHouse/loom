@@ -121,16 +121,16 @@ _THROW = re.compile(
 )
 
 
-def leading_error(lines: list[str], item: LocalFunction, name: str) -> str:
+def leading_error(lines: list[str], item: LocalFunction, name: str) -> tuple[str, str] | None:
     """Return the condition and a static message inside this declaration."""
     if item.end > len(lines) or item.end - item.start < 2:
-        return ""
+        return None
     first = lines[item.start - 1]
     if len(first) > 512 or not (header := _START.fullmatch(first)) or header[1] != name:
-        return ""
+        return None
     # Bound work even when many indexed spans overlap.
     body = lines[item.start : min(item.start + 8, item.end)]
     if any(len(line) > 512 for line in body):
-        return ""
+        return None
     match = _THROW.match("\n".join(body))
-    return match[1] + " " + match[2] if match else ""
+    return (match[1], match[2]) if match else None

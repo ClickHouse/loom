@@ -1863,3 +1863,34 @@ def test_a_failure_needs_the_same_action_with_a_distinct_success_context(old, ne
 )
 def test_the_failing_side_still_needs_a_unique_guard(changes):
     assert not _guarded_reader(**changes).shortlist(_REPEAT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "drain the stream buffer while reading",
+        "make the stream buffer while draining",
+        "read the buffer stream while draining",
+        "read the stream while buffering",
+        "drain the stream buffer while draining",
+    ],
+)
+def test_the_trigger_is_distinct_from_the_action_that_fails(operation):
+    action, _, trigger = operation.partition(" while ")
+    q = _REPEAT.replace("read the stream buffer", action).replace(
+        "while draining", "while " + trigger
+    )
+    assert not _guarded_reader().shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("contrast", [" but ", " whereas "])
+def test_a_non_interface_passage_is_still_eligible(contrast):
+    sources = {
+        "src/stream.py": 'def readFrame(reader, stream):\n    if reader.draining:\n        raise RuntimeError("Cannot read the stream buffer while draining")\n    return stream.buffer\n',
+        "src/other.py": "def billing(): pass\n",
+        "src/unrelated.py": "def summarise(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    q = _REPEAT.replace("I can", "We can").replace(", but ", contrast)
+    assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.py",)

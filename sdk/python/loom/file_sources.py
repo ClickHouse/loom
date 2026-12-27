@@ -235,7 +235,7 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
 
 class _Repeated(NamedTuple):
     name: str
-    action: set[bytes]
+    action: tuple[bytes, ...]
     success: set[bytes]
     failure: set[bytes]
 
@@ -268,7 +268,9 @@ def _repeated_action(query: str) -> _Repeated | None:
         or re.search(r"\b(?:in|while|during|and|or|after|before|instead)\b", good[1])
     ):
         return None
-    action = set(_terms(good[1].removesuffix(" directly")))
+    if not tuple(_terms(good[1].split()[0])):
+        return None
+    action = tuple(_terms(good[1].removesuffix(" directly")))
     success, failure = set(_terms(good[2])), set(_terms(bad[1]))
     if (
         len(action) < 2
@@ -290,12 +292,17 @@ class _SourceQuery(NamedTuple):
     repeated: _Repeated | None
 
 
-def _source_query(query: str) -> _SourceQuery | None:
+def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
     """Check the single-file question before reading any source."""
     if len(query) > 256 or not query.isprintable() or not _question(query):
         return None
     parts, modifiers = _parts(query)
-    repeated = _repeated_action(query)
+    repeated = _repeated_action(query) if catalog._locals and catalog._contracts else None
+    if repeated and not (
+        any(d.name == repeated.name for d in catalog._contracts)
+        and any(item.qualified.endswith("::" + repeated.name) for item in catalog._locals or ())
+    ):
+        repeated = None
     if repeated:
         parts = [tuple(_terms(query))]
     terms = sorted({term for part in parts for term in part})
@@ -472,7 +479,7 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     return bool(_locations(query, paths[:1])) and (
-        _source_query(query) is not None
+        _source_query(query, catalog) is not None
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
         or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
@@ -599,6 +606,29 @@ def _guard_candidates(catalog: FileCatalog) -> dict[str, list[tuple[str, LocalFu
     return pending
 
 
+class _ErrorEvidence(NamedTuple):
+    path: str
+    terms: frozenset[bytes]
+    events: frozenset[bytes]
+    message: tuple[bytes, ...]
+
+    def supports(self, repeat: _Repeated) -> bool:
+        size = len(repeat.action)
+        return repeat.failure <= self.events and any(
+            self.message[i : i + size] == repeat.action for i in range(len(self.message) - size + 1)
+        )
+
+
+def _error_terms(path: str, guard: str, message: str) -> _ErrorEvidence:
+    # Keep the location of each predicate separate from the ordered
+    # action. Reversing two words can describe a different failing call.
+    triggers = re.findall(r"\b(?:while|when|in|during) (?:an? |the )?(\w+)", message)
+    words = tuple(_terms(message))
+    return _ErrorEvidence(
+        path, frozenset((*_terms(guard), *words)), frozenset(_terms(" ".join(triggers))), words
+    )
+
+
 _FAILURE_SITE = re.compile(
     r"(?:^|[.] +)where +does +(\w+) +"
     r"(throw|raise|check|enforce|guard)\b([^?]*)\??$",
@@ -670,7 +700,7 @@ def source_catalog(
     python_only = all(p.endswith(".py") for p in paths)
     pending = _guard_candidates(catalog)
     interfaces: dict[str, Interface] = {}
-    errors: dict[str, tuple[str, frozenset[bytes]]] = {}
+    errors: dict[str, _ErrorEvidence] = {}
     sites: dict[str, list[OrderSite]] = defaultdict(list)
     for site in catalog._orders:
         sites[site.path].append(site)
@@ -694,8 +724,8 @@ def source_catalog(
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
-                if text := leading_error(lines, item, name):
-                    errors[name] = (module.path, frozenset(_terms(text)))
+                if cause := leading_error(lines, item, name):
+                    errors[name] = _error_terms(module.path, *cause)
         total += doc.length
         frequency.update(doc.positions.keys())
         if len(frequency) > _VOCABULARY:
@@ -919,7 +949,7 @@ class SourceCatalog:
     _average: float = field(repr=False)
     _owners: Mapping[tuple[bytes, ...], frozenset[str]] = field(repr=False)
 
-    _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
+    _errors: Mapping[str, _ErrorEvidence] = field(repr=False)
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
@@ -1006,17 +1036,17 @@ class SourceCatalog:
         """Require a specific failure and a decisive passage containing the name."""
         anchor = request.anchor
         evidence = self._errors.get(anchor)
-        if not evidence or evidence[0] != best.doc.path or best.lead != _LEAD:
+        if not evidence or evidence.path != best.doc.path or best.lead != _LEAD:
             return False
         question = request.prose
         if repeat := request.repeated:
             return (
                 repeat.name == anchor
                 and not _DEFINITION.search(question)
-                and (repeat.action | repeat.failure) <= evidence[1]
+                and evidence.supports(repeat)
                 and repeat.success <= best.doc.positions.keys()
-                and repeat.success.isdisjoint(evidence[1])
-                and len((repeat.action | repeat.failure) - set(_terms(anchor))) >= 2
+                and repeat.success.isdisjoint(evidence.terms)
+                and len((set(repeat.action) | repeat.failure) - set(_terms(anchor))) >= 2
                 and all(best.passage > _LEAD * r.passage for r in rivals)
             )
         match = _FAILURE_SITE.search(question)
@@ -1030,7 +1060,7 @@ class SourceCatalog:
         ):
             return False
         # The actor and the fact that an error exists do not identify its cause.
-        context = evidence[1]
+        context = evidence.terms
         name = set(_terms(anchor))
         if not match.start():
             terms = set(_terms(_FAILURE.sub("", match[3])))
@@ -1270,7 +1300,7 @@ class SourceCatalog:
             ):
                 return ()
             return _locations(query, (chosen,))
-        if request := _source_query(query):
+        if request := _source_query(query, self.catalog):
             paths = self._single(query, request)
         # A comment cannot break a tie between two Go walks. Keep other languages' answers.
         if (
