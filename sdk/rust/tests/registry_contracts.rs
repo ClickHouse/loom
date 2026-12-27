@@ -3519,6 +3519,11 @@ fn memory_history() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.history:coverage"
     );
+    assert_eq!(
+        encoded["decision_versions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.history:decision_versions"
+    );
 }
 #[test]
 fn memory_changes() {
@@ -11786,6 +11791,11 @@ fn erasure_status() {
         "erasure.status:held_derived"
     );
     assert_eq!(
+        encoded["held_derived_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:held_derived_total"
+    );
+    assert_eq!(
         encoded["added_rows"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:added_rows"
@@ -13850,6 +13860,16 @@ fn namespace_get() {
         "namespace.get:label_person_writes"
     );
     assert_eq!(
+        encoded["recall_per_item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:recall_per_item"
+    );
+    assert_eq!(
+        encoded["bulk_per_item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:bulk_per_item"
+    );
+    assert_eq!(
         encoded["label_settings"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:label_settings"
@@ -15531,6 +15551,16 @@ fn collection_settings_set() {
         encoded["label_person_writes"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:label_person_writes"
+    );
+    assert_eq!(
+        encoded["recall_per_item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:recall_per_item"
+    );
+    assert_eq!(
+        encoded["bulk_per_item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:bulk_per_item"
     );
     assert_eq!(
         encoded["label_preview"],

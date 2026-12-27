@@ -169,9 +169,10 @@ The command sends no credential: with `--engine mapped`, `--credential-file` or
   names none.
 
 A mapped source takes no `host`, `port`, `secure`, `database`, `login`, `credential`,
-`objects`, `replica_hosts`, `cluster_reads`, `attested_objects`, `value_columns` or
-`required_filters`, and a ClickHouse source takes none of the four fields above. It seals
-no credential and names no host, so it adds no host to the outbound host list.
+`objects`, `replica_hosts`, `cluster_reads`, `attested_objects`, `value_columns`,
+`required_filters`, `ad_hoc_sql` or `promql`, and a ClickHouse source takes none of the
+four fields above. It seals no credential and names no host, so it adds no host to the
+outbound host list.
 
 Before anything is checked or stored, the add answers 422 with `reason`
 `engine_unavailable` on a deployment without the Postgres storage authority, and when no
@@ -299,8 +300,9 @@ from one person's call pauses that kind of call for every caller of the source.
 
 The rows come in the declared columns: `integer` as `Int64`, `number` as `Float64`,
 `boolean` as `Bool`, every other type as `String`; an operation with no columns answers
-each element as JSON in one `value` column. An operation with an `item` also answers each
-row as an item, addressed `live:<namespace>/<source>/<operation>/<id>`.
+each element as JSON in one `value` column, a null element as null. An operation with an
+`item` also answers each row as an item, addressed
+`live:<namespace>/<source>/<operation>/<id>`.
 
 When an operation's `item` names a `placement` column, a row whose placement value is not
 one of the source's `placement_values` is withheld and counted as unplaceable. With no

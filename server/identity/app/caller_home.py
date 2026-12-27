@@ -68,7 +68,9 @@ async def search_home(auth: Any, org: str, fanout: list[str], default: str) -> s
         return pick
     if not (auth.has_role(Role.PLATFORM_ADMIN) or org_reach(auth, org)):
         return pick
-    reads = await CachedGate(auth, org).admits_without_reach(pick, Role.VIEWER)
+    # A pick the caller did not make: an unverified refusal keeps `default`, unmarked.
+    gate = CachedGate(auth, org, hides_answer=False)
+    reads = await gate.admits_without_reach(pick, Role.VIEWER)
     return pick if reads else default
 
 
@@ -82,7 +84,7 @@ async def first_home(auth: Any, org: str, fanout: list[str]) -> str:
     subject = str(getattr(auth, "subject", "") or "")
     if auth is None or not (auth.has_role(Role.PLATFORM_ADMIN) or org_reach(auth, org)):
         return home_namespace(fanout, subject)
-    gate = CachedGate(auth, org)
+    gate = CachedGate(auth, org, hides_answer=False)  # a pick the caller did not make
     for ns in _owner_first(fanout, subject):
         if await gate.admits_without_reach(ns, Role.VIEWER):
             return ns
@@ -342,7 +344,9 @@ async def _gate_view(auth: Any, org: str, home: str) -> tuple[Admits, list[str]]
             return True
 
         return _anything, [derive_personal_slug(home)]
-    gate = CachedGate(auth, org, provisioned=await _provisioned(auth, org))
+    # A default the caller did not name, picked on every MCP call: a namespace passed over
+    # unverified leaves the call the caller's.
+    gate = CachedGate(auth, org, provisioned=await _provisioned(auth, org), hides_answer=False)
     if not auth.creator:
         fallback = [gate.provisioned or derive_personal_slug(auth.subject)]
         return gate.admits_without_reach, fallback

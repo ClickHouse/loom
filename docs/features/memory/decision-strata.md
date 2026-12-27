@@ -100,8 +100,9 @@ and its state, never an item.
 
 Each origin's progress reads the decisions drawn and those a person's review stands on
 (`precision_reviewed`), the documents drawn, the linked documents joined to sets, `short`,
-and `left`: the items whose address holds no live document now. Every answer, `none`
-included, names in `public_default_origins` the origins whose public stratum passed the
+and `left`: the items whose address holds no live document the caller's own read serves
+now, so a document the caller's label leaves out, or a copy the reads withhold, counts as
+left. Every answer, `none` included, names in `public_default_origins` the origins whose public stratum passed the
 gate, the ones Loom ships decision mining on for.
 
 ## What the measurement owner sees
@@ -149,8 +150,9 @@ open). `list` with no open task answers `none`; every other action then answers 
 - `get`, `label`, `adjudicate` and `release` need `item_id` (422 without it).
 - `get` reads one claimed item by reference: its address, revision, set, the turns of
   its pinned revision, and the caller's label with its `label_version`. It never shows
-  a mined decision. To the adjudicator it shows the item's adjudication, and while the
-  item needs adjudication both labels, in `other_labels`.
+  a mined decision. To the adjudicator it shows the item's adjudication and, for an item
+  whose two labels disagree, both labels in `other_labels`, also once it is adjudicated:
+  the adjudicator may still replace the adjudication with `if_version`.
 - `label` stores the caller's gold decisions for one item: spans of its turns (or of its
   whole text when it has no turn map), the decision maker and owner as spans (a whole
   turn means its speaker), a due date, and pointers to where another item of the set
@@ -256,7 +258,9 @@ A mined decision pairs with a gold decision when one of its quotes overlaps one 
 gold decision's support spans: a quote's offsets, which count in the whole text of the
 pinned revision, are first made relative to the turn that holds their start. Gold relates
 documents within one set only, so a mined decision that quotes documents of several sets
-is matched in each set apart. A person a gold span marks, such as the owner
+is matched in each set apart. A mined decision whose record the caller's reads do not
+return pairs with no gold and counts in no figure, as the draw leaves it out of the
+precision sample. A person a gold span marks, such as the owner
 `owner_recall` compares, is read from the item's text as two labels' names are, so none
 is read from a hidden passage.
 
@@ -312,8 +316,9 @@ In order:
    prints them before the error and exits 1. A call cut by the network may have taken
    sets too, so `--list` prints every item you hold, page after page.
 2. `--item` alone prints the item by reference, never its text: its address and
-   revision, its set, its turn count, your label with its `label_version` and, while the
-   item needs your adjudication, both labels. `--out` writes the file `--submit` takes,
+   revision, its set, its turn count, your label with its `label_version` and, for an
+   item you adjudicate whose two labels disagree, both labels, also once you adjudicated
+   it. `--out` writes the file `--submit` takes,
    readable by its owner alone:
    `{"if_version": <label_version>, "revisions": {<item_id>: <revision>}, "decisions": [...]}`,
    with the revision each item of the set was read at, in whose text the decisions' spans

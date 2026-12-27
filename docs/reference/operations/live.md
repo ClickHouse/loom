@@ -145,8 +145,8 @@ Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a ma
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
-| `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
-| `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_public_key` | `str \| None` | On an `obo` source of an engine that signs each call's grant (any but `mapped`), the Ed25519 public key (PEM) its upstream pins to verify that grant; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_issuer` | `str \| None` | On an `obo` source of an engine that signs each call's grant (any but `mapped`), the issuer (`iss`) of that grant; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
 | `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
 | `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
@@ -209,8 +209,8 @@ Approve a live source's pending spec by its digest.
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
-| `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
-| `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_public_key` | `str \| None` | On an `obo` source of an engine that signs each call's grant (any but `mapped`), the Ed25519 public key (PEM) its upstream pins to verify that grant; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_issuer` | `str \| None` | On an `obo` source of an engine that signs each call's grant (any but `mapped`), the issuer (`iss`) of that grant; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
 | `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
 | `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
@@ -272,8 +272,8 @@ Run a live source's checklist again with its stored credential, and store what i
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
-| `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
-| `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_public_key` | `str \| None` | On an `obo` source of an engine that signs each call's grant (any but `mapped`), the Ed25519 public key (PEM) its upstream pins to verify that grant; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_issuer` | `str \| None` | On an `obo` source of an engine that signs each call's grant (any but `mapped`), the issuer (`iss`) of that grant; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
 | `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
 | `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
@@ -384,8 +384,8 @@ Replace a live source's credential.
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
-| `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
-| `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_public_key` | `str \| None` | On an `obo` source of an engine that signs each call's grant (any but `mapped`), the Ed25519 public key (PEM) its upstream pins to verify that grant; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_issuer` | `str \| None` | On an `obo` source of an engine that signs each call's grant (any but `mapped`), the issuer (`iss`) of that grant; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
 | `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
 | `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |

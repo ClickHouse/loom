@@ -749,20 +749,16 @@ async def _admitted(
     every check the caller's grants, and a delegated token's creator's, from the cached
     grant maps, and one registry read answers the rows' platform admin checks of whether
     a namespace is a repository."""
-    from server.auth import fail_closed
     from server.auth.directory import repositories_read_once
 
     kept: list[PendingGrant] = []
     with repositories_read_once(sorted({r.namespace for r in rows} - verdicts.keys())):
         for r in rows:
             if r.namespace not in verdicts:
-                # A refusal for want of a read marks the request the server's.
-                fail_closed.reset()
+                # A refusal for want of a read marks the request the server's (the gate's).
                 verdicts[r.namespace] = await gate.admits(
                     r.namespace, Role.ADMIN, administers_access=True
                 )
-                if not verdicts[r.namespace]:
-                    fail_closed.refused_unverified()
             if verdicts[r.namespace]:
                 kept.append(r)
                 if len(kept) >= room:

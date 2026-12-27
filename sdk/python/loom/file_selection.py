@@ -72,6 +72,13 @@ def looks_named(query: str) -> bool:
     )
 
 
+_PACKAGE = re.compile(r"(?:/\.)?[a-zA-Z_]\w*(?:[.-]\w+)*::[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)*")
+
+
+def _is_package_reference(name: str) -> bool:
+    return (name.startswith("/.") or "-" in name) and _PACKAGE.fullmatch(name) is not None
+
+
 def _complete(reply: Mapping[str, Any]) -> bool:
     coverage, state = reply.get("coverage", {}), reply.get("as_of", {})
     return (
@@ -755,11 +762,41 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     return ()
 
 
+def _package_owner(
+    query: str, namespace: str, preview: Mapping[str, Any], files: dict[str, str]
+) -> tuple[str, ...]:
+    """One exact declaration in a complete preview can stand without a second lookup."""
+    rows = preview["results"]
+    work = preview.get("retrieval_work", {})
+    if (
+        preview.get("namespace") not in (None, "", namespace)
+        or preview.get("coverage")
+        or preview.get("note")
+        or preview.get("next_cursor")
+        or preview.get("not_covered")
+        or not isinstance(work, Mapping)
+        or work.get("preview_omitted")
+        or len(rows) != 1
+        or rows[0].get("via") != "symbol"
+        or rows[0].get("kind") != "symbol"
+        or rows[0]["symbol"] != query
+    ):
+        return ()
+    return tuple(files)
+
+
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
     if not files:
         return ()
+    if (
+        preview.get("route") == "symbol_exact"
+        and query.isascii()
+        and len(query) <= 256
+        and _is_package_reference(query)
+    ):
+        return _package_owner(query, namespace, preview, files)
     rows = preview["results"]
     choices = _choices(query, rows, files)
     if not query.isascii() or len(query) > 256:

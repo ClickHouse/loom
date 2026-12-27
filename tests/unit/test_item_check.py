@@ -3,7 +3,9 @@ maps to the namespace it mirrors, read as a decision with sequential consistency
 namespace the request cannot reach admits none of its items, one that cannot be verified
 makes the whole answer unverified, the gate is asked about every namespace at once, and
 the items left are checked by one read plan, in bounded batches, as a fetch of a mirror's
-copy by its address checks it."""
+copy by its address checks it. The plan takes no collection limit: under a clamped scope,
+the admitted items of a collection whose limit refuses the caller are answered apart, as
+clamped, and a failed read of the limits fails the check."""
 
 from __future__ import annotations
 
@@ -14,8 +16,8 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import ch
-from server.core.label_scope import ItemRef
+from server.core import ch, per_item_scope
+from server.core.label_scope import ItemRef, ItemsChecked
 from server.knowledge.app import item_check, source_access
 from server.knowledge.store import mirrors as mirrors_repo
 
@@ -24,6 +26,10 @@ ENG, OPS = "acl-" + "e" * 24, "acl-" + "f" * 24
 E1, E2 = ItemRef(ENG, "https://docs.example.com/e1"), ItemRef(ENG, "https://docs.example.com/e2")
 O1 = ItemRef(OPS, "https://docs.example.com/o1")
 GONE = ItemRef("acl-" + "0" * 24, "https://docs.example.com/gone")
+
+
+def admitted(*items: ItemRef) -> ItemsChecked:
+    return ItemsChecked(frozenset(items))
 
 
 class _Plan:
@@ -66,8 +72,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         return w.reach[namespace]
 
-    async def prepare(org: str, namespaces: list[str], **_: Any) -> _Plan:
+    async def prepare(org: str, namespaces: list[str], *, clamps: bool = True) -> _Plan:
         w.prepared.append(namespaces)
+        assert clamps is False  # the check applies the limits itself
         return w.plan
 
     monkeypatch.setattr(mirrors_repo, "owners_of", owners_of)
@@ -77,7 +84,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 async def test_only_the_items_of_a_reachable_namespace_are_checked(world: Any) -> None:
-    assert await item_check.check(ORG, [O1, E2, E1, GONE, E1]) == frozenset({E1, E2})
+    assert await item_check.check(ORG, [O1, E2, E1, GONE, E1]) == admitted(E1, E2)
     assert world.prepared == [["eng"]]
     # Each mirror once, its live namespace read as a decision, with sequential consistency.
     assert world.live == [(True, True, True, [(ORG, GONE.mirror), (ORG, ENG), (ORG, OPS)])]
@@ -90,7 +97,7 @@ async def test_only_the_items_of_a_reachable_namespace_are_checked(world: Any) -
 
 async def test_an_item_its_list_refuses_is_not_admitted(world: Any) -> None:
     world.plan.admitted = {E1}
-    assert await item_check.check(ORG, [E1, E2]) == frozenset({E1})
+    assert await item_check.check(ORG, [E1, E2]) == admitted(E1)
 
 
 async def test_an_item_shared_by_link_is_admitted_as_a_fetch_of_its_copy(world: Any) -> None:
@@ -99,7 +106,7 @@ async def test_an_item_shared_by_link_is_admitted_as_a_fetch_of_its_copy(world: 
     listing would not show it to a reader its list does not name: a row derived from it
     is read by whoever may fetch the copy, its writer among them."""
     world.plan.undiscoverable = {E1}
-    assert await item_check.check(ORG, [E1, E2]) == frozenset({E1, E2})
+    assert await item_check.check(ORG, [E1, E2]) == admitted(E1, E2)
     assert world.plan.asked_discoverable == []
 
 
@@ -128,7 +135,7 @@ async def test_the_gate_is_asked_about_every_namespace_at_once(
         return world.reach[namespace]
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    assert await item_check.check(ORG, [E1, O1]) == frozenset({E1})
+    assert await item_check.check(ORG, [E1, O1]) == admitted(E1)
     assert sorted(asked) == ["eng", "ops"]
 
 
@@ -140,8 +147,8 @@ async def test_a_plan_that_failed_answers_unverified(world: Any, state: str) -> 
 
 async def test_nothing_reachable_checks_nothing(world: Any) -> None:
     world.reach["eng"] = False
-    assert await item_check.check(ORG, [E1, O1, GONE]) == frozenset()
-    assert await item_check.check(ORG, []) == frozenset()
+    assert await item_check.check(ORG, [E1, O1, GONE]) == admitted()
+    assert await item_check.check(ORG, []) == admitted()
     assert world.prepared == []
 
 
@@ -151,6 +158,72 @@ async def test_the_items_are_checked_in_bounded_batches(
     monkeypatch.setattr(item_check, "CHECK_BATCH", 2)
     many = [ItemRef(ENG, f"https://docs.example.com/{i}") for i in range(5)]
     world.plan.admitted = set(many)
-    assert await item_check.check(ORG, many) == frozenset(many)
+    assert await item_check.check(ORG, many) == admitted(*many)
     assert [len(b) for b in world.plan.batches] == [2, 2, 1]
     assert world.prepared == [["eng"]]
+
+
+def _recall(caller_kind: per_item_scope.CallerKind = "other") -> per_item_scope.PerItemScope:
+    """A recall read's scope that asks for per-item content: the recall limit clamps it."""
+    facts = per_item_scope.RequestFacts(
+        op="context.pack", transport="http", caller_kind=caller_kind
+    )
+    return per_item_scope.resolve(per_item_scope.CensusClass.RECALL, True, facts)
+
+
+def _limits(monkeypatch: pytest.MonkeyPatch, read: Any) -> None:
+    monkeypatch.setattr(source_access.per_item_limits, "limits_for", read)
+
+
+async def test_an_item_a_limit_refuses_is_answered_apart_as_clamped(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The items of a collection whose limit refuses the caller are admitted by their
+    lists all the same, so a row the caller wrote that carries them is still read; an
+    item the list refuses is refused whatever the limit."""
+    world.reach["ops"] = True
+    world.plan.admitted = {E1, O1}
+    asked: list[list[str]] = []
+
+    async def limits_for(org: str, collections: Any) -> dict[str, dict[str, str]]:
+        asked.append(list(collections))
+        refused = {"recall_per_item": "off", "bulk_per_item": "any"}
+        return {
+            ns: refused if ns == "eng" else {**refused, "recall_per_item": "any"}
+            for ns in collections
+        }
+
+    _limits(monkeypatch, limits_for)
+    with per_item_scope.bound(_recall()):
+        got = await item_check.check(ORG, [E1, E2, O1])
+    assert got == ItemsChecked(frozenset({O1}), frozenset({E1}))
+    # The limits of the collections whose items the lists admit, read once.
+    assert asked == [["eng", "ops"]]
+
+
+async def test_a_scope_no_limit_clamps_reads_no_limit(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dashboard session takes no clamp: its items are admitted by their lists alone,
+    and no limit is read."""
+
+    async def limits_for(org: str, collections: Any) -> Any:
+        raise AssertionError("a scope no limit clamps reads no limit")
+
+    _limits(monkeypatch, limits_for)
+    with per_item_scope.bound(_recall("dashboard")):
+        assert await item_check.check(ORG, [E1, E2]) == admitted(E1, E2)
+
+
+async def test_a_failed_read_of_the_limits_fails_the_check(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check that could not read the limits raises: `items_admitted` admits none of its
+    items and marks the answer the server's."""
+
+    async def limits_for(org: str, collections: Any) -> Any:
+        raise RuntimeError("directory unreachable")
+
+    _limits(monkeypatch, limits_for)
+    with per_item_scope.bound(_recall()), pytest.raises(RuntimeError):
+        await item_check.check(ORG, [E1])

@@ -127,6 +127,52 @@ def test_overloads_on_one_file_and_conflicting_owners():
 
 
 @pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        ("reader.go", "/.stream::Reader::Read"),
+        ("src/stream-reader.ts", "src.stream-reader::Read"),
+        ("io-core/Reader.java", "io-core.Reader::Reader.Read"),
+    ],
+)
+def test_stored_package_spelling_needs_one_file_at_the_expected_commit(path, name):
+    row = _symbol("Read", name, kind="method")
+    file = _file(path, row, {**row, "tier": "scip"})
+    catalog = _catalog(file)
+    assert catalog.shortlist(name, expected_commit=_HEAD) == (path,)
+    assert not catalog.shortlist(name, expected_commit="b" * 40)
+    assert not catalog.shortlist(name.lower(), expected_commit=_HEAD)
+    assert not _catalog(file, _file("other.go", row)).shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("key", ["Item::Read", "Item.Read"])
+def test_quoted_method_in_another_file_can_share_the_stored_name(key):
+    scope = "src.io-core::Store::"
+    name = scope + "Item::Read"
+    nested = _file("src/io-core.ts", _symbol("Read", name, kind="method"))
+    quoted = _file("src/io-core.js", _symbol(key, scope + key, kind="method"))
+    for files in ((nested, quoted), (quoted, nested)):
+        assert not _catalog(*files).shortlist(name, expected_commit=_HEAD)
+
+
+def test_stored_package_never_guesses_a_suffix_or_another_separator():
+    name = "src.io-core::Reader.Read"
+    catalog = _catalog(_file("io.ts", _symbol("Read", name)))
+    for query in ("io-core::Reader.Read", "src.io-core::Reader::Read", "src.io-core::Read"):
+        assert not catalog.shortlist(query, expected_commit=_HEAD)
+    rival = _file("rival.ts", _symbol("Read", "src.io-core::Reader::Read"))
+    both = _catalog(_file("io.ts", _symbol("Read", name)), rival)
+    assert not both.shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "name", ["../io-core::Read", "/.bad path::Read", "src.io-core::(A, B)::Read"]
+)
+def test_unstructured_text_does_not_gain_a_package_match(name):
+    catalog = _catalog(_file("io.ts", _symbol("Read", name)))
+    assert not catalog.shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "Where is read_frame defined?",

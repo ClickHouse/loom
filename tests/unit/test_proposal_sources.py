@@ -309,7 +309,7 @@ async def test_a_private_candidate_is_readable_to_an_administrator_only(
     traces = [_trace("learning", 1), _trace("learning", 2)]
     for admin, private in ((False, "unavailable"), (True, "readable")):
 
-        async def _visible(_org: str, _ns: str, admin: bool = admin) -> bool:
+        async def _visible(_org: str, _ns: str, admin: bool = admin, **_: Any) -> bool:
             return admin
 
         monkeypatch.setattr(

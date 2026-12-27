@@ -534,14 +534,21 @@ async def _offers_across(org: str, subject: str) -> list[_Offer]:
     return offers
 
 
-def _writer_gate(org: str) -> Callable[[str], Awaitable[bool]]:
+def _writer_gate(org: str, *, named: bool) -> Callable[[str], Awaitable[bool]]:
     """Whether the calling token holds the writer role on a namespace of `org`, the role
     the transport requires of a turn's commit there. One gate answers for a claim
     (`authz.CachedGate`): it reads the caller's grants once, and each namespace is
     decided once, however many of the caller's sources it holds. A role the gate cannot
-    confirm is not held, and grants that cannot be read refuse the claim (503)."""
+    confirm is not held, and grants that cannot be read refuse the claim (503). A claim
+    that names its source (`named`: `name` and `namespace`) asks of the namespace it
+    names, so a check there that could not be verified marks the request the server's.
+    Otherwise the sources are the ones Loom finds assigned to the worker: one whose check
+    could not be verified is passed over and noted (`identity: claim_writer_unverified`),
+    naming no namespace, and the claim answers without it."""
     auth = current_auth()
-    gate = authz.CachedGate(auth, org) if auth is not None else None
+    gate = None
+    if auth is not None:
+        gate = authz.CachedGate(auth, org, unverified=None if named else "claim_writer_unverified")
     verdicts: dict[str, bool] = {}
 
     async def may_write(namespace: str) -> bool:
@@ -690,7 +697,7 @@ async def _claim(
         else []
     )
     due = [offer for offer in runs if DOCUMENTS in input.kinds and claimable(offer)]
-    may_write = _writer_gate(input.org)
+    may_write = _writer_gate(input.org, named=bool(input.name))
     features = frozenset(input.features)
     held = frozenset(input.profile_digests)
     # Identity turns first, the one read longest ago first: they are short, and a source

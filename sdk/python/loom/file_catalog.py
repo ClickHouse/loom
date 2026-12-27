@@ -12,6 +12,7 @@ from typing import Any
 from loom.file_links import Link, connected, read_links
 from loom.file_selection import (
     _complete,
+    _is_package_reference,
     _locations,
     _ordered_anchors,
     definition_reference,
@@ -70,11 +71,15 @@ class FileCatalog:
 
     _links: tuple[Link, ...] = field(default=(), repr=False)
 
-    def _matches(self, name: str) -> list[_Declaration]:
+    def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
+        # A quoted method can include separators and share a qualified name
+        # with a nested declaration under a different key.
+        groups = self._owners.values() if stored else (self._owners.get(leaf, ()),)
         return [
             row
-            for row in self._owners.get(leaf, ())
+            for group in groups
+            for row in group
             if ("." + row.qualified.replace("::", ".")).endswith("." + name)
         ]
 
@@ -141,8 +146,12 @@ class FileCatalog:
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
         name, implementation = definition_reference(query)
-        if looks_named(name):
-            matches = self._matches(name.replace("::", "."))
+        # Root packages and hyphenated modules can only match their stored spelling.
+        stored = _is_package_reference(name)
+        if stored or looks_named(name):
+            matches = self._matches(name.replace("::", "."), stored=stored)
+            if stored and not any(d.qualified == name for d in matches):
+                return ()
             # A contract and the code implementing it can live in different files.
             if implementation and any(d.kind != "function" for d in matches):
                 return ()

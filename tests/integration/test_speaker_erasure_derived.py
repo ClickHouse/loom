@@ -256,12 +256,16 @@ def test_a_held_derived_page_is_erased_and_counted_only_after_its_release(
     _answer, status = _preview_and_erase(url, admin, org, [ns])
     # Named, not counted: the hold keeps the page whole until its release.
     assert status["held_derived"] == [{"namespace": ns, "source_uri": PAGE}], status
+    assert status["held_derived_total"] == 1, status
     assert status["derived_erased"] == NONE and status["derived_scrubbed"] == NONE, status
     assert status["held_sentence"] == HELD_SENTENCE
     assert "waiting_on_holds" not in status, status
     rows = _rows(ch_client, org, ns, PAGE)
     assert rows and all(SHIP in content for _t, content in rows), rows
-    assert any(MOVED in content for _t, content in _rows(ch_client, org, ns, KEPT_PAGE))
+    # The kept page keeps its quoting revision beside its current one until the release.
+    kept = _rows(ch_client, org, ns, KEPT_PAGE)
+    assert any(SHIP in content for _t, content in kept), kept
+    assert any(MOVED in content for _t, content in kept), kept
 
     preview = _post(
         url, admin, "knowledge.legal_hold.release", {**hold, "hold_id": hold_id, "dry_run": True}
@@ -283,6 +287,7 @@ def test_a_held_derived_page_is_erased_and_counted_only_after_its_release(
     after = _post(url, admin, "erasure.status", {"org": org, "erasure_id": status["erasure_id"]})
     assert after["derived_erased"] == {**NONE, "document": 1}, after
     assert after["derived_scrubbed"] == NONE and after["held_derived"] == [], after
+    assert after["held_derived_total"] == 0, after
     assert after["residue_count"] == 0 and after["held_sentence"] == HELD_SENTENCE
 
 
