@@ -268,3 +268,13 @@ def test_an_unrelated_helper_can_share_the_scope_but_cannot_replace_the_option()
     for name in ("policy", "values", "KEEP", "output"):
         local, _ = _catalog(nested(name))
         assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_checkout_with_no_copy_candidate_does_not_need_a_syntax_tree(monkeypatch):
+    from loom import file_branches
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No guarded write in this listing")
+
+    monkeypatch.setattr(file_branches.ast, "parse", unexpected)
+    _catalog(_IMPL.replace("output[name] = selected", "output.update(selected)"))

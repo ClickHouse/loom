@@ -406,7 +406,8 @@ def source_catalog(
     frequency: Counter[bytes] = Counter()
     # Reuse hashes across files in this checkout. Never retain source words in the catalog.
     memo: dict[str, _Spelling] = {}
-    copies: dict[bytes, str] | None = {} if all(p.endswith(".py") for p in paths) else None
+    python_sources: dict[str, str] = {}
+    python_only = all(p.endswith(".py") for p in paths)
     pending = _guard_candidates(catalog)
     errors: dict[str, tuple[str, frozenset[bytes]]] = {}
     sites: dict[str, list[OrderSite]] = defaultdict(list)
@@ -421,13 +422,8 @@ def source_catalog(
         if module.path in sites:
             for site, operands in order_operands(source, sites[module.path]):
                 orders[site] = frozenset(_terms(operands))
-        if copies is not None:
-            keys = returned_copies(source, names[module.path])
-            if keys is None:
-                copies = None
-            else:
-                for digest in keys:
-                    copies[digest] = module.path if digest not in copies else ""
+        if python_only:
+            python_sources[module.path] = source
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
@@ -452,7 +448,7 @@ def source_catalog(
         owners,
         MappingProxyType(errors),
         MappingProxyType(orders),
-        MappingProxyType(copies or {}),
+        MappingProxyType(returned_copies(python_sources, names)),
     )
 
 

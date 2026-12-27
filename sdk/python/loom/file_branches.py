@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
+from collections.abc import Mapping
 from hashlib import sha256
 
 _SETTING = re.compile(r"\b(?i:with|when|for) +([a-z][a-z_]*) *= *([A-Z][A-Z_]+)\b")
@@ -181,7 +182,7 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
     return keys
 
 
-def returned_copies(source: str, names: set[str]) -> list[bytes] | None:
+def _file_copies(source: str, names: set[str]) -> list[bytes] | None:
     """A parse failure could hide a competing copy. Drop this shortcut for the listing."""
     # Keep the filter necessary even for a multiline or parenthesized rival.
     if "==" not in source or source.count("[") < 2 or "return" not in source:
@@ -202,3 +203,25 @@ def returned_copies(source: str, names: set[str]) -> list[bytes] | None:
         if fn.name in names:
             keys.extend(_tail(fn))
     return keys
+
+
+# Gate the whole pass, never a competing file. If one direct write looks plausible,
+# check every possible rival including parenthesized and multiline comparisons.
+_WRITE = re.compile(
+    r"(?:if|elif)[ \t]+(?:\([ \t]*)?"
+    r"(?:[a-z][a-z_]*[ \t]*==[ \t]*[A-Z][A-Z_]+|[A-Z][A-Z_]+[ \t]*==[ \t]*[a-z][a-z_]*)"
+    r"[ \t]*(?:\)[ \t]*)?:[ \t]*(?:\r?\n[ \t]*)?\w+[ \t]*\["
+)
+
+
+def returned_copies(sources: Mapping[str, str], names: Mapping[str, set[str]]) -> dict[bytes, str]:
+    matches: dict[bytes, str] = {}
+    if not any(_WRITE.search(source) for source in sources.values()):
+        return matches
+    for path, source in sources.items():
+        keys = _file_copies(source, names[path])
+        if keys is None:
+            return {}
+        for key in keys:
+            matches[key] = path if key not in matches else ""
+    return matches
