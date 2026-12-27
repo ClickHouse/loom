@@ -241,8 +241,8 @@ _CUT: Final = _Cut()
 
 def _json_cell(value: Any, bound: int | None) -> str | _Cut | None:
     """`value` as a `json` cell: its compact JSON text, whatever its type, so a string
-    and the object its text spells stay apart. None for no value or one no reply can
-    carry, and `_CUT` for text past `bound` characters."""
+    and the object its text spells stay apart. None for no value, a JSON null included,
+    or one no reply can carry, and `_CUT` for text past `bound` characters."""
     if value is None:
         return None
     text = _json_text(value)

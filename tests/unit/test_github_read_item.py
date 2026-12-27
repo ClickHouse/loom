@@ -19,8 +19,9 @@ from typing import Any
 import httpx
 import pytest
 
-from server.clients import upstream_draw
+from server.clients import github_issues, upstream_draw
 from server.clients.upstream_draw import DrawScope
+from server.core import github_values
 from server.core.datetimes import parse_iso_aware
 from server.core.fresh import FreshItem, FreshUnavailable
 from server.core.secrets_at_rest import seal
@@ -326,6 +327,18 @@ async def test_a_credential_that_does_not_parse_reads_refused_with_nothing_sent(
     assert hub.requests == []
 
 
+# Fails when a lookup's own ValueError is read as a credential that no longer parses.
+async def test_a_lookup_s_input_error_is_no_refused_credential(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lookup(*_: Any, **__: Any) -> Any:
+        raise github_values.FeedInputError("repository must be owner/name")
+
+    monkeypatch.setattr(github_issues, "lookup", lookup)
+    with pytest.raises(github_values.FeedInputError):
+        await _read(key)
+
+
 @pytest.mark.parametrize(
     "response",
     [
@@ -547,6 +560,44 @@ async def test_one_token_serves_the_reads_of_one_org_and_credential(
     rotated, public = pem()
     hub.public_key = public
     assert isinstance(await _read((rotated, public)), ItemRead) and mints() == 4
+
+
+# Fails when concurrent reads that find no token each mint their own.
+async def test_concurrent_reads_join_one_mint(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.issue(API, 1, updated=10)
+    minting = github_issues.installation
+
+    async def installation(app: Any) -> Any:
+        await asyncio.sleep(0)  # the mint in flight: the other reads start meanwhile
+        return await minting(app)
+
+    monkeypatch.setattr(github_issues, "installation", installation)
+    reads = await asyncio.gather(*(_read(key) for _ in range(3)))
+    assert all(isinstance(r, ItemRead) for r in reads)
+    assert sum(r.method == "POST" for r in hub.requests) == 1
+
+
+# Fails when a refusal of one token drops the newer token another read minted meanwhile.
+async def test_a_refused_token_drops_itself_never_a_newer_one(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.issue(API, 1, updated=10)
+    await _read(key)
+    cache = read_item_github._INSTALLATIONS
+    (cache_key,) = cache.keys_where(lambda _: True)
+    held = cache.get(cache_key)
+    assert held is not None
+    newer = dataclasses.replace(held, token="newer")
+
+    async def lookup(*_: Any, **__: Any) -> Any:
+        cache.put(cache_key, newer)  # another read minted while this lookup ran
+        raise github_issues.CredentialRefused("github issue: http_401", status=401)
+
+    monkeypatch.setattr(github_issues, "lookup", lookup)
+    assert await _read(key) == ReadUnavailable("credential")
+    assert cache.get(cache_key) is newer
 
 
 # --- registration, scope and older replicas -----------------------------------------------

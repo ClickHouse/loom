@@ -227,6 +227,19 @@ for (const client of ["claude-code", "codex"]) {
     assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   });
 
+  test(`auto: an unspecified bug has no search or pick until the prompt describes it (${client})`, async (t) => {
+    const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Find the bug and fix it."), SILENT);
+    assert.deepEqual(await ask(env, "Run the tests again."), SILENT);
+    assert.deepEqual(seen, []);
+    const report = "Find the bug and fix it. The parser leaks memory on empty input.";
+    await ask(env, report);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+    assert.equal(JSON.parse(bodies[2]).query, report);
+    assert.equal(JSON.parse(bodies[2]).rerank, "builtin:pick");
+  });
+
   test(`auto: bare continuations skip requests and pointers but a recheck runs (${client})`, async (t) => {
     const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
     const env = { LOOM_CLIENT: client };

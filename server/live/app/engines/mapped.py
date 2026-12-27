@@ -133,6 +133,17 @@ def _route(
     return (channel if all(r.ok for r in results) else None), results
 
 
+def _channel(opts: MappedOptions, org: str) -> WorkerReadChannel | None:
+    """The worker's channel for a call of the registration, as `_route` gives it for a
+    registration of no person, without building the checks' results; None when an item
+    fails."""
+    routes = _routes()
+    channel = routes.get(opts.worker_id) if routes is not None else None
+    if routes is None or channel is None:
+        return None
+    return channel if routes.live_ops_permits(opts.worker_id, org, opts.profile_digest) else None
+
+
 def _person_ops(row: SourceRow, spec: Spec) -> list[Operation]:
     return [op for op in spec.operations.values() if op_mode(op, row) in PERSON_MODES]
 
@@ -200,8 +211,9 @@ def _shape(at: str, e: ShapeError, form: Mapping[str, Any] | None = None) -> lis
 
 
 def op_field(i: int, op: Operation, loc: Sequence[int | str]) -> str:
-    """The key the set sent the field at `loc` of its `i`th operation's stored definition
-    under, in the operation's object (`mapped.object_loc`)."""
+    """The path, in the spec the set sent, of the field at `loc` of the `i`th operation's
+    stored definition: under `live_ops[i]`, the key of the operation's object it was read
+    from (`mapped.object_loc`)."""
     names = [p.name for p in op.params]
     return spec_domain.field_path(("live_ops", i, *mapped.object_loc(loc, names)))
 
@@ -303,6 +315,12 @@ def parse_spec(
     return replace(out, digest=spec_digest(spec_domain.canonical(out)))
 
 
+def attested(op: Operation) -> bool:
+    """Whether the approved operation sends POST, which its admin attested only reads: a
+    spec with an unattested one is never stored (`parse_spec`)."""
+    return mapped.sends_post(op.body["live_op"])
+
+
 def spec_input(spec: Spec) -> tuple[Mapping[str, Any], tuple[str, ...]]:
     """The set that gives a stored spec again, which an approval parses against the
     source as it is now: its operations' objects, and the POSTs among them, which a stored
@@ -310,7 +328,7 @@ def spec_input(spec: Spec) -> tuple[Mapping[str, Any], tuple[str, ...]]:
     ops = [spec.operations[i] for i in sorted(spec.operations)]
     return (
         {"live_ops": [op.body["live_op"] for op in ops]},
-        tuple(op.id for op in ops if mapped.sends_post(op.body["live_op"])),
+        tuple(op.id for op in ops if attested(op)),
     )
 
 
@@ -463,7 +481,7 @@ async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
     reg, op = leg.registration, leg.operation
     assert op is not None  # the adapter has no ad hoc runner: every leg names an operation
     opts = MappedOptions.model_validate_json((await registrations.leg_row(reg)).engine_json)
-    channel, _ = _route(opts, reg.org)
+    channel = _channel(opts, reg.org)
     if channel is None:
         return EngineAnswer(state="unavailable", reason="upstream_error", stats=_NOTHING_SENT)
     if leg.estimate_only:

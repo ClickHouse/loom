@@ -110,10 +110,10 @@ async def keep(
     reads (`_namespace_wide`) is skipped, and so is a statement in a namespace the asker
     may not write, on a source that is gone or not ClickHouse, that is not a query or
     names none of the source's tables, whose write's label names anything (`_stored`),
-    or whose record cannot be stored. A key already
-    kept (a retry of the task) counts as kept. Nothing is kept until every live replica
-    runs `PROVEN_QUERY_MIGRATION`, whose erasure step removes the records. Runs in the
-    request's context, as its asker, after the answer: it never raises."""
+    or whose record cannot be stored. A key already kept (a retry of the task) counts as
+    kept. Nothing is kept until every live replica runs `PROVEN_QUERY_MIGRATION`, whose
+    erasure step removes the records. Runs in the request's context, as its asker, after
+    the answer: it never raises."""
     set_query_tag("live.proven.keep")
     try:
         if not await instances.fleet_at_cached(PROVEN_QUERY_MIGRATION):
@@ -132,24 +132,26 @@ async def keep(
             )
             return
         seen: set[str] = set()
-        for s in statements:
-            write = await _record(org, run_id, s)
-            if write is None:
-                metrics.record_live_proven(result="skipped")
-                continue
-            if write.memory_key in seen:
-                continue
-            seen.add(write.memory_key)
-            if await _stored(write):
-                metrics.record_live_proven(result="kept")
-                log.info(
-                    "proven query kept: registration=%s/%s shape=%s",
-                    s.namespace,
-                    s.source_name,
-                    key_shape(write.memory_key),
-                )
-            else:
-                metrics.record_live_proven(result="skipped")
+        # Each statement's label reads the asker's run evidence: read once for them all.
+        with labels.one_call():
+            for s in statements:
+                write = await _record(org, run_id, s)
+                if write is None:
+                    metrics.record_live_proven(result="skipped")
+                    continue
+                if write.memory_key in seen:
+                    continue
+                seen.add(write.memory_key)
+                if await _stored(write):
+                    metrics.record_live_proven(result="kept")
+                    log.info(
+                        "proven query kept: registration=%s/%s shape=%s",
+                        s.namespace,
+                        s.source_name,
+                        key_shape(write.memory_key),
+                    )
+                else:
+                    metrics.record_live_proven(result="skipped")
     except Exception as e:  # noqa: BLE001 — a proven-query record never fails an answer
         log.warning("proven queries not kept: %s", type(e).__name__)
 

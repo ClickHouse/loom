@@ -108,10 +108,10 @@ LINE: Final = "line"
 # mirror line's: one value of `state`, not the mark above, though it reads the same.
 HIDDEN_PER_ITEM: Final = "per_item"
 # The state of a recorded row built only from the person's copies behind a mirror line
-# that its preview judged against none of them, so no per-item check ran for it: a record
-# a build before PERSON_PER_ITEM_MIGRATION wrote may hold one, which a confirmation judges
-# as any row built from copies. This build's preview judges a copy as a listed item and
-# records no row in this state.
+# whose preview judged it on the copies' words and recorded no basis in a listed item, so
+# no per-item check ran for it: a record a build before PERSON_PER_ITEM_MIGRATION wrote
+# may hold one, which a confirmation judges as any row built from copies. This build's
+# preview judges a copy as a listed item and records no row in this state.
 MIRRORED: Final = "mirrored"
 # The key a recorded row's value sets true when its basis rests on the person's copies
 # behind a mirror line (`_Found.from_copies`), whatever its state: a confirmation that

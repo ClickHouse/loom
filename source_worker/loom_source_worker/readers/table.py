@@ -117,7 +117,7 @@ from ..sync_types import (
     SourceReader,
     SyncDocument,
 )
-from ..upstream_http import REQUEST_TIMEOUT_S, Address, Resolver, SiteTransport
+from ..upstream_http import REQUEST_TIMEOUT_S, Address, Resolver, SiteTransport, loop_time
 from .grants import ENABLED_ROLES
 from .html_text import to_markdown
 from .table_contract import (
@@ -737,7 +737,7 @@ class _Session:
     async def _answering(self, deadline: float) -> AsyncIterator[None]:
         """What a step of the session raises on failure: `ReaderError`, `timeout` once
         `deadline` has passed."""
-        if asyncio.get_running_loop().time() >= deadline:
+        if loop_time() >= deadline:
             raise ReaderError("timeout")
         try:
             async with asyncio.timeout_at(deadline):
@@ -1839,15 +1839,10 @@ async def _differs(reader: ObjectReader, original: OriginalRow, deadline: float)
     except ObjectRefused:
         return "refused by the bucket", read
     except ReaderError as e:
-        if e.code == "timeout" and _past(deadline):
+        if e.code == "timeout" and loop_time() >= deadline:
             raise
         return e.code, read
     return "", read
-
-
-def _past(deadline: float) -> bool:
-    """Whether `deadline`, on the running loop's clock, has passed."""
-    return asyncio.get_running_loop().time() >= deadline
 
 
 class TableSource:
@@ -2047,7 +2042,7 @@ class TableSource:
         reads the objects with: a row this passes is one a turn can read."""
         reader = ObjectReader(objects, self._transport_of, self._object_resolve, self._signed_at)
         refused = await reader.refused_hosts(deadline=deadline)
-        endpoint = judge_endpoint(reader.hosts, refused, credential_read=reader.credential_reads())
+        endpoint = judge_endpoint(reader.hosts, refused, credential_read=reader.load_credential())
         if endpoint.status == "FAIL":
             return [endpoint]
         try:
@@ -2098,7 +2093,7 @@ class TableSource:
                         else:
                             matched += 1
         except ReaderError as e:
-            if e.code != "timeout" or not _past(deadline):
+            if e.code != "timeout" or loop_time() < deadline:
                 raise
         late = len(ids) - matched - len(failed) - unread
         return judge_object_rows(matched, failed, unread, spent, sample.max_bytes, late=late)

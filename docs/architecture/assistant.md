@@ -2540,9 +2540,9 @@ offline stand-in), its family differs from the assistant model's, and
 passes the trust thresholds. A family is read from the model's bare name, after a route
 prefix such as `bedrock:` and any region or vendor prefix: `anthropic` for a name starting
 with `claude`, `openai` for one starting with `gpt`, `o1`, `o3`, `o4` or `chatgpt`, and
-otherwise the provider the model runs on. Two families served under one provider count as
-different only when one of the bare names starts so: two other models on `bedrock` read as
-one family. While the sample rate is above 0 and the judge is not ready, Health shows
+otherwise the provider the model runs on. Two models served under one provider read as
+different families only when one of their bare names starts with one of those prefixes:
+two other models on `bedrock` read as one family. While the sample rate is above 0 and the judge is not ready, Health shows
 `answer_judge_unready` with the reason and its fix. The `answer_judge` block of
 `/v1/health` gives whether the judge is on and ready, the reason, the fingerprint in
 force, the sample rate and this process's queue and counts. `loom.answer_judge.judgments`

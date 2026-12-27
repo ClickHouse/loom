@@ -187,10 +187,11 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     is left that its requester cannot read; a session saga's status still asks admin of
     the namespace of anyone but the session's owner. Only the names sent are read, and a
     name refused for sure is refused whatever else could not be read. Otherwise a
-    restricted namespace's direct grant, the restricted set or the grant behind a
-    namespace a default label names that could not be read answers a retryable 403 that
-    names no classification, as the gate's own refusal does,
-    and the repository registry or a repository's cached grant map that could not be read
+    restricted namespace's direct grant, the restricted set, the grant behind a
+    namespace a default label names or a read a repository's check needed that could not
+    be read answers a retryable 403 that names no classification, as the gate's own
+    refusal does, and marks the request the server's once every name is read; the
+    repository registry or a repository's cached grant map that could not be read answers
     the gate's 503. A user erasure reaches every namespace, and a collection is erased
     though not read."""
     names = scope_namespaces(input.scope_type, input.scope_value)
@@ -1234,8 +1235,9 @@ async def _authorize_status_read(
         named = parse_namespace_list(str(row["scope_value"]))
     except ValueError:  # a value no ledger row holds: `begin_erasure` stores the parsed list
         return False
-    # Every name is read, as the request reads them: one refused for sure refuses unmarked,
-    # and otherwise one that could not be decided marks the refusal the server's.
+    # Every name is read, as the request reads them, through verdicts the gate leaves
+    # unmarked (the label step's own mark still applies): one refused for sure refuses, and
+    # otherwise one that could not be decided marks the refusal the server's, once.
     gate = authz.CachedGate(auth, row_org)
     member = not (authz.org_wide_admin(auth, row_org) or auth_context.flat_star_claim(auth))
     unverified = False
@@ -1243,7 +1245,7 @@ async def _authorize_status_read(
         try:
             shown = await auth_context.org_wide_read_shows(gate, ns)
             if shown and member:
-                shown = await gate.admits(ns, Role.VIEWER)
+                shown = await gate.verdict(ns, Role.VIEWER)
         except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # the registry, a grant map
             shown = None
         if shown is False:

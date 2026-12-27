@@ -662,7 +662,7 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
         ),
         principals={},
         code_logins=("read-before",),
-        _person_keys=None,
+        owner_keys=None,
         code_namespaces=lambda: ["docs"],
     )
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
@@ -705,7 +705,7 @@ def _speaker_run(*listed: str) -> speaker_saga.SpeakerRun:
     it reads holds nothing). Her code login and person keys were read before."""
     req = sw.request(selection={sw.NS: {uri: ["Ana Ruiz"] for uri in listed}})
     return dataclasses.replace(
-        sw.run_of(sw.stored(req)), code_logins=("ana",), _person_keys=frozenset({"pk-1"})
+        sw.run_of(sw.stored(req)), code_logins=("ana",), owner_keys=frozenset({"pk-1"})
     )
 
 
@@ -2626,6 +2626,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A namespace's person grouping decides whether a facet count is refused.
     "person grouping": lambda c: namespaces_repo.person_grouping(
+        "acme",
+        ["team"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A collection's per-item limits decide whether a clamped read serves its content.
+    "per-item limits": lambda c: namespaces_repo.per_item_limits(
         "acme",
         ["team"],
         ch=c,  # type: ignore[arg-type]

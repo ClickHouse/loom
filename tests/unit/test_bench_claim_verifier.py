@@ -1300,6 +1300,31 @@ async def test_an_extraction_that_cannot_be_read_is_a_judge_failure(
         "judge_failure",
         "extract: ValidationError",
     )
+    spec = cv.load_spec(tmp_path / "spec.json")
+    extract = turn_cost_usd(spec.extract_model, input_tokens=100, output_tokens=10)
+    assert row["usd"] == pytest.approx(extract, abs=1e-6), "the reply read was billed"
+
+
+async def test_an_extraction_whose_send_fails_after_a_billed_reply_pays_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed extraction costs nothing: a reply billed before the send fails
+    (a re-send refused, say) is spent all the same, and the spending cap has to see it."""
+
+    async def achat(*args: Any, usage: dict[str, Any], **kwargs: Any) -> str:
+        usage["tin"], usage["tout"] = 100, 10
+        request = httpx.Request("POST", "https://models.invalid/v1/messages")
+        response = httpx.Response(400, request=request)
+        raise httpx.HTTPStatusError("bad request", request=request, response=response)
+
+    monkeypatch.setattr(cv, "achat", achat)
+    _, [row] = await _run(tmp_path, monkeypatch, _Models({}, {}), _Loom())
+    assert (row["reason"], row["errors"][0]["detail"]) == ("judge_failure", "extract: http 400")
+    spec = cv.load_spec(tmp_path / "spec.json")
+    extract = turn_cost_usd(spec.extract_model, input_tokens=100, output_tokens=10)
+    assert row["usd"] == pytest.approx(extract, abs=1e-6)
+    spend = json.loads((tmp_path / "out" / "run.json").read_text())["spend"]
+    assert spend["spent_usd"] == pytest.approx(row["usd"], abs=1e-6)
 
 
 async def test_an_extraction_is_sent_again_after_a_rate_limit_or_an_overload(

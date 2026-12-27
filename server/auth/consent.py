@@ -1496,7 +1496,9 @@ async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]
     A namespace the person may not read is left out, named and counted nowhere. The gate
     reads the bound caller: bind `person` first. ConsentUnavailable when a read the answer
     needs fails."""
-    gate = authz.CachedGate(person, m["org"])
+    # An unverified refusal is heard below (`fail_closed.unreadable`) and refuses the whole
+    # answer with a 503, the server's on its own.
+    gate = authz.CachedGate(person, m["org"], hides_answer=False)
     read_only = bot_flags.from_row(m).read_only
     shown: list[tuple[str, str]] = []
     with unavailable("tell what you may read"):

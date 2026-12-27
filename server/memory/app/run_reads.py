@@ -606,15 +606,17 @@ def _served_none(op: Operation, answer: Any) -> bool:
 async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
     """Note on `served` what any row of `names` could carry, for a replayed answer whose
     rows' label columns are not kept: each one's target removals, and each set the request
-    reads in its shadow (`label_scope.scope`)."""
+    reads in its shadow (`label_scope.scope`), those it reads on its own rows alone
+    included."""
     targets = sorted({naming.target_of(n) for n in names if n and n != "-"})
     if not targets:
         return
     scope = await label_scope.scope(org, targets)
+    readable = scope.readable_sets
     served.fallback_targets.update(targets)
-    served.fallback_shadows.update(scope.shadows)
+    served.fallback_shadows.update(readable)
     served.fallback_shadows.update(scope.capped)
-    for shadow, ids in scope.shadows.items():
+    for shadow, ids in readable.items():
         served.admitted.setdefault(shadow, set()).update(ids)
     for shadow, entries in label_scope.sql_admitted(scope).items():
         served.capped.setdefault(shadow, set()).update(entries)
