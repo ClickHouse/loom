@@ -29,7 +29,7 @@ from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_options import OptionProof, can_follow, option_paths, option_routes
 from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
-from loom.file_scopes import LocalFunction, leading_error
+from loom.file_scopes import LocalFunction, error_message, leading_error
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _EXCLUSION,
@@ -625,7 +625,7 @@ class _ErrorEvidence(NamedTuple):
 
 def _error_terms(path: str, name: str, guard: str, message: str) -> _ErrorEvidence:
     # Advice in later sentences may mention a permitted alternative.
-    first = re.split(r"\.(?:\s|['\"])|['\"]\s*\+", message, maxsplit=1)[0].strip("'\" ")
+    first = re.split(r"\.(?:\s|$)", error_message(message), maxsplit=1)[0].strip()
     clause = re.fullmatch(
         r"(?i:(?:you )?(?:cannot|may not|must not|can not)) (.+?) "
         r"(?:while|when|in|during) (?:the |an? )?([a-z]+)(?: is (?:executing|running|active))?",

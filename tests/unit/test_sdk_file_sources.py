@@ -1970,3 +1970,21 @@ def test_a_trace_step_can_act_on_a_plural_without_an_article(template, descripti
     local, _ = _writers()
     query = template.replace("receiving the item", description)
     assert local.shortlist(query, expected_commit=_COMMIT) == ((_BATCH,) if ok else ())
+
+
+@pytest.mark.parametrize(
+    "sentence,answers",
+    [
+        ("Cannot read the stream buffer while draining is disabled", False),
+        ("Cannot read the stream buffer while draining is not running", False),
+        ("Cannot read the stream buffer while draining", True),
+        ("Cannot read the stream buffer while draining. Try again.", True),
+    ],
+)
+@pytest.mark.parametrize("split", [6, 17, 29, 44])
+def test_concatenation_preserves_the_meaning_of_the_prohibition(sentence, answers, split):
+    message = '"' + sentence[:split] + '" + "' + sentence[split:] + '"'
+    local = _guarded_reader(action=f"throw new Error({message})")
+    assert local.shortlist(_REPEAT, expected_commit=_COMMIT) == (
+        ("src/stream.ts",) if answers else ()
+    )

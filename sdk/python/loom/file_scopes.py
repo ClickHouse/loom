@@ -121,6 +121,11 @@ _THROW = re.compile(
 )
 
 
+def error_message(static: str) -> str:
+    """Join the unescaped literals accepted by leading_error before interpreting a sentence."""
+    return "".join(match[0][1:-1] for match in re.finditer(_LITERAL, static))
+
+
 def leading_error(lines: list[str], item: LocalFunction, name: str) -> tuple[str, str] | None:
     """Return the condition and a static message inside this declaration."""
     if item.end > len(lines) or item.end - item.start < 2:
