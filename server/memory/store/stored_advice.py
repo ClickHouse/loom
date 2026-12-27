@@ -55,8 +55,12 @@ def row(key: AdviceKey, computed_at: datetime, body: dict[str, Any]) -> dict[str
 
 
 async def write(key: AdviceKey, computed_at: datetime, body: dict[str, Any]) -> None:
-    table = "loom.scoped_advice" if key.scope else "loom.stored_advice"
-    await get_client().insert(table, [row(key, computed_at, body)])
+    # Each insert names its table where it is written: the insert censuses read it there.
+    values = [row(key, computed_at, body)]
+    if key.scope:
+        await get_client().insert("loom.scoped_advice", values)
+    else:
+        await get_client().insert("loom.stored_advice", values)
 
 
 # Each table's whole sort key: one row.
