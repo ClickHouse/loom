@@ -8,16 +8,18 @@ entry; '' takes the deployment default again.
 
 A row whose label carries a copy's item, served in this process (`per_item_writes`), is
 read by the readers the copy's list admits under `any`. Under `off` a reader's
-`memory.list` and automatic `memory.get` leave it out, except for the person who wrote it
-and for a dashboard session, and so does an agent's pack leave the copy out, while the
+`memory.list`, `memory.bulk_get` and automatic `memory.get` leave it out, except for the
+person who wrote it and for a dashboard session, a bulk read that does not ask for
+per-item content serves it to no one, and an agent's pack leaves the copy out, while the
 agent's own `memory.get` and `knowledge.get` still serve both; `people` serves them to a
 person again, and to a token that reads as its person. A pack the limit refuses records
 no read of what it left out: the caller's next write stays in its own namespace.
 
 A defect these fail on: a limit a read does not apply, one that binds a dashboard session,
-a caller's own rows or a read an agent calls itself, an entry that does not name the
-limit that refused the call, a count of what the caller may not read or one that records
-it as read, and a cleared limit that keeps refusing."""
+a caller's own rows or a read an agent calls itself, a bulk read that serves the rows by
+leaving the field out, an entry that does not name the limit that refused the call, a
+count of what the caller may not read or one that records it as read, and a cleared limit
+that keeps refusing."""
 
 from __future__ import annotations
 
@@ -203,8 +205,9 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     """x read the copy `P`, whose list names x and l, then wrote `labelled-note`, labelled
     for `P`'s readers, and `kept-note`, kept for x. x's agent token reads as x. Fails when
     a refused limit serves such a row, when it hides a row from the person who wrote it,
-    when it binds a dashboard session or a read the agent calls itself, or when `people`
-    refuses a token that reads as its person."""
+    when it binds a dashboard session or a read the agent calls itself, when a bulk read
+    that leaves the field out serves one, or when `people` refuses a token that reads as
+    its person."""
     from server.auth import sign_in_client
     from server.auth.jwt import mint_token
 
@@ -245,11 +248,27 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
                 found.add(key)
         return found
 
-    async def listed(who: str) -> set[str]:
-        """The rows of `ROWS` `who`'s `memory.list` serves."""
-        body = {"namespace": ENG, "agent": WRITER_AGENT, "include_per_item": True}
+    def asking(body: dict[str, Any], asked: bool) -> dict[str, Any]:
+        """`body` sending `include_per_item: true`, or leaving the field out."""
+        return {**body, "include_per_item": True} if asked else body
+
+    async def listed(who: str, *, asked: bool = True) -> set[str]:
+        """The rows of `ROWS` `who`'s `memory.list` serves, asking for per-item content
+        unless `asked` is False."""
+        body = asking({"namespace": ENG, "agent": WRITER_AGENT}, asked)
         entries = (await w.ok(who, "memory.list", body))["entries"]
         return {e["memory_key"] for e in entries} & set(ROWS)
+
+    async def bulk(who: str, *, asked: bool = True) -> set[str]:
+        """The rows of `ROWS` `who`'s `memory.bulk_get` serves, one call for the keys of
+        each user they are stored under, asking as `listed` does."""
+        found: set[str] = set()
+        for user in {more.get("user_id", "-") for more in ROWS.values()}:
+            keys = [key for key, more in ROWS.items() if more.get("user_id", "-") == user]
+            body = {"namespace": ENG, "agent": WRITER_AGENT, "user_id": user, "memory_keys": keys}
+            answer = await w.ok(who, "memory.bulk_get", asking(body, asked))
+            found |= set(answer["results"])
+        return found
 
     async def fetched(who: str) -> bool:
         """Whether `who`'s `knowledge.get` of `P`, unmarked, serves it."""
@@ -261,17 +280,25 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     assert await got("xw") == set(ROWS)
     assert await got("l") == labelled
     assert labelled <= await listed("l")
+    assert await bulk("l") == labelled
 
     # `off` refuses every caller: l reads none of the rows, and x only the two it wrote.
     _limit(monkeypatch, "off")
     assert await got("xw") == {"labelled-note", "kept-note"}
     assert "pricing" not in await listed("xw")
     assert "labelled-note" in await listed("xw")
+    assert await bulk("xw") == {"labelled-note", "kept-note"}
     assert await got("l") == set()
     assert not await listed("l")
+    assert await bulk("l") == set()
     # x's agent token wrote none of them, and its pack leaves `P` out.
     assert await got("x-agent") == set()
     assert not await listed("x-agent")
+    assert await bulk("x-agent") == set()
+    # A bulk read that does not ask admits no item, so it serves none of them either.
+    for who in ("l", "x-agent"):
+        assert not await listed(who, asked=False)
+        assert await bulk(who, asked=False) == set()
     assert PRICE not in (await _pack(w, "x-agent", w.p.content))["rendered"]
     # A read the agent calls itself takes no limit.
     assert await got("x-agent", automatic=False) == set(ROWS)

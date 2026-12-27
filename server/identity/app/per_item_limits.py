@@ -37,36 +37,24 @@ async def limits_for(org: str, collections: Sequence[str]) -> dict[str, Mapping[
     """{collection: {limit name: the limit it sets}} for each of `collections`: its own,
     else the deployment default, which also binds a name with no directory row. A request
     reads each collection's once, the plans that read at once sharing one read
-    (`per_item_scope.limits_read`); outside a request each call reads. A failed read
-    raises, for every plan of the request that waits on it: the caller serves no per-item
-    content."""
+    (`per_item_scope.limits_read`). A failed read raises, for every plan of the request
+    that waits on it: the caller serves no per-item content."""
     held = per_item_scope.limits_read()
-    if held is None:
-        return dict(await _read(org, collections))
     wanted = list(dict.fromkeys(collections))
     if missing := [ns for ns in wanted if (org, ns) not in held]:
-        read = asyncio.ensure_future(_read(org, missing))
-        keys = [(org, ns) for ns in missing]
-        held.update(dict.fromkeys(keys, read))
-        read.add_done_callback(lambda done: _forget_cancelled(held, keys, done))
+        read = asyncio.create_task(_read(org, missing))
+        read.add_done_callback(_retrieve)
+        held.update(dict.fromkeys([(org, ns) for ns in missing], read))
     # Shielded: another plan may still await the read when this one is cancelled.
     return {ns: (await asyncio.shield(held[(org, ns)]))[ns] for ns in wanted}
 
 
-def _forget_cancelled(
-    held: dict[tuple[str, str], per_item_scope.LimitsRead],
-    keys: Sequence[tuple[str, str]],
-    done: per_item_scope.LimitsRead,
-) -> None:
-    """Forget a cancelled read, so the next plan reads again; a failed one stays, and
-    fails every plan of the request. Its failure is retrieved here, so the loop never logs
-    it unretrieved."""
-    if not done.cancelled():
-        done.exception()
-        return
-    for key in keys:
-        if held.get(key) is done:
-            del held[key]
+def _retrieve(read: per_item_scope.LimitsRead) -> None:
+    """Retrieve a finished read's failure. `asyncio.shield` stops watching the read once
+    its awaiter is cancelled, so a read every plan stopped awaiting would otherwise fail
+    unretrieved, and the loop log it."""
+    if not read.cancelled():
+        read.exception()
 
 
 async def _read(org: str, collections: Sequence[str]) -> Mapping[str, Mapping[str, Limit]]:

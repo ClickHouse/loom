@@ -3301,7 +3301,8 @@ async def heads_for_identity(
     agent so does a user or session of '-'. Where several identities hold a key, a
     served head answers first, then the newest (`WILDCARD_KEY_ORDER`); `retained_only`
     leaves out a 'high' head past its retention window first, as ClickHouse's bulk read
-    does."""
+    does. A head of a set read on the reader's own rows alone (`LabelScope.own_only`)
+    answers only to the reader who wrote it, as `head_by_key` answers it."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(identity):
         return {}  # Postgres holds no such text, so no such key
@@ -3313,7 +3314,7 @@ async def heads_for_identity(
             continue
         args.append(value)
         where += f" AND {column} = ${len(args)}"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns])
+    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns], table="loom.memory")
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     if exclude_high_sensitivity:
         where += " AND row->>'sensitivity' IS DISTINCT FROM 'high'"

@@ -283,9 +283,10 @@ read scope, from the op's class, the field, the client's build and the automatic
 and binds the answer for the request (`server/core/per_item_scope.py`); every read takes
 it from there and never reads the field. A mirrored copy follows the answer's items in
 the read plan (`source_access.prepare`), on every document read and in the knowledge
-section and the memory stack of `context.pack`. The resolved `rows` say which
-rows carrying per-item entries ([labels](labels.md#per-item-entries)) a read serves, and a
-collection limit leaves out more of them ([collection limits](#collection-limits)).
+section and the memory stack of `context.pack`. So does the check of a row's per-item
+entries ([labels](labels.md#per-item-entries)): under `none` items it admits no item, so
+the call serves no row that carries one, and a collection limit leaves out more of them
+([collection limits](#collection-limits)).
 
 The document search of `knowledge.search`, `search.query` and `context.pack`, and the
 knowledge passages of the pack's memory stack, count what the call leaves out, and the
@@ -381,11 +382,13 @@ an automatic read, and the `bulk_per_item` limit on a `bulk` op, both on an auto
 its own in its directory row (`loom.namespaces`, under the Postgres authority its head),
 and '' reads the deployment's `knowledge_recall_per_item_default` or
 `knowledge_bulk_per_item_default` (`per_item_limits.limits_for`). `any` admits every
-caller, `people` a caller with a person behind its credential (`person_behind`), and `off`
-none; a value the build does not know reads as `off` (`per_item_scope.served_limit`). A
-`read` op called without the automatic mark, such as an agent's own `knowledge.search`,
-takes neither limit. No `bulk` op plans mirrored sources, so `bulk_per_item` binds only
-the rows that carry per-item entries a bulk read serves.
+caller, `people` a caller with a person behind its credential (`person_behind`: a
+sign-in, a token that reads as its creator, even one an agent holds, or a root token that
+is no service account and acts for nobody else), and `off` none; a value the build does
+not know reads as `off` (`per_item_scope.served_limit`). A `read` op called without the
+automatic mark, such as an agent's own `knowledge.search`, takes neither limit. No `bulk`
+op plans mirrored sources, so `bulk_per_item` binds only the rows that carry per-item
+entries a bulk read serves, which only a bulk call that sends `true` serves.
 
 The read plan applies the clamp after it maps the sources (`source_access._clamp`): each
 source whose registering collection sets a limit that refuses the caller is served to no

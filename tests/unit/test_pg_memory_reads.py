@@ -125,6 +125,35 @@ async def test_heads_for_identity_narrows_each_named_axis(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
+async def test_heads_for_identity_read_the_readers_own_heads_of_a_set_a_limit_refuses(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`memory.bulk_get`'s heads of a shadow set a collection limit refuses the reader
+    (`LabelScope.own_only`) are read on the rows the reader wrote: the set is bound once,
+    beside the reader as the head's writer, so another writer's head of it is not read, as
+    on ClickHouse. Fails when the statement names no writer column, which reads none."""
+    from server.core import label_scope
+
+    shadow = "n~derived"
+    scope = LabelScope(
+        targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:x"
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await pg_memory.heads_for_identity(("o", "n", "a", "u", "s"), ["k"], scope=WHOLE_NAMESPACE)
+    sql, args = fake.only()
+    assert args.count([13]) == 1
+    name, sets, writer = (f"${args.index(value) + 1}" for value in (shadow, [13], "sa:x"))
+    assert (
+        f"(namespace = {name}::text AND (row->>'label_set_id')::numeric = ANY({sets}::numeric[])"
+        f" AND row->>'actor' = {writer}::text)"
+    ) in sql
+
+
+@pytest.mark.asyncio
 async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -> None:
     assert (
         await pg_memory.heads_for_identity(("o", "n", "a", "u", "s"), [NUL], scope=OWN_USER) == {}

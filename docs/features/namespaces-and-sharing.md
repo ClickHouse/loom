@@ -344,11 +344,14 @@ sending `include_per_item: true` is served from the collection:
 - `bulk_per_item` binds the bulk reads (`memory.list`, `memory.bulk_get`, `memory.keys`,
   `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
   document, so this limit binds the memories derived from the collection's documents
-  ([labels](../architecture/labels.md#per-item-entries)).
+  ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
+  `true` serves none of those memories.
 
-Each takes `any`, every caller; `people`, a call made with a person's own credential,
-such as a CLI login or a personal token, and not a service account, an agent's token or
-a token that acts for someone else; or `off`, no caller. Empty, the default, applies the
+Each takes `any`, every caller; `people`, a call with a person behind its credential: a
+person's sign-in, such as a CLI login, a token that reads as the person who created it,
+even one an agent holds, or a root token that is no service account and acts for nobody
+else, and not a service account's own token, an end user's token that names an agent, a
+delegated token or an impersonation; or `off`, no caller. Empty, the default, applies the
 deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
 `any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
 A value this build does not know reads as `off`. Neither limit binds a caller's own rows

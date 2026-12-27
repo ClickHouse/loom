@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -1060,9 +1061,9 @@ async def test_a_failed_limits_read_fails_every_plan_of_the_request(world, monke
 
 async def test_a_cancelled_plan_leaves_the_shared_limits_read_to_the_others(world, monkeypatch):
     """A plan cancelled while it waits on the request's read of a collection's limits (a
-    section past its deadline) leaves that read running for every other plan; a read
-    cancelled itself is read again. Fails when the cancel reaches the shared read, which
-    then fails each later plan with `CancelledError`, past its fail-closed handler."""
+    section past its deadline) leaves that read running for every other plan. Fails when
+    the cancel reaches the shared read, which then fails each later plan with
+    `CancelledError`, past its fail-closed handler."""
     release = asyncio.Event()
 
     async def stored(org, collections):
@@ -1079,16 +1080,39 @@ async def test_a_cancelled_plan_leaves_the_shared_limits_read_to_the_others(worl
         release.set()
         assert (await second)["docs"]["recall_per_item"] == "off"
         assert first.cancelled() and read.await_count == 1
-        held = per_item_scope.limits_read()
-        assert held is not None
-        release.clear()
-        waiting = asyncio.ensure_future(limits_for("acme", ["other"]))
-        await asyncio.sleep(0)
-        held[("acme", "other")].cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waiting
-        await asyncio.sleep(0)  # the read's done callback
-        assert ("acme", "other") not in held
+
+
+async def test_a_read_no_plan_awaits_any_more_fails_unlogged(monkeypatch):
+    """A request's read of a collection's limits whose every plan was cancelled while it
+    waited, and that fails after, leaves no failure for the loop to log as never
+    retrieved. Fails when only `asyncio.shield` watches the read: it stops once its
+    awaiter is cancelled."""
+    release = asyncio.Event()
+
+    async def stored(org, collections):
+        await release.wait()
+        raise RuntimeError("private row")
+
+    _limits(monkeypatch, stored)
+    loop = asyncio.get_running_loop()
+    previous, reported = loop.get_exception_handler(), []
+    loop.set_exception_handler(lambda _loop, context: reported.append(context))
+    try:
+        with per_item_scope.bound(_clamped()):
+            plan = asyncio.ensure_future(app.per_item_limits.limits_for("acme", ["docs"]))
+            await asyncio.sleep(0)
+            plan.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await plan
+            reads = list(per_item_scope.limits_read().values())
+            release.set()
+            await asyncio.wait(reads)
+        # The cancelled plan's frame holds the read too.
+        del plan, reads
+        gc.collect()
+    finally:
+        loop.set_exception_handler(previous)
+    assert reported == []
 
 
 def _member_row(group: str, **changes):

@@ -281,12 +281,13 @@ def current() -> PerItemScope:
     return held.scope if held is not None else UNBOUND
 
 
-def limits_read() -> dict[tuple[str, str], LimitsRead] | None:
+def limits_read() -> dict[tuple[str, str], LimitsRead]:
     """The reads of collection limits the request made, by (org, collection), which its
-    later plans take instead of reading again; None outside a request. Kept with the
-    request's binding, so no read outlives the request."""
+    later plans take instead of reading again; outside a request a new one kept nowhere,
+    so each caller reads. Kept with the request's binding, so no read outlives the
+    request."""
     held = _bound.get()
-    return held.limits if held is not None else None
+    return held.limits if held is not None else {}
 
 
 def note_left_out(items: Iterable[Hashable] = ()) -> None:
