@@ -223,8 +223,9 @@ async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(open
     answer = await CodeClient(agent).file_selection(query, namespace="code-lib")
     assert answer.preview is preview
     agent.transport.post.assert_awaited_once()
-    assert answer.shortlist == ("src/backend.ts",)
-    assert tool_files(query, "code-lib", preview) == (None, answer.shortlist)
+    # The preview shows an alternative, but its name alone cannot prove the action.
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
 
     preview["results"].pop(1)
     answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
@@ -236,6 +237,14 @@ async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(open
     ("opening", "query"),
     [
         ("export interface RateLimits {", "Where is the rate limits interface declared?"),
+        (
+            "export interface RateLimits {",
+            "Show the rate limits interface that I need to implement",
+        ),
+        (
+            "export interface RateLimits {",
+            "Where is the rate limits interface implemented by the gateway declared?",
+        ),
         ("export type RateLimits = {", "Where is the rate limits type defined?"),
         ("export interface RateLimits {", "rate limits"),
         ("export class RateLimits {", "Where does the token bucket enforce rate limits?"),
@@ -317,14 +326,21 @@ async def test_a_concrete_function_needs_more_than_the_words_in_the_type(verb, e
     )
     query = "Where does the token bucket enforce budget limits?"
     answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+    # An explicit request for the function still needs a matching declaration.
+    preview["results"] = preview["results"][1:2]
+    answer = await CodeClient(_agent(preview)).file_selection(
+        "Where is enforceBudgetLimits declared?", namespace="code-lib"
+    )
     assert answer.shortlist == expected
-    assert tool_files(query, "code-lib", preview) == (None, expected)
 
 
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
         ("Where is the Implementation interface declared?", ("src/implementation.ts",)),
+        ("Show the interface Implementation.", ("src/implementation.ts",)),
         ("Where is the `Implementation` type defined?", ("src/implementation.ts",)),
         ("Show me the Implementation implementation.", ()),
     ],
@@ -342,8 +358,16 @@ async def test_an_implementation_type_keeps_its_own_name(question, expected):
     assert tool_files(question, "code-lib", preview) == (first, expected)
 
 
-@pytest.mark.parametrize("name", ["batchLimits", "batchRateLimits"])
-async def test_an_incidental_noun_cannot_promote_another_function(name):
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        ("batchLimits", "Where does the batch importer enforce rate limits?"),
+        ("batchRateLimits", "Where does the batch importer enforce rate limits?"),
+        ("batchRateLimits", "Where does the importer enforce batch rate limits?"),
+        ("defaultRateLimits", "Where does the gateway enforce default rate limits?"),
+    ],
+)
+async def test_an_incidental_noun_cannot_promote_another_function(name, query):
     from loom.file_selection import tool_files
 
     preview = _rate_limit_preview("export interface RateLimits {", "ts")
@@ -351,7 +375,6 @@ async def test_an_incidental_noun_cannot_promote_another_function(name):
         symbol=f"src.backend::{name}",
         body=f"1\texport function {name}() {{\n2\t  return {{ maxBatchSize: 100 }};\n3\t}}\n",
     )
-    query = "Where does the batch importer enforce rate limits?"
     answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert not answer.shortlist
     assert tool_files(query, "code-lib", preview) == (None, ())

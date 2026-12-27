@@ -572,10 +572,16 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     name, implementation = definition_reference(query)
     if name != query:
         return implementation
-    # An interface can itself be named Implementation.
+    # The requested interface may itself be named Implementation, or a clause
+    # can describe who implements it. Check the request, not just the word.
     leaf = row["symbol"].rsplit("::", 1)[-1]
-    prose = re.sub(rf"\b{re.escape(leaf)}\b", "", query) if leaf.isidentifier() else query
-    if re.search(r"(?<![.:])\bimplement(?:s|ed|ation)?\b(?![.:]\w)", prose, re.I):
+    if query.rstrip(".?").split()[-1:] == [leaf]:
+        return False
+    if re.search(r"\b(?:declared|defined)[.?]?$", query, re.I):
+        return False
+    if re.search(r"\b(?:implemented|implementation)[.?]?$", query, re.I) or re.match(
+        r"(?:which|what) (?:file |class |function )?implements\b", query, re.I
+    ):
         return True
     return (
         not named
@@ -586,32 +592,6 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
             re.I,
         )
     )
-
-
-def _concrete_match(
-    query: str, rows: list[Any], files: dict[str, str], contract: str
-) -> tuple[str, ...] | None:
-    """The replacement must name the subject and an additional part of the request."""
-    if len(query) > 256 or not query.isascii() or _anchors(query):
-        return None
-    proposed = _prose_files(query, rows, files)
-    if len(proposed) != 1:
-        return None
-    row = next(r for r in rows if r["path"] == proposed[0])
-    if row.get("via") != "both" or not (pair := _function_names(row)):
-        return None
-    name = _spelling(pair[1], all_words=True)
-    subject = _parts(files[contract].rsplit(".", 1)[-1])
-    # A second file can repeat the subject and a different noun from the request.
-    # Require the complete operation in order, including the words of the type.
-    words = _spelling(query.lower(), all_words=True)
-    if (
-        not subject
-        or not subject < set(name)
-        or not any(words[i : i + len(name)] == name for i in range(len(words) - len(name) + 1))
-    ):
-        return None
-    return _locations(query, proposed) if _supports_question(query, rows, proposed[0]) else None
 
 
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
@@ -641,7 +621,9 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
     if len(chosen) == 1:
         row = next(r for r in rows if r["path"] == chosen[0])
         if _contract_only(query, row, named=bool(anchors)):
-            return _concrete_match(query, rows, files, chosen[0])
+            # A different function may just repeat the nouns in the question.
+            # Leave the full preview for the caller to inspect.
+            return None
     return _locations(query, chosen)
 
 
