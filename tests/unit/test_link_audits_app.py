@@ -188,6 +188,8 @@ class World:
         self.docs: dict[str, DocumentRow] = {}
         # owners the caller may not read: out of its reach, or copies the plan refuses
         self.hidden: set[str] = set()
+        # copies the plan admits that search and listing do not show the caller
+        self.unlisted: set[str] = set()
         # the caller's label scope, and the removals each owner's head carries
         self.labels = LabelScope(targets=(NS,))
         self.removed: dict[str, tuple[str, ...]] = {}
@@ -303,14 +305,22 @@ class World:
             labels = [r["label"] for r in w.rows.values() if not r["removed"]]
             return labels.count("correct"), labels.count("incorrect"), labels.count("unlabelled")
 
-        async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
+        async def check(candidates: list[dict[str, str]], *, live: bool = True) -> list[Admitted]:
             return [
                 Admitted(NS, c, {"version": 1})
                 for c in candidates
                 if c["source_uri"] not in w.hidden
             ]
 
-        plan = SimpleNamespace(check=check, sources={})
+        async def confirm(items: list[Admitted]) -> list[Admitted]:
+            return items
+
+        plan = SimpleNamespace(
+            check=check,
+            confirm=confirm,
+            discoverable=lambda item: item.candidate["source_uri"] not in w.unlisted,
+            sources={},
+        )
 
         async def scope_for(org: str, namespace: str, **_: Any) -> LinkScope:
             w.scopes += 1
@@ -943,6 +953,42 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     world.mirror, world.rows, world.starts_reads = "", {}, []
     empty = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
     assert empty.samples == [] and world.starts_reads == []
+
+
+async def test_a_mirrored_sample_is_drawn_and_answered_only_of_a_copy_shown_to_its_caller(
+    world: World,
+) -> None:
+    """An audit draws copies its caller did not name: an owner copy the access list admits
+    that search and listing do not show the caller is not drawn, a sample drawn of it is
+    answered and labelled as a missing one and is not retired, and the answer holds
+    nothing of the copy. Shown to the caller, the copy's sample is drawn and answered."""
+    world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
+    copy = mirror_uri(A, MIRRORED.source_id)
+    tags = (source_id_tag(MIRRORED.source_id),)
+    world.docs = {
+        copy: _doc(copy, "Login fails", "Blocked by OPS-7.", tags=tags),
+        TARGET: _doc(TARGET, "Root", "x"),
+    }
+    world.starts = [copy]
+    world.candidates = [{**_link(A, sample_id="00000000000000a1"), "owner_uri": copy}]
+    world.unlisted = {copy}
+
+    undrawn = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    assert undrawn.samples == [] and "Login fails" not in undrawn.model_dump_json()
+    assert world.inserted == [] and world.noted == []
+    assert [held for _, held in world.retained] == [()]  # the proof holds no copy
+    link_audits._arms.clear()
+    world.unlisted = set()
+    [shown] = (await link_audits.handle_knowledge_links_audit(_input(action="sample"))).samples
+    [row] = world.inserted
+    world.unlisted = {copy}
+    left_out = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    assert left_out.samples == [] and "Login fails" not in left_out.model_dump_json()
+    label = _input(action="label", sample_id=shown.sample_id, label="correct")
+    with pytest.raises(NotFoundError, match="no such audit"):
+        await link_audits.handle_knowledge_links_audit(label)
+    assert world.inserted == [row] and (row["removed"], row["label"]) == (0, "unlabelled")
 
 
 async def test_a_mirrored_sample_call_run_again_answers_the_samples_drawn_and_draws_none(

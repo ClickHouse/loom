@@ -339,12 +339,13 @@ and the turn backfill, before its insert. The backfill never changes a stored te
 map whose text the opt-out list would change keeps its listed participants for the
 stored-map rewrite to relabel, and stamps none of them. A move's copy, a carried rewrite
 of the same text, an upload and a source worker's transcript or recording store the keys
-their map holds, so a moved copy never links through its new namespace's identity streams. Nothing is stamped until
-every live replica runs migration 395 (`person_identity.identities_open`), so every
-replica that may answer a speaker preview finds the keys. A map written before then holds
-no keys until its item is written again: nothing stamps stored maps afresh. A map is never
-refused or deferred for its identities: when the entity hash key cannot load, it is stored
-without keys, and when the record read fails, its participants keep their emails' keys
+their map holds, so a moved copy never links through its new namespace's identity
+streams. Nothing is stamped until every live replica runs migration 395
+(`person_identity.identities_open`), so every replica that may answer a speaker preview
+finds the keys. A map written before then holds no keys until its item is written again:
+nothing stamps stored maps afresh. A map is never refused or deferred for its
+identities: when the entity hash key cannot load, it is stored without keys, and when
+the record read fails, its participants keep their emails' keys
 (`loom.person.identified` counts each case).
 
 An account's keys come from the directory (`identify_principal`): the keys of every

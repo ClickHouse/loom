@@ -141,7 +141,7 @@ class _World:
         world = self
 
         class Links:
-            """The decision's lineage link sends under a lease its caller holds."""
+            """The decision's lineage link sends under the lease `holding` holds."""
 
             def __init__(self, org: str, ns: str, key: str, memory_id: str | None) -> None:
                 self.memory_key, self.memory_id = key, memory_id
@@ -199,9 +199,13 @@ class _World:
             return self.links_open
 
         @contextlib.asynccontextmanager
-        async def holding(org: str, ns: str, key: str) -> AsyncIterator[Links]:
+        async def holding(
+            org: str, ns: str, key: str, memory_id: str | None = None, *, wait_s: float = 5.0
+        ) -> AsyncIterator[Links]:
             """The decision's lease, held: any other take of it meanwhile finds it busy."""
-            self.calls.append(("holding", key))
+            if self.busy:
+                raise OverloadedError("busy", retry_after_s=1)
+            self.calls.append(("holding", wait_s))
             self.busy = True
             try:
                 yield Links(org, ns, key, MID)
@@ -223,7 +227,6 @@ class _World:
         monkeypatch.setattr(acts.store, "set_edge_state", set_edge_state)
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
         monkeypatch.setattr(acts.decision_lineage_links, "ready", links_ready)
-        monkeypatch.setattr(acts.decision_lineage_links, "Held", Links)
         monkeypatch.setattr(acts.decision_lineage_links, "holding", holding)
         monkeypatch.setattr(acts.decision_lineage_links, "assert_set", assert_set)
 
@@ -262,7 +265,7 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
     verdict = await acts.act_versions(batch, KEY, whole, "", T0, removed=removed)
     assert verdict == Verdict("none")
     assert [call for call, _ in world.calls] == [
-        "lease",
+        "holding",
         "links",
         "settle_versions",
         "exempt",
@@ -270,11 +273,11 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
         "drop_edges",
         "links",
     ]
-    assert world.named("lease") == [0]
+    assert world.named("holding") == [0]
     assert world.named("settle_versions") == [(("v2",), "v1")]
     assert world.named("purge_versions") == [("v2",)]
     ((dropped, kw),) = world.named("drop_edges")
-    assert dropped == ["m.md"] and kw == {"wait": True, "removed": True}
+    assert dropped == ["m.md"] and kw == {"wait": True, "any_state": True}
     # The erase without the removed document first, then the set as the plan left it.
     assert world.named("links") == [(sorted(removed), True), ([], False)]
     assert batch.counts == Counter(versions_purged=1)
@@ -309,6 +312,32 @@ async def test_a_privacy_plan_whose_erase_is_not_sent_writes_nothing(
     assert world.named("links") == []
 
 
+async def test_an_edge_that_names_no_version_is_pinned_before_another_turns_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a plan that makes another version active settles while an own edge
+    names no version: that edge supports whichever version is active, so a replay after
+    the settle reads it as a source of the new one, and a removed document's edge strips
+    it. The edge is pinned to the version active now, and the key is planned again at the
+    next pass, with nothing else written."""
+    head = _head()
+    world = _World(monkeypatch, head, VERSIONS)
+    untagged = _edge("m.md", "changes", ())
+    world.stored = [EDGES[0], untagged]
+    batch = _batch(head, [EDGES[0], untagged], gone={"m.md": "retention"})
+    pinned: list[tuple[list[str], str]] = []
+
+    async def pin_edges(org: str, edges: Any, record_id: str, **kw: Any) -> int:
+        pinned.append(([e.source_uri for e in edges], record_id))
+        return len(edges)
+
+    monkeypatch.setattr(acts.store, "pin_edges", pin_edges)
+    whole = Verdict("delete", "retention")
+    assert await acts.act_versions(batch, KEY, whole, "", T0, removed={"x"}) is None
+    assert pinned == [(["m.md"], "v2")]
+    assert [call for call, _ in world.calls] == ["holding"]
+
+
 async def test_a_version_a_person_stood_behind_keeps_its_removed_edge_emptied(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -331,7 +360,7 @@ async def test_a_removal_that_leaves_no_version_hands_the_key_to_the_delete(
         _batch(head, EDGES, gone=gone), KEY, Verdict("delete"), "", T0
     )
     assert verdict == Verdict("delete", "retention")
-    assert [call for call, _ in world.calls] == ["lease"]
+    assert [call for call, _ in world.calls] == ["holding"]
 
 
 async def test_a_busy_lease_or_a_head_moved_since_the_read_leaves_the_key(
@@ -425,6 +454,40 @@ async def test_a_plan_s_purge_waits_while_the_mutation_tables_are_behind(
     assert world.named("purge_versions") == [()]
     assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
     assert batch.counts == Counter(versions_retired=1)
+
+
+async def test_each_key_judged_by_version_reads_whether_the_mutation_tables_are_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch reads whether the mutation tables are behind once, before its
+    first key: a key whose plan purged a version can put them behind, and the next key's
+    plan must then wait as the whole decision's purge does. Once behind, no read is made
+    again for the batch."""
+    head = _head()
+    batch = _batch(head, EDGES, gone={"m.md": "retention"})
+    keys = [KEY, "decision:k2", "decision:k3"]
+    batch.heads.update((k, head) for k in keys[1:])
+    batch.edges.update((k, EDGES) for k in keys[1:])
+    reads = iter([False, True])
+    seen: list[tuple[str, bool]] = []
+
+    async def ready() -> bool:
+        return True
+
+    async def mutations_behind() -> bool:
+        return next(reads)
+
+    async def act_versions(batch: Any, key: str, *a: Any, behind: bool, **kw: Any) -> None:
+        seen.append((key, behind))
+
+    monkeypatch.setattr(dc.decision_gates, "versions_ready", ready)
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", mutations_behind)
+    monkeypatch.setattr(dc, "act_versions", act_versions)
+    monkeypatch.setattr(dc, "by_version", lambda batch, key: True)
+    monkeypatch.setattr(dc, "verdict_of", lambda *a: (Verdict("delete", "retention"), ""))
+    rows = [dc.Candidate(memory_key=k, memory_id=MID, edges=(), fresh=False) for k in keys]
+    await dc._decide_batch(batch, rows, {}, set(), dc.SweepResult())
+    assert seen == [(KEY, False), ("decision:k2", True), ("decision:k3", True)]
 
 
 async def test_a_version_purge_left_for_the_mutation_tables_counts_in_the_purge_lag(
@@ -700,5 +763,5 @@ async def test_before_the_version_gate_the_whole_decision_is_judged(
     res = dc.SweepResult()
     await dc._decide_batch(batch, [row], {KEY: "worker:knowledge-source-sync"}, set(), res)
     assert deletes == [(KEY, Verdict("delete", "retention"))]
-    assert world.named("lease") == [] and world.named("settle_versions") == []
+    assert world.named("holding") == [] and world.named("settle_versions") == []
     assert world.named("purge_versions") == []

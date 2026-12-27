@@ -366,6 +366,44 @@ async def test_a_page_past_a_mirrored_node_keeps_its_proof_with_its_links(
     assert len(proved) == 3 and all(mid in p for p in proved)
 
 
+async def test_a_walk_goes_on_only_through_a_copy_search_and_listing_show(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirrored copy a walk reaches is a node, and a hop goes on through it, only where
+    search and listing show it to the reader: a copy they leave out at hop 2 is no node
+    and the node that links to it does not count the link, and with the hop 1 copy left
+    out the graph is the seed alone, which retains no proof."""
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    world.mirror_sources[("acl-1", sid)] = "team"
+    mid = f"drive/mid#{sid}"
+    leaves = [f"drive/t{i}#{sid}" for i in range(4)]
+    for uri in (mid, *leaves):
+        world.doc(uri, ns="acl-1", tags=(f"source-id:{sid}",))
+        world.admitted.add(("acl-1", uri))
+    world.doc("seed.md")
+    world.link(mid, "drive/mid", "seed.md", ns="acl-1")
+    for i in range(4):
+        world.link(mid, "drive/mid", f"drive/t{i}", ns="acl-1")
+    proved: list[set[str]] = []
+
+    def proofs(_plan: Any, items: Any) -> None:
+        proved.append({item.candidate["source_uri"] for item in items})
+
+    monkeypatch.setattr(item_links_read, "Proofs", proofs)
+
+    world.unlisted = {("acl-1", leaves[0])}
+    graph = await world.get("seed.md", depth=2)
+
+    assert nodes(graph) == {"seed.md": 0, "drive/mid": 1} | {f"drive/t{i}": 2 for i in (1, 2, 3)}
+    assert node(graph, "drive/mid")["degree"] == 3 and "drive/t0" not in str(graph)
+    assert proved == [{mid, *leaves[1:]}]
+    world.unlisted = {("acl-1", mid)}
+    alone = await world.get("seed.md", depth=2)
+    assert nodes(alone) == {"seed.md": 0} and alone["edges"] == []
+    assert node(alone, "seed.md")["degree"] == 0 and "drive/" not in str(alone)
+    assert proved[1:] == [set()]
+
+
 # --- many items ---------------------------------------------------------------------------
 
 

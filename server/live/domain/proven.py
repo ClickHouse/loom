@@ -20,6 +20,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.live.domain import digests
+from server.live.domain.outcomes import ANSWERED
 from server.live.domain.spec import LiveOperationIn
 from server.live.domain.sqltext import PARAMS_MAX
 
@@ -38,10 +39,8 @@ EXAMPLES_MAX: Final = 3
 EXAMPLE_KEYS_READ: Final = 2 * EXAMPLES_MAX
 # not a setting: the tags one record carries at most; its value keeps every table
 TABLE_TAGS_MAX: Final = 16
-# The statuses of a call that answered.
-_ANSWERED: Final = ("ok", "partial")
 # The statuses of a call whose reply carries rows it read: an answer, or one cut short.
-_READ_ROWS: Final = (*_ANSWERED, "cut_off")
+_READ_ROWS: Final = (*ANSWERED, "cut_off")
 # The hex digits of a run's tag, and of a shape's in a record's key.
 _TAG_HEX: Final = 12
 # A proposed operation's id is this and the 12 hex of its shape, and it carries the tag.
@@ -83,7 +82,7 @@ def cited_statements(
         source, sql = request.get("source"), request.get("sql")
         if not (
             reply.get("generated") is True
-            and reply.get("status") in _ANSWERED
+            and reply.get("status") in ANSWERED
             and isinstance(source, str)
             and isinstance(sql, str)
             and reply.get("op") == source

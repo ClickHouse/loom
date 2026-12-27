@@ -34,7 +34,7 @@ from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
-from server.memory.app.copy_rule_audit import audit_source
+from server.memory.app.copy_rule_audit import audit_names
 from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
@@ -125,12 +125,13 @@ async def handle_namespace_snapshot(
     events = [(str(a["event_type"]), str(a.get("subject_json") or "")) for a in audit_rows]
     # A copy's source is named only to a reader of it, in a row's lineage and in the audit
     # tail alike, with one check per source: for any other caller the row carries no
-    # lineage, and a restore stores it as an uncopied row.
+    # lineage, and a restore stores it as an uncopied row. The same check decides which
+    # namespaces of a changed default label the tail names.
     named = await named_namespaces(
         input.org,
         [
             *(m.cross_promoted_from_namespace for m in memories),
-            *(audit_source(event, subject) for event, subject in events),
+            *(name for event, subject in events for name in audit_names(event, subject)),
         ],
         op="namespace.snapshot",
         transport="copy_lineage",
