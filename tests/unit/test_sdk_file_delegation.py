@@ -72,6 +72,7 @@ def _catalog(caller=_CALLER, helper=_HELPER, *, linked=True):
     "report",
     [
         _REPORT,
+        "Manifest sent to AddBundle leaves the archive in an error state.",
         "When I pass an invalid manifest to AddBundle, my archive enters a failed state.",
         "If Archive.AddBundle receives a malformed manifest, the archive fails.",
         "The archive fails when we send a bad manifest to Archive::AddBundle.",
@@ -167,6 +168,47 @@ def test_a_receiver_result_or_other_role_cannot_supply_the_input(subject, topic)
     assert local and not local.shortlist(query, expected_commit=_SHA)
 
 
+def test_documenting_a_return_value_does_not_make_it_an_input():
+    caller = (
+        _CALLER.replace("a manifest.", "a manifest and returns a receipt.")
+        .replace("[]byte) {", "[]byte) *Receipt {")
+        .replace("validate(manifest)", "validate(manifest)\n    return a.last")
+    )
+    catalog, sources = _catalog(caller)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    query = f"{_REPORT} {_QUESTIONS}"
+    assert local and local.shortlist(query, expected_commit=_SHA) == tuple(sources)
+    assert not local.shortlist(query.replace("manifest", "receipt"), expected_commit=_SHA)
+
+
+def test_a_variadic_argument_can_forward_the_documented_input():
+    caller = _CALLER.replace("manifest []byte", "values ...[]byte").replace(
+        "validate(manifest)", "validate(values...)"
+    )
+    helper = _HELPER.replace("data []byte", "data ...[]byte").replace(
+        "codec.Decode(data)", "codec.Decode(data[0])"
+    )
+    catalog, sources = _catalog(caller, helper)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and local.shortlist(f"{_REPORT} {_QUESTIONS}", expected_commit=_SHA) == tuple(
+        sources
+    )
+
+
+@pytest.mark.parametrize("params", ["manifest, certificate []byte", "certificate, manifest []byte"])
+@pytest.mark.parametrize("actual", ["certificate", "manifest"])
+def test_only_the_forwarded_parameter_can_establish_the_input(params, actual):
+    caller = _CALLER.replace("manifest []byte", params).replace(
+        "validate(manifest)", f"validate({actual})"
+    )
+    helper = _HELPER.replace("a manifest", f"a {actual}")
+    catalog, sources = _catalog(caller, helper)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local
+    expected = tuple(sources) if actual == "manifest" else ()
+    assert local.shortlist(f"{_REPORT} {_QUESTIONS}", expected_commit=_SHA) == expected
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
@@ -183,6 +225,8 @@ def test_a_receiver_result_or_other_role_cannot_supply_the_input(subject, topic)
         ("AddBundle", "validate"),
         ("corrupt", "valid"),
         ("corrupt manifest", "corrupt payload"),
+        ("corrupt manifest", "corrupt Manifest"),
+        ("AddBundle", "addBundle"),
         ("corrupt manifest", "corrupt manifest or a retry"),
         ("corrupt manifest", "corrupt manifest while logging"),
     ],

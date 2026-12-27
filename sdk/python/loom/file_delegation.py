@@ -101,7 +101,7 @@ class Delegation(NamedTuple):
 
 def _reported_input(report: str, name: str, owner: str, topic: str) -> bool:
     """Bind the input to the named recipient and the failure to its receiver."""
-    if direct := _REPORT.fullmatch(report):
+    if direct := _REPORT.fullmatch(report[:1].lower() + report[1:]):
         return (
             direct[1] == topic
             and direct[2] == name
@@ -262,22 +262,37 @@ def _actions(lines: list[str], helper: _Declaration) -> set[str]:
     return actions
 
 
+def _inputs(header: str, name: str, description: str, call: re.Match[str]) -> set[str]:
+    params, _, result = header.partition(name + "(")[2].partition(")")
+    args = call[0].partition("(")[2][:-1].rstrip().removesuffix("...")
+    if not params or "(" in params or '"' in args or "'" in args:
+        return set()
+    # Grouped parameters each introduce a name. A method receiver is not an argument.
+    names = {p.strip().partition(" ")[0] for p in params.split(",")} - {call[2]}
+    passed = names & {arg.strip() for arg in args.split(",")}
+    inputs = _parts(" ".join(passed))
+    if passed and passed == names:
+        # A short parameter name can borrow the documented object, but the rest
+        # of the sentence may describe a result or a side effect.
+        obj = re.match(r"(?:(?:an?|the) )?([a-zA-Z]+)\b", description)
+        hints = _parts(name)
+        if obj:
+            hints.update(_parts(obj[1]))
+        inputs |= hints - _parts(result)
+    return inputs
+
+
 def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> tuple[set[str], set[str]]:
-    # The receiver and return type are not inputs. A parameter cannot explain
-    # the caller's action even if both words occur in the same declaration.
     verb, _, description = _doc(lines, row).partition(" ")
-    params = caller[0].partition(row.name + "(")[2].partition(")")[0]
     subjects = _parts(verb) | set(_spelling(row.name)[:1])
-    inputs = _parts(description) | _parts(params) | _parts(row.name)
-    # A regular expression is a pattern. An add operation is evidence of
-    # registration only if it consumes the value returned by this call.
-    if inputs & {"regexp", "regex"}:
-        inputs.add("pattern")
+    inputs: set[str] = set()
+    # An add operation is evidence of registration only if it consumes the returned value.
     value = ""
     for line in caller[1:-1]:
         code = line.partition("//")[0].strip()
         if (m := _ASSIGN.fullmatch(code)) and m[1] != "_":
             value = code.partition(",")[0]
+            inputs = _inputs(caller[0], row.name, description, m)
         elif (
             value
             and value.isidentifier()
@@ -288,6 +303,8 @@ def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> tuple[s
             if re.fullmatch(rf"(?:return )?\w+\.add[A-Z]\w*\((?:{value}|\w+\({value}\))\)", code):
                 subjects.add("register")
             break
+    if inputs & {"regexp", "regex"}:
+        inputs.add("pattern")
     return subjects, inputs
 
 
