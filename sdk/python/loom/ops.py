@@ -9587,7 +9587,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "value": "",
     },
     "memory.update": {"entity_types": ""},
-    "memory.update_by_id": {"entity_types": ""},
+    "memory.update_by_id": {"entity_types": "", "per_item_outcome": ""},
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -10861,6 +10861,7 @@ class AssistantAskOutput(TypedDict, total=False):
     charts: NotRequired[list["AssistantChart"]]
     charts_dropped: NotRequired[list["ChartDropped"]]
     clarification: NotRequired[Optional["Clarification"]]
+    decision_history: NotRequired[list["DecisionHistory"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
@@ -10951,6 +10952,7 @@ class CitationDecision(TypedDict, total=False):
     owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     owner_resolved: NotRequired[bool]
     version: NotRequired[str]
+    state: NotRequired[Literal["current", "superseded", ""]]
     line: NotRequired[str]
 
 
@@ -11192,6 +11194,24 @@ class ClarificationChoice(TypedDict, total=False):
 
     label: Required[str]
     value: Required[str]
+
+
+class DecisionHistory(TypedDict, total=False):
+    "One decision's cited versions, in the order they were said."
+
+    versions: NotRequired[list["HistoryVersion"]]
+
+
+class HistoryVersion(TypedDict, total=False):
+    "One cited version of a decision in its change history."
+
+    citation: Required[int]
+    memory_key: Required[str]
+    namespace: NotRequired[str]
+    version: NotRequired[str]
+    said_at: NotRequired[str]
+    state: NotRequired[Literal["current", "superseded", ""]]
+    line: NotRequired[str]
 
 
 class AssistantCompletion(TypedDict, total=False):
@@ -23944,6 +23964,7 @@ class Withheld(TypedDict, total=False):
     ways_forward: NotRequired[list["WayForward"]]
     items: NotRequired[Optional[list[str]]]
     items_total: NotRequired[Optional[int]]
+    shared_unchanged: NotRequired[Optional["SharedUnchanged"]]
 
 
 class KeptIn(TypedDict, total=False):
@@ -23959,6 +23980,13 @@ class WayForward(TypedDict, total=False):
     route: Required[Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"]]
     change: NotRequired[Optional[str]]
     link: NotRequired[Optional[str]]
+
+
+class SharedUnchanged(TypedDict, total=False):
+    "The shared version of a memory key a kept write left as it was."
+
+    memory_id: Required[str]
+    key: Required[str]
 
 
 class DocumentChecksHeld(TypedDict, total=False):
@@ -33947,7 +33975,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
-    "Set the vector search method of one class and scope of a namespace. Setting the"
+    "Set the vector search method of one class and scope of a namespace, what a"
 
     org: Required[str]
     namespace: Required[str]
@@ -33955,12 +33983,15 @@ class KnowledgeVectorSearchSetInput(TypedDict, total=False):
         Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
     ]
     scope: NotRequired[str]
-    method: Required[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
+    method: NotRequired[
+        Optional[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
+    ]
+    fallback: NotRequired[Optional[Literal["copy", "exact"]]]
     dry_run: NotRequired[bool]
 
 
 class KnowledgeVectorSearchSetBody(TypedDict, total=False):
-    "Set the vector search method of one class and scope of a namespace. Setting the"
+    "Set the vector search method of one class and scope of a namespace, what a"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -33968,7 +33999,10 @@ class KnowledgeVectorSearchSetBody(TypedDict, total=False):
         Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
     ]
     scope: NotRequired[str]
-    method: Required[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
+    method: NotRequired[
+        Optional[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
+    ]
+    fallback: NotRequired[Optional[Literal["copy", "exact"]]]
     dry_run: NotRequired[bool]
 
 
@@ -34032,6 +34066,7 @@ class ScopeStatus(TypedDict, total=False):
     reason: NotRequired[str]
     detail: NotRequired[str]
     progress: NotRequired[Optional[int]]
+    fallback: NotRequired[Optional[Literal["copy", "exact"]]]
     recall: NotRequired[Optional[float]]
     clusters: NotRequired[Optional[int]]
     generation: NotRequired[Optional[int]]
@@ -34121,7 +34156,18 @@ class DryRun(TypedDict, total=False):
     org_share: NotRequired[Optional[float]]
     deployment_share: NotRequired[Optional[float]]
     clusters: NotRequired[Optional[int]]
+    fallback_cost: NotRequired[Optional["FallbackCost"]]
     warnings: NotRequired[list["DryRunWarning"]]
+
+
+class FallbackCost(TypedDict, total=False):
+    "What the searches a graph cannot serve cost through the fallback a call names."
+
+    share: Required[float]
+    searches_per_second: Required[float]
+    cpu_seconds_per_search: Required[float]
+    cpu_seconds_per_second: Required[float]
+    source: Required[Literal["measured", "estimated"]]
 
 
 class DryRunWarning(TypedDict, total=False):
@@ -42272,6 +42318,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
+    per_item_outcome: NotRequired[Literal["auto", "labelled"]]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
@@ -42289,9 +42336,12 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
+    per_item_outcome: NotRequired[Literal["auto", "labelled"]]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     updated: Required[bool]
     new_version: NotRequired[int]
     content_sha256: NotRequired[str]
@@ -47639,6 +47689,7 @@ class ProfileRenderOutput(TypedDict, total=False):
     section_count: Required[int]
     total_chars: Required[int]
     labels: NotRequired[list[str]]
+    applied: NotRequired[list["Applied"]]
 
 
 class ProfileReplaceInput(TypedDict, total=False):

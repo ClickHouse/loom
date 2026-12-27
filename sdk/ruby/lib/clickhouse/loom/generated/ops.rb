@@ -328,7 +328,7 @@ module ClickHouse
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[audience org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows include_turns include_hidden include_per_item].freeze, %w[org namespace task].freeze, false),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[audience org namespace source_uri title description tags auto_anchors replaces check reindex expected_revision confirm note client_channel hidden_visible protected include_per_item].freeze, %w[org namespace source_uri].freeze),
         "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[per_item_outcome audience org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class author_kind evidence_class expected_revision derived_from replaces decisions change_note expected_draft_sha256 derived_from_run labels derived_from_complete include_per_item].freeze, %w[org namespace source_uri content].freeze),
-        "knowledge.vector_search_set" => OpSpec.new("knowledge.vector_search_set", "knowledge", "vector_search_set", true, false, "admin", "experimental", %w[org namespace vector_class scope method dry_run].freeze, %w[org namespace method].freeze),
+        "knowledge.vector_search_set" => OpSpec.new("knowledge.vector_search_set", "knowledge", "vector_search_set", true, false, "admin", "experimental", %w[org namespace vector_class scope method fallback dry_run].freeze, %w[org namespace].freeze),
         "knowledge.vector_search_status" => OpSpec.new("knowledge.vector_search_status", "knowledge", "vector_search_status", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace vector_class].freeze, %w[org namespace].freeze),
         "learnings.list" => OpSpec.new("learnings.list", "learnings", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace status limit source_kind include_per_item].freeze, %w[org namespace].freeze),
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace source_kind].freeze, %w[org].freeze),
@@ -440,7 +440,7 @@ module ClickHouse
         "memory.unlock" => OpSpec.new("memory.unlock", "memory", "unlock", true, false, "admin", "experimental", %w[org namespace agent user_id session_id run_id memory_key unlocked_by].freeze, %w[org namespace agent memory_key].freeze),
         "memory.unpin" => OpSpec.new("memory.unpin", "memory", "unpin", true, false, "admin", "experimental", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
         "memory.update" => OpSpec.new("memory.update", "memory", "update", false, false, "writer", "stable", %w[org namespace memory_key value agent user_id session_id run_id tags concepts confidence reason if_match_sha256 char_limit revive entities relations entity_types].freeze, %w[org namespace memory_key].freeze),
-        "memory.update_by_id" => OpSpec.new("memory.update_by_id", "memory", "update_by_id", true, false, "writer", "stable", %w[org memory_id value tags concepts if_match_sha256 char_limit revive entities relations entity_types evidence_class].freeze, %w[org memory_id].freeze),
+        "memory.update_by_id" => OpSpec.new("memory.update_by_id", "memory", "update_by_id", true, false, "writer", "stable", %w[org memory_id value tags concepts if_match_sha256 char_limit revive entities relations entity_types evidence_class per_item_outcome].freeze, %w[org memory_id].freeze),
         "memory.user_corrections.accept" => OpSpec.new("memory.user_corrections.accept", "memory", "user_corrections_accept", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id offer_id apply_to].freeze, %w[org namespace agent offer_id].freeze),
         "memory.user_corrections.decline" => OpSpec.new("memory.user_corrections.decline", "memory", "user_corrections_decline", true, false, "writer", "experimental", %w[org namespace offer_id].freeze, %w[org namespace offer_id].freeze),
         "memory.user_corrections.dismiss" => OpSpec.new("memory.user_corrections.dismiss", "memory", "user_corrections_dismiss", true, false, "writer", "experimental", %w[org namespace event_id memory_key].freeze, %w[org namespace].freeze),
@@ -744,7 +744,7 @@ module ClickHouse
         "memory.record.write" => { "if_record_version" => "", "audience" => "audience" }.freeze,
         "memory.set" => { "derived_from" => "label_checked", "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked", "per_item_outcome" => "", "entity_types" => "", "only_for" => "", "private" => "", "stage" => "", "audience" => "audience", "char_limit" => "", "citations" => "", "classify" => "", "clear_expiry" => "", "confidence" => "", "dry_run" => "", "entities" => "", "evidence_class" => "", "expire_reason" => "", "files" => "", "if_match_sha256" => "", "include_per_item" => "", "memory_key" => "", "memory_type" => "", "on_expire" => "", "pinned" => "", "proposed" => "", "relations" => "", "sensitivity" => "", "source_class" => "", "source_resource_id" => "", "source_trace" => "", "tags" => "", "ttl_seconds" => "", "valid_at" => "", "valid_to" => "", "value" => "" }.freeze,
         "memory.update" => { "entity_types" => "" }.freeze,
-        "memory.update_by_id" => { "entity_types" => "" }.freeze,
+        "memory.update_by_id" => { "entity_types" => "", "per_item_outcome" => "" }.freeze,
         "memory.bulk_set" => { "entries[].derived_from" => "labels_applied", "entries[].derived_from_complete" => "labels_applied", "entries[].derived_from_run" => "labels_applied", "entries[].labels" => "labels_applied", "per_item_outcome" => "", "entries[].entity_types" => "types_resolved", "audience" => "audience", "contextualize" => "", "detect_updates" => "", "entries" => "", "include_per_item" => "" }.freeze,
         "memory.set_from_messages" => { "source_class" => "", "audience" => "audience" }.freeze,
         "namespace.worklist" => { "upstream_key" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -3328,8 +3328,8 @@ module ClickHouse
         end
 
         # `knowledge.vector_search_set` (admin, Idempotency-Key, experimental).
-        # Set the vector search method of one class and scope of a namespace. Setting the
-        # Required: org, namespace, method.
+        # Set the vector search method of one class and scope of a namespace, what a
+        # Required: org, namespace.
         def vector_search_set(body = nil, request_options: nil, **fields)
           call_op("knowledge.vector_search_set", body, fields, request_options)
         end

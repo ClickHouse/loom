@@ -96,6 +96,9 @@ class WhoamiAnswer(_Answer):
     acted_for_active: bool = False
     ceiling_access: list[CeilingAccess] = Field(default_factory=list)
     delegation_id: str = ""
+    # On a delegation token, whether its bot is a client on the person's device that holds
+    # no key (`public`), read from the bot's row.
+    client_kind: Literal["public", "confidential"] = "confidential"
     # ISO 8601 in UTC with milliseconds; null for a token minted before the claim existed.
     consent_expires_at: str | None = None
     renewal_link: str = ""

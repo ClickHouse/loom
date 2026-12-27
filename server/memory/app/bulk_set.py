@@ -139,7 +139,7 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.reads import CURRENT_ROWS
-from server.memory.store.rows import Identity, IdentityKey, MemoryRow, json_column
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow, identity_of, json_column
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -213,7 +213,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     holds (`protection.held_apart`) is skipped as one held here is."""
     import server.memory.store as memory_repo
 
-    writer = Identity(**{field: getattr(input, field) for field in Identity.model_fields})
+    writer = identity_of(input)
     judged = protection_gate.judges()
     keys: list[IdentityKey] = [
         (input.org, input.namespace, input.agent, input.user_id, input.session_id, e.memory_key)

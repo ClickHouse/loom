@@ -728,8 +728,8 @@ part of the `answer` entry (`inventory.render_parts`).
    cell is plain text: a link in it, kept or not, reads `label (url)`.
 4. The body is the header, when there is one (under `asker` delivery the question,
    quoted, and a link to it; the late-reply line), then the answer's blocks. The tail is
-   the support lines, the `Sources` heading with one line per numbered source, the
-   attachments note, the cost footer and the buttons.
+   the support lines, the `Sources` heading with one line per numbered source, the change
+   histories, the attachments note, the cost footer and the buttons.
 5. `split.parts` cuts a block that does not fit one platform block: text at a sentence
    end, else at a space, else at the limit; a list between its items; code only between
    lines, each part a whole code block in the same language, and a line longer than a
@@ -793,7 +793,20 @@ dates in English month names in UTC:
 | any other kind                     | `[1] <its marker>`                                                                       | none                                                                                              |
 
 A chat discussion is a `doc` citation whose `discussion` is `chat`, named by its `topic`
-(the server's display fields, [assistant](assistant.md)).
+(the server's display fields, [assistant](assistant.md)). A citation of a decision, of any
+kind, reads as `[1] ` and the line Loom built for it (`decision.line`), linked to its quote
+when its link is `http` or `https`: where it came from, who said it and when, who decided
+it and who owns it, a person no one confirmed followed by "(unconfirmed)". The app never
+rewords the line, so it shows the bytes the dashboard shows after its own number.
+
+An answer that cites two or more versions of one decision carries their change history
+(`decision_history`). After the sources it posts the heading "Change history", then one
+line per version in the order they were said, `[2] Version 1, superseded: <line>`, under
+the number the source the version rests on got here, never Loom's index of that citation.
+A version whose citation got no number is left out, and a history left with fewer than two
+versions is not posted. With two or more histories each heading names the source its first
+version was said in, "Change history — Kickoff". The history is part of the answer: it
+splits with it into messages and never posts on its own.
 
 Above the sources, the support lines say how far the answer rests on them, from its
 `support`:
@@ -985,8 +998,8 @@ and posted again where the answer now goes, and under `asker` delivery the statu
 earlier pass set is set idle. A pass whose lease lapsed may still claim its progress
 message, where it sent the answer, before the current pass claims its own: the current
 pass deletes that message and shows its own in its place, and `dm_conversation` never
-names the question's conversation. Loom reads for `asker` delivery with the asker's own reach, so no step
-label of it reaches the conversation.
+names the question's conversation. Loom reads for `asker` delivery with the asker's own
+reach, so no step label of it reaches the conversation.
 
 Every exit clears the signals (`Progress.settle`): the answer posted, a refusal or
 failure after the checks, a dead turn, a lost answer and a Stop. The progress message is

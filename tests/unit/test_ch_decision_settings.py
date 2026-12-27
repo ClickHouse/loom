@@ -2221,8 +2221,9 @@ async def _finding_record_written(client: _SettingsRecorder) -> None:
 
 
 async def _finding_confirmation(client: _SettingsRecorder) -> None:
-    """A person's confirmation of a finding, from the head read under the lease on; the
-    schema read before it only refuses early, so it is stood in."""
+    """A person's confirmation of a finding, from the record read before the lease, which
+    answers a hidden record, through the reads under it; the schema read before them only
+    refuses early, so it is stood in."""
 
     async def schema(org: str, namespace: str, name: str) -> dict[str, Any]:
         return {"name": name, "status": "active", "link_json": _FINDING_LINK}
@@ -3776,6 +3777,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A label's items, which decide whether a row whose label carries them is served, the
     # namespace each item's reach is checked on, and the sets that hold an item that left.
     "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    # The label sets of a key's heads a capped shadow's load did not reach: whether a head
+    # is a person's kept version, which no write removes in passing.
+    "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]

@@ -10660,6 +10660,15 @@
           "type": "number",
           "description": "Share of a namespace's graph rows, above 0 and at most 1, that a search's filters and the label removals it does not hold must leave for the graph to serve it; a smaller share is ranked by the namespace's scan."
         },
+        "vector_graph_fallback": {
+          "default": "copy",
+          "enum": [
+            "copy",
+            "exact"
+          ],
+          "type": "string",
+          "description": "What ranks a document namespace whose graph is asked for, set to `hnsw` or built by default, while that graph cannot serve a search: `copy`, its coded copy (through its clusters once they are verified), or `exact`, a full-precision scan. A namespace's own choice (`knowledge.vector_search_set`) wins."
+        },
         "vector_hnsw_ef_search": {
           "default": 256,
           "maximum": 10000,
@@ -10679,7 +10688,7 @@
           "maximum": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot."
+          "description": "Builds of a vector index that has never been ready, or of a coded copy's clusters, running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot."
         },
         "vector_index_builds_in_flight_per_org": {
           "default": 1,
@@ -10727,7 +10736,7 @@
           "maximum": 5000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace scans for 30 seconds in this process."
+          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace reads its fallback for 30 seconds in this process (`vector_graph_fallback`)."
         },
         "vector_ivf_codes_multiplier": {
           "default": 50,
@@ -10841,7 +10850,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it; also the most rows of the coded copies one search reads whole."
+          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its coded copy is clustered, set to `ivf` or with its graph asked for (set to `hnsw` or built by default), and a graph that did not serve when its first clusters build was queued serves only once they pass their recall check; an `ivf` read's probes are cut to it, and it is the most rows of the coded copies one search reads whole."
         },
         "vector_method_threshold_entities": {
           "default": 1070000,

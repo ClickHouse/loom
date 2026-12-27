@@ -100,6 +100,11 @@ LINE_PER_ITEM_MIGRATION: Final = 466
 # (schemas/migrations/468_question_readers.sql): a question, or its answer, carries an item
 # once every live build reads a question's line and readers.
 QUESTION_READERS_MIGRATION: Final = 468
+# The gate of kept versions (schemas/migrations/477_kept_sides_gate.sql): a write drawn
+# from per-item reads is stored only once every live build runs it, since a build below
+# it reads a person's kept version beside a shared one as its key's other version and
+# removes it with its next write or delete of the shared one.
+KEPT_SIDES_MIGRATION: Final = 477
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -273,6 +278,13 @@ def is_kept_entry(entry: str) -> bool:
     return is_person_entry(entry) and entry.endswith(KEPT_SUFFIX)
 
 
+def holds_kept(entries: Iterable[str]) -> bool:
+    """Whether a label of `entries` is a kept one: it holds a kept entry, its person's or a
+    writer identity's. A row of such a label is its person's own version of its key,
+    beside the version every other reader reads."""
+    return any(is_kept_entry(e) for e in entries)
+
+
 # The writer identities a kept entry names in place of a person, for a write whose writer
 # has none: a bot's family (`bot:<family>`), a token alone (`tok:<jti>`), or a sign-in
 # session that reads as nobody (`ses:<sid>`).
@@ -330,9 +342,6 @@ def newest_label(order: str = "version") -> str:
     condition (`namespaces_sql`) in its HAVING, where these names stand for the
     aggregates."""
     return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
-
-
-NEWEST_LABEL: Final = newest_label()
 
 
 def head_defaults() -> dict[str, Any]:
@@ -937,16 +946,21 @@ class LabelScope:
     collection limit of its clamp refuses (`ItemsChecked.clamped`): they are read on the
     rows `own_actor`, the request's writer, wrote, by a statement over a table that names
     its writer (`OWN_ACTOR_COLUMNS`), and are no part of `shadows`, so a reader of the
-    readable sets alone never serves them. `org` and `admit` (what the request holds) let
-    the term of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the
-    same rule in SQL over `loom.label_sets`; without `admit` (the sets are not stored in
-    ClickHouse) a term binds the ids the scope holds, and a capped shadow serves only
-    those. `shadows_unread` says the label sets, or the grant of a namespace one names,
-    could not be read, so `shadows` may lack a set the request reads: a read serves fewer
-    rows, while a caller that keeps the readable sets past the request (an erasure's plan)
-    refuses instead. `uncounted` says the request's audience cut label sets of a shadow
-    whose rows no read counts, so each read that takes the scope reads partial for the
-    audience. The condition reads neither, so `cache_key` leaves both out."""
+    readable sets alone never serves them. `loaded` maps each shadow the loader read to the
+    id of every set it loaded, and `kept` to those whose entries hold a kept entry, readable
+    by the request or not: a keyed write never removes a version of one of them in passing
+    (`server.memory.domain.labels.pair_of`), and a set a shadow's `loaded` lacks is read by
+    its id before a pair is split. `org` and `admit` (what the request holds) let the term
+    of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in
+    SQL over `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a
+    term binds the ids the scope holds, and a capped shadow serves only those.
+    `shadows_unread` says the label sets, or the grant of a namespace one names, could not
+    be read, so `shadows` may lack a set the request reads: a read serves fewer rows, while
+    a caller that keeps the readable sets past the request (an erasure's plan) refuses
+    instead. `uncounted` says the request's audience cut label sets of a shadow whose rows
+    no read counts, so each read that takes the scope reads partial for the audience. The
+    condition reads none of `shadows_unread`, `uncounted`, `loaded` and `kept`, so
+    `cache_key` leaves them out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -961,6 +975,8 @@ class LabelScope:
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
+    loaded: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    kept: Mapping[str, frozenset[int]] = field(default_factory=dict)
 
     @property
     def narrows(self) -> bool:
@@ -1435,6 +1451,17 @@ def reads_shadows(
     mode = _stricter(per_item, _ceiling.get())
     writer = _render(scope, per_item, "", table).writer
     return [shadow.name for shadow in _readable_shadows(scope, targets, mode, writer)]
+
+
+def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
+    """The kept sets of `target`'s shadow the request reads: a key with a version of one
+    may hold two versions the request reads under one identity, its person's kept version
+    and the shared one. None when the shadow's sets were read short (`capped`), so its
+    term may admit a kept set the loader did not reach."""
+    shadow = naming.shadow_of(target)
+    if shadow in scope.capped:
+        return None
+    return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole

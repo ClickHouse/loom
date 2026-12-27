@@ -72,6 +72,11 @@ _WITHHOLD = (
     "a withhold's decision of the addresses a read leaves out: a row it reads past the "
     "reader's condition only leaves more out"
 )
+_KEPT_KEYS = (
+    "the keys a list picks one version of where a person reads their kept version and the "
+    "shared one: it serves no row, and a row it reads past the reader's condition only "
+    "leaves out a second version that condition admits"
+)
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
@@ -990,11 +995,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "either row carries a label, and publishes the head's closed version with the head's "
         "label and the record with its own writer's"
     ),
-    "server.memory.store.records:key_heads": (
-        "a finding's keyed head read: its record write decides on every row, and the links "
-        "read and the confirmation read none of a namespace whose rows the request's label "
-        "scope may leave out (`LabelScope.leaves_out`)"
-    ),
     **dict.fromkeys(
         (
             "server.memory.store.graph_support:support_sql",
@@ -1079,6 +1079,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _WITHHOLD,
     ),
+    "server.memory.store.reads:_kept_keys": _KEPT_KEYS,
     **dict.fromkeys(
         (
             "server.knowledge.store.document_purge:purge_revisions",
@@ -1184,6 +1185,12 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
+    "server.memory.store.records:scoped_record_rows": (
+        "with `for_write` alone: a finding's record write decides on the namespace's own "
+        "record whatever its writer may read, so a hidden one still moves the link and "
+        "retracts the stale confirmations, the link carrying its removals; the links read "
+        "and the confirmation take the request's scope"
+    ),
     "server.memory.store.records:held_decision_record_history": (
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"

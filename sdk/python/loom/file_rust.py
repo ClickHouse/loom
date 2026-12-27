@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
+from loom.file_intent import sentences
 from loom.file_selection import _locations
 from loom.file_stage_links import ModuleLoader, _constant_branch, _parser, _text, rust_package
 
@@ -15,46 +16,94 @@ if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
 
 _WIDTH = r"u(?:8|16|32|64|128|size)"
-# A question can describe the symptom before naming the failure condition.
+_CANNOT = r"(?:cannot|can't|won't|doesn't|does not|will not)"
+# A negative applies only to a representation or fit, never to the parser's action.
 _FAILURE = re.compile(
-    r"\b(?:overflows?|overflowing|too (?:large|big) to fit (?:in|into)|"
-    r"exceeds (?:what|the (?:capacity|range) of)|too large for)\b"
+    rf"\b(?:overflow(?:s|ing)?\b|{_WIDTH} {_CANNOT} (?:hold|represent)\b|"
+    rf"(?:(?:too (?:large|big) to|{_CANNOT}) (?:fit (?:in|into)|be represented (?:in|by))|"
+    r"exceeds? (?:what |the (?:capacity|range) of )?|too large for |"
+    rf"(?:larger|greater|bigger) than )(?= *(?:an? |the )?{_WIDTH}\b))"
+)
+_LOCATION = re.compile(
+    r"\b(?:where|(?:which|what) (?:parser )?(?:function|check|line|file|method))\b"
+)
+_CHECK = re.compile(
+    r"\b(?:reject(?:s|ed)?|detect(?:s|ed)?|catch(?:es)?|caught|check(?:s|ed)?|report(?:s|ed)?)\b"
+)
+_DIGITS = re.compile(
+    r"\b(?:contains? (?:only )?|consists? (?:entirely |only )?of )"
+    r"(?=(?:valid )?(?:decimal )?digits\b)"
+)
+_TOO_LONG = re.compile(
+    r"\b(?:it(?:'s| is) )?(?:very )?long,? (?:and|so) "
+    r"(?:parsing (?:fails|failed)|it (?:fails|failed) to parse)\b"
 )
 _WORDS = frozenset(
-    """a an are as at be big but can capacity catch caught check contain contains
-    decimal detect detected digits does exceed exceeds fail fails fit for from hold
-    in input into is large long made my number of only overflow overflowing overflows
-    parse parsed parser parsing range reject rejected report reported string that the
-    this to too valid value very what when where which while""".split()
+    """a all an are as at be but can decimal digit digits does during fail fails failed for from
+    hold i i'm in input into is it long made my number of only parse parsed parser parsing
+    represent string strings that the this to too valid value values very when while""".split()
 )
 
 
 def _number(query: str) -> tuple[str, tuple[str, ...]] | None:
-    if len(query) > 256 or not re.fullmatch(r"[a-zA-Z0-9 ,.]+\??", query):
+    parts = sentences(query)
+    if not parts or len(parts) > 2:
         return None
-    # An explicit type such as Number is a subject even if the same
-    # lowercase word is common in descriptions of arithmetic.
-    if re.search("[A-Z]", re.sub(r"(?:^|(?<=\. ))(?:A|An|My|The|Where)\b", "", query)):
-        return None
-    widths = re.findall(rf"\b{_WIDTH}\b", query)
-    text = query.lower().rstrip("?.")
-    if len(widths) != 1 or len(text.split(". ")) > 2 or not _FAILURE.search(text):
-        return None
-    words = text.replace(",", " ").replace(".", " ").split()
+    # Keep explicit names even when their lowercase spelling is common prose.
+    clauses = []
+    for part in parts:
+        action = re.sub(
+            rf"\b((?:exceeds?|greater than|larger than) {_WIDTH})::MAX\b", r"\1", part.action
+        )
+        prose = re.sub(r"^(?:A|An|My|The|I|Where|When|Which|What)\b", "", action)
+        if re.search("[A-Z]", prose) or not re.fullmatch(r"[a-zA-Z0-9 ,']+", action):
+            return None
+        if part.asked and not _LOCATION.search(part.lower):
+            return None
+        clauses.append(action.lower())
+    text = " ".join(clauses)
+    widths = re.findall(rf"\b{_WIDTH}\b", text)
     if (
-        words.count("where") != 1
-        or words.count("digits") != 1
-        or re.search(r"\bnumber\s+of\s+(?:decimal\s+)?digits\b", text)
-        or not {"parser", "parse", "parsing", "parsed"}.intersection(words)
-        or "and" in words
-        or "or" in words
-        or re.search(r"\b(?:not|never|without|no|before|after|underflow|except|instead)\b", text)
+        len(widths) != 1
+        or len(_LOCATION.findall(text)) != 1
+        or not any(_LOCATION.search(p.lower) and _CHECK.search(p.lower) for p in parts)
+        or not any(p.has("parser", "parse", "parsing", "parsed") for p in parts)
+        or not re.search(
+            r"\b(?:digits|digit string|decimal (?:number|values?|input|strings?))\b", text
+        )
+        or re.search(r"\bnumber\s+of\b", text)
+        or re.search(r"\bfail(?:s|ed)? to (?!parse\b)", text)
+        or not _FAILURE.search(text)
     ):
         return None
-    # Keep any subject or qualifier. Only a verified caller can supply it.
-    context = tuple(w for w in words if w not in _WORDS and w != widths[0])
-    if context and (len(context) != 2 or " ".join(context) not in text):
+    # An unsupported qualifier cannot disappear just because a parser exists.
+    remaining = _CHECK.sub("", _LOCATION.sub("", _FAILURE.sub("", text)))
+    remaining = _DIGITS.sub("", remaining)
+    remaining = _TOO_LONG.sub("", remaining)
+    if re.search(
+        r"\b(?:and|or|not|never|without|no|before|after|underflow|except|instead)\b", remaining
+    ):
         return None
+    words = remaining.replace(",", " ").split()
+    context = tuple(w for w in words if w not in _WORDS and w != widths[0])
+    if len(context) == 1:
+        # A lone field must be the subject of the digit report. Other isolated
+        # words can be qualifiers on the parser or the operation instead.
+        if not context[0].isalpha() or not any(
+            (claim := _DIGITS.search(clause))
+            and clause[: claim.start()].split()
+            in ([context[0]], ["my", context[0]], ["the", context[0]])
+            for clause in clauses
+        ):
+            return None
+    elif context:
+        if len(context) != 2 or not all(w.isalpha() for w in context):
+            return None
+        field, owner = context
+        if re.search(rf"\b{field} of (?:an? |the )?{owner}\b", text):
+            context = field, "of", owner
+        elif f"{field} {owner}" not in text:
+            return None
     return widths[0], context
 
 
@@ -218,6 +267,14 @@ def _may_exit(step: Node) -> bool:
     return False
 
 
+def ok_value(result: Node) -> Node | None:
+    """Return the sole argument of a direct success constructor."""
+    if result.type != "call_expression" or _text(result.child_by_field_name("function")) != "Ok":
+        return None
+    args = _steps(result.child_by_field_name("arguments"))
+    return args[0] if len(args) == 1 else None
+
+
 def _returns_field(steps: list[Node], owner: str, field: str) -> bool:
     """The parsed value must still be in scope at the final construction."""
     if not field.isidentifier():
@@ -233,17 +290,14 @@ def _returns_field(steps: list[Node], owner: str, field: str) -> bool:
             rf"\b{field}\b", _text(step.child_by_field_name("pattern"))
         ):
             return False
-    result = steps[-1]
-    if result.type != "call_expression" or _text(result.child_by_field_name("function")) != "Ok":
-        return False
-    args = _steps(result.child_by_field_name("arguments"))
+    literal = ok_value(steps[-1])
     if (
-        len(args) != 1
-        or args[0].type != "struct_expression"
-        or _text(args[0].child_by_field_name("name")) != owner
+        not literal
+        or literal.type != "struct_expression"
+        or _text(literal.child_by_field_name("name")) != owner
     ):
         return False
-    fields = _steps(args[0].child_by_field_name("body"))
+    fields = _steps(literal.child_by_field_name("body"))
     return any(
         item.type == "shorthand_field_initializer" and _text(item) == field for item in fields
     )
@@ -327,7 +381,9 @@ def overflow_sites(
             ):
                 continue
             if field := _input_field(node, name, owner):
+                result[digest(f"{width} {field}")] = path
                 result[digest(f"{width} {owner.lower()} {field}")] = path
                 result[digest(f"{width} {field} {owner.lower()}")] = path
+                result[digest(f"{width} {field} of {owner.lower()}")] = path
         return result
     return {}

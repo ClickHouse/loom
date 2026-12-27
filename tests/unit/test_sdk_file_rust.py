@@ -108,6 +108,86 @@ def test_a_qualified_failure_must_reach_the_decimal_parser(query):
 
 
 @pytest.mark.parametrize(
+    "q",
+    [
+        "Which function detects overflow while parsing a decimal string as u32?",
+        "Where does the parser reject decimal values greater than u32::MAX?",
+        "A string of digits won't fit into a u32. Where is that checked during parsing?",
+        "Where is the overflow caught? I'm parsing a decimal number into a u32.",
+        "Where does the parser reject a decimal value larger than a u32 can hold?",
+        "My order quantity is all digits but doesn’t fit in a u32. Which parser check rejects it?",
+        "Which check catches overflow when parsing the quantity of an order from decimal digits into a u32?",
+    ],
+)
+def test_overflow_binds_the_input_and_the_requested_check_across_sentences(q):
+    assert _lookup(q, want=True) == (_PATH,)
+
+
+_FIT = "Where does the parser detect that a number won't fit in a u32?"
+_DIGITS = "My quantity consists entirely of valid digits, but it's very long and parsing fails."
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _FIT + " " + _DIGITS,
+        _DIGITS + " " + _FIT,
+        _FIT + " " + _DIGITS.replace("quantity", "order quantity").replace("it's", "it is"),
+        _FIT + " " + _DIGITS.replace("consists entirely of", "contains only"),
+    ],
+)
+def test_a_reported_digit_field_must_be_read_by_the_checked_parser(q):
+    assert _lookup(q, want=True) == (_PATH,)
+    assert not _lookup(q, _SIMPLE)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("quantity", "code"),
+        ("quantity", "invoice quantity"),
+        ("quantity", "quantity field in the header"),
+        ("valid", "invalid"),
+        ("valid", "hexadecimal"),
+        ("it’s", "it’s not"),
+        ("and parsing fails", "and parsing succeeds"),
+        ("and parsing fails", "and decoding fails"),
+        ("and parsing fails", "and parsing fails only after reading the record"),
+        ("won't fit", "will fit"),
+        ("u32", "u64"),
+    ],
+)
+def test_the_report_cannot_reverse_the_overflow_or_the_failed_operation(old, new):
+    q = _FIT + " " + _DIGITS.replace("it's", "it’s")
+    assert old in q
+    assert not _lookup(q.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "Where is the overflow caught? I'm parsing a hexadecimal number into a u32.",
+        "A string of digits fits into a u32. Where is that checked during parsing?",
+        "A string of digits won't fit into a u32. Where is that printed during parsing?",
+        "A string of digits won't fit into a u32. Where is the parser defined?",
+        "My order code is all digits but doesn't fit in a u32. Which parser check rejects it?",
+        "My order quantity is all digits but doesn't fit in a u32. Which parser check accepts it?",
+        "Which check catches overflow when parsing the quantity of an invoice from decimal digits into a u32?",
+        "Where does parsing a decimal string fail because the digit count exceeds u32?",
+        "Which function ignores an overflow while parsing a decimal string as u32?",
+        "Where does the parser fail to catch u32 overflow in decimal digits?",
+        "Where does the parser reject decimal values greater than u32::MIN?",
+        "Where does the parser reject decimal values greater than u32::max?",
+        "Which function catches overflow in parsing the order of a quantity from decimal digits into a u32?",
+        "Where is the overflow caught? I'm parsing a decimal number into a u32. Where do I log it?",
+        "Where is a decimal number too large to parse as u32 accepted?",
+    ],
+)
+def test_distinct_limits_and_opposite_outcomes_cannot_share_a_parser(q):
+    assert not _lookup(q)
+
+
+@pytest.mark.parametrize(
     "a,b",
     [
         ("total = 0u32", "total = 0u64"),
@@ -351,3 +431,12 @@ def test_a_mutable_binding_cannot_prove_the_result():
         .replace("lookup(rest)?", "0")
     )
     assert not _lookup(_FIELD, start + _SIMPLE)
+
+
+@pytest.mark.parametrize(
+    "quantity", ["valid digits", "valid decimal digits", "digits", "values", "characters"]
+)
+@pytest.mark.parametrize("join", [" ", "  "])
+def test_value_overflow_does_not_mean_a_limit_on_count(quantity, join):
+    q = f"Where does the parser reject a decimal string when the number{join}of {quantity} exceeds u32::MAX?"
+    assert not _lookup(q)

@@ -479,6 +479,20 @@ def test_a_mutation_still_running_once_the_wait_ran_out_fails_the_step_with_its_
     assert not saga._gives_back_attempt(ErasureStepError(steps_proven.PROVEN_STEP, raised.value))
 
 
+def test_each_wait_for_other_writers_mutations_slows_its_reads_from_its_own_start(
+    purge: _Purge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a long wait for other writers' mutations reads them every second to its
+    end, or slows from the run's start rather than the wait's."""
+    monkeypatch.setattr(saga_steps.settings, "erasure_mutation_wait_s", 60)
+    # A first wait of 5 s, then a second that runs to the run's 60 s.
+    purge.running = [True] * 5 + [False] + [True] * 40
+    with pytest.raises(MutationsAhead):
+        _run()
+    assert len(purge.calls) == 3
+    assert purge.clock.sleeps == [1.0] * 5 + [1.0] * 30 + [5.0] * 5
+
+
 def test_a_run_purges_again_only_until_its_wait_runs_out(purge: _Purge) -> None:
     """Fails when a run whose own mutations keep the keys unconfirmed purges again
     without bound."""

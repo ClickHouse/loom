@@ -55,12 +55,13 @@ Namespace invitations are copied for as long as the ClickHouse TTL keeps them, a
 their expiry, so a user's erasure still finds the ones that user made. Every unexpired
 revocation is copied, its text stored escaped so none is skipped, and the boot stops if a
 page's revocations did not all land. OAuth clients registered within 90 days, unexpired
-refresh grants and owed revocations are copied, then ClickHouse's partition of refresh
-grants is dropped, so no identity provider token sealed under a root a later reseal retires
-stays in ClickHouse. SCIM users are copied whole, deactivated and deleted ones too, their
-text stored escaped, since a deactivated row is what keeps an email with no account out; the
-boot stops if a page's users did not all land. ClickHouse-only reads and writes those tables
-in ClickHouse as before.
+refresh grants and owed revocations are copied, then ClickHouse's `session_refresh`
+partition, the sign-in sessions' refresh grants, is dropped, so no identity provider token
+sealed under a root a later reseal retires stays in ClickHouse; a public client's copied
+grants, which hold none, stay there until their TTL. SCIM users are copied whole,
+deactivated and deleted ones too, their text stored escaped, since a deactivated row is
+what keeps an email with no account out; the boot stops if a page's users did not all
+land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6837,7 +6838,8 @@ in ClickHouse as before.
      live conflict allowlist pairs and keeps the ClickHouse table (rule 440),
      `table_copied:revoked_tokens`, which copies every unexpired revocation,
      `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
-     owed revocations and drops ClickHouse's partition of refresh grants,
+     owed revocations and drops ClickHouse's `session_refresh` partition, the sign-in
+     sessions' refresh grants,
      `table_copied:scim_users`, which copies every SCIM user, deactivated and deleted ones
      too, `table_copied:sso_links`, which copies every single sign-on link, unlinked ones
      too, `table_copied:person_aliases`, which copies every person's email alias, removed
@@ -8947,7 +8949,7 @@ in ClickHouse as before.
      admit (`context.repositories_hidden`): those rollups, an export of a user or of a
      namespace list, `erasure.speaker_preview` across namespaces and the sagas
      `erasure.list` shows (`context.org_wide_read_hidden`), the speaker sagas
-     `erasure.status` serves (`speaker_authz.org_wide_view`) and the namespace-list sagas it
+     `erasure.status` serves (`org_view.org_wide_view`) and the namespace-list sagas it
      serves, decided by the names each holds (`context.org_wide_read_shows`), where N-1's
      export, speaker preview, legal hold list and hold waits show an org admin every
      repository. A repository there is a configured entry or a registry row whether or not
@@ -16967,7 +16969,7 @@ in ClickHouse as before.
      empties the copy and deletes those rows with its `generation` rows (rule 694),
      so the upgrade that follows copies every namespace again; one below 363 empties
      the trained centroids (rule 698). A build that runs migration 441 has no back-fill
-     and finds every copy complete (rule 881).
+     and finds every copy complete for the models the copies are for (rule 881).
 
 723. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
      N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
@@ -21498,15 +21500,18 @@ in ClickHouse as before.
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.
 
-881. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
-     reads it there** (`441_chunk_vectors_in_copy.sql`, no statement;
+881. **A document chunk's vector is stored in `loom.chunk_ivf` alone, outside an access
+     mirror and a derived shadow, once every replica reads it there**
+     (`441_chunk_vectors_in_copy.sql`, no statement;
      `vector_copy.VECTORS_IN_COPY_MIGRATION`): before it applies the migration, the
      runner copies, inside ClickHouse, the copy rows lacking for the chunks no erasure
-     stamped, a retired version's too, of every namespace that holds chunk vectors and
-     has no `ready` copy of their model (`prechecks.copy_backfill_complete`, which reads
-     the `copy/documents` rows N-1's back-fill writes, in Postgres under the Postgres
-     authority). A coded copy takes vectors of its codec's width alone, so a chunk vector
-     of another width, an earlier model's that no search of the serving model reads, is
+     stamped, a retired version's too, of every namespace but a derived shadow that holds
+     chunk vectors of a model the copies are for (the models the `ready` rows name, or
+     every model while none does) and has no `ready` copy of that model
+     (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's
+     back-fill writes, in Postgres under the Postgres authority). A coded copy takes
+     vectors of its codec's width alone, so a chunk vector of another width, an earlier
+     model's that no search of the serving model reads, is
      left out and counted in the run's output. An N-1 that writes copy rows serves on
      meanwhile, and a key its back-fill copies too is read once. An erasure N-1 runs
      waits for no statement of the fill, which records no start
@@ -21515,12 +21520,15 @@ in ClickHouse as before.
      copy step, the saga's final census, which counts `loom.chunk_ivf`, fails the saga on
      that row so its next run deletes it, and the census of `loom erasure-re-verify`
      counts one written after that. Only an unreleased build has the back-fill. From 1.4,
-     whose builds keep no copy, the runner copies every chunk vector, and nothing serves
-     meanwhile, so no chunk is written without its copy row and no erasure runs: the
-     first release after 1.4 is a full stop. N reads the vectors of every namespace but a
+     whose builds keep no copy, the runner copies every chunk vector no erasure stamped
+     that the copy can hold, a retired version's too, and nothing serves meanwhile, so no
+     chunk is written without its copy row and no erasure runs: the first release
+     after 1.4 is a full stop. N reads the vectors of every namespace but a
      derived shadow from the copy, whatever its row says, as N-1 reads every
      `ready` one (rule 878), and writes every copy row with no gate: N-1 writes and
-     erases the copy too. N stores a chunk of a namespace whose vector is in the copy
+     erases the copy too. One read of N is the exception: an access mirror's per-item
+     read ranks its chunks' own vectors, which a mirror keeps. N stores a chunk of a
+     namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
      shadow) with an empty `embedding` beside its width only while
      `instances.fleet_at_cached` says every live replica of every deployment runs
@@ -21533,10 +21541,11 @@ in ClickHouse as before.
      pads an empty one to the coded width (`placeholders.PAD_WHEN_CODED`). A copy of
      chunks N sends past the gate reads the vectors from the copy rows of the chunks it
      copies (`vector_copy.keyed_copy_sql`), which N-1 wrote too. An embedding rebuild
-     N-1 publishes leaves the copy empty, and N reads every namespace's vectors there,
-     so the upgrade keeps N-1 from running one past migration 441: the runner refuses
-     every migration while a model change is pending (`boot.migrations_fence`), and N
-     neither acknowledges a model change nor runs its steps until
+     N-1 publishes leaves the copy empty, and N reads the vectors of every namespace but
+     a derived shadow there, so the upgrade keeps N-1 from running one past migration
+     441: the runner refuses every migration while a model change is pending
+     (`boot.migrations_fence`), and N neither acknowledges a model change nor runs its
+     steps until
      `instances.fleet_at_cached` says every live replica runs migration 441
      (`provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
      for every participant, runs none once an N process enrolled, which it does before
@@ -21886,7 +21895,7 @@ in ClickHouse as before.
      index's graphs on every replica and records each replica that answered under
      `warm`, and N's search reads a graph only while every replica has an entry newer
      than its start
-     ([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). N-1
+     ([warm-up](../features/document-vector-search.md#warm-up-and-fallback)). N-1
      ignores `warm`, keeps it when it writes the row again from the detail it read, and
      reads a graph whenever the row is `ready`, as before. A `ready` row with no `warm`
      entries, as every row is before the first pass on N, is read by N's searches as
@@ -23468,8 +23477,172 @@ in ClickHouse as before.
      `tests/unit/test_correction_plan.py` and `tests/unit/test_run_ledger.py` check N's
      side; the mixed-version gate does not check this rule.
 
-956. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
-     (Postgres migration `183_memory_deliveries_vectors_follow.sql` adds a column; no wire
+956. **A person's kept version stands beside the shared one only once every live build
+     leaves it there** (`477_kept_sides_gate.sql`, a migration with no statement;
+     `label_scope.KEPT_SIDES_MIGRATION`, a fourth mark `labels.per_item_ready` reads). N
+     stores a kept write beside the version every other reader of its key reads, filed
+     under its person's `user_id` when the request named another, and no write, delete or
+     copy of N's removes that kept version in passing. N-1, a build at migration 463 or
+     above and below 477, reads a kept version beside a shared one as its key's other
+     version: its `memory.set`, `knowledge.upsert`, `working_memory.set`, deletes and
+     copies served the shared version remove it, and its working-memory read serves a
+     block's newest row, a tombstone included. So N refuses every write that per-item
+     reads attribute 503 `OVERLOADED`, reason `rollout_incomplete`, storing nothing, until
+     `machines.fleet_at` says every live process runs migration 477, and no kept version
+     beside a shared one is stored while N-1 serves. A write N serves that per-item reads
+     do not attribute leaves a kept version an older build stored live beside the row it
+     writes; N-1's next write or delete served the shared version removes it, as N-1 would
+     have with that first write. N-1 ignores `per_item_outcome` on `memory.update_by_id`
+     and names it in `ignored_args`, so a share sent to N-1 is a revision that keeps the
+     row kept. N-1 answers no `withheld.shared_unchanged`, which N's clients read as
+     absent, and never answers 422 `kept_beside_shared` or `row_key_held`, or 503
+     `label_state_unavailable`. Since N-1 would remove them, a rollback below migration
+     477 is refused by `loom doctor --rollback-to` while a live kept version in a shadow
+     stands beside a live row of its target under the same row key, and under the
+     Postgres memory authority while any label set holds a kept entry
+     (`rollback_kept_sides`). `tests/unit/test_per_item_ready.py` and
+     `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+957. **A public client gets a rotating refresh token once every process can find one**
+     (`478_oauth_state_consent.sql`, a new column; `oauth.PUBLIC_REFRESH_MIGRATION`). N
+     saves a public client's refresh grant under the record type
+     `public_delegation_refresh`, never `session_refresh`, with the consent it was issued
+     under in the `consent_id` column the migration adds to `loom.oauth_state`
+     (`183_oauth_state_consent.sql` under the Postgres authority), and names the session
+     among the `parents` of each of the session's access tokens. N-1 reads refresh grants
+     of `session_refresh` alone: it would answer such a token's refresh `invalid_grant`
+     before anything is spent, and its logout and its replay check would find no grant and
+     end nothing, leaving the session refreshing on N. So N's code grant answers a public
+     client the access token alone, naming no session, as N-1 does, until
+     `instances.fleet_at_cached` says every live process runs migration 478, and the client
+     authorizes again for each token meanwhile. N's refresh of such a grant answers 503
+     `temporarily_unavailable` with `Retry-After: 30`, spending nothing, whenever that
+     check fails again, as while an N-1 replica serves during a rollback. N refuses a
+     token whose consent was revoked 401 `delegation_required` and a public client's read
+     under another person's audience 403 `audience_not_permitted`, and adds `client_kind`
+     to `/v1/whoami` on a delegation token; N-1 refuses the first `revoked`, serves the
+     second narrowed to that person's reach, as for any bot, and sends no `client_kind`.
+     `consent_id` defaults to `''`, N writes it on these grants alone, and N-1 never reads
+     it. Under the Postgres authority
+     the one-time copy carries these grants with their consent, and drops ClickHouse's
+     `session_refresh` partition alone, so a public client's grants stay there until their
+     TTL; nothing reads them there. A rollback needs no step: N stops refreshing these
+     grants once an N-1 replica serves, N-1 neither reads nor refreshes them, each lapses
+     within 30 days, and the clients authorize again for each token.
+     `tests/unit/test_oauth_public_client_refresh.py` checks both gates,
+     `tests/unit/test_oauth_store_delegation.py` and
+     `tests/unit/test_revocations_oauth_state_pg.py` the record type and the column on
+     either store; the mixed-version gate does not check this rule.
+
+958. **An answer's decision citations carry their version's state, and the answer their
+     change histories** (no migration, nothing stored): N offers `memory.chain` to the
+     assistant, reads a `memory.history` row of a decision as that version of it, and
+     verifies a memory citation of a chain seed's version. N's `assistant.ask` output,
+     whole chat response and `loom.citations` event carry `decision_history`, and a
+     decision citation `decision.state`. An N-1 replica offers no `memory.chain`, gives a
+     citation that only a history row holds no `decision`, and sends neither field. An
+     answer runs on one replica, so its histories only name citations that replica sent.
+     A client reads an answer as the replica that served it wrote it: the Python and
+     TypeScript SDK readers of N read a missing `decision_history` as empty and a missing
+     `state` as '', and older readers ignore both. A rollback needs no step.
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's readers against both shapes; the mixed-version gate does not check this
+     rule.
+
+959. **A memory copy row takes its namespace's band** (no migration; `band` is a column
+     of `469_memory_ivf.sql`): N's memory `ivf` build gives a namespace's copy a band at
+     its first training and records it in the namespace's `band` or `band/memory/chunks`
+     row of `loom.memory_vector_state`, and N's writes, fill and moves file the
+     namespace's rows under it
+     ([the memory coded copies](clickhouse.md#the-memory-coded-copies)). N-1 files every
+     row with `band` 0 and reads no `band` row; its build's moves keep each row's band,
+     and delete a moved row's former row by its cluster and key, a cluster outside the
+     generation's ids, so the delete never takes a row N moved into the band. Every read
+     of either build names `(org, namespace, embedding_model, scope, set_id)` and the
+     clusters, never the band, so it reads the same rows whichever band holds them, and
+     N's next move takes a row N-1 filed in band 0 into the band. After a rollback,
+     N-1's sweep deletes the rows of a namespace that left `ivf` and keeps its `band`
+     row; N's next sweep empties that row, since it walks the namespaces that hold a
+     band too. `tests/unit/test_memory_ivf_phases.py` and
+     `tests/unit/test_memory_copy_statements.py` check N's side; the mixed-version gate
+     does not check this rule: it runs every build with its workers off.
+
+960. **A large document namespace's coded copy is clustered for its graph, and a
+     namespace admin chooses what a search reads while its graph cannot serve** (no
+     migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire
+     change: `knowledge.vector_search_set` takes `fallback` and no longer needs
+     `method`, and its status and dry run answer `fallback` and `fallback_cost`): N
+     clusters the coded copy of a document namespace whose graph is asked for (set to
+     `hnsw`, or the class default's once the build's discovery or a set of the class
+     default asked for it) once the copy counts `vector_method_threshold_documents`
+     rows. The clusters build keeps its progress in the `clusters` row, since the graph
+     build holds the `build` row, and names its generation in the `generation` row as
+     for an `ivf` namespace. A graph that serves when that build is first queued keeps
+     serving until a generation passes its recall check, through every later reset and
+     rebuild: the build's first row says so (`graph_kept`), and every later write of the
+     row keeps it. With no `clusters` row N serves the graph as N-1 does. So a graph
+     that served on N-1 keeps serving on N, and until its clusters pass their check a
+     search the graph cannot serve reads the whole copy, as on N-1. A graph that never
+     served before its namespace's first clusters build was queued waits once ready: N
+     serves the class's scan of the copy, codes first, until the clusters pass their
+     check, so answers stay correct and each search costs CPU in proportion to the
+     copy's rows. Every such build begins in N's first index pass and takes a slot
+     of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and of
+     `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` (1), the queued ones oldest first; one
+     lasts a training, a rewrite of every copy row in batches of at most 4,096 rows and
+     4,194,304 vector values (about 540 batches for the default threshold's 2.2 million
+     rows at 1,024 dimensions, 1,600 at 3,072) with at most 8 of its deletes unapplied,
+     and the recall check, and a failed check leaves the copy unclustered for a day
+     before the build begins again. No operator step is needed; a deployment with many
+     such namespaces can raise both bounds before the upgrade so the builds run side by
+     side, and lower them once no build waits queued
+     (`loom.vector_index.builds_waiting{state="queued"}`). N-1 reads neither the
+     `clusters` nor the `fallback` row: it serves such a graph once it is ready and
+     reads the whole copy where the graph cannot serve, which answers the same rows
+     more slowly. N files a graph namespace's new copy rows into its clusters; N-1's
+     writers put them in the fresh tier, which every clustered read probes and the
+     upkeep assigns. An erasure through N-1 resets the namespace, which begins N's
+     clusters build again with its `graph_kept`, and re-centres a generation the
+     clusters serve, since it reads every `generation` row whatever the method; it does
+     not delete the generation of a clusters build under way, which stays until that
+     build's next serve prunes it, and waits out the fill batches of the `build` row
+     alone: a clusters batch N began before the reset may finish after it, and the next
+     one stops at the reset. N-1 names `fallback` in `ignored_args` and refuses a
+     set without `method`; N's CLI and dashboard send no change after a dry run whose
+     answer names `fallback` ignored. A rollback needs no step: the rows and
+     generations stay, and N-1 reads none of them but the `generation` row.
+     `tests/unit/test_vector_methods_gate.py` checks N's reading of the rows, and the
+     mixed-version gate does not check this rule.
+
+961. **A decision is read by the class its own record stores as well as by its writer's
+     row** (no migration, nothing stored). On N a decision row (`decision.precedents`, the
+     precedents of `question.ask`, `memory.chain`'s seed decision, `run.get` and the runs
+     of `code.why`, `code.catch_up` and `code.review_brief`), a row of
+     `decision.review_queue` and a question's `answer` name the copied class of the
+     writer's live row at the key and, where the record their text is read from stores a
+     class, of that record too. So a version a copy wrote names its copied class on N
+     after a write in Loom replaced its writer's row, and N fences its text over MCP; N-1
+     names the row's class alone, `""` for such a version. For a question such a version
+     settled, the `next` of N's `question.ask` says its `answer.label` is read as data,
+     where N-1's says to act on it. N reads a record that stores no class by its writer's
+     row alone, as N-1 does, and one with no writer's row as rule 931 says. N's
+     `context.pack` fences its decisions section in `rendered`, and marks it `copied` in
+     `section_meta`, when a line prints a record, read at its hit's key, that stores a
+     copied class or one N does not know, or that stores none and whose writer's row at
+     the key stores a copied class, none or one N does not know, is missing or cannot be
+     read; N-1 fences that section by its hits' classes and its check lines alone. Each
+     process fences its own answers, so while both builds serve, the same call reads that
+     text fenced from N and as written from N-1. Over HTTP both serve a decision row's, a
+     queue row's and an answer's text as stored, with the class N names and N-1 does not.
+     N reads the `source_class` its record statements already select and writes nothing
+     N-1 does not, so nothing stored differs and a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_review_queue_rows.py` and
+     `tests/unit/test_context_pack_copied.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+962. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
+     (Postgres migration `184_memory_deliveries_vectors_follow.sql` adds a column; no wire
      change). N commits the row of a write that `set_after_answer` takes owing its search
      document, with no vectors staged, marks its delivery `vectors_follow`, and answers
      `conflict_verdict` `pending`; the step after the answer embeds the row, stores its

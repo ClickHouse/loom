@@ -28,7 +28,7 @@ from server.core.errors import (
 from server.core.refusals import REFUSALS, REFUSALS_BY_REASON, Refusal
 from server.settings import settings
 from server.transport.mcp_config import TOOL_EXEC_FAILED
-from server.transport.mcp_refusals import CONSENT_STEP, classify_tool_errors
+from server.transport.mcp_refusals import classify_tool_errors
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
 
 CONSENT_LINK = "https://loom.example/consent/abc"
@@ -330,16 +330,27 @@ def test_each_4xx_refusal_is_a_tool_result_with_its_reason_and_step(
 def test_a_401_refusal_stays_a_transport_error_and_no_part_holds_the_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The step names no `consent_link` either: the row's step shows a link the answer
-    leaves out."""
+    """The JSON-RPC error MCP serves for `delegation_required` holds neither the link nor
+    the row's step, which shows a link the answer leaves out: its data names a step that
+    holds without the link, and its message says the same."""
     row = REFUSALS_BY_REASON["delegation_required"]
     out = _mcp_answer(monkeypatch, _refusal(row))
     assert "result" not in out
-    assert f"({row.reason})" in out["error"]["message"]
-    assert CONSENT_LINK not in json.dumps(out["error"])
-    assert "consent_link" not in out["error"]["data"]
-    assert out["error"]["data"]["next_step"] == CONSENT_STEP
-    assert "consent_link" not in CONSENT_STEP
+    error = out["error"]
+    step = "Ask the person the call acts for to consent again, then retry."
+    assert {k: v for k, v in error["data"].items() if k != "request_id"} == {
+        "code": "AUTH_INVALID",
+        "message": "refused",
+        "reason": "delegation_required",
+        "next_step": step,
+        "status": 401,
+        "category": "auth",
+        "retryable": False,
+        "op": PATH.removeprefix("/v1/"),
+        "tool": TOOL,
+    }
+    assert f"AUTH_INVALID (delegation_required): refused Next: {step}" in error["message"]
+    assert "consent_link" not in json.dumps(error) and CONSENT_LINK not in json.dumps(error)
 
 
 def test_a_503_refusal_is_a_transport_error_with_its_reason_and_step(

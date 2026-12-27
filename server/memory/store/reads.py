@@ -596,7 +596,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
     if label.reads_labels or own_actor:
         # A capped shadow's head is judged by its entries too (`label_scope.admits`).
         entries = "argMax(input_namespaces, version) AS input_namespaces"
-        columns = f", {label_scope.NEWEST_LABEL}, {entries}"
+        columns = f", {label_scope.newest_label()}, {entries}"
     if own_actor or label.own_only:
         columns += ", argMax(actor, version) AS actor"
     return f"""
@@ -2809,6 +2809,58 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+def _one_version_per_key(
+    label: LabelScope, identity: Identity, scope: ReadFilters, params: dict[str, Any]
+) -> list[str]:
+    """The condition `list_by_namespace` and `count_by_namespace` share that keeps one live
+    version of a key under an identity where the request may read two: a person's kept
+    version under the target's shadow and the shared one. A key with a live version of a
+    kept set the request reads (`label_scope.kept_read`; of any set, in a shadow whose sets
+    were read short) keeps the version `get_by_key` serves (`WILDCARD_KEY_ORDER`), picked
+    among its live versions before any filter, and the other is left out. Every other row
+    passes, a deleted one too. No condition for a request that reads no kept set."""
+    kept = label_scope.kept_read(label, identity.namespace)
+    if kept is not None and not kept:
+        return []
+    keyed = [
+        "org = {org:String}",
+        label_scope.namespaces_sql(label, params),
+        "status != 'rejected'",
+        "tombstoned_at IS NULL",
+        f"(memory_key, agent, user_id, session_id) IN ({_kept_keys(identity, kept, params)})",
+    ]
+    _identity_where(identity, keyed, params)
+    keyed.extend(scope_where(scope, params))
+    # Each name holds one row of a key under an identity, so past the version served a
+    # key has at most one live version: the one left out.
+    return [
+        "(tombstoned_at IS NOT NULL"
+        " OR (namespace, memory_key, agent, user_id, session_id, version) NOT IN ("
+        " SELECT namespace, memory_key, agent, user_id, session_id, version"
+        f" FROM loom.memory FINAL WHERE {' AND '.join(keyed)}"
+        f" ORDER BY {WILDCARD_KEY_ORDER}"
+        " LIMIT 1, 1 BY memory_key, agent, user_id, session_id))"
+    ]
+
+
+def _kept_keys(identity: Identity, kept: frozenset[int] | None, params: dict[str, Any]) -> str:
+    """The identity and key of each live version under the target's shadow whose label set
+    `kept` holds (any set when None: the shadow's sets were read short), for
+    `_one_version_per_key`: it picks the keys that keep one version and serves no row, so a
+    row it reads past the request's condition only leaves out a version that condition
+    admits."""
+    held = ["org = {org:String}", "namespace = {kv_shadow:String}", "tombstoned_at IS NULL"]
+    params["kv_shadow"] = shadow_of(identity.namespace)
+    if kept is not None:
+        held.append("label_set_id IN {kv_sets:Array(UInt64)}")
+        params["kv_sets"] = sorted(kept)
+    _identity_where(identity, held, params)
+    return (
+        "SELECT memory_key, agent, user_id, session_id FROM loom.memory FINAL"
+        f" WHERE {' AND '.join(held)}"
+    )
+
+
 # A deleted row, or one past an expiry that deletes it, which the sweep has not reached yet:
 # `expiry.awaits_delete` over the row.
 _DELETED_SQL = (
@@ -2913,6 +2965,9 @@ async def list_by_namespace(
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
+    A key the request reads two live versions of under one identity, a person's kept
+    version and the shared one, lists the one memory.get serves (`_one_version_per_key`).
+
     Filters:
       - memory_type: exact match (e.g. "preference", "procedural")
       - pinned_only: only rows where pinned=1
@@ -2997,6 +3052,7 @@ async def list_by_namespace(
         params["repo_tags"] = list(repo_tags)
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
+    where.extend(_one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,
@@ -3262,7 +3318,9 @@ async def live_keys(
     """The identity and key of every row memory.list serves with every identity at "*" and
     superseded and duplicate rows included, as one statement reads them, under the same
     label scope: no deleted row, no rejected row and no proposed row, which is on trial.
-    At most `limit` + 1, so a caller can tell it was cut."""
+    A key live under both names of one identity (a person's kept version beside the shared
+    one) is named once, as the list serves one of them. At most `limit` + 1, so a caller
+    can tell it was cut."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
@@ -3281,6 +3339,7 @@ async def live_keys(
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY agent, user_id, session_id, memory_key
+        LIMIT 1 BY agent, user_id, session_id, memory_key
         LIMIT {{limit:UInt32}}
         """,
         params=params,
@@ -3358,6 +3417,7 @@ async def count_by_namespace(
         where.append("status != 'proposed'")  # as list_by_namespace
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
+    where.extend(_one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,

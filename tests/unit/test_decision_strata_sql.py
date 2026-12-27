@@ -471,9 +471,9 @@ async def test_a_draw_follows_no_link_the_readers_label_condition_leaves_out(
 async def test_a_draw_follows_a_decision_relation_only_as_decision_lineage_stated_it(
     hiding: LocalCH, monkeypatch: pytest.MonkeyPatch, as_principal: Callable[..., None]
 ) -> None:
-    """Fails when a draw joins to a sampled document's set a document that a row stored
-    under a decision relation's name by another writer names, which no link read serves:
-    its set would take a document no read links."""
+    """Fails when a draw joins a document to a sampled document's set through a link
+    another writer stored under a decision relation's name, which no link read serves: its
+    set would take a document no read links."""
     reserved = sorted(relations.reserved_spellings())[0]
     local = LocalCH(
         ddl("documents"),

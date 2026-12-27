@@ -56,8 +56,8 @@ from server.core.ch_names import database
 from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
+from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -203,8 +203,8 @@ def _ivf_served_in(scope: str, *, routed: bool) -> str:
     copy read as one cluster sending no such read (`memory_vector_leg._peer_copy_rows`).
     It reads no `method` or `reset` row: a namespace whose method left `ivf`, or whose
     reset began a new build, counts until its `build` row changes. Nor does it read the
-    memory index budget: at `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` 0 the server scans in
-    place of all three copy reads, and the tool still probes them."""
+    memory index budget: at `vector_index_memory_budget_bytes` 0 the server sends none of
+    the three copy reads, and `Probe.copy_reads` names each `not sent`."""
     of = methods.build_scope("memory", scope)
     build = methods.slot("build", "memory", of)
     generation = methods.slot("generation", "memory", of)
@@ -866,13 +866,16 @@ class Probe:
         in force: for fact_leg's statement (`_candidate_count`), for memory_chunk_leg's
         stage 1 (`_chunk_count`) and for a write's conflict check of
         memory_conflict_candidates_max candidates (`_peer_count`). Where the server scans
-        instead and sends no copy read, the read is left out and `unsent` says why."""
+        instead and sends no copy read, the read is left out and `unsent` says why: each
+        of the three while the indexes are switched off (`budget.switched_off`)."""
         from server.memory.app.retrieval.memory_vector_leg import (
             _candidate_count,
             _chunk_count,
             _peer_count,
         )
 
+        off = budget.switched_off()
+        budget_reason = "vector_index_memory_budget_bytes 0 turns every index off"
         ceiling = f"vector_index_candidate_ceiling {int(settings.vector_index_candidate_ceiling)}"
         facts = reads["fact_leg"][0].limit
         chunks = reads["memory_chunk_leg"][0].limit
@@ -894,9 +897,9 @@ class Probe:
                 f"memory_conflict_candidates_max {conflict} passes half {ceiling}",
             ),
         ):
-            if rows is None:
+            if off or rows is None:
                 reads[name] = []
-                self.unsent[name] = reason
+                self.unsent[name] = budget_reason if off else reason
             else:
                 reads[name] = [dataclasses.replace(reads[name][0], limit=rows)]
 
