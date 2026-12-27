@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import posixpath
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,6 +33,7 @@ from server.code.domain.extract.lang_go import (
     go_import_aliases,
     go_struct_fields,
 )
+from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import ParsedFile, node_text
 
@@ -158,11 +160,23 @@ def _factory_receivers(
     return sites
 
 
-def unique_local_methods(pf: ParsedFile) -> set[tuple[str, str]]:
-    """The resolver already binds a sole same-file function with higher confidence."""
+def unique_local_method_at(pf: ParsedFile) -> Callable[[int, tuple[str, str]], bool]:
+    """The resolver skips the caller before binding a sole same-file function at 1.0."""
     local = [s for s in pf.symbols if s.kind == "function"]
     names = Counter(s.name for s in local)
-    return {(s.qualified_name, s.id) for s in local if names[s.name] == 1}
+    functions = {(s.qualified_name, s.id): s.name for s in local}
+    caller_at = last_span_at([(s.start_line, s.end_line, s) for s in local])
+
+    def direct(line: int, key: tuple[str, str]) -> bool:
+        name = functions.get(key)
+        if not name:
+            return False
+        caller = caller_at(line)
+        if caller and caller.qualified_name == key[0]:
+            return False
+        return names[name] - int(caller is not None and caller.name == name) == 1
+
+    return direct
 
 
 def verified_method_keys(pf: ParsedFile, rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -221,11 +235,13 @@ def factory_receivers(
     for method in {name for _, t, name in sites.values() if t}:
         for sid, qn, kind in table.get(method, ()):
             targets[qn] = sid if kind == "function" and qn not in targets else ""
-    direct = unique_local_methods(pf)
+    if not targets:
+        return {}
+    direct = unique_local_method_at(pf)
     candidates = {}
     for line, (callee, result, method) in sites.items():
         qn = f"{own}::{result}::{method}"
-        if result and (found := targets.get(qn)) and (qn, found) not in direct:
+        if result and (found := targets.get(qn)) and not direct(line, (qn, found)):
             candidates[line, callee + "()"] = result, (qn, found)
     return candidates
 

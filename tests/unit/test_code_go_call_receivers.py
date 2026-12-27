@@ -739,7 +739,10 @@ func (p Printer) Next() *Page {return nil}
 
 @pytest.mark.parametrize("sibling", [False, True])
 @pytest.mark.parametrize("competing", [False, True])
-async def test_existing_direct_factory_method_keeps_its_confidence(monkeypatch, sibling, competing):
+@pytest.mark.parametrize("wrapper", ["Print", "Flush"])
+async def test_existing_direct_factory_method_keeps_its_confidence(
+    monkeypatch, sibling, competing, wrapper
+):
     from server.code.app.index import ingest_edges
 
     files = {
@@ -752,6 +755,7 @@ func (p Printer) Next() *Page{return nil}
 func (Page) Flush() {}
 """,
     }
+    files["printer.go"] = files["printer.go"].replace(b"Print()", wrapper.encode() + b"()")
     if sibling:
         files["sheet.go"] = b"package print\ntype Sheet struct{}\nfunc (Sheet) Flush(){}\n"
     if competing:
