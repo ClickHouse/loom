@@ -130,6 +130,7 @@ def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str]]:
         structure = [" ".join(line.split()) for line in structs.get(typename, "").splitlines()]
         if (
             name != r.name
+            or receiver == "strings"
             or not typename.endswith("::" + owner)
             or not structure
             or structure[0] != "type " + owner + " struct {"

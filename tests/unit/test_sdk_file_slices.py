@@ -253,3 +253,13 @@ def test_an_unverified_branch_or_setup_cannot_establish_the_match(old, new):
     catalog, sources = _files(_DISPATCH.replace(old, new))
     local = catalog.with_sources(sources, expected_commit=_HEAD)
     assert local and not local.shortlist(_ASK, expected_commit=_HEAD)
+
+
+def test_the_receiver_cannot_shadow_the_delimiter_package():
+    source = _SOURCE.replace("func (m *pathMatcher)", "func (strings *pathMatcher)").replace(
+        " m.", " strings."
+    )
+    catalog, sources = _files(source)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local is not None
+    assert not local.shortlist(_ASK, expected_commit=_HEAD)
