@@ -765,15 +765,15 @@ async def flip(run: Mover, flipping: dict[str, Any]) -> dict[str, Any]:
     """Steps 9a (after the router's flip), 9b, 9c, the anchor, 9d and 10, each one a
     re-run finds done or does again, once C1 no longer serves the org."""
     await require_sealed(run)
-    await write_registry(run, flipping["org_row"])
-    await _raise_task_seq(run)
-    switched = await switch(run)
+    await write_registry(run.cells, run.ident, flipping["org_row"])
+    await raise_task_seq(run.cells, run.org)
+    switched = await switch(run.cells, run.ident)
     run.pause.stop()
-    await _move_in(run)
+    await move_in(run.cells, run.ident)
     flipped = await run.directory.call(
         "POST", f"/{run.ident.move_id}/flipped", {"owner": run.ident.owner}
     )
-    await _moved(run, flipping["peer_host"])
+    await moved(run.cells, run.ident, flipping["peer_host"])
     return {"switched": switched, "state": flipped["state"]}
 
 
@@ -795,23 +795,25 @@ async def require_sealed(run: Mover) -> None:
         )
 
 
-async def write_registry(run: Mover, org_row: dict[str, Any]) -> None:
+async def write_registry(
+    cells: cell_move.Cells, ident: cell_move_copy.Move, org_row: dict[str, Any]
+) -> None:
     """9a at C2: the org's directory row, as the router answered the flip, written into
     C2's `loom.orgs` under C2's row lock, so an abort that took C2's row first leaves no
     registry row behind it. Nothing once 9c has committed. The seq lock comes first, as
     every writer of a tenancy row takes it before the row's lock."""
     from server.identity.store import org_replica
 
-    conn, org = run.cells.target_pg, run.org
+    conn, org = cells.target_pg, ident.org
     async with conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", org_registry.ORGS_SEQ_LOCK)
         found = await conn.fetchrow(
             "SELECT state, move_id, owner FROM loom.tenancy WHERE org = $1 FOR UPDATE", org
         )
-        if found is not None and found["move_id"] == run.ident.move_id:
+        if found is not None and found["move_id"] == ident.move_id:
             if found["state"] == org_move.HELD:
                 return
-            if found["state"] == "incoming" and found["owner"] == run.ident.owner:
+            if found["state"] == "incoming" and found["owner"] == ident.owner:
                 await org_replica.write_rows(conn, [org_replica.stored(org_row)])
                 return
         raise Blocked(
@@ -820,32 +822,34 @@ async def write_registry(run: Mover, org_row: dict[str, Any]) -> None:
         )
 
 
-async def _raise_task_seq(run: Mover) -> None:
+async def raise_task_seq(cells: cell_move.Cells, org: str) -> None:
     """9b: C2's task stamps above every copied version and event seq of the org."""
     from server.tasks.store import pg_tasks
 
     floor = int(
-        await run.cells.target_pg.fetchval(
-            "SELECT coalesce(max(version), 0) FROM loom.tasks WHERE org = $1", run.org
+        await cells.target_pg.fetchval(
+            "SELECT coalesce(max(version), 0) FROM loom.tasks WHERE org = $1", org
         )
     )
-    loom_db = ch_names.quote(run.cells.databases().target["loom"])
-    events = await run.cells.target_ch.query_all(
+    loom_db = ch_names.quote(cells.databases().target["loom"])
+    events = await cells.target_ch.query_all(
         f"SELECT max(seq) AS s FROM {loom_db}.task_events WHERE org = {{org:String}}",
-        {"org": run.org},
+        {"org": org},
     )
     if events and events[0]["s"] is not None:
         floor = max(floor, int(events[0]["s"]))
-    await run.cells.target_pg.fetchval(pg_tasks.RAISE_SEQ, floor)
+    await cells.target_pg.fetchval(pg_tasks.RAISE_SEQ, floor)
 
 
-async def switch(run: Mover) -> bool:
+async def switch(
+    cells: cell_move.Cells, ident: cell_move_copy.Move, frm: tuple[str, ...] = ("incoming",)
+) -> bool:
     """9c: one C2 transaction, once every C2 reader row acknowledges the org's registry
-    row: C2's row `held`, the org's cache generations bumped. False when a re-run finds it
-    done."""
-    conn, org = run.cells.target_pg, run.org
+    row: C2's row `held` from a state of `frm`, the org's cache generations bumped. False
+    when a re-run finds it done."""
+    conn, org = cells.target_pg, ident.org
     found = await _row(conn, org)
-    if found["state"] == org_move.HELD and found["move_id"] == run.ident.move_id:
+    if found["state"] == org_move.HELD and found["move_id"] == ident.move_id:
         return False
     said = 0.0
     while True:
@@ -860,17 +864,18 @@ async def switch(run: Mover) -> bool:
                 status = await conn.execute(
                     "UPDATE loom.tenancy SET state = 'held', peer_cell = $3, peer_host = NULL, "
                     "source_residue = true, change_seq = $1, state_at = now() "
-                    "WHERE org = $2 AND state = 'incoming' AND move_id = $4 AND owner = $5",
+                    "WHERE org = $2 AND state = ANY($6::text[]) AND move_id = $4 AND owner = $5",
                     seq,
                     org,
-                    str(run.cells.source.cell),
-                    run.ident.move_id,
-                    run.ident.owner,
+                    str(cells.source.cell),
+                    ident.move_id,
+                    ident.owner,
+                    list(frm),
                 )
                 if status != "UPDATE 1":
                     raise Blocked(
-                        f"C2's row of {org!r} is no longer `incoming` under this run: an abort "
-                        "or another run took it; read `loom cell move status`"
+                        f"C2's row of {org!r} is no longer {' or '.join(frm)} under this run: an "
+                        "abort or another run took it; read `loom cell move status`"
                     )
                 notices = await pg_generations.bump(conn, org, FLIP_GENERATIONS)
                 break
@@ -883,48 +888,53 @@ async def switch(run: Mover) -> bool:
     return True
 
 
-async def _move_in(run: Mover) -> None:
+async def move_in(cells: cell_move.Cells, ident: cell_move_copy.Move) -> None:
     """An `org.move_in` row in C2's audit trail of the org, naming the move and C1, written
     once."""
     from server.observability import audit
 
-    loom_db = ch_names.quote(run.cells.databases().target["loom"])
-    found = await run.cells.target_ch.query_all(
+    loom_db = ch_names.quote(cells.databases().target["loom"])
+    found = await cells.target_ch.query_all(
         f"SELECT count() AS n FROM {loom_db}.audit_log WHERE org = {{org:String}} "
         "AND event_type = {e:String} AND request_id = {m:String}",
-        {"org": run.org, "e": MOVE_IN, "m": run.ident.move_id},
+        {"org": ident.org, "e": MOVE_IN, "m": ident.move_id},
     )
     if found and int(found[0]["n"]):
         return
     await audit.emit_strict(
         MOVE_IN,
-        org=run.org,
+        org=ident.org,
         namespace="-",
-        actor=f"cli:cell move {run.ident.move_id}",
-        subject={"move_id": run.ident.move_id, "from_cell": str(run.cells.source.cell)},
-        request_id=run.ident.move_id,
-        ch=run.cells.target_ch,
+        actor=f"cli:cell move {ident.move_id}",
+        subject={"move_id": ident.move_id, "from_cell": str(cells.source.cell)},
+        request_id=ident.move_id,
+        ch=cells.target_ch,
     )
 
 
-async def _moved(run: Mover, peer_host: str) -> None:
-    """10: C1's row `sealed -> moved`, naming C2 and the org's host there; Blocked when
-    the row is neither `sealed` nor already `moved` under the move."""
+async def moved(
+    cells: cell_move.Cells,
+    ident: cell_move_copy.Move,
+    peer_host: str,
+    frm: tuple[str, ...] = ("sealed",),
+) -> None:
+    """10: C1's row from a state of `frm` to `moved`, naming C2 and the org's host there;
+    Blocked when the row is neither of `frm` nor already `moved` under the move."""
     seq = await write_state(
-        run.cells.source_pg,
-        run.org,
-        run.ident.move_id,
-        run.ident.owner,
-        ("sealed",),
+        cells.source_pg,
+        ident.org,
+        ident.move_id,
+        ident.owner,
+        frm,
         "moved",
         {"peer_cell": settings.cell, "peer_host": peer_host},
     )
     if seq is None:
-        found = await _row(run.cells.source_pg, run.org)
-        if found is None or found["move_id"] != run.ident.move_id or found["state"] != "moved":
+        found = await _row(cells.source_pg, ident.org)
+        if found is None or found["move_id"] != ident.move_id or found["state"] != "moved":
             state = "no row" if found is None else f"{found['state']} under {found['move_id']}"
             raise Blocked(
-                f"the org flipped to C2, but C1's row of {run.org!r} is {state}, not sealed "
+                f"the org flipped to C2, but C1's row of {ident.org!r} is {state}, not sealed "
                 "by this move: C1 may serve it beside C2 until an operator settles that row"
             )
 
@@ -1067,7 +1077,7 @@ async def finish(run: Mover, state: str) -> dict[str, Any]:
     path = f"/{run.ident.move_id}"
     if state == "flipped":
         found = await run.directory.call("GET", f"{path}/org")
-        await _moved(run, found["peer_host"])
+        await moved(run.cells, run.ident, found["peer_host"])
         return {"state": "flipped"}
     flipping = await run.directory.call("POST", f"{path}/flipping", {"owner": run.ident.owner})
     return await flip(run, flipping)

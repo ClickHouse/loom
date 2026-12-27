@@ -26242,6 +26242,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no operation. No stored row changes, so a rollback needs no step: N-1's pass counts
       the newest versions' writers. `tests/unit/test_live_promotion_pass.py` checks N's
       side, and the mixed-version gate does not check this rule.
+1049. **A cell a move touched, and a router that recorded a move or a retired cell, never
+      runs a build before the moves' readers** (`org_move.READER_MIGRATION`, migration
+      `502_org_move_readers.sql`, and router migrations `013_org_moves.sql` and
+      `014_org_move_removal.sql`): a build before them reads every `loom.tenancy` row as
+      held, so on a cell holding a row that is not `held`, or a row a move names, it would
+      serve an org the cell has sealed, moved away or not yet taken in; and a router before
+      them neither keeps a move's cells to one move nor reads a `retired` cell. Each step of
+      a move that writes a state is refused while a live process of either cell runs a build
+      before the reader migration, and `loom cell move remove`, `recover` and
+      `loom cell restore` read the move's records only through the router's routes of this
+      build. The floor is permanent: removal leaves the source's row `moved` and an abort
+      the target's, both kept for good, so no cell a move touched, and no router that
+      recorded a move, runs an earlier build again. The mixed-version gate does not check
+      this rule: it boots no cell.
 
 1049. **A rolling source mines once an admin turns mining on, and its decisions purge with
       the window, confirmed or not** (`515_rolling_mining_gate.sql`, no statement;

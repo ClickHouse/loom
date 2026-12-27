@@ -10,6 +10,12 @@ the move `open`, both `move_cells` rows and one more org in the target's `placed
 create can fill the target before the flip, which cannot be refused. `check` names the
 same refusals, so `loom cell move plan` refuses what the open would. An abort before the
 flip writes the move `aborted` and takes that org back; a later call frees `move_cells`.
+
+After the flip, `backed_up` records the target's backups, `removing` records the start of
+the source's removal once they are recorded, and `done` ends the move and frees its cells.
+A restore of either cell of an unfinished move writes a restore's owner on its row
+(`recovery`) and records what it found (`restored`); until `loom cell move recover` settles
+those records (`recovered`), no owner but a recover's takes the move.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from __future__ import annotations
 import re
 import secrets
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import cell as cell_state
@@ -38,13 +45,28 @@ OPEN, FLIPPING, FLIPPED, DONE, ABORTED, REVERSED = (
 # A move that has not ended: org.delete refuses its org, and the cells it names take part in
 # no other move.
 UNFINISHED = (OPEN, FLIPPING, FLIPPED)
-# The kinds of owner a move's row records (docs/architecture/cells.md, "Moving an org").
-OWNER_KINDS = ("run", "abort")
+# The kinds of owner a move's row records (docs/architecture/cells.md, "Moving an org"):
+# `apply` and `precopy`, `abort`, `remove`, a restore that stopped the move, and `recover`.
+RUN, ABORT, REMOVE, RESTORE, RECOVER = "run", "abort", "remove", "restore", "recover"
+OWNER_KINDS = (RUN, ABORT, REMOVE, RESTORE, RECOVER)
+# How long after the flip a backup of the target starts, at the least, before removal may
+# rest on it: a ClickHouse backup copies its tables one after another, and the hour covers
+# the inserts and merges of the copy that were still landing at the flip.
+BACKUP_AFTER_FLIP_S = 3600  # not a setting: the design's margin
+# The most orgs one `placed` or `arrivals` call answers.
+SETTLED_MAX = 1000  # not a setting: a bound on one directory call
+# The longest Postgres base backup label `backed-up` records.
+LABEL_MAX = 256  # not a setting: a backup tool's label is far shorter
 _ID = re.compile(r"^[0-9a-f]{32}$")
 # The most moves one list answers, the newest.
 LIST_MAX = 1000  # not a setting: one org moves a handful of times
 
-_COLUMNS = "move_id, org, from_cell, to_cell, state, owner, owners, unwaited, opened_at, state_at"
+_COLUMNS = (
+    "move_id, org, from_cell, to_cell, state, owner, owners, unwaited, opened_at, state_at, "
+    "backups, removing_at, restores, restores_settled, postgres_copied_at, "
+    "clickhouse_copied_at, (SELECT p.flipped_at FROM loom_router.placement_moves p "
+    "WHERE p.move_id = moves.move_id) AS flipped_at"
+)
 _MOVE = f"SELECT {_COLUMNS} FROM loom_router.moves"
 
 
@@ -71,6 +93,26 @@ class Move:
     unwaited: tuple[str, ...] = ()
     opened_at: str = ""
     state_at: str = ""
+    backups: dict[str, Any] | None = None
+    removing_at: str = ""
+    restores: tuple[dict[str, Any], ...] = ()
+    # The leading `restores` a `recover` has settled.
+    settled: int = 0
+    # The end of `recover`'s last copy again of each target store, if any.
+    postgres_copied_at: str = ""
+    clickhouse_copied_at: str = ""
+    # The flip's time, T: when the placement moved to the target.
+    flipped_at: str = ""
+
+    def kind(self, owner: str) -> str:
+        return str(self.owners.get(owner, {}).get("kind", ""))
+
+    def stopped(self) -> bool:
+        """A restore's owner owns the move or is still listed, or a restore's record waits
+        for a `recover` to settle it: only `recover` goes on."""
+        if any(self.kind(o) == RESTORE for o in (self.owner, *self.unwaited)):
+            return True
+        return len(self.restores) > self.settled
 
     def answer(self) -> dict[str, Any]:
         return {
@@ -84,7 +126,30 @@ class Move:
             "unwaited": list(self.unwaited),
             "opened_at": self.opened_at,
             "state_at": self.state_at,
+            "backups": self.backups,
+            "removing_at": self.removing_at,
+            "restores": list(self.restores),
+            "settled": self.settled,
+            "postgres_copied_at": self.postgres_copied_at,
+            "clickhouse_copied_at": self.clickhouse_copied_at,
+            "flipped_at": self.flipped_at,
+            "stopped": self.stopped(),
         }
+
+
+def instant(value: Any) -> datetime | None:
+    """An ISO 8601 time with its offset, as UTC; None for anything else."""
+    try:
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _iso(value: datetime | None) -> str:
+    return value.isoformat() if value is not None else ""
 
 
 def _move(row: Any) -> Move:
@@ -99,6 +164,13 @@ def _move(row: Any) -> Move:
         unwaited=tuple(row["unwaited"]),
         opened_at=row["opened_at"].isoformat(),
         state_at=row["state_at"].isoformat(),
+        backups=dict(row["backups"]) if row["backups"] is not None else None,
+        removing_at=_iso(row["removing_at"]),
+        restores=tuple(row["restores"]),
+        settled=int(row["restores_settled"]),
+        postgres_copied_at=_iso(row["postgres_copied_at"]),
+        clickhouse_copied_at=_iso(row["clickhouse_copied_at"]),
+        flipped_at=_iso(row["flipped_at"]),
     )
 
 
@@ -323,13 +395,19 @@ async def take_over(move_id: str, expected_owner: str, owner: Owner) -> Move:
         row = await _for_change(conn, move_id, expected_owner)
         if row["state"] not in (*UNFINISHED, ABORTED):
             raise MoveRefused(f"move {move_id} is {row['state']}: nothing takes it over")
-        owners = _move(row).owners
-        if row["state"] == ABORTED and owner.kind != "abort":
-            raise MoveRefused(f"move {move_id} is aborted: only an abort finishes it")
-        if owners.get(expected_owner, {}).get("kind") == "abort" and owner.kind != "abort":
-            raise MoveRefused(f"move {move_id} is being aborted: run `loom cell move abort`")
+        move = _move(row)
         if owner.owner == expected_owner:
-            return _move(row)
+            return move
+        if owner.kind == RESTORE:
+            raise MoveRefused("a restore's owner is written by `loom cell restore` alone")
+        if owner.kind == RECOVER and not move.stopped():
+            raise MoveRefused(f"no restore stopped move {move_id}: `recover` ends only such a move")
+        if owner.kind != RECOVER and move.stopped():
+            raise MoveRefused(_stopped_reason(move))
+        if row["state"] == ABORTED and owner.kind not in (ABORT, RECOVER):
+            raise MoveRefused(f"move {move_id} is aborted: only an abort finishes it")
+        if move.kind(expected_owner) == ABORT and owner.kind not in (ABORT, RECOVER):
+            raise MoveRefused(f"move {move_id} is being aborted: run `loom cell move abort`")
         unwaited = [o for o in row["unwaited"] if o != owner.owner]
         if expected_owner not in unwaited:
             unwaited.append(expected_owner)
@@ -373,19 +451,25 @@ async def _org_row(conn: Any, org: str) -> dict[str, Any]:
     return orgs.answer(await conn.fetchrow(f"{orgs.ROWS} WHERE d.org = $1", org))
 
 
+def _org_host(org: str, cell: Any) -> str:
+    """The host the org is called at on a cell, given the cell's `host` and the org host
+    `suffix` it serves: its org host `<org>.<suffix>` where the cell serves the router's
+    org hosts, else the cell's host."""
+    suffix = cell_state.normalise_host(settings.org_host_suffix)
+    theirs = cell_state.normalise_host(str(cell["suffix"] or ""))
+    if suffix and theirs == suffix and not org_names.label_refusal(org):
+        return f"{org}.{suffix}"
+    return str(cell["host"])
+
+
 async def _peer_host(conn: Any, org: str, cell: str) -> str:
-    """The host the org is called at once `cell` serves it: its org host
-    `<org>.<suffix>` where the cell serves the router's org hosts, else the cell's host."""
+    """The host the org is called at once `cell` serves it."""
     row = await conn.fetchrow(
         "SELECT host, current_fp->'fields'->>'org_host_suffix' AS suffix "
         "FROM loom_router.cells WHERE cell = $1",
         cell,
     )
-    suffix = cell_state.normalise_host(settings.org_host_suffix)
-    theirs = cell_state.normalise_host(str(row["suffix"] or ""))
-    if suffix and theirs == suffix and not org_names.label_refusal(org):
-        return f"{org}.{suffix}"
-    return str(row["host"])
+    return _org_host(org, row)
 
 
 async def org_of(move_id: str) -> dict[str, Any]:
@@ -504,7 +588,7 @@ async def abort(move_id: str, owner: str) -> Move:
             raise MoveRefused(
                 f"move {move_id} is {row['state']}: an abort ends only an open or flipping move"
             )
-        if _move(row).owners.get(owner, {}).get("kind") != "abort":
+        if _move(row).kind(owner) not in (ABORT, RECOVER):
             raise MoveRefused(f"move {move_id} is aborted by an abort's owner alone")
         await _locked_cells(conn, [row["from_cell"], row["to_cell"]])
         changed = await conn.fetchrow(
@@ -533,14 +617,306 @@ async def release(move_id: str, owner: str) -> Move:
         return _move(row)
 
 
+def _stopped_reason(move: Move) -> str:
+    return (
+        f"a restore stopped move {move.move_id}: run `loom cell move recover --org "
+        f"{move.org}` first"
+    )
+
+
+@dataclass(frozen=True)
+class Backups:
+    """The target's backups removal rests on: each store's start, from the backup's own
+    metadata, and the Postgres base backup's label."""
+
+    postgres_start: datetime
+    postgres_backup: str
+    clickhouse_start: datetime
+
+    def record(self) -> dict[str, str]:
+        return {
+            "postgres_start": self.postgres_start.isoformat(),
+            "postgres_backup": self.postgres_backup,
+            "clickhouse_start": self.clickhouse_start.isoformat(),
+        }
+
+
+def watermark(flipped_at: datetime, copied_at: datetime | None) -> datetime:
+    """A target store's W: the flip, or the end of `recover`'s last copy again of the store
+    when that is later. A backup holds the copy once it started an hour past W."""
+    return max(flipped_at, copied_at or flipped_at)
+
+
+def backups_refusal(backups: Backups, watermarks: dict[str, datetime], now: datetime) -> str:
+    """Why removal cannot rest on `backups`: a start after `now`, or one less than
+    `BACKUP_AFTER_FLIP_S` after its store's W (`watermarks`, by store)."""
+    for store, start in (
+        ("Postgres", backups.postgres_start),
+        ("ClickHouse", backups.clickhouse_start),
+    ):
+        earliest = watermarks[store] + timedelta(seconds=BACKUP_AFTER_FLIP_S)
+        if start > now:
+            return f"the {store} backup's start {start.isoformat()} is after now"
+        if start < earliest:
+            return (
+                f"the {store} backup started at {start.isoformat()}, before "
+                f"{earliest.isoformat()}: removal rests only on a backup that started an hour "
+                "or more after the flip and after the store's last copy again"
+            )
+    return ""
+
+
+async def backed_up(move_id: str, backups: Backups) -> Move:
+    """Record the target's backups on a flipped move whose removal has not started,
+    audited; refused while a restore stopped the move."""
+    async with directory.session() as conn, conn.transaction():
+        row = await conn.fetchrow(f"{_MOVE} WHERE move_id = $1 FOR UPDATE", move_id)
+        if row is None:
+            raise NoSuchMove(f"the directory holds no move {move_id!r}")
+        move = _move(row)
+        if move.state != FLIPPED:
+            raise MoveRefused(
+                f"move {move_id} is {move.state}: backups are recorded once it flipped"
+            )
+        if move.removing_at:
+            raise MoveRefused(f"move {move_id}'s removal has started on the backups it recorded")
+        if move.stopped():
+            raise MoveRefused(_stopped_reason(move))
+        now = await conn.fetchval("SELECT now()")
+        watermarks = {
+            "Postgres": watermark(row["flipped_at"], row["postgres_copied_at"]),
+            "ClickHouse": watermark(row["flipped_at"], row["clickhouse_copied_at"]),
+        }
+        if reason := backups_refusal(backups, watermarks, now):
+            raise MoveRefused(reason)
+        changed = await conn.fetchrow(
+            f"UPDATE loom_router.moves SET backups = $2::jsonb WHERE move_id = $1 "
+            f"RETURNING {_COLUMNS}",
+            move_id,
+            backups.record(),
+        )
+        await _audit(conn, "move_backed_up", {"move_id": move_id, **backups.record()})
+        return _move(changed)
+
+
+async def removing(move_id: str, owner: str) -> Move:
+    """Record the start of the source's removal under its `remove` owner, once the
+    target's backups are recorded; a start already recorded answers the row. From here no
+    reverse move or copy from the source is possible: the source's copy is no longer
+    whole."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        move = _move(row)
+        if move.kind(owner) != REMOVE:
+            raise MoveRefused(f"move {move_id}'s removal is recorded by a removal's owner alone")
+        if move.state != FLIPPED:
+            raise MoveRefused(f"move {move_id} is {move.state}: only a flipped move is removed")
+        if move.backups is None:
+            raise MoveRefused(
+                f"move {move_id} records no backup of the target: run `loom cell move "
+                "backed-up` once a backup that started an hour after the flip has finished"
+            )
+        if move.removing_at:
+            return move
+        changed = await conn.fetchrow(
+            "UPDATE loom_router.moves SET removing_at = now() WHERE move_id = $1 "
+            f"RETURNING {_COLUMNS}",
+            move_id,
+        )
+        await _audit(conn, "move_removing", {"move_id": move_id, "org": move.org})
+        return _move(changed)
+
+
+async def done(move_id: str, owner: str) -> Move:
+    """End a flipped move whose removal has started and finished under `owner`: the move
+    becomes `done` and frees its cells. A move already done answers its row."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        move = _move(row)
+        if move.state == DONE:
+            return move
+        if move.kind(owner) != REMOVE:
+            raise MoveRefused(f"move {move_id} is ended by a removal's owner alone")
+        if move.state != FLIPPED or not move.removing_at:
+            raise MoveRefused(f"move {move_id} is {move.state}: it ends once removal has run")
+        changed = await conn.fetchrow(
+            "UPDATE loom_router.moves SET state = 'done', state_at = now() WHERE move_id = $1 "
+            f"RETURNING {_COLUMNS}",
+            move_id,
+        )
+        await conn.execute("DELETE FROM loom_router.move_cells WHERE move_id = $1", move_id)
+        await _audit(conn, "move_done", {"move_id": move_id, "org": move.org})
+        return _move(changed)
+
+
+async def recovery(cell: str, owner: Owner) -> Move | None:
+    """A restore of `cell` stops the move that names it, if one does: `owner`, a
+    restore's, becomes the move's owner and lists the owner it replaces, so no command of
+    the move but `recover` goes on. None when no move names the cell: every move it took
+    part in has ended. `done` and `release` free a cell under the move's row lock, so the
+    cell's row is read again under that lock."""
+    if owner.kind != RESTORE:
+        raise MoveRefused("a move is stopped by a restore's owner alone")
+    async with directory.session() as conn, conn.transaction():
+        move_id = await conn.fetchval(
+            "SELECT move_id FROM loom_router.move_cells WHERE cell = $1", cell
+        )
+        if move_id is None:
+            return None
+        row = await conn.fetchrow(f"{_MOVE} WHERE move_id = $1 FOR UPDATE", move_id)
+        still = await conn.fetchval(
+            "SELECT count(*) FROM loom_router.move_cells WHERE cell = $1 AND move_id = $2",
+            cell,
+            move_id,
+        )
+        if not still:
+            return None
+        unwaited = [o for o in row["unwaited"] if o != row["owner"]] + [row["owner"]]
+        changed = await conn.fetchrow(
+            "UPDATE loom_router.moves SET owner = $2, owners = owners || $3::jsonb, "
+            f"unwaited = $4 WHERE move_id = $1 RETURNING {_COLUMNS}",
+            move_id,
+            owner.owner,
+            owner.record(),
+            unwaited,
+        )
+        await _audit(
+            conn,
+            "move_restore",
+            {"move_id": move_id, "cell": cell, "from": row["owner"], "to": owner.owner},
+        )
+        return _move(changed)
+
+
+async def restored(move_id: str, owner: str, found: dict[str, Any]) -> Move:
+    """Append what a restore found at a cell of the move to the move's `restores`, under
+    the restore's own owner: the cell, the org's row as the store came back and the
+    restored stores' points, which `recover` judges the target's stores by. A rerun of the
+    restore appends again; `recover` reads a row sealed by an earlier restore through to
+    the row that restore found."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        if _move(row).kind(owner) != RESTORE:
+            raise MoveRefused(f"move {move_id} records a restore under a restore's owner alone")
+        changed = await conn.fetchrow(
+            "UPDATE loom_router.moves SET restores = restores || jsonb_build_array($2::jsonb) "
+            f"WHERE move_id = $1 RETURNING {_COLUMNS}",
+            move_id,
+            {**found, "owner": owner},
+        )
+        await _audit(conn, "move_restored", {"move_id": move_id, **found})
+        return _move(changed)
+
+
+async def recovered(move_id: str, owner: str, copied: list[str]) -> Move:
+    """`recover` ended under `owner`, the move `flipped` or `aborted`: every restore record
+    so far is settled, and each target store of `copied` records the end of its copy again,
+    its W, which clears the recorded backups, since each started before it."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        move = _move(row)
+        if move.kind(owner) != RECOVER:
+            raise MoveRefused(f"move {move_id} is settled by a `recover`'s owner alone")
+        if move.state not in ((FLIPPED,) if copied else (FLIPPED, ABORTED)):
+            raise MoveRefused(
+                f"move {move_id} is {move.state}: `recover` ends it flipped, or aborted with "
+                "nothing copied again"
+            )
+        changed = await conn.fetchrow(
+            "UPDATE loom_router.moves SET restores_settled = jsonb_array_length(restores), "
+            "postgres_copied_at = CASE WHEN $2::boolean THEN now() ELSE postgres_copied_at END, "
+            "clickhouse_copied_at = CASE WHEN $3::boolean THEN now() "
+            "ELSE clickhouse_copied_at END, "
+            "backups = CASE WHEN $2::boolean OR $3::boolean THEN NULL ELSE backups END "
+            f"WHERE move_id = $1 RETURNING {_COLUMNS}",
+            move_id,
+            "postgres" in copied,
+            "clickhouse" in copied,
+        )
+        await _audit(conn, "move_recovered", {"move_id": move_id, "copied": sorted(copied)})
+        return _move(changed)
+
+
+async def placed(cell: str, orgs: list[str]) -> dict[str, dict[str, Any]]:
+    """For each of `orgs`, the cell it is placed on (None for an org placed nowhere), the
+    host it is called at there, whether the last ended move of it that named `cell` left
+    it elsewhere (`left`): a move from `cell` that ended `done`, or one into `cell` that
+    was aborted, and when that move opened (`last_opened`, None where no ended move named
+    `cell`). What a restore no move names settles a tenancy row by: a row of an org placed
+    elsewhere is emptied only where such a move took the org away and names the org's host
+    there, and it is that move's end only where it changed after the move opened."""
+    async with directory.session() as conn:
+        rows = await conn.fetch(
+            "SELECT o.org, p.cell, c.host, c.current_fp->'fields'->>'org_host_suffix' AS "
+            "suffix, coalesce((m.state = 'done' AND m.from_cell = $2) "
+            "OR (m.state = 'aborted' AND m.to_cell = $2), false) AS left_cell, "
+            "m.opened_at AS last_opened FROM unnest($1::text[]) AS o(org) "
+            "LEFT JOIN loom_router.placements p ON p.org = o.org "
+            "LEFT JOIN loom_router.cells c ON c.cell = p.cell "
+            "LEFT JOIN LATERAL (SELECT e.state, e.from_cell, e.to_cell, e.opened_at "
+            "FROM loom_router.moves e WHERE e.org = o.org AND e.state IN ('done', 'aborted') "
+            "AND $2 IN (e.from_cell, e.to_cell) ORDER BY e.opened_at DESC LIMIT 1) m ON true",
+            orgs,
+            cell,
+        )
+    return {
+        str(r["org"]): {
+            "cell": r["cell"],
+            "host": _org_host(str(r["org"]), r) if r["cell"] is not None else None,
+            "left": bool(r["left_cell"]),
+            "last_opened": _iso(r["last_opened"]) or None,
+        }
+        for r in rows
+    }
+
+
+async def arrivals(cell: str, before: datetime | None) -> list[dict[str, Any]]:
+    """The orgs placed on `cell` whose last finished move targeted it and whose last W (the
+    flip, or the end of a later copy again) lies less than `BACKUP_AFTER_FLIP_S` before
+    `before` (every such org when `before` is None): a restore of `cell` to a point before
+    then may lack the copy the move left there, oldest first. Refused past `SETTLED_MAX`,
+    which no restore can check, rather than leaving the newest out."""
+    async with directory.session() as conn:
+        rows = await conn.fetch(
+            "SELECT DISTINCT ON (m.org) m.org, m.move_id, m.to_cell, pm.flipped_at, "
+            "greatest(pm.flipped_at, m.postgres_copied_at, m.clickhouse_copied_at) AS w "
+            "FROM loom_router.moves m "
+            "JOIN loom_router.placement_moves pm ON pm.move_id = m.move_id "
+            "WHERE m.state = 'done' AND m.org IN "
+            "(SELECT p.org FROM loom_router.placements p WHERE p.cell = $1) "
+            "ORDER BY m.org, pm.flipped_at DESC",
+            cell,
+        )
+    out = []
+    for r in sorted(rows, key=lambda r: r["flipped_at"]):
+        safe_from = r["w"] + timedelta(seconds=BACKUP_AFTER_FLIP_S)
+        if r["to_cell"] == cell and (before is None or before < safe_from):
+            out.append(
+                {
+                    "org": str(r["org"]),
+                    "move_id": str(r["move_id"]),
+                    "flipped_at": r["flipped_at"].isoformat(),
+                    "safe_from": safe_from.isoformat(),
+                }
+            )
+    if len(out) > SETTLED_MAX:
+        raise MoveRefused(
+            f"{len(out)} orgs moved to cell {cell} may lack their move's copy at the "
+            f"restored points, more than the {SETTLED_MAX} one restore checks: restore "
+            "from later backups and give the stores' points"
+        )
+    return out
+
+
 async def unfinished(conn: Any, org: str) -> Move | None:
     """`org`'s unfinished move, or an aborted one that still holds its cells, read in the
     caller's transaction; None when there is none."""
     row = await conn.fetchrow(
-        f"{_MOVE} m WHERE m.org = $1 AND "
-        "(m.state = ANY($2::text[]) OR (m.state = 'aborted' AND EXISTS ("
-        "SELECT 1 FROM loom_router.move_cells c WHERE c.move_id = m.move_id))) "
-        "ORDER BY m.opened_at DESC LIMIT 1",
+        # No alias: `_COLUMNS` reads the flip's time by the table's own name.
+        f"{_MOVE} WHERE org = $1 AND "
+        "(state = ANY($2::text[]) OR (state = 'aborted' AND EXISTS ("
+        "SELECT 1 FROM loom_router.move_cells c WHERE c.move_id = moves.move_id))) "
+        "ORDER BY opened_at DESC LIMIT 1",
         org,
         list(UNFINISHED),
     )
