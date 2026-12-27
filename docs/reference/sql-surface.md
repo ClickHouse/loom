@@ -82,7 +82,7 @@ The request ledger: one row per op call or worker pass, `kind` `''` for a reques
 `memory_key`, `input_tokens`, `output_tokens`, `embedding_tokens`, `llm_calls`,
 `upstream_cost_usd` (model spend in USD), `bytes_written`, `model`, `consumer`, `subject`
 (the token subject that called) and `transport`. Request arguments are not in it. An erased
-end user's rows read `user_id` `<erased>`.
+user's rows read `<erased>` in the `user_id` or the `subject` that named them.
 
 It holds the 31 whole UTC days before today and today so far; each statement reads its own
 `now()`. The window length and its alignment to UTC days are part of the `v1` contract.
@@ -198,7 +198,8 @@ The memory and conversation views read the tables the
 census counts, so an erased user's or namespace's rows leave them with the tables. So does
 the runs view: a deleted run row stops showing, and an erased user's runs leave it with
 their rows. The ledger views keep their rows, which hold no content: a user erasure rewrites
-the user's `user_id` to `<erased>`, as it does in `loom.agent_events`.
+the `user_id` and the `subject` that name the user to `<erased>`, as it does in
+`loom.agent_events`.
 
 ## Document sets
 

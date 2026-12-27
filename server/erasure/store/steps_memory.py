@@ -81,6 +81,8 @@ from server.erasure.store.predicates import (
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
     EVENT_AUDIENCE_USER,
+    EVENT_CARRIED_BY_USER,
+    EVENT_SUBJECT_USER,
     EVENT_USER_FORMS,
     JOB_PERSON,
     NS_EQ,
@@ -139,6 +141,7 @@ from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 from server.observability.event_args import (
+    _MAX_IDENT_CHARS,
     IDENTIFIER_KEYS,
     RESULT_PREFIX,
     TEXT_KEYS,
@@ -297,12 +300,21 @@ ARGS_USER_KEYS: tuple[str, ...] = tuple(
     sorted(_ARGS_USER | {RESULT_PREFIX + name for name in _ARGS_USER})
 )
 _ARGS_USER_IN = ", ".join(f"'{k}'" for k in ARGS_USER_KEYS)
+# An entry holds an identifier longer than the ledger's bound cut: its first characters
+# and `…` (`event_args._clip`). Each form is matched as the ledger stored it.
+_FORMS_AS_STORED = (
+    f"arrayMap(f -> if(lengthUTF8(f) > {_MAX_IDENT_CHARS}, "
+    f"concat(substringUTF8(f, 1, {_MAX_IDENT_CHARS - 1}), '…'), f), {EVENT_USER_FORMS})"
+)
 # An entry `(k, v)` of a row's `args` that names the user: its value is a spelling that
-# names the user and nobody else (`naming`), alone or after `user:`.
-_ENTRY_NAMES_USER = f"k IN ({_ARGS_USER_IN}) AND has({EVENT_USER_FORMS}, lowerUTF8(v))"
-# The user's own call, by `user_id` or as the end user (`subject` `user:<user_id>`), or a
-# call answered to them under any of their spellings.
-_USER_BY_COLUMN = f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {EVENT_AUDIENCE_USER})"
+# names the user and nobody else (`naming`), alone or after `user:`, as stored.
+_ENTRY_NAMES_USER = f"k IN ({_ARGS_USER_IN}) AND has({_FORMS_AS_STORED}, lowerUTF8(v))"
+# The user's own call (by `user_id`, as the end user `user:<user_id>`, or by a subject
+# that names them), a call answered to them, or a call their token carried.
+_USER_BY_COLUMN = (
+    f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {EVENT_AUDIENCE_USER} "
+    f"OR {EVENT_SUBJECT_USER} OR {EVENT_CARRIED_BY_USER})"
+)
 # A user erasure's ledger rows: those, and a call of another caller with an entry that
 # names the user.
 _USER_EVENTS = (
@@ -318,7 +330,8 @@ _USER_EVENTS_SCRUB = (
     f"memory_key = if({_USER_BY_COLUMN} AND memory_key != '', '{ERASED}', memory_key), "
     f"args = mapApply((k, v) -> (k, if((({_USER_BY_COLUMN} AND k IN ({_ARGS_SCRUB_IN})) "
     f"OR ({_ENTRY_NAMES_USER}) OR k = '_sha256') AND v != '', '{ERASED}', v)), args), "
-    f"subject = if(subject = {{p:String}}, '{ERASED}', subject), "
+    f"subject = if(subject = {{p:String}} OR {EVENT_SUBJECT_USER}, '{ERASED}', subject), "
+    f"impersonated_by = if({EVENT_CARRIED_BY_USER}, '{ERASED}', impersonated_by), "
     f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience)"
 )
 
@@ -339,17 +352,24 @@ async def scrub_events_by_user(
     """Replace user_id with '<erased>' on both physical event streams, and the
     `memory_key` column and the entries of `args` under the keys of `ARGS_SCRUB_KEYS`; on
     an end user's own calls, the `subject` that names them (`user:<user_id>`) too. A call
-    another caller made and answered to them
+    made with a Loom token of the user's, or carried for them, loses the `subject` that
+    is one of `naming` in any letter case and what it pointed at, and keeps a `user_id`
+    that is not the user's id. A call a token of the user's carried for another subject
+    loses the `impersonated_by` that is one of `naming` and what it pointed at, and keeps
+    that subject; a row whose `subject` is an end user's keeps its `impersonated_by`, the
+    issuer of its token. A call another caller made and answered to them
     loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
     and what it pointed at, since what it read was read for them, and keeps its caller's
     `user_id` and `subject`. Any other call of the org with an entry under a key of
-    `ARGS_USER_KEYS` whose value is one of `naming`, alone or after `user:`, loses each
-    such entry and the digest of its arguments, and keeps its caller's `user_id` and
-    `subject`, its `memory_key` and every other entry. `naming` holds the spellings that
-    name the user and nobody else, lower-cased: an entry holds what its caller typed, and
-    one under a spelling another account holds stays as written. Preserves aggregate cost
-    rollups; removes the identity and what it pointed at. Then the user's rows of the
-    hourly spend rollup (`_delete_spend`), which hold the user_id in their sort key."""
+    `ARGS_USER_KEYS` whose value is one of `naming`, alone or after `user:`, whole or cut
+    as the ledger stores a long identifier, loses each such entry and the digest of its
+    arguments, and keeps its caller's `user_id` and `subject`, its `memory_key` and every
+    other entry. `naming` holds the spellings that name the user and nobody else,
+    lower-cased: a `subject` holds what a token carries and an entry what its caller
+    typed, and one under a spelling another account holds stays as written. Preserves
+    aggregate cost rollups; removes the identity and what it pointed at. Then the user's
+    rows of the hourly spend rollup (`_delete_spend`), which hold the user_id in their
+    sort key."""
     ch = ch or _default_client()
     params = {
         "org": org,

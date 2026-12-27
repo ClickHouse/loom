@@ -285,6 +285,70 @@ async def test_user_id_erasure_scrubs_the_entries_of_other_callers_that_name_the
 
 @pytest.mark.slow
 @pytest.mark.asyncio
+async def test_user_id_erasure_scrubs_the_subject_and_the_carrier_that_name_the_user(
+    admin_agent, ch_client
+) -> None:
+    """A ledger row whose `subject` is the user's id in another letter case reads
+    `<erased>` there, in its `memory_key` and in its `memory_key` entry after the user's
+    erasure and keeps its `user_id`; a row whose `impersonated_by` is the user's id reads
+    `<erased>` there and in what it pointed at and keeps its `subject`; the step counts
+    both. A row whose `subject` is another user, and an end user's row whose
+    `impersonated_by` is the user's id, keep every column."""
+    ns = admin_agent.namespace
+    suffix = uuid.uuid4().hex[:6]
+    target, other = f"u1-{suffix}", f"u2-{suffix}"
+    callers = {
+        "own": (target.upper(), ""),
+        "carried-by": (other, target),
+        "other": (other, ""),
+        "end-user": (f"user:{other}", target),
+    }
+    requests = {name: uuid.uuid4().hex for name in callers}
+    for name, (subject, carrier) in callers.items():
+        ch_client.command(
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, request_id, latency_ms, success, kind, subject, impersonated_by, "
+            "memory_key, args) VALUES "
+            "(now64(3), 'erasure-test-org', {ns:String}, 'bot', '-', '-', "
+            "'memory.get', {request:String}, 10, true, 'request', {subject:String}, "
+            "{carrier:String}, 'notes/one', map('memory_key', 'notes/one'))",
+            parameters={
+                "ns": ns,
+                "request": requests[name],
+                "subject": subject,
+                "carrier": carrier,
+            },
+        )
+
+    result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["agent_events.scrub"]["rows_affected"] == 2
+
+    rows = dict(
+        ch_client.query(
+            "SELECT request_id, "
+            "(user_id, subject, impersonated_by, memory_key, args['memory_key']) "
+            "FROM loom.agent_events "
+            "WHERE org = 'erasure-test-org' AND request_id IN {ids:Array(String)}",
+            parameters={"ids": list(requests.values())},
+        ).result_rows
+    )
+    erased = "<erased>"
+    assert rows[requests["own"]] == ("-", erased, "", erased, erased)
+    assert rows[requests["carried-by"]] == ("-", other, erased, erased, erased)
+    assert rows[requests["other"]] == ("-", other, "", "notes/one", "notes/one")
+    assert rows[requests["end-user"]] == (
+        "-",
+        f"user:{other}",
+        target,
+        "notes/one",
+        "notes/one",
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
 async def test_user_id_erasure_deletes_the_projection_failures_its_writes_left(
     admin_agent, ch_client
 ) -> None:

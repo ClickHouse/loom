@@ -492,13 +492,26 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     audience = (
         "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
     )
-    by_column = f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {audience})"
+    # A call made with a token of the user's, or carried for them, is named by a `subject`
+    # of the entry list, and a call their token carried by its `impersonated_by`, on a row
+    # whose `subject` is no end user's.
+    by_subject = "has({naming:Array(String)}, lowerUTF8(subject))"
+    carried_by = (
+        "(NOT startsWith(subject, 'user:') "
+        "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
+    )
+    by_column = (
+        f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {audience} "
+        f"OR {by_subject} OR {carried_by})"
+    )
     # An entry of a call of another caller names the user alone or after `user:`, under a
-    # spelling of the entry list, which is bound apart from the user's spellings.
+    # spelling of the entry list, which is bound apart from the user's spellings, whole or
+    # as the ledger stored it cut.
     entry = (
         "k IN ('out_read_user_id', 'out_subject', 'read_user_id', 'subject') AND "
-        "has(arrayConcat({naming:Array(String)}, "
-        "arrayMap(s -> concat('user:', s), {naming:Array(String)})), lowerUTF8(v))"
+        "has(arrayMap(f -> if(lengthUTF8(f) > 200, concat(substringUTF8(f, 1, 199), '…'), f), "
+        "arrayConcat({naming:Array(String)}, "
+        "arrayMap(s -> concat('user:', s), {naming:Array(String)}))), lowerUTF8(v))"
     )
     for table, (sql, params) in zip(
         ("loom.agent_events", "loom.agent_events_private"), scrubs, strict=True
@@ -527,7 +540,8 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
             f"WHERE (org = {{org:String}} AND ({by_column} "
             f"OR mapExists((k, v) -> {entry}, args)))" in sql
         )
-        assert "subject = if(subject = {p:String}, '<erased>', subject)" in sql
+        assert f"subject = if(subject = {{p:String}} OR {by_subject}, '<erased>', subject)" in sql
+        assert f"impersonated_by = if({carried_by}, '<erased>', impersonated_by)" in sql
         assert f"audience = if({audience}, '<erased>', audience)" in sql
         assert (params["uid"], params["p"], params["spellings"], params["naming"]) == (
             "alice",

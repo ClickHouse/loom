@@ -695,10 +695,11 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
     """The user's ledger rows, those answered to them under any of their spellings
-    included, the entries that name the user on the rows of other callers of the org,
-    under a spelling that names the user and nobody else (`naming_spellings`), and spend
-    rollup rows, then this process's cached spend of the org, which may hold the user's
-    figure (`budget.forget_org`)."""
+    included, the rows whose `subject` or `impersonated_by` is a spelling that names the
+    user and nobody else (`naming_spellings`), the entries that name the user under such
+    a spelling on the rows of other callers of the org, and spend rollup rows, then this
+    process's cached spend of the org, which may hold the user's figure
+    (`budget.forget_org`)."""
     spellings = await folded_spellings(org, user_id)
     scrubbed = await memory_steps.scrub_events_by_user(
         org, user_id, spellings, await naming_spellings(org, user_id, spellings)

@@ -17871,12 +17871,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `user_id`, `subject` or `audience` that names the person, which it rewrites, so no
      later step selects the row by one of them, a second request for the same user or
      person included: a row keeps the form of the build whose step rewrote it, apart
-     from the entries rule 949 names, for as long as the ledger keeps the row (the
-     retention rule 662 states). Where N's form is wanted for an erasure, request it
-     once every replica runs N. N-1's `knowledge.reads` counts a read N rewrote under
-     the address `<erased>`; N counts it under none. Rolled back, nothing is rewritten
-     back and N-1 reads N's rows the same way. `tests/unit/test_ledger_scrub_args.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     from the columns and entries rule 949 names, for as long as the ledger keeps the
+     row (the retention rule 662 states). Where N's form is wanted for an erasure,
+     request it once every replica runs N. N-1's `knowledge.reads` counts a read N
+     rewrote under the address `<erased>`; N counts it under none. Rolled back, nothing
+     is rewritten back and N-1 reads N's rows the same way.
+     `tests/unit/test_ledger_scrub_args.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
 753. **Search ranks what is settled and holds here above what does not** (no migration; a new
      score component): N's `memory.search` and `search.query` move an undecided memory, one
@@ -23250,24 +23251,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      namespace incomplete, and once N-1 stops N rebuilds the rows with their removals and
      tombstones a link retracted after N-1's tail.
 
-949. **A user erasure rewrites the `subject` and `read_user_id` entries that name the
-     user on every ledger row of the org, by the statement of the build that runs its
-     step** (no migration; the stored form is the `args` map of a `loom.agent_events` or
-     `loom.agent_events_private` row): N's step selects a row by the `user_id`,
-     `subject` or `audience` that names the user, as N-1's does, and also by an entry
-     under `subject`, `read_user_id`, `out_subject` or `out_read_user_id` whose value is
-     a spelling that names the user and nobody else (the user's id, the login handle of
+949. **A user erasure rewrites the `subject` and `impersonated_by` columns and the
+     `subject` and `read_user_id` entries that name the user on every ledger row of the
+     org, by the statement of the build that runs its step** (no migration; the stored
+     form is a `loom.agent_events` or `loom.agent_events_private` row): N's step selects
+     a row by the `user_id` that is the user's id, the `subject` `user:<id>` or the
+     `audience` that names the user, as N-1's does, and also by a `subject` that is a
+     spelling that names the user and nobody else (the user's id, the login handle of
      their account, active or deactivated, an address the directory ties to them that no
      other account holds, apart from an email their account stores unverified where the
      account is deactivated or another person holds the address as a verified alias, or,
      while their account holds a verified email, an address they hold as a verified
-     alias that no other account holds), alone or after `user:`, in any letter case. On
-     a row it selects by an entry alone, N writes `<erased>` over each such entry and
-     over `_sha256`, and keeps the caller's `user_id` and `subject`, the `memory_key`
-     and every other entry. N-1's step selects by the three columns. Each build's step
-     runs its own statement and both builds read a rewritten entry as any other value:
-     nothing is gated. Where N's form is wanted for an erasure, request it once every
-     replica runs N. A rollback needs no step and rewrites nothing back.
+     alias that no other account holds), in any letter case, by an `impersonated_by`
+     that is such a spelling on a row whose `subject` is no end user's, and by an entry
+     under `subject`, `read_user_id`, `out_subject` or `out_read_user_id` whose value is
+     such a spelling, alone or after `user:`, in any letter case, whole or as the ledger
+     stored it (the first 199 characters and `…` of a value of more than 200). On a row
+     it selects by its `subject` or its `impersonated_by`, N writes `<erased>` over that
+     column and over what the row pointed at, and keeps a `user_id` that is not the
+     user's id. On a row it selects by an entry alone, N writes `<erased>` over each
+     such entry and over `_sha256`, and keeps the caller's `user_id` and `subject`, the
+     `memory_key` and every other entry. N-1's step selects by the `user_id`, the
+     `subject` `user:<id>` and the `audience`. Each build's step runs its own statement
+     and both builds read a rewritten column or entry as any other value: nothing is
+     gated. Where N's form is wanted for an erasure, request it once every replica runs
+     N. A rollback needs no step and rewrites nothing back.
      `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py` and
      `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
      this rule.
