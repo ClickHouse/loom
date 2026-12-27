@@ -569,9 +569,13 @@ def agreed_receiver_rows(
     A joined compiler row can provide both IDs. Package docs bind no names."""
     local = {s.qualified_name for s in pf.symbols if s.kind != "module"}
     expected: dict[str, set[str]] = {}
+    owners: dict[str, set[str]] = {}
     for name in {group[0]["name"] for group in groups.values()}:
         for sid, qn, kind in table.get(name, ()):
-            if kind != "module" and qn in groups:
+            if kind == "module":
+                continue
+            owners.setdefault(qn.partition("::")[2], set()).add(qn)
+            if qn in groups:
                 expected.setdefault(qn, set()).add(sid)
     out = []
     for qn, group in groups.items():
@@ -592,7 +596,12 @@ def agreed_receiver_rows(
             if kind in ("field", "const", "var") or (kind == "type" and type_element(sig)):
                 binding = row
         if len(shapes) == 1 and seen >= expected.get(qn, set()):
-            out.append(group[0])
+            agreed = group[0]
+            # Choosing a package for the container or field does not
+            # establish what its declaring file imported under a qualifier.
+            if "." in next(iter(shapes))[1] and len(owners.get(qn.partition("::")[2], ())) > 1:
+                agreed = {**agreed, "unresolved": True}
+            out.append(agreed)
         elif binding is not None:
             # Removing a binding would expose a same-file method or cause a
             # container's own method to be mistaken for its element's.
@@ -638,7 +647,8 @@ def receiver_bindings(
             t = target
             if row.get("unresolved") or key in dest:
                 t = UNRESOLVED_RECEIVER
-            elif prefix and kind == "field" and "." not in target:
+            elif prefix and "." not in target:
+                # An exported method can belong to an unexported type.
                 t = prefix + target
             dest[key] = t
     return values, elements

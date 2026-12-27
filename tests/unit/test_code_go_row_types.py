@@ -914,3 +914,67 @@ func (Timer) Tick(){}
         ("proto.proto::read", "proto.proto::Wall::Tick"),
         ("proto.proto::imported", "other.other::Timer::Tick"),
     }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("name", [b"entry", b"Entry"])
+@pytest.mark.parametrize(
+    "declaration,receiver",
+    [(b"[]entry", b"c[0]"), (b"struct{Item entry}", b"c.Item")],
+)
+async def test_a_method_on_an_unexported_type_keeps_the_imports_scope(
+    monkeypatch, reverse, name, declaration, receiver
+):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "other/other.go": b"""//go:build linux
+
+package other
+type List %s
+type entry struct{}
+func (entry) Tick(){}
+"""
+        % declaration,
+        "proto/use_test.go": b"""package proto
+import "example.com/m/other"
+type entry struct{}
+func (entry) Tick(){}
+func read(c other.List) { %s.Tick() }
+"""
+        % receiver,
+    }
+    files = {path: data.replace(b"entry", name) for path, data in files.items()}
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [(e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"] == [
+        (f"other.other::{name.decode()}::Tick", 0.9)
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "shape,call,other",
+    [
+        (b"struct{Item lib.Detail}", b"c.Item", b"struct{Item int}"),
+        (b"[]lib.Detail", b"c[0]", b"struct{Item int}"),
+        (b"[]lib.Detail", b"c[0]", b"[]int"),
+    ],
+)
+async def test_binding_a_collision_cannot_make_a_sibling_import_visible(
+    monkeypatch, reverse, shape, call, other
+):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": b'package proto\nimport lib "example.com/m/real"\ntype Clock ' + shape,
+        "proto/use_test.go": b"""package proto
+import lib "example.com/m/wrong"
+func read(c Clock) { lib.Touch(); %s.Tick() }
+"""
+        % call,
+        "other/types.go": b"package other\ntype Clock " + other,
+        "real/data.go": b"package real\ntype Detail struct{}\nfunc (Detail) Tick(){}",
+        "wrong/data.go": b"package wrong\ntype Detail struct{}\nfunc (Detail) Tick(){}\nfunc Touch(){}",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [e.to_qualified_name for e in edges if e.edge_kind == "calls"] == ["wrong.wrong::Touch"]

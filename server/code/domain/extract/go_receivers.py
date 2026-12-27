@@ -635,11 +635,7 @@ class GoReceiverTyper:
         element."""
         alias, _, bare = tname.rpartition(".")
         elem = (self._elems.get(bare, "") if not alias else "") or self.type_elems.get(tname, "")
-        if not elem:
-            return tname
-        if alias and "." not in elem and elem[:1].isupper():
-            return f"{alias}.{elem}"  # the element is spelled in the type's own package
-        return elem
+        return elem or tname
 
     def bind_values(self, values: dict[str, str]) -> None:
         """Package-level consts and vars declared in OTHER files of this package, typed
