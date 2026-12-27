@@ -20,8 +20,8 @@ from server.code.domain.extract.go_implementors import (
     type_alias_target,
 )
 from server.code.domain.extract.go_receivers import (
-    GoCalleeReturns,
     GoReceiverTyper,
+    factory_receivers,
     go_value_spelling,
 )
 from server.code.domain.extract.lang_go import go_module_index, go_package_context
@@ -119,6 +119,7 @@ def _derive(parsed, table, index, path):
         "go_packages": packages,
         "go_clauses": go_clauses_of(packages, table),
         "go_method_sigs": {},
+        "go_type_elems": factory_receivers(pf, table),
     }
     returns = {
         s.qualified_name: s.return_type for f in parsed.values() for s in f.symbols if s.return_type
@@ -190,6 +191,13 @@ func New() *Unrelated { return nil }
 """,
     )
     typer = GoReceiverTyper(pf)
+    table = {
+        "Reset": [
+            ("r", "/.codec::Reader::Reset", "function"),
+            ("w", "/.codec::Writer::Reset", "function"),
+        ]
+    }
+    typer.type_elems.update(factory_receivers(pf, table))
     assert typer.type_of(4, "c.New()") == "Writer"
     assert typer.type_of(5, "c.New()") == "Reader"
     assert typer.type_of(0, "c.New()") == ""
@@ -203,7 +211,7 @@ func New() *Unrelated { return nil }
 )
 @pytest.mark.parametrize("foreign_first", [False, True])
 def test_factory_result_can_use_only_its_packages_embeds_and_aliases(
-    declaration, attach, foreign_first, monkeypatch
+    declaration, attach, foreign_first
 ) -> None:
     prefix = (
         b'import "example.com/print/other"\n'
@@ -268,7 +276,7 @@ func New() Sheet { return Sheet{} }
     names = collect_call_names(pf)
     rows = {s.id: s for f in parsed.values() for s in f.symbols}
     table = {name: entries for name, entries in table.items() if name in names}
-    keys = candidate_method_keys(pf, table, go_package_context(pf, index))
+    keys = candidate_method_keys(pf, table)
     ctx = {
         "go_packages": go_package_context(pf, index),
         "go_struct_embeds": {
@@ -281,52 +289,53 @@ func New() Sheet { return Sheet{} }
     returns = {"other.New": "Sheet"} if attach in ("call", "mixed") else None
     if attach == "return_value":
         returns = {"other.Touch": "Pad"}
-    returns = GoCalleeReturns(returns or {}, pf, ctx["go_struct_embeds"])
+    # None of these results declares Flush directly. An alias or an embed
+    # cannot establish a new factory binding or change the existing lookups.
+    assert not factory_receivers(pf, table)
+    if attach == "none":
+        assert keys == []
+    if attach in ("other_import", "local", "touch", "return_value"):
+        assert {qn for qn, _ in keys} >= {"/.print::Sheet", "other.other::Sheet"}
     edges, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
-    if attach == "mixed":
-        assert GoReceiverTyper(pf, returns).type_of(4, "p.Page()") == ""
-        assert {(e.line, e.to_qualified_name, e.confidence) for e in edges if e.line >= 8} >= {
-            (8, "/.print::Good::Flush", 0.9),
-            (9, "other.other::Remote::Flush", 0.9),
-        }
-        return
-    if attach in ("touch", "return_value"):
-        # Both packages embed a base on Sheet. The unscoped lookup must not
-        # promote a different method on the strength of the factory.
-        assert GoReceiverTyper(pf, returns).type_of(4, "p.Page()") == ""
-        assert {
-            (e.to_qualified_name, e.confidence)
-            for e in edges
-            if e.line == 4 and e.to_qualified_name.endswith("::Flush")
-        } == {("/.print::Good::Flush", 1.0)}
-        monkeypatch.setattr(GoReceiverTyper, "_bind_factories", lambda *_args: None)
-        baseline, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
-        assert {(e.line, e.to_qualified_name, e.confidence) for e in edges} == {
-            (e.line, e.to_qualified_name, e.confidence) for e in baseline
-        }
-        return
-    if attach == "other_import":
-        assert {
-            (e.line, e.to_qualified_name, e.confidence)
-            for e in edges
-            if e.to_qualified_name.endswith("::Flush")
-        } == {
-            (4, "/.print::Good::Flush", 0.9),
-            (8, "/.print::Good::Flush", 0.9),
-        }
-        return
-    if attach == "call":
-        assert not any(e.line == 8 and e.to_qualified_name.endswith("::Good::Flush") for e in edges)
-        return
     if attach == "imported":
-        assert GoReceiverTyper(pf).type_of(4, "p.Page()") == ""
         assert any(e.line == 8 and e.to_qualified_name == "other.other::Bad::Flush" for e in edges)
-        return
+    if attach == "mixed":
+        assert any(
+            e.line == 9 and e.to_qualified_name == "other.other::Remote::Flush" for e in edges
+        )
+
+
+@pytest.mark.parametrize("prefix", ["", "defer ", "go "])
+async def test_factory_is_verified_on_the_result_type(monkeypatch, prefix):
+    from server.code.app.index import ingest_edges
+
+    source = f"""package print
+type Printer struct{{}}
+func (p Printer) Flush() {{ {prefix}p.Next().Flush() }}
+func (p Printer) Next() *Page {{return nil}}
+"""
+    parsed, table, index = _module(
+        {
+            "go.mod": b"module example.com/print",
+            "printer.go": source.encode(),
+            "page.go": b"package print\ntype Page struct{}\nfunc (Page) Flush() {}\n",
+        }
+    )
+    pf = parsed["printer.go"]
+
+    async def modules(*args):
+        return index
+
+    monkeypatch.setattr(ingest_edges, "_go_module_index", modules)
+    ctx = await ingest_edges._go_lane_context(object(), "o", "n", pf, table)
+    assert ctx["go_type_elems"] == {(3, "p.Next()"): "Page"}
+    edges, _ = extract_edges_and_misses(pf, table, None, None, ctx)
     assert {(e.to_qualified_name, e.confidence) for e in edges if e.line == 3} == {
-        ("/.print::Printer::Page", 0.9),
-        ("/.print::Good::Flush", 0.9),
+        ("/.print::Printer::Next", 0.9),
+        ("/.print::Page::Flush", 0.9),
     }
-    assert [q for q, _ in keys] == ["/.print::Sheet"]
+    table["Flush"].append(("extra", "/.print::Page::Flush", "function"))
+    assert not factory_receivers(pf, table)
 
 
 @pytest.mark.parametrize(
@@ -357,7 +366,8 @@ func New() Sheet { return Sheet{} }
 def test_factory_typing_needs_one_direct_proven_receiver_and_result(factory, use) -> None:
     source = f"package codec\n{factory}\nfunc (c Encoder) Reset() {{ {use} }}\n"
     pf = parse_file("codec.go", source.encode())
-    assert GoReceiverTyper(pf).type_of(source.count("\n"), "c.New()") == ""
+    table = {"Reset": [("r", "/.codec::Reader::Reset", "function")]}
+    assert not factory_receivers(pf, table)
 
 
 def test_a_package_is_known_by_its_clause() -> None:
@@ -509,3 +519,66 @@ func Touch() {}
         if e.line == 9 and e.to_qualified_name.endswith("::Flush")
     } == {"other.other::Remote::Flush"}
     assert all(e.to_qualified_name != "/.print::Bad::Flush" for e in edges)
+
+
+@pytest.mark.parametrize(
+    "declaration", ["type Sheet = lib.Detail", "type Sheet struct{lib.Detail}"]
+)
+def test_factory_does_not_use_an_import_alias_from_the_wrong_file(declaration):
+    parsed, table, _ = _module(
+        {
+            "go.mod": b"module example.com/print",
+            "printer.go": b"""package print
+import lib "example.com/print/tools"
+type Printer struct{}
+func (p *Printer) Print() int {lib.Touch();return p.Page().Flush()}
+func (p *Printer) Page() *Sheet {return nil}
+""",
+            "page.go": (
+                'package print\nimport lib "example.com/print/lib"\n' + declaration + "\n"
+            ).encode(),
+            "tools/dev.go": b"package tools\ntype Detail struct{}\nfunc (Detail) Flush() int{return 1}\nfunc Touch(){}\n",
+            "lib/dev.go": b"package lib\ntype Detail struct{}\nfunc (Detail) Flush() int{return 2}\n",
+        }
+    )
+    pf = parsed["printer.go"]
+    assert not factory_receivers(pf, table)
+    assert candidate_method_keys(pf, table) == []
+
+
+@pytest.mark.parametrize("disclose", [True, False])
+def test_a_factory_neither_adds_nor_removes_a_sibling_alias_target(disclose):
+    parsed, table, _ = _module(
+        {
+            "go.mod": b"module example.com/print",
+            "printer.go": b"""package print
+type Printer struct{}
+func (p *Printer) Print() int {return p.Page().Flush()}
+func (p *Printer) Page() *Sheet {return nil}
+func Load(x Imported) int {return x.Flush()}
+"""
+            + (b"func Attach(x *Sheet) int {return x.Flush()}\n" if disclose else b""),
+            "page.go": b"""package print
+import "example.com/print/other"
+type Imported = other.Sheet
+type Sheet struct{Good}
+type Good struct{}
+func (Good) Flush() int {return 1}
+""",
+            "other/core.go": b"""package other
+type Sheet struct{Remote}
+type Remote struct{}
+func (Remote) Flush() int {return 2}
+type Good struct{}
+func (Good) Flush() int {return 4}
+""",
+        }
+    )
+    pf = parsed["printer.go"]
+    names = collect_call_names(pf)
+    table = {k: v for k, v in table.items() if k in names}
+    assert not factory_receivers(pf, table)
+    expected = {"/.print::Imported"}
+    if disclose:
+        expected |= {"/.print::Sheet", "other.other::Sheet"}
+    assert {qn for qn, _ in candidate_method_keys(pf, table)} == expected

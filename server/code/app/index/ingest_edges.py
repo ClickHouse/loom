@@ -294,10 +294,6 @@ async def _derive_edges(
             name_table,
             lane_context,
         )
-        if pf.lang == "go" and lane_context and lane_context.get("go_struct_embeds"):
-            from server.code.domain.extract.go_receivers import GoCalleeReturns
-
-            callee_returns = GoCalleeReturns(callee_returns, pf, lane_context["go_struct_embeds"])
         # it may parse a module the file imports
         edges, misses = await off_loop(
             extract_edges_and_misses,
@@ -665,7 +661,7 @@ async def _go_lane_context(
             await repo.name_candidates(org, ns, type_names[:400]),
             "go",
         )
-    wanted = candidate_method_keys(pf, name_table, lane_context["go_packages"])
+    wanted = candidate_method_keys(pf, name_table)
     if wanted:
         # At most 500 keys a file, so one file's read stays bounded
         rows = await repo.symbols_by_keys(org, ns, wanted[:500])
@@ -700,6 +696,12 @@ async def _go_lane_context(
             for r in rows
             if r.get("kind") == "type" and type_alias_target(str(r.get("signature") or ""))
         }
+    if b")." in pf.source:
+        from server.code.domain.extract.go_receivers import factory_receivers
+
+        sites = await off_loop(factory_receivers, pf, name_table)
+        if sites:
+            lane_context.setdefault("go_type_elems", {}).update(sites)
     return lane_context
 
 

@@ -176,8 +176,7 @@ def test_receivers_type_from_rows_of_other_files() -> None:
 
 def test_the_ingest_reads_const_and_type_rows_for_the_file() -> None:
     parsed, table, _index = _module()
-    pf = parsed["proto/use_test.go"]
-    ids = {sid for _qn, sid in candidate_method_keys(pf, table, go_package_context(pf, _index))}
+    ids = {sid for _qn, sid in candidate_method_keys(parsed["proto/use_test.go"], table)}
     rows = {s.qualified_name: s.id for f in parsed.values() for s in f.symbols}
     assert rows["proto.proto::ColumnTypeInt8"] in ids  # the const the receiver names
     assert rows["proto.proto::ColDate32"] in ids  # the parameter's named container type
@@ -218,9 +217,7 @@ async def test_the_lane_reads_its_rows_by_the_keys_of_its_name_table(monkeypatch
     ctx = await ingest_edges._go_lane_context(Repo(), "o", "n", pf, table)
     assert ctx is not None
     (keys,) = asked
-    assert keys == candidate_method_keys(pf, table, go_package_context(pf, index)) and set(
-        keys
-    ) <= set(defined)
+    assert keys == candidate_method_keys(pf, table) and set(keys) <= set(defined)
     assert ctx["go_value_types"] == {"ColumnTypeInt8": "ColumnType"}
     assert ctx["go_type_elems"] == {"ColDate32": "Date32"}
 
@@ -232,13 +229,13 @@ async def test_the_lane_reads_at_most_500_keys_a_file(monkeypatch) -> None:
 
     parsed, table, index = _module()
     pf = parsed["proto/use_test.go"]
-    qn, sid = candidate_method_keys(pf, table, go_package_context(pf, index))[0]
+    qn, sid = candidate_method_keys(pf, table)[0]
     name, kind = next(
         (n, k) for n, rows in table.items() for s, q, k in rows if (s, q) == (sid, qn)
     )
     extra = [(f"{sid}-{i}", f"{qn}{i}", kind) for i in range(600)]
     wide = {**table, name: table[name] + extra}
-    assert len(candidate_method_keys(pf, wide, go_package_context(pf, index))) > 500
+    assert len(candidate_method_keys(pf, wide)) > 500
     asked: list[list[tuple[str, str]]] = []
 
     class Repo:
@@ -252,7 +249,7 @@ async def test_the_lane_reads_at_most_500_keys_a_file(monkeypatch) -> None:
     monkeypatch.setattr(ingest_edges, "_go_module_index", module_index)
     await ingest_edges._go_lane_context(Repo(), "o", "n", pf, wide)
     (keys,) = asked
-    assert keys == candidate_method_keys(pf, wide, go_package_context(pf, index))[:500]
+    assert keys == candidate_method_keys(pf, wide)[:500]
 
 
 async def test_an_empty_module_index_is_not_cached(monkeypatch) -> None:

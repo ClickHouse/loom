@@ -175,7 +175,6 @@ def test_an_unqualified_type_is_the_files_own_packages() -> None:
 
 def test_the_ingest_reads_the_bound_types_struct_rows() -> None:
     parsed, table, _index = _module()
-    pf = parsed["app/main.go"]
-    ids = {sid for _qn, sid in candidate_method_keys(pf, table, go_package_context(pf, _index))}
+    ids = {sid for _qn, sid in candidate_method_keys(parsed["app/main.go"], table)}
     t_row = next(s for s in parsed["core/t.go"].symbols if s.qualified_name == "core.core::T")
     assert t_row.id in ids  # the struct row whose signature names the embeds

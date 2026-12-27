@@ -21,7 +21,7 @@ Pure over the parse; no I/O. Imported by `edges_treesitter` at call time.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,7 +32,7 @@ from server.code.domain.extract.lang_go import (
     go_struct_fields,
 )
 from server.code.domain.extract.tree_walk import named_descendants
-from server.code.domain.extract.treesitter import node_text
+from server.code.domain.extract.treesitter import ParsedFile, node_text
 
 _FUNC_NODES: frozenset[str] = frozenset(
     {
@@ -117,12 +117,86 @@ def _factory_owner(call: Any, operand: Any, source: bytes) -> str:
             "call_expression",
             "expression_list",
             "return_statement",
+            "defer_statement",
+            "go_statement",
             "expression_statement",
             "statement_list",
         ):
             break
         node = node.parent
     return ""
+
+
+def _factory_receivers(
+    pf: ParsedFile, methods: dict[tuple[str, str], str]
+) -> dict[int, tuple[str, str, str]]:
+    """At most one direct chain per line. The resolver has no column to distinguish bindings."""
+    sites: dict[int, tuple[str, str, str]] = {}
+    for call in named_descendants(pf.tree.root_node, stop_at="type_declaration"):
+        if call.type == "dot":
+            return {}
+        if call.type != "call_expression":
+            continue
+        fn = call.child_by_field_name("function")
+        if fn is None or fn.type != "selector_expression":
+            continue
+        operand = fn.child_by_field_name("operand")
+        if operand is None:
+            continue
+        line = call.start_point[0] + 1
+        if operand.type in ("parenthesized_expression", "unary_expression"):
+            sites[line] = "", "", ""
+        if operand.type not in _CALL_NODES:
+            continue
+        callee = _callee_of(operand, pf.source)
+        if callee.count(".") != 1:
+            continue
+        owner = "" if line in sites else _factory_owner(call, operand, pf.source)
+        result = methods.get((owner, callee.rsplit(".", 1)[-1]), "")
+        sites[line] = callee, result, node_text(fn.child_by_field_name("field"), pf.source)
+    return sites
+
+
+def factory_receivers(
+    pf: ParsedFile, table: dict[str, list[tuple[str, str, str]]]
+) -> dict[tuple[int, str], str]:
+    """A method on this receiver returns T. Require the next method on T itself.
+
+    Loading more bare type rows can change promotion for unrelated receivers.
+    A sibling alias may also use a different import for the same qualifier.
+    Keep the existing reads and bind only a direct declaration in this package.
+    """
+    if not pf.tree or pf.tree.root_node.has_error or not pf.symbols:
+        return {}
+    methods: dict[tuple[str, str], str] = {}
+    for method in pf.tree.root_node.named_children:
+        if method.type != "method_declaration":
+            continue
+        _, owner = _method_receiver(method, pf.source)
+        name = method.child_by_field_name("name")
+        params = method.child_by_field_name("parameters")
+        if not owner or name is None:
+            continue
+        key = owner, node_text(name, pf.source)
+        if key in methods or method.has_error or params is None or params.named_child_count:
+            methods[key] = ""
+        else:
+            methods[key] = _local_type(method.child_by_field_name("result"), pf.source)
+    if not any(methods.values()):
+        return {}
+    sites = _factory_receivers(pf, methods)
+    own = pf.symbols[0].qualified_name.partition("::")[0]
+    targets = Counter(
+        qn
+        for method in {name for _, t, name in sites.values() if t}
+        for _, qn, kind in table.get(method, ())
+        if kind == "function"
+    )
+    return {
+        (line, callee + "()"): t
+        for line, (callee, t, method) in sites.items()
+        if t and targets[f"{own}::{t}::{method}"] == 1
+    }
 
 
 def _callee_of(call: Any, source: bytes) -> str:
@@ -354,17 +428,6 @@ def _body_bindings(node: Any, source: bytes, into: dict[str, str], scopes: list[
                             into.setdefault(node_text(n, source), b)
 
 
-class GoCalleeReturns(dict[str, str]):
-    """Callee types and the imported owners that can supply promoted methods."""
-
-    def __init__(self, returns: dict[str, str], pf: Any, embeds: dict[str, Any]) -> None:
-        super().__init__(returns)
-        own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
-        self.imported_owners = {
-            qn.rsplit("::", 1)[-1] for qn in embeds if qn.partition("::")[0] != own
-        }
-
-
 class GoReceiverTyper:
     """Answers `type_of(line, receiver)` for one parsed Go file."""
 
@@ -393,9 +456,9 @@ class GoReceiverTyper:
         # this file's here, the repository's rows through `type_elems` (set by the
         # resolver from the lane context)
         self._elems: dict[str, str] = {}
-        self.type_elems: dict[str, str] = {}
+        # A tuple binds only one verified (line, receiver) in this file.
+        self.type_elems: dict[str | tuple[int, str], str] = {}
         self._receiver_calls: set[str] = set()
-        self._factory_results: dict[tuple[int, str], str] = {}
         self._import_aliases: set[str] = (
             set(go_import_aliases(pf)) if pf.tree is not None else set()
         )
@@ -403,53 +466,20 @@ class GoReceiverTyper:
             self._collect(pf.tree.root_node, pf.source)
             _body_bindings(pf.tree.root_node, pf.source, self._module.bindings, self._scopes)
         self._scopes.sort(key=lambda s: s.end - s.start)
-        # Embedded types are keyed by bare owner. Keep an imported namesake's
-        # lookup intact instead of making it share our factory result's embeds.
-        if self._factory_results:
-            types = (*self._bound_types(), *self._returns.values())
-            foreign = {t.rsplit(".", 1)[-1] for t in types if "." in t}
-            # Imported functions can supply an unqualified result after type rows
-            # were requested. Their embeds and ours would share the same key.
-            if isinstance(callee_returns, GoCalleeReturns):
-                foreign.update(callee_returns.imported_owners)
-            if self._import_aliases:
-                foreign.update(t for name, t in self._returns.items() if "." in name)
-            self._factory_results = {
-                site: t for site, t in self._factory_results.items() if t not in foreign
-            }
-
-    def _collect_call(self, child: Any, source: bytes, sites: dict[int, tuple[str, str]]) -> None:
-        # `Conn(t).Do()` — the receiver is a call whose return types the member
-        # call; its callee joins the read
-        fn = child.child_by_field_name("function")
-        operand = None
-        if fn is not None and fn.type == "selector_expression":
-            operand = fn.child_by_field_name("operand")
-        if operand is not None and operand.type in _CALL_NODES:
-            inner = _callee_of(operand, source)
-            if inner and inner != "new":
-                self._receiver_calls.add(inner)
-                if inner.count(".") == 1:
-                    # type_of has no column to distinguish two bindings on one line.
-                    line = child.start_point[0] + 1
-                    owner = "" if line in sites else _factory_owner(child, operand, source)
-                    sites[line] = inner, owner
-        elif operand is not None and operand.type in (
-            "parenthesized_expression",
-            "unary_expression",
-        ):
-            # A wrapped call can have the same spelling and line under another binding.
-            sites[child.start_point[0] + 1] = "", ""
 
     def _collect(self, node: Any, source: bytes) -> None:
-        methods: list[Any] = []
-        sites: dict[int, tuple[str, str]] = {}
-        dot_import = False
         for child in named_descendants(node, stop_at="type_declaration"):
-            if child.type == "dot":
-                dot_import = True
             if child.type == "call_expression":
-                self._collect_call(child, source, sites)
+                # `Conn(t).Do()` — the receiver is a call whose return types the member
+                # call; its callee joins the read
+                fn = child.child_by_field_name("function")
+                operand = None
+                if fn is not None and fn.type == "selector_expression":
+                    operand = fn.child_by_field_name("operand")
+                if operand is not None and operand.type in _CALL_NODES:
+                    inner = _callee_of(operand, source)
+                    if inner and inner != "new":
+                        self._receiver_calls.add(inner)
             if child.type == "selector_expression":
                 operand = child.child_by_field_name("operand")
                 if operand is not None and operand.type == "selector_expression":
@@ -478,36 +508,11 @@ class GoReceiverTyper:
                 scope = _Scope(child.start_point[0] + 1, child.end_point[0] + 1)
                 if child.type == "method_declaration":
                     _param_bindings(child.child_by_field_name("receiver"), source, scope.bindings)
-                    methods.append(child)
                 _param_bindings(child.child_by_field_name("parameters"), source, scope.bindings)
                 body = child.child_by_field_name("body")
                 self._scopes.append(scope)
                 if body is not None:
                     _body_bindings(body, source, scope.bindings, self._scopes)
-
-        # A dot import can put another package's unqualified type in scope.
-        if not dot_import and any(owner for _, owner in sites.values()):
-            self._bind_factories(methods, sites, source)
-
-    def _bind_factories(
-        self, methods: list[Any], sites: dict[int, tuple[str, str]], source: bytes
-    ) -> None:
-        """Match each chain to one parameterless method on its own receiver, in either order."""
-        results: dict[tuple[str, str], str] = {}
-        for method in methods:
-            _, owner = _method_receiver(method, source)
-            name = method.child_by_field_name("name")
-            params = method.child_by_field_name("parameters")
-            if not owner or name is None:
-                continue
-            key = owner, node_text(name, source)
-            if key in results or method.has_error or params is None or params.named_child_count:
-                results[key] = ""
-            else:
-                results[key] = _local_type(method.child_by_field_name("result"), source)
-        for line, (callee, owner) in sites.items():
-            if result := results.get((owner, callee.rsplit(".", 1)[-1])):
-                self._factory_results[line, callee] = result
 
     def same_file_returns(self) -> dict[str, str]:
         return dict(self._same_file)
@@ -524,10 +529,9 @@ class GoReceiverTyper:
             return inner if all(p.isidentifier() for p in inner.split(".")) else ""
         if key.endswith("()"):
             # `Conn()` / `table.Block()`: the value a call returns
-            callee = key[:-2]
-            return self._resolve(
-                _CALL_PREFIX + callee, line, _hops + 1
-            ) or self._factory_results.get((line, callee), "")
+            return self._resolve(_CALL_PREFIX + key[:-2], line, _hops + 1) or (
+                self.type_elems.get((line, key), "") if not _hops else ""
+            )
         if key.startswith("new(") and key.endswith(")"):
             # `new(proto.ColStr).LowCardinality()`: the receiver is the type
             inner = key[4:-1].strip().lstrip("*")
@@ -624,26 +628,19 @@ class GoReceiverTyper:
             return found
         return ""
 
-    def _bound_types(self) -> Iterator[str]:
+    def type_names(self) -> set[str]:
+        """Every bare type name a binding in this file is written as (`Store` of `s
+        *st.Store`, `box` of `&box{}`) — the struct rows the ingest reads so a method
+        the type does not define can be looked up on the types it embeds in ANOTHER file
+        (cross-file promotion)."""
+        out: set[str] = set()
         for scope in (*self._scopes, self._module):
             for v in scope.bindings.values():
                 if not v.startswith(_REF_PREFIX):
-                    yield self._resolve(v)
+                    out.add(self._resolve(v).rsplit(".", 1)[-1])
         for fields in self._fields.values():
-            yield from fields.values()
-
-    def factory_types(self) -> set[str]:
-        """Same-package results of direct method calls used as receivers."""
-        return set(self._factory_results.values())
-
-    def bound_type_names(self) -> set[str]:
-        """Types already required by a declaration, binding or field."""
-        names = {t.rsplit(".", 1)[-1] for t in self._bound_types()}
-        return {t for t in names if t.isidentifier()}
-
-    def type_names(self) -> set[str]:
-        """Bare receiver types whose aliases or embedded types can supply a method."""
-        return self.bound_type_names() | self.factory_types()
+            out.update(t.rsplit(".", 1)[-1] for t in fields.values())
+        return {t for t in out if t.isidentifier()}
 
     def callees(self) -> set[str]:
         """Every callee some binding's type waits on."""

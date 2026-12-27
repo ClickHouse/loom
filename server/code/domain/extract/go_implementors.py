@@ -336,7 +336,6 @@ def implementor_type_names(
 def candidate_method_keys(
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
-    packages: dict[str, str],
 ) -> list[tuple[str, str]]:
     """The (qualified_name, symbol_id) keys of every row outside this file that the lane
     reads by key: the methods an interface here requires, the fields a receiver chain types
@@ -365,17 +364,8 @@ def candidate_method_keys(
     # The struct rows of the bound types, for the embeds their signatures list (`type T
     # struct{+Base}`) — cross-file promotion; Their `type` rows too, for a named
     # container's element
-    bound = typer.bound_type_names()
-    factories = typer.factory_types()
-    directories = {d for d in packages.values() if d}
-    own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
-    for tname in bound:
+    for tname in typer.type_names():
         for sid, qn, kind in name_table.get(tname, []):
-            if tname in factories and qn != f"{own}::{tname}":
-                # Keep the original rows of actual imports. Return types can
-                # reveal a qualified receiver after this batch is fetched.
-                if qn.partition("::")[0].rpartition(".")[0] not in directories:
-                    continue
             if kind in ("struct", "type") and sid not in local:
                 keys.append((qn, sid))
     # Package-level consts / vars the file's receivers name but the tree does not type —
@@ -386,15 +376,6 @@ def candidate_method_keys(
         for sid, qn, kind in name_table.get(head, []):
             if kind in ("const", "var") and sid not in local:
                 keys.append((qn, sid))
-    # New keys come last so that the read cap cannot displace an existing binding.
-    # Imported calls can acquire a return type after the read. The embed table
-    # uses bare names, so avoid adding a new owner for a possible namesake.
-    for tname in sorted(factories - bound):
-        target = f"{own}::{tname}"
-        rows = [r for r in name_table.get(tname, []) if r[2] in ("struct", "type")]
-        if any(qn.partition("::")[0].rpartition(".")[0] in directories for _, qn, _ in rows):
-            continue
-        keys.extend((qn, sid) for sid, qn, _ in rows if qn == target and sid not in local)
     return list(dict.fromkeys(keys))
 
 
