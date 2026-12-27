@@ -112,8 +112,8 @@ def _erasure(org: str, erasure_id: str, user_id: str) -> dict[str, Any]:
 
 
 def _receipt(org: str, erasure_id: str) -> dict[str, Any]:
-    """A completion record of that erasure: the fields a replay reads, not every one its
-    saga writes."""
+    """A completion record of that erasure, as its saga writes it, less `copies_reached`,
+    which no replay reads."""
     done = ERASED_AT + timedelta(minutes=1)
     body = {
         "erasure_id": erasure_id,
@@ -199,9 +199,10 @@ def _statuses(run: JournalRun) -> list[str]:
 def clickhouse_only(monkeypatch: pytest.MonkeyPatch, ch_target_required: None) -> Iterator[None]:
     """A deployment under the ClickHouse authority, with a journal store. Under the Postgres
     authority the heads of grants and of memory are in Postgres, so a replay of a restored
-    ClickHouse skips their records and runs no census; the last case covers that authority."""
+    ClickHouse skips their records and runs no census; the `postgres_authority` case covers
+    that authority."""
     if pg.enabled():
-        pytest.skip("ClickHouse-only: the Postgres authority's case is the last one")
+        pytest.skip("ClickHouse-only: the `postgres_authority` case covers the Postgres authority")
     monkeypatch.setattr(settings, "governance_journal_store", "bucket")
     yield
 

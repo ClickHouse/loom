@@ -56,7 +56,7 @@ SITES = {
     "server/code/store/index/code_repos.py::_deactivate": "ch_only",
     "server/code/store/index/code_repos.py::decide_inheritance": "journal",
     "server/code/store/index/code_repos.py::_decide_inheritance": "ch_only",
-    # The backup groups' table lists, read for a table's group.
+    # The backup groups' table lists, read for a table's group and for a group's tables.
     "server/core/backup_groups.py::group_of": "mention",
     "server/core/backup_groups.py::listed": "mention",
     # The governance inventories, keyed by table.

@@ -212,8 +212,8 @@ CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
 # under the name it is assigned to.
 CONTENT_SITES: dict[tuple[str, str], str] = {
     ("server/core/schema/prechecks.py", "FILL_COPY"): (
-        "carry:the copy rows an upgrade writes for the chunk rows a store from before the "
-        "copy holds, selected from those rows with their label columns"
+        "carry:the copy rows an upgrade writes for the chunk rows that lack one, selected "
+        "from those rows with their label columns"
     ),
     ("server/identity/store/skills.py", "insert_rows"): (
         "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
