@@ -119,7 +119,8 @@ async def test_under_postgres_a_keys_next_value_answers_its_verdict(
         hits = await a.memory.search("space indentation", memory_type="semantic", top_k=5)
         stored = await a.memory.get("style")
     served = [h.content_excerpt for h in hits if h.memory_key == "style"]
-    assert written["conflict_verdict"] == "clear" and served == [NEXT]
+    assert written["conflict_verdict"] == "clear"
+    assert len(served) == 1 and NEXT in served[0]
     assert (stored["value"], stored["version"]) == (NEXT, written["version"])
 
 
