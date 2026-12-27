@@ -575,6 +575,15 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
     }
 
 
+async def heads_answer(org: str) -> None:
+    """One read of the org's heads, whose row is not used: it raises the store's error,
+    503 POSTGRES_UNAVAILABLE when Postgres does not answer. A search whose page names no
+    source asks it in place of `serving`, as its answer rests on the heads all the same."""
+    if pg.unstorable(org):
+        return
+    await pg.fetchval("SELECT 1 FROM loom.knowledge_heads WHERE org = $1 LIMIT 1", org)
+
+
 async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> bool:
     """Delete the source's head at `version` when it owes ClickHouse nothing: the reconcile
     after a ClickHouse restore drops a live head whose text is past the restore horizon

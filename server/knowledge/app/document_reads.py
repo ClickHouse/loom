@@ -2110,8 +2110,14 @@ async def ordinary_read(input: KnowledgeGetInput) -> tuple[KnowledgeGetOutput, D
     """Read an ordinary document for mining without preparing a mirror leg: the answer,
     and the row it serves (None for none), whose label columns label what is mined from
     it."""
-    row = await _ordinary_get_row(input)
+    row = await ordinary_row(input)
     return _get_output(row, input.source_uri), row
+
+
+async def ordinary_row(input: KnowledgeGetInput) -> DocumentRow | None:
+    """The row `ordinary_read` serves, without building its answer: for a caller that
+    compares the row with an earlier read."""
+    return await _ordinary_get_row(input)
 
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:

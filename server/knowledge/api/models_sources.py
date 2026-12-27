@@ -2400,7 +2400,8 @@ class KnowledgeSourceSync(BaseModel):
     # switched_off, switch_unread, no_model, held, held:<code>, pass_bound or
     # label:<reason> (label:rollout_incomplete until every live build stores a decision's
     # label and keeps its removals on its record, label:derivation_pending until the label
-    # state can be read). '' when none.
+    # state can be read, label:document_revised for a document written again while the
+    # run read it). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,

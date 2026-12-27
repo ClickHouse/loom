@@ -1154,9 +1154,12 @@ These have an active canonical with a key the resolver accepts, every copy liste
 no pinned, locked or sensitive member. A group containing text verified by a person
 needs individual review. The same applies to copies that other memories redirect to
 and groups with any expiry or validity end date, since that date could pass during cleanup.
-Under Postgres, bulk review waits until the namespace's memory changes have reached
-ClickHouse and delivery is confirmed.
-Under that authority, `memory.dedup_list` returns 503 if Postgres is unavailable.
+Under Postgres, `memory.dedup_list` waits for memory changes committed before the
+request. If publication takes longer than `LOOM_PG_PROJECTION_WAIT_MS` or a delivery is
+parked, the list returns 503 `PROJECTION_BEHIND`. Retry the memory list after publication
+resumes. Documents remain available. If a later change arrives during the wait, bulk
+review stays disabled until delivery is confirmed. The list also returns 503 if
+Postgres is unavailable.
 The preview names each memory to keep and delete. After confirmation, the dashboard
 checks each member’s version and eligibility again and skips changed groups. It settles each pair
 with `memory.dedup_resolve`, replacing the canonical last. A failure

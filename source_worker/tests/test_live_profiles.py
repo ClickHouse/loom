@@ -108,6 +108,7 @@ def test_an_operations_digest_is_the_vector_loom_computes() -> None:
 
 _ONCE = "each organization once"
 _SHAPE = "sent over the profile's transport"
+_READS = "an HTTP request's result is text for a text call"
 
 
 @pytest.mark.parametrize(
@@ -131,6 +132,8 @@ _SHAPE = "sent over the profile's transport"
         ({"live_ops": [_tool_op()]}, _SHAPE),
         ({"live_ops": [http_op(call={"path": ["v1", "..", {"$param": "id"}]})]}, "step up"),
         ({"live_ops": [http_op(max_result_bytes=2_000_001)]}, "no more than a read"),
+        # A structured operation whose request reads text: no answer holds JSON to read.
+        ({"live_ops": [http_op(call={**http_op()["call"], "result": "text"})]}, _READS),
         ({"region": "west"}, "Extra inputs"),
     ],
     ids=lambda value: ",".join(value) if isinstance(value, dict) else "",

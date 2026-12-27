@@ -25,8 +25,8 @@ import java.util.Map;
 public final class FakeLoom implements AutoCloseable {
   private static final ObjectMapper JSON = new ObjectMapper();
 
-  /** One recorded call. */
-  public record Call(String op, JsonNode body) {}
+  /** One recorded call, with its {@code X-Loom-Read} header (null when absent). */
+  public record Call(String op, JsonNode body, String read) {}
 
   /** One stored turn. */
   public static final class Message {
@@ -150,7 +150,7 @@ public final class FakeLoom implements AutoCloseable {
     int status = 200;
     JsonNode out;
     synchronized (this) {
-      calls.add(new Call(op, body));
+      calls.add(new Call(op, body, ex.getRequestHeaders().getFirst("X-Loom-Read")));
       try {
         out = answer(op, body);
       } catch (Refusal r) {

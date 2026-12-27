@@ -50,6 +50,31 @@ def _bare_name(qualified: str) -> str:
     return tail.rsplit(".", 1)[-1]
 
 
+def call_ranges(row: dict[str, Any]) -> frozenset[tuple[int, int]]:
+    """A 33rd range marks a bounded read that could have omitted another call."""
+    spans = row.get("site_ranges")
+    if not spans or len(spans) > 32 or any(not 0 <= a < b < 2**32 for a, b in spans):
+        return frozenset()
+    return frozenset((a, b) for a, b in spans)
+
+
+def _separate_call(row: dict[str, Any], peers: list[dict[str, Any]]) -> bool:
+    # The tiers can spell the same caller differently. Compare byte offsets
+    # only within the same revision, keeping evidence for any uncovered call.
+    if (
+        row.get("edge_kind") != "calls"
+        or not row.get("indexed_commit")
+        or not (wanted := call_ranges(row))
+    ):
+        return False
+    covered: set[tuple[int, int]] = set()
+    for peer in peers:
+        if peer.get("indexed_commit") != row["indexed_commit"] or not (sites := call_ranges(peer)):
+            return False
+        covered.update(sites)
+    return not wanted.issubset(covered)
+
+
 def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Prefer the compiler when the edge kind, source site and bare endpoint names agree.
 
@@ -67,8 +92,19 @@ def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             int(r["line"]),
         )
 
-    scip_keys = {key(r) for r in rows if str(r["tier"]) == "scip"}
-    return [r for r in rows if str(r["tier"]) == "scip" or key(r) not in scip_keys]
+    compiler: dict[tuple[str, str, str, str, int], list[dict[str, Any]]] = {}
+    for row in rows:
+        if str(row["tier"]) == "scip":
+            compiler.setdefault(key(row), []).append(row)
+    if not compiler:
+        return rows
+    return [
+        row
+        for row in rows
+        if str(row["tier"]) == "scip"
+        or not (peers := compiler.get(key(row)))
+        or _separate_call(row, peers)
+    ]
 
 
 # Paths whose definitions rank BELOW source definitions of the same name:

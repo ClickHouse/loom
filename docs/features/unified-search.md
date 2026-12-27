@@ -627,6 +627,12 @@ may read none of the names, nothing is read, every section is skipped with reaso
 alone. The MCP tool's schema does not name the field; a time field beside it is
 refused.
 
+The memory section's vector search of the question reads its names one at a time and
+stops at the first whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`: it
+does not read a later name, so a better match there is returned only by a leg that reads
+every name
+([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)).
+
 With `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES=1`, a caller who reads `team-a`,
 `runbooks` and `oncall` but not `restricted` sends:
 

@@ -32,8 +32,9 @@ from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
 from server.memory.app.decision_sample import MinedOn, Review
+from server.memory.domain.decision_people import PEOPLE_FIELDS
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.domain.review_state import ReviewOutcome, ReviewRecord
+from server.memory.domain.review_state import CORRECTABLE_FIELDS, ReviewOutcome, ReviewRecord
 from server.memory.store import decision_sample as sample_store
 from server.observability import otel_probes
 from tests.unit.ch_fake import RecordingCH
@@ -62,25 +63,44 @@ def _nothing() -> dict[str, dict[str, ds.Figure]]:
     return {o: {k: ds.figure(k, 0, 0) for k in ds.FIGURE_KEYS} for o in ds.STRATUM_ORIGINS}
 
 
+def _correct(review_id: str, before: str, after: str, *fields: str) -> ReviewRecord:
+    """A person's correction of decision m1 from content `before` to `after`, changing
+    `fields`."""
+    return ReviewRecord(
+        review_id=review_id,
+        memory_id="m1",
+        action="correct",
+        via="decision.review",
+        actor=f"human:{ANA}",
+        at=T0,
+        participant=False,
+        sha256_before=before,
+        sha256_after=after,
+        fields=fields,
+    )
+
+
 # --- the precision half ---------------------------------------------------------------------
 
 
-def test_precision_counts_the_reviewed_decisions_and_the_people_a_review_can_correct() -> None:
+def test_precision_counts_the_reviewed_decisions_and_the_people_they_kept() -> None:
     reviewed = [
         _reviewed(stated={"owner", "maker"}),
         _reviewed(stated={"owner"}, corrected={"owner"}),
+        # A due date the miner did not state, set by the correction, says nothing of it.
+        _reviewed(stated={"maker"}, corrected={"maker", "due"}),
         _reviewed("wrong", stated={"owner"}),  # a wrong decision says nothing of its people
         _reviewed("pending", stated={"owner"}),  # nor does one nobody reviewed
         _reviewed(origin="chat", source="chat-room"),
         _reviewed(origin="elsewhere"),  # no origin of the stratum
     ]
-    figs = ds.precision_figures(reviewed, checked={"owner"})
+    figs = ds.precision_figures(reviewed)
     assert list(figs) == list(ds.STRATUM_ORIGINS)
     assert list(figs["meeting"]) == list(ds.REVIEWED_KEYS)
     meeting = {k: (f.hits, f.n) for k, f in figs["meeting"].items()}
     assert meeting == {
-        "decision_precision": (2, 3),
-        "maker_precision": (0, 0),  # outside `checked`: no review can correct it
+        "decision_precision": (3, 4),
+        "maker_precision": (1, 2),
         "owner_precision": (1, 2),
         "due_precision": (0, 0),
     }
@@ -88,15 +108,20 @@ def test_precision_counts_the_reviewed_decisions_and_the_people_a_review_can_cor
         1,
         1,
     )
-    unchecked = ds.precision_figures(reviewed, checked=decision_sample.CHECKED_PEOPLE)
-    assert all(unchecked[o][k].n == 0 for o in unchecked for k in ds.PEOPLE_PRECISION.values())
+
+
+def test_every_people_figure_is_one_a_review_can_correct() -> None:
+    """A people figure counts a confirmed decision's stated field as kept, which holds only
+    while `decision.review` can correct that field: a correction naming every people field
+    changes every field a people figure counts."""
+    assert set(PEOPLE_FIELDS) <= set(CORRECTABLE_FIELDS)
+    every = _correct("r1", "a", "b", *PEOPLE_FIELDS)
+    assert decision_sample.corrected_people([every], current_sha256="b") == set(ds.PEOPLE_PRECISION)
 
 
 def test_a_figure_over_fewer_than_the_alert_minimum_reads_too_few_and_raises_nothing() -> None:
     few = [_reviewed("wrong")] * (ds.ALERT_MIN_N - 1)
-    figs = ds.report_figures(
-        few, _nothing(), _nothing(), ("meeting", "chat"), checked=ds.PEOPLE_PRECISION
-    )
+    figs = ds.report_figures(few, _nothing(), _nothing(), ("meeting", "chat"))
     assert list(figs) == ["meeting", "chat"]
     assert list(figs["meeting"]) == list(ds.FIGURE_KEYS)
     assert figs["meeting"]["decision_precision"].n == ds.ALERT_MIN_N - 1
@@ -105,22 +130,18 @@ def test_a_figure_over_fewer_than_the_alert_minimum_reads_too_few_and_raises_not
     assert ds.below_gate(figs) == []
 
 
-def test_a_people_figure_no_review_can_correct_reads_not_measured_and_never_fails() -> None:
-    reviewed = [_reviewed(stated={"maker", "owner"}, corrected={"maker", "owner"})] * 30
-    figs = ds.report_figures(reviewed, _nothing(), _nothing(), ("meeting",), checked={"owner"})
+def test_a_people_figure_is_gated_as_every_other_figure() -> None:
+    corrected = _reviewed(stated={"maker", "owner"}, corrected={"maker", "owner"})
+    kept = _reviewed(stated={"due"})
+    few = ds.report_figures([corrected] * 29, _nothing(), _nothing(), ("meeting",))
+    assert _counts(few["meeting"])["owner_precision"] == (0, 29, "too_few")
+    assert ds.below_gate(few) == []
+    figs = ds.report_figures([corrected] * 30 + [kept] * 30, _nothing(), _nothing(), ("meeting",))
     meeting = _counts(figs["meeting"])
-    assert meeting["owner_precision"] == (0, 30, "fail")
-    assert meeting["maker_precision"] == meeting["due_precision"] == (0, 0, "not_measured")
+    assert meeting["owner_precision"] == meeting["maker_precision"] == (0, 30, "fail")
+    assert meeting["due_precision"] == (30, 30, "pass")
     assert ds.below_gate(figs) == ["meeting"]
-    # `decision.review` corrects no people field yet: however many reviews come in, every
-    # people figure reads not_measured, never too_few, and none fails.
-    today = ds.report_figures(
-        reviewed, _nothing(), _nothing(), ("meeting",), checked=decision_sample.CHECKED_PEOPLE
-    )
-    assert {k: today["meeting"][k].state for k in ds.PEOPLE_PRECISION.values()} == dict.fromkeys(
-        ds.PEOPLE_PRECISION.values(), "not_measured"
-    )
-    assert ds.below_gate(today) == []
+    assert "not_measured" not in {f.state for f in figs["meeting"].values()}
 
 
 def test_each_figure_comes_from_the_half_that_measures_it() -> None:
@@ -130,7 +151,7 @@ def test_each_figure_comes_from_the_half_that_measures_it() -> None:
     labelled["meeting"]["lineage_recall"] = ds.figure("lineage_recall", 40, 40)  # not taken
     lineage["chat"]["lineage_precision"] = ds.figure("lineage_precision", 30, 30)
     lineage["chat"]["decision_recall"] = ds.figure("decision_recall", 0, 40)  # not taken
-    figs = ds.report_figures(reviewed, labelled, lineage, ("meeting", "chat"), checked=())
+    figs = ds.report_figures(reviewed, labelled, lineage, ("meeting", "chat"))
     assert _counts(figs["meeting"])["decision_precision"] == (24, 30, "fail")
     assert _counts(figs["meeting"])["decision_recall"] == (20, 40, "fail")
     assert _counts(figs["meeting"])["lineage_recall"] == (0, 0, "too_few")
@@ -157,16 +178,10 @@ def test_source_figures_count_each_source_apart() -> None:
 
 
 def test_a_correction_changes_the_people_fields_on_the_way_to_the_current_content() -> None:
-    def correct(review_id: str, before: str, after: str, *fields: str) -> ReviewRecord:
-        return ReviewRecord(
-            review_id, "m1", "correct", "decision.review", f"human:{ANA}", T0, False,
-            before, after, fields,
-        )  # fmt: skip
-
     records = [
-        correct("r1", "a", "b", "owner", "outcome"),
-        correct("r2", "b", "c", "due"),
-        correct("r3", "a", "x", "decision_maker"),  # a correction the content moved past
+        _correct("r1", "a", "b", "owner", "outcome"),
+        _correct("r2", "b", "c", "due"),
+        _correct("r3", "a", "x", "decision_maker"),  # a correction the content moved past
     ]
     assert decision_sample.corrected_people(records, current_sha256="c") == {"owner", "due"}
     assert decision_sample.corrected_people(records, current_sha256="b") == {"owner"}
@@ -300,7 +315,7 @@ def test_an_item_that_moved_drifts_under_a_holders_label_and_is_pinned_again_wit
 
 
 def test_a_report_body_holds_every_figure_and_reads_back_as_the_wire_models() -> None:
-    figs = ds.report_figures([_reviewed()] * 30, _nothing(), _nothing(), ("meeting",), checked=())
+    figs = ds.report_figures([_reviewed()] * 30, _nothing(), _nothing(), ("meeting",))
     by_source = ds.source_figures([_reviewed()] * 30, [("calls", False)])
     body = json.loads(ds.report_to_json(figs, by_source, ds.below_gate(figs)))
     assert set(body) == {"figures", "by_source", "below"} and body["below"] == []
@@ -531,12 +546,11 @@ async def test_a_fresh_task_reports_no_figure_against_the_gate_and_nothing_below
     assert (world.sets_read, world.progress_read, world.heads_read) == (1, 1, [NS, NS])
     assert world.reports_read == 1
     assert list(out.figures) == list(RULE.origins)
-    # No review corrects a people field yet: those figures are not measured, the rest too few.
-    people = set(ds.PEOPLE_PRECISION.values())
+    # No figure counts 30 items yet, a people figure included: every one reads too_few.
     for figs in out.figures.values():
-        assert {k: f["state"] for k, f in figs.model_dump().items()} == {
-            k: "not_measured" if k in people else "too_few" for k in ds.FIGURE_KEYS
-        }
+        assert {k: f["state"] for k, f in figs.model_dump().items()} == dict.fromkeys(
+            ds.FIGURE_KEYS, "too_few"
+        )
     assert (out.below_gate, out.by_source) == ([], {})
     assert out.reported_at == T0
     assert out.origins["meeting"].precision_drawn == 3
@@ -556,8 +570,10 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     gone = _precision(30, "meeting", "calls")
     world.add(*meeting, *chat)
     world.add(gone, revision=None)
-    for r in meeting[:24] + chat:
+    for r in meeting[:24] + chat[2:]:
         world.reviews[(NS, r["memory_id"])] = Review("correct")
+    for r in chat[:2]:
+        world.reviews[(NS, r["memory_id"])] = Review("correct", frozenset({"maker"}))
     for r in [*meeting[24:], gone]:
         world.reviews[(NS, r["memory_id"])] = Review("wrong")
 
@@ -567,9 +583,12 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     assert out.figures["meeting"].decision_precision.hits == 24
     assert out.figures["meeting"].decision_precision.state == "fail"
     assert out.figures["chat"].decision_precision.state == "pass"
-    # Each mined version stated its maker, which no review can correct: nothing counted.
+    # Each mined version stated its maker: its figure counts the kept decisions alone, and
+    # one a correction changed as a miss.
     maker = out.figures["meeting"].maker_precision
-    assert (maker.n, maker.state) == (0, "not_measured")
+    assert (maker.hits, maker.n, maker.state) == (24, 24, "too_few")
+    maker = out.figures["chat"].maker_precision
+    assert (maker.hits, maker.n, maker.state) == (28, 30, "pass")
     assert out.below_gate == ["meeting"]
     assert out.by_source["calls"].decision_precision.state == "fail"
     assert out.by_source["chat-room"].decision_precision.state == "pass"

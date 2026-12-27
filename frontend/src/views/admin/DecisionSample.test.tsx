@@ -16,7 +16,7 @@ import { labelItem, labels, NO_SAMPLE_DRAWN, NO_TASK, sample } from "../../test/
 import { queueRow } from "../../test/reviewQueue";
 import { DiscussionReviewTab } from "./DiscussionReview";
 
-// The Meetings and chat tab's Sample mode. These fail when a role is offered a mode or a
+// The Decisions tab's Sample mode. These fail when a role is offered a mode or a
 // control it cannot use (or refused one the server would serve, on a collection), when a
 // call goes to the header's namespace while the mode reads a collection, when a claimed
 // decision is reviewed anywhere but through the tab's own row or, for one the queue does
@@ -196,7 +196,7 @@ describe("Sample mode on the picked namespace", () => {
     expect(address.get("decisions_mode")).toBeNull();
   });
 
-  it("an email decision opens in the memory drawer, and a review there reads the sample again", async () => {
+  it("an email decision the queue does not list opens in the memory drawer, and a review there reads the sample again", async () => {
     const email = { ...DECISION, item_id: "p-2", set_id: "p-2", origin: "email" as const, memory_key: "decision:2" };
     let held: LabelItem[] = [email];
     vi.mocked(decisionLabel).mockImplementation(async () => labels(held));
@@ -204,8 +204,13 @@ describe("Sample mode on the picked namespace", () => {
     show();
     const mine = await screen.findByRole("list", { name: "Your sampled decisions" });
     await user.click(within(mine).getByRole("button", { name: "Open decision" }));
-    // The queue lists only meeting and chat decisions: it is not asked.
-    expect(listReviewQueue).not.toHaveBeenCalled();
+    // The queue lists every origin's decisions, so it is asked first; it lists none here.
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("decision:2"));
+    expect(vi.mocked(listReviewQueue).mock.calls.at(-1)?.[1]).toEqual({
+      memoryKey: "decision:2",
+      windowDays: 0,
+      limit: 1,
+    });
     expect(useStore.getState()).toMatchObject({
       inspectedMemoryKey: "decision:2",
       inspectedAgent: "*",

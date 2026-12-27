@@ -339,7 +339,7 @@ async def _language_pass_edges(
     edges: list[Edge],
     names: _EdgeNames,
 ) -> list[Edge]:
-    """`edges` with the file's language passes added (Java's pass rewrites them)."""
+    """Apply the file's language passes to the parser edges."""
     if pf.lang == SQL_LANG and _statement_records_on():
         edges.extend(await _sql_object_edges(repo, org, ns, pf))
     elif pf.lang == "python" and _py_islands_on():
@@ -358,6 +358,10 @@ async def _language_pass_edges(
         edges.extend(await _lane_site_edges(repo, org, ns, pf))
     if pf.lang == "java":
         edges = await _java_edges(repo, org, ns, pf, edges, names.calls)
+    if pf.lang == "go" and edges:
+        from server.code.domain.extract.lang_go import go_type_uses
+
+        edges = await off_loop(go_type_uses, pf, edges)
     if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
         edges.extend(await _simple_lane_edges(repo, org, ns, pf))
     return edges

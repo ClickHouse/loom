@@ -2474,7 +2474,8 @@ async def owned_ends(
     spellings: dict[int, list[str]] = {}
     for e in out:
         spellings.setdefault(key(org, e), []).append(e)
-    filed: dict[str, list[str]] = {}  # each stored end's spellings, keyed once an end
+    # the caller's spellings of each stored end; each distinct end is hashed once
+    filed: dict[str, list[str]] = {}
     for r in rows:
         at = str(r["end_address"])
         if at not in filed:

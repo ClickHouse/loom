@@ -37,6 +37,9 @@ class NamespaceSetInheritedOntologyInput(PerItemInput, AudienceInput):
     action: Action
     # Digest from the listing; the change is refused when the term changed since.
     if_match_sha256: str | None = Field(default=None, pattern=SHA256_OR_ABSENT)
+    # inherited_sha256 from the listing, or 'absent' when it served none; the change is
+    # refused when the org changed the term since.
+    if_match_inherited_sha256: str | None = Field(default=None, pattern=SHA256_OR_ABSENT)
     # Answer what the change would do, and refuse as the change would, without saving it.
     dry_run: bool = False
 

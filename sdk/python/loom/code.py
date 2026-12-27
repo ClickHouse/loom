@@ -152,7 +152,8 @@ class CodeClient:
         """Fetch declaration owners once for repeated questions about a small repository.
 
         Restrict suggestions to one directory (for example, src/) or extension (.go).
-        With `include_links`, ask for observed calls and base types between files.
+        With `include_links`, ask for observed calls, base types between files
+        and scoped JavaScript and TypeScript functions.
         Returns None for an incomplete or stale listing. Use file_selection for a
         single question or whenever the catalog has no clear suggestion.
         """
