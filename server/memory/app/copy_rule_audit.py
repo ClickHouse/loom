@@ -56,7 +56,7 @@ def _ledger_sources(row: Mapping[str, Any]) -> list[str]:
     return [source for source in named if isinstance(source, str) and source]
 
 
-async def readable_sources(
+async def readable_names(
     org: str,
     rows: Iterable[tuple[str, str]],
     *,
@@ -82,7 +82,7 @@ async def readable_sources(
 
 def scoped_ledger_row(row: dict[str, Any], readable: frozenset[str]) -> dict[str, Any]:
     """An agent_events row as a caller reads it: a copy's names its source in its
-    arguments and its answer only when the source is in `readable` (`readable_sources`)."""
+    arguments and its answer only when the source is in `readable` (`readable_names`)."""
     if set(_ledger_sources(row)) <= readable:
         return row
     return {**row, "args": unnamed_source(row["args"], LEDGER_SOURCE_FIELDS)}

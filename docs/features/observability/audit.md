@@ -552,23 +552,24 @@ See [telemetry](./telemetry.md#backlogs-and-process-state) for the rest of the c
 inside one write: the rows one request wrote in the same millisecond come on one page, so
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the rule's
 source namespace are answered only to a caller who reads that namespace; `erasure.export`
-answers the same way, and the audit tail of `namespace.snapshot` withholds them for every
-caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the members
-`code.repos` lists to the caller and counts the others in `hidden_members`
+and the audit tail of `namespace.snapshot` answer the same way. A `code.repo_group.set`
+or `code.repo_group.delete` row names only the members `code.repos` lists to the caller
+and counts the others in `hidden_members`
 ([repository groups](../../architecture/repository-groups.md#audit)). A
 `code.repo.set_access` row on a trunk names in `applied_to` only the branches it changed
 that `code.repos` lists to the caller and counts the others in `hidden_branches`
-([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
+([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change));
+the audit tail of `namespace.snapshot` names none of them, for every caller.
 A `namespace.label_settings` row names in `default_label`, before and after, only the
 label namespaces the caller reads, in stored order, and counts the others beside each
 list in `default_label_hidden`, as the settings read does; a row that leaves a name out
 carries its `preview_sha256`, which covers the names, as `{"chars": 64}`
 ([default label](../../architecture/labels.md#setting-it)). `erasure.export` and the
-audit tail of `namespace.snapshot` answer the same way.
-A row that names a labelled row, one stored apart because a bot wrote it from a restricted
-read, is listed only to a caller who reads that row, by `audit.list`, `erasure.export`,
-the audit tail of `namespace.snapshot` and the audit chain of `memory.lineage` alike, and
-never with its label
+audit tail of `namespace.snapshot` answer the same way. A row that names a labelled row,
+one stored apart because a bot wrote it from a restricted read, is listed only to a
+caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
+`namespace.snapshot` and the audit chain of `memory.lineage` alike, and never with its
+label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 A page whose rows the caller is served none of still carries the next page's cursor.
 
