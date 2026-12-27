@@ -8,6 +8,7 @@ import type {
   LabelPreview,
   LabelSettings,
   OptOutEntry,
+  PerItemLimit,
   PersonGrouping,
   RequestOpts,
   SharedSettingsFields,
@@ -74,6 +75,18 @@ export interface CollectionEntry {
   decision_categories?: string[] | null;
   /** Its label settings; null while each holds its default. */
   label_settings?: LabelSettings | null;
+  /** Its limits on the per-item content agents, bots, tokens and the CLI are served from
+   *  it, "" for the deployment's default; null when they could not be read, absent from a
+   *  server a release behind. */
+  recall_per_item?: PerItemLimit | null;
+  bulk_per_item?: PerItemLimit | null;
+}
+
+/** The settings `collection.settings_set` takes: those a namespace takes too, and the
+ *  collection's own limits on per-item content, each sent only when set. */
+export interface CollectionSettingsFields extends SharedSettingsFields {
+  recall_per_item?: PerItemLimit;
+  bulk_per_item?: PerItemLimit;
 }
 
 /** `collection.settings_set`'s answer: the archive as stored, the count of the call's
@@ -90,6 +103,9 @@ export interface CollectionSettingsResult {
   label_person_writes?: boolean | null;
   label_preview?: LabelPreview | null;
   label_settings?: LabelSettings | null;
+  /** The per-item limits as the call stored them; null when it sent none. */
+  recall_per_item?: PerItemLimit | null;
+  bulk_per_item?: PerItemLimit | null;
   ignored_args?: string[];
 }
 
@@ -97,7 +113,7 @@ export interface CollectionSettingsResult {
 export async function setCollectionSettings(
   org: string,
   namespace: string,
-  values: SharedSettingsFields,
+  values: CollectionSettingsFields,
 ): Promise<CollectionSettingsResult> {
   return post("/v1/collection.settings_set", { ...values, org, namespace });
 }

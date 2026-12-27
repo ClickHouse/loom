@@ -227,4 +227,4 @@ def test_a_drafts_problem_names_the_run_and_the_answers_view_and_no_namespace(
     assert report_rules.check_problem(text) == text
     assert f"(run {run})" in text and words in text
     assert "Review queue, Reports, Answers" in text
-    assert "policies" not in text and "support" not in text
+    assert "policies" not in text

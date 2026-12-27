@@ -92,6 +92,72 @@ def test_extract_edge_shapes() -> None:
     )
 
 
+def test_dotted_citations_keep_the_scope_and_member() -> None:
+    ex = cit.extract(
+        "See pkg::Job.run. `lib.Job::Job.run()` reads mod::reports.daily, "
+        "then pkg::Job.run() calls A::run().then() in src/Job.java:7. "
+        "Job.run and reports.daily also appear in docs/intro.md."
+    )
+    assert [c.text for c in ex.citations] == [
+        "pkg::Job.run",
+        "lib.Job::Job.run",
+        "mod::reports.daily",
+        "A::run",
+        "src/Job.java:7",
+        "docs/intro.md",
+    ]
+    assert ex.citations[0].occurrences == 2
+
+
+def test_dotted_citations_do_not_retry_a_fragment_of_a_name_or_path() -> None:
+    ex = cit.extract(
+        "pkg::Job.run:: and org/lib.Job::Job.run, tests/test_job.py::TestJob::test_run, "
+        "dir/sub-name.Job::Job.run, dir/sub+name.Job::Job.run, dir/@name.Job::Job.run, "
+        "std::vector.size() and lib.Job::Job::run."
+    )
+    assert [c.text for c in ex.citations] == ["tests/test_job.py", "lib.Job::Job::run"]
+    assert ex.skipped == [{"kind": "name", "text": "std::vector.size", "reason": "external_scope"}]
+
+
+def test_diff_markers_can_start_qualified_names() -> None:
+    ex = cit.extract("```diff\n-Foo::oldOne()\n+lib.Job::Job.run()\n```")
+    assert [(c.text, c.in_code_block) for c in ex.citations] == [
+        ("Foo::oldOne", True),
+        ("lib.Job::Job.run", True),
+    ]
+
+
+def test_unrecognized_member_start_does_not_cite_just_the_owner() -> None:
+    ex = cit.extract("lib.Job::Job.€run() and lib.Job::Job.\u200brun()")
+    assert not ex.citations
+
+
+def test_dotted_citations_keep_java_identifiers_whole() -> None:
+    ex = cit.extract(
+        "lib.Job::Job.$run(), lib.Job::Job.run$fast(), lib.Job::Job.分配(). "
+        "Skip $helper(), lib.Job::Job.7run, lib.Job::Job.cafe\u0301fast() and std::vector.$size()."
+    )
+    assert [c.text for c in ex.citations] == [
+        "lib.Job::Job.$run",
+        "lib.Job::Job.run$fast",
+        "lib.Job::Job.分配",
+    ]
+    assert [skip["text"] for skip in ex.skipped] == ["std::vector.$size"]
+
+
+def test_pytest_node_ids_cite_the_test_file_and_leave_module_names_alone() -> None:
+    ex = cit.extract(
+        "test_job.py::TestJob::test_run and `test_job.py::test_run[1]`, "
+        "job_test.py::test_run, company.py::test_lookup and test_job.py::helper()."
+    )
+    assert [(c.kind, c.text, c.form, c.occurrences) for c in ex.citations] == [
+        ("path", "test_job.py", "basename", 2),
+        ("path", "job_test.py", "basename", 1),
+        ("name", "company.py::test_lookup", "", 1),
+        ("name", "test_job.py::helper", "", 1),
+    ]
+
+
 def test_extract_limit_and_counts() -> None:
     ex = cit.extract(" ".join(f"#{i}" for i in range(100, 130)), limit=10)
     assert len(ex.citations) == 10 and ex.truncated
@@ -679,6 +745,24 @@ def test_partial_paths_resolve_by_suffix_or_are_ambiguous() -> None:
     assert out.verdict == "all_resolved" and out.counts["ambiguous"] == 1
     suffix_call = next(c for c in repo.calls if c[0] == "suffix")
     assert set(suffix_call[2]) == {"Parsers/ASTFunction.cpp", "IO/WriteHelpers.cpp", "Common/Foo.h"}
+
+
+def test_dotted_citations_retry_only_the_qualified_member() -> None:
+    run = {"qualified_name": "lib.Job::Job.run", "path": "lib/Job.java", "kind": "function"}
+    other = {**run, "qualified_name": "app.Job::Job.run", "path": "app/Job.java"}
+    repo = _Repo(names={"lib.Job::Job.run": [run], "Job.run": [run, other]})
+    out = _run(repo, "See lib.Job::Job.run and missing::Job.run.")
+    exact, ambiguous = out.citations
+    assert exact["verdict"] == "resolved"
+    assert exact["target"]["qualified_name"] == run["qualified_name"]
+    assert ambiguous["verdict"] == "ambiguous" and ambiguous["reason"] == "qualifier_mismatch"
+    assert ambiguous["target"]["matched_as"] == "Job.run"
+    assert len(ambiguous["candidates"]) == 2
+    assert {name for kind, _, name in repo.calls if kind == "name"} == {
+        "lib.Job::Job.run",
+        "missing::Job.run",
+        "Job.run",
+    }
 
 
 def test_qualifier_mismatch_and_error_codes() -> None:

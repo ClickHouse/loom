@@ -1036,6 +1036,9 @@ def render_journalled_fields() -> str:
             notes.append(f"{named}; another value unclassified")
         if rule.kind == "rank":
             notes.append(" < ".join(map(stored, rule.order)))
+            if rule.resolved:
+                resolved = " or ".join(map(stored, rule.resolved))
+                notes.append(f"a change to or from {resolved} records both")
         if rule.kind == "limit":
             notes.append("lower restricts" if rule.lower_restricts else "higher restricts")
             if 0 in rule.unlimited:

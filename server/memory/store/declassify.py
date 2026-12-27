@@ -252,7 +252,7 @@ def select_sql(t: Table, condition: str) -> str:
     carry a dropped entry, under `condition`."""
     key = ", ".join(t.key)
     return f"""
-SELECT {key}, {t.id_column} AS item_id, substring({t.title_sql}, 1, {TITLE_MAX}) AS title,
+SELECT {key}, {t.id_column} AS item_id, substringUTF8({t.title_sql}, 1, {TITLE_MAX}) AS title,
        version, {t.revision_sql} AS revision, input_namespaces, reach_removed, label_set_id,
        derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at,
        {t.first_written_sql} AS first_written_at
@@ -692,14 +692,14 @@ _HEAD_OF: Final = {
         table="loom.memory",
         key="memory_key",
         columns="namespace, memory_key AS item_key, toString(memory_id) AS item_id,"
-        f" substring(memory_key, 1, {TITLE_MAX}) AS title, version, 0 AS revision,"
+        f" substringUTF8(memory_key, 1, {TITLE_MAX}) AS title, version, 0 AS revision,"
         " label_set_id, input_namespaces, reach_removed",
     ),
     "knowledge": _HeadOf(
         table="loom.documents",
         key="source_uri",
         columns="namespace, source_uri AS item_key, source_uri AS item_id,"
-        f" substring(if(title != '', title, source_uri), 1, {TITLE_MAX}) AS title, version,"
+        f" substringUTF8(if(title != '', title, source_uri), 1, {TITLE_MAX}) AS title, version,"
         " revision, label_set_id, input_namespaces, reach_removed",
     ),
 }
@@ -895,7 +895,7 @@ def _in_clickhouse(t: Table) -> bool:
 def _page_sql(t: Table, where: str) -> str:
     return f"""
 SELECT {", ".join(t.key)}, {t.id_column} AS item_id,
-       substring({t.title_sql}, 1, {TITLE_MAX}) AS title, version,
+       substringUTF8({t.title_sql}, 1, {TITLE_MAX}) AS title, version,
        {t.revision_sql} AS revision, input_namespaces, reach_removed, label_set_id,
        derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at,
        {t.first_written_sql} AS first_written_at

@@ -2193,7 +2193,8 @@ def _init_assistant_instruments(meter: Any) -> None:
         unit="1",
     )
     # An answer that streamed whole but left no record to label: no folded asker, a live
-    # replica below the record's migration, a timeout or a failed insert.
+    # replica below the record's migration, an erasure that may have passed the answer, a
+    # timeout or a failed insert.
     _answer_record_failures = meter.create_counter(
         name="loom.answer.record_failures",
         description="Finished assistant answers whose feedback record was not written",
