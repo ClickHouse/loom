@@ -35,7 +35,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
 from server.auth import claims, pg_oauth_store
-from server.auth.pg_oauth_store import PUBLIC_DELEGATION_REFRESH, SESSION_REFRESH
 from server.core import mode_steps, pg
 from server.core.secrets_at_rest import seal, unseal_or_lost
 
@@ -267,7 +266,9 @@ _OWED_S = 30 * 86400  # not a setting: a refresh token's lifetime (oauth._REFRES
 
 
 def _type_of(g: Grant) -> str:
-    return PUBLIC_DELEGATION_REFRESH if g.get("kind") == "delegation" else SESSION_REFRESH
+    if g.get("kind") == "delegation":
+        return pg_oauth_store.PUBLIC_DELEGATION_REFRESH
+    return pg_oauth_store.SESSION_REFRESH
 
 
 def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
@@ -304,7 +305,7 @@ async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
         f"SELECT family, toUnixTimestamp(max(created_at)) AS at FROM {_T} FINAL "
         "WHERE record_type = {t:String} AND subject = {s:String} AND family != '' "
         f"AND expires_at > toUInt32(now()){in_org} GROUP BY family",
-        params={"t": SESSION_REFRESH, "s": subject, **({"o": org} if org else {})},
+        params={"t": pg_oauth_store.SESSION_REFRESH, "s": subject, **({"o": org} if org else {})},
     )
     return {str(r["family"]): int(r["at"]) for r in rows}
 
@@ -384,7 +385,7 @@ def _grant(row: dict[str, Any]) -> Grant:
         "connection_id": row.get("connection_id", ""),
         "connection_issuer": row.get("connection_issuer", ""),
     }
-    if row.get("record_type") == PUBLIC_DELEGATION_REFRESH:
+    if row.get("record_type") == pg_oauth_store.PUBLIC_DELEGATION_REFRESH:
         grant["kind"] = "delegation"
         grant["consent_id"] = row["consent_id"]
     return grant

@@ -261,14 +261,18 @@ def test_a_refresh_while_delegation_is_not_served_spends_nothing(
     assert _refresh(client, token).status_code == 200
 
 
-def test_a_first_refresh_token_that_cannot_be_saved_answers_503(
+def test_a_first_refresh_token_that_cannot_be_saved_leaves_the_access_token_alone(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when the spent code's access token is thrown away, or the client is told to
+    retry a code that would be refused as used."""
     client = _client()
     code = _approved(client)
-    failing = AsyncMock(side_effect=RuntimeError("Keeper away"))
+    failing = AsyncMock(side_effect=RuntimeError("store away"))
     monkeypatch.setattr(oauth.store, "save_refresh", failing)
-    assert _redeem(client, code).status_code == 503
+    r = _redeem(client, code)
+    assert r.status_code == 200, r.text
+    assert r.json()["access_token"] and "refresh_token" not in r.json()
     failing.assert_awaited_once()
 
 

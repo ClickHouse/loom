@@ -105,7 +105,7 @@ from collections.abc import (
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple, TypeGuard
 from urllib.parse import urlencode
 
 import jwt as pyjwt
@@ -804,7 +804,7 @@ async def extend(org: str, key: ConsentKey, *, days: int, seen: Seen) -> None:
     async with consent_change(org, key.bot, key.person):
         current = await _by_key(org, key)
         now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
-        if current is None or current.revoked or current.expires_at <= now:
+        if not _is_live(current, now):
             raise ConsentEnded("this consent has ended")
         renewed = replace(current, expires_at=now + timedelta(days=days))
         seen.consent, seen.renewed = renewed, True
@@ -1811,7 +1811,7 @@ async def renewing(
         now=now,
     )
     consent = await _by_key(state.org, _renewed_key(state))
-    if consent is None or consent.revoked or consent.expires_at <= now:
+    if not _is_live(consent, now):
         raise ConsentEnded("this consent has ended")
     return consent
 
@@ -2103,9 +2103,10 @@ async def redeem_public_code(
     in the code's org to the code's bot, the consent live, read strongly, the bot and the
     person standing (`_checked_roles`), and the code unspent. The code is spent last, once
     every read that decides the token has been made, so a redemption answered 503 can be
-    sent again. No refresh grant: the client has no key to exchange one with. The token
-    ends with `session`, the session the token endpoint's refresh tokens for the client
-    rotate in (`refresh_public`; '' for none). `since` was taken before anything was read.
+    sent again. No signed refresh grant (the client has no key to exchange one with); the
+    token endpoint keeps the client's refresh token. The token ends with `session`, the
+    session that refresh token rotates in (`refresh_public`; '' for none). `since` was
+    taken before anything was read.
 
     Nothing is counted in `loom.auth.delegation` until the code's signature verifies: a
     public client proves no key, so a code it did not get from an approval would let any
@@ -2128,9 +2129,8 @@ async def redeem_public_code(
         ns_roles, working_roles = await _checked_roles(m, consent, since)
         if not await _spend_once(f"delegation-code:{jti}", int(code_claims["exp"]), "code"):
             raise _counted_refusal("this code was used already")
-        return await _mint(
-            m, consent, ns_roles, since, session=session, working=working_roles
-        ), consent
+        token = await _mint(m, consent, ns_roles, since, session=session, working=working_roles)
+        return token, consent
 
 
 async def refresh_public(
@@ -2157,7 +2157,7 @@ async def refresh_public(
         if m is None:
             raise _sign_in_again("this client is no longer registered in the person's org")
         consent = await _by_key(org, ConsentKey(m["name"], person, consent_id))
-        if consent is None or consent.revoked or consent.expires_at <= _now():
+        if not _is_live(consent, _now()):
             raise _sign_in_again("the person's consent for this client lapsed or was revoked")
         ns_roles, working_roles = await _checked_roles(m, consent, issued_at)
         return await _mint(m, consent, ns_roles, since, session=session, working=working_roles)
@@ -2319,13 +2319,18 @@ async def _live_consent(m: machines.Machine, person: str, consent_id: str) -> Co
     return _still_live(await _consent_of(m, person, consent_id))
 
 
+def _is_live(consent: Consent | None, now: datetime) -> TypeGuard[Consent]:
+    """Whether `consent` is in force at `now`: there, not revoked and not expired."""
+    return consent is not None and not consent.revoked and consent.expires_at > now
+
+
 def _still_live(consent: Consent | None) -> Consent:
     """`consent` while it is live; `invalid_grant` for none, a revoked or an expired one."""
+    if _is_live(consent, _now()):
+        return consent
     if consent is None or consent.revoked:
         raise _counted_refusal("the consent was revoked")
-    if consent.expires_at <= _now():
-        raise _counted_refusal("the consent expired; ask the person again")
-    return consent
+    raise _counted_refusal("the consent expired; ask the person again")
 
 
 async def _checked_roles(

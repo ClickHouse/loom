@@ -2784,9 +2784,9 @@ async def _public_client_code_grant(f: dict[str, str]) -> dict[str, Any]:
     and no key, for an access token that reads as the person (`consent.redeem_public_code`)
     and the first refresh token of a session of its own, which rotates at each refresh
     (`_refresh_delegation`) and names the consent, so another consent never continues it.
-    The refresh grant is saved after the code is spent: a save that fails answers 503, and
-    the client authorizes again. Until every live process runs `PUBLIC_REFRESH_MIGRATION`,
-    the code answers the access token alone, and the client authorizes again for the next."""
+    The code answers the access token alone, and the client authorizes again for the next,
+    until every live process runs `PUBLIC_REFRESH_MIGRATION`, and when the refresh grant,
+    saved once the code is spent, cannot be saved."""
     from server.auth import consent
 
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
@@ -2826,9 +2826,9 @@ async def _public_client_code_grant(f: dict[str, str]) -> dict[str, Any]:
     }
     try:
         await store.save_refresh(refresh, grant)
-    except Exception as e:  # the code is spent: the client authorizes again, told to retry
+    except Exception as e:  # noqa: BLE001 — the spent code's access token is still answered
         log.warning("oauth: saving a public client's first refresh token failed: %r", e)
-        raise _unavailable() from e
+        return body
     return {**body, "refresh_token": refresh}
 
 
