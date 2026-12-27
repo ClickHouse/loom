@@ -9,8 +9,9 @@ platform admin see it in no field of a block, and r's block reads the same as be
 edge existed; the platform admin alone reads it on `P`'s mirror line, and a viewer gets no
 preview. r's person export serves the same derived sections with and without the row,
 x's serves it once. r's confirmation erases it and its census finds nothing left: the
-receipt counts it in no derived figure for r, the org admin or the viewer, and on `P`'s
-mirror line for the platform admin, in `erasure.status` and `erasure.list` alike.
+receipt counts it in no derived figure for r or the org admin and on `P`'s mirror
+line for the platform admin. The viewer l reads the row before erasure but gets no
+receipt from `erasure.status` or `erasure.list`.
 
 A row can also be built only from one of Ana's copies behind the mirror line: a planning
 call a mirrored recording source of `eng` keeps in `P`'s mirror, its list naming x, which
@@ -201,8 +202,8 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
         assert [(m["code"], m["derived"]) for m in mirrors] == [(w.p.mirror, figure)], who
     viewer = await w.http.post(
         "/v1/erasure.speaker_preview",
-        json={"org": w.org, **PREVIEW},
-        headers={"Authorization": f"Bearer {w.tokens['r']}"},
+        json={"org": w.org, **PREVIEW, "include_per_item": True},
+        headers={"Authorization": f"Bearer {w.tokens['l']}"},
     )
     assert viewer.status_code == 403 and KEY not in viewer.text, viewer.text[:500]
 
@@ -216,6 +217,7 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
     # r's confirmation erases the row x could read, and its census finds nothing left.
     body = {"agent": AGENT, "namespace": ENG, "memory_key": KEY, "include_per_item": True}
     assert (await w.ok("x", "memory.get", body))["found"]
+    assert (await w.ok("l", "memory.get", body))["found"]
     started = await w.ok("r-admin", "erasure.request", _request(answers["r-admin"]))
     erasure_id = started["erasure_id"]
 
@@ -229,14 +231,13 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
 
     # The receipt: the line the request included, its figure for the platform admin
     # alone, and no derived figure. A list row answers the line to the platform admin only.
-    for who in ("r-admin", "org-admin", "r", "platform"):
+    assert await _receipts(w, "l", erasure_id) == (None, None)
+    for who in ("r-admin", "org-admin", "platform"):
         status, row = await _receipts(w, who, erasure_id)
         platform = who == "platform"
         line = (w.p.mirror, "include", 1 if platform else None)
         for answered, lines in ((status, [line]), (row, [line] if platform else None)):
-            if answered is None:
-                assert who == "r", (who, "an admin reads the receipt")
-                continue
+            assert answered is not None, (who, "an admin reads the receipt")
             got = answered.get("mirror_lines")
             shown = got and [(m["code"], m["choice"], m.get("derived")) for m in got]
             assert shown == lines, (who, answered)
