@@ -6,10 +6,10 @@ document key of the version's newest head row, in one keyed statement on each sh
 holds them (more when their keys pass what one statement's parameters carry), and the source
 keys those heads name in one Postgres statement; it unwraps each document key and opens the
 segments. `text_at` joins them. A version the shard does not hold, whose newest head holds
-no key (an erased one), whose source key was deleted, or whose segments are not all there is
-left out, and its caller answers it as missing. A wrapped key or a segment that does not
-open is an internal error (`content_seal.SealBroken`). ClickHouse-only and Loom Lite never
-call this module.
+no key (an erased one), whose source key was deleted, or whose segments are not all there,
+even past the ones a preview opens, is left out, and its caller answers it as missing. A
+wrapped key or a segment that does not open is an internal error
+(`content_seal.SealBroken`). ClickHouse-only and Loom Lite never call this module.
 
 `text_at` answers the text and its preview only. It takes the arguments of
 `document_text.text_at`, but not every column that function answers: pointing a content
@@ -35,15 +35,18 @@ from server.knowledge.store import source_keys
 TEXT_COLUMNS = ("content", "content_preview")
 
 # The segments of the versions asked that start before character `before` (and chunk 0),
-# each with its version's newest head row's source, key number and wrapped key. Both tables
-# are read by their keys, which name the versions. A row stored twice, by a retried insert
-# sealed again, is read once.
+# each with its version's newest head row's source, key number and wrapped key, and `held`,
+# how many distinct chunks of its version the shard holds, counted from the key columns
+# alone: a preview opens only its first segments, and still knows whether its version is
+# whole. Both tables are read by their keys, which name the versions. A row stored twice,
+# by a retried insert sealed again, is read once.
 _SEGMENTS = """
 SELECT s.doc_key AS doc_key, s.content_version AS content_version, s.chunk AS chunk,
        s.chunk_count AS chunk_count, s.window_start AS window_start,
        s.window_end AS window_end, base64Encode(s.enc) AS enc, s.hidden AS hidden,
        s.hidden_reason AS hidden_reason, s.hidden_passage AS hidden_passage,
-       h.source_id AS source_id, h.key_no AS key_no, hex(h.wrapped_key) AS wrapped_key
+       h.source_id AS source_id, h.key_no AS key_no, hex(h.wrapped_key) AS wrapped_key,
+       c.held AS held
 FROM segments AS s
 INNER JOIN (
     SELECT doc_key, content_version, argMax(source_id, head_version) AS source_id,
@@ -54,6 +57,13 @@ INNER JOIN (
       AND (doc_key, content_version) IN {versions:Array(Tuple(FixedString(16), UInt64))}
     GROUP BY doc_key, content_version
 ) AS h ON h.doc_key = s.doc_key AND h.content_version = s.content_version
+INNER JOIN (
+    SELECT doc_key, content_version, uniqExact(chunk) AS held
+    FROM segments
+    WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+      AND (doc_key, content_version) IN {versions:Array(Tuple(FixedString(16), UInt64))}
+    GROUP BY doc_key, content_version
+) AS c ON c.doc_key = s.doc_key AND c.content_version = s.content_version
 WHERE s.org_id = {org_id:UInt64} AND s.ns_id = {ns_id:UInt64}
   AND (s.doc_key, s.content_version) IN {versions:Array(Tuple(FixedString(16), UInt64))}
   AND (s.chunk = 0 OR s.window_start < {before:UInt32})
@@ -87,7 +97,7 @@ async def segments_at(
     """The segments, in chunk order, of each source of `at` at exactly the content version
     `at` gives it, under `org`, the token's org; the owed flag beside it means nothing on a
     shard, where a batch's rows are in place once it is acknowledged. Each document is read
-    on the shard its writer bucket names (`Entry.shard_of_doc`). `chars`: only the segments
+    on the shard its writer bucket names (`Entry.shard_of`). `chars`: only the segments
     from chunk 0 that hold the text's first `chars` characters (all of a shorter text), as
     a preview needs; None for every segment. A source left out answers as missing."""
     if not at:
@@ -98,7 +108,7 @@ async def segments_at(
     uris = {content_seal.doc_address(u): u for u in at}
     by_shard: dict[int, list[_Version]] = {}
     for doc_key, uri in sorted(uris.items()):
-        by_shard.setdefault(entry.shard_of_doc(doc_key), []).append((doc_key, int(at[uri][0])))
+        by_shard.setdefault(entry.shard_of(doc_key), []).append((doc_key, int(at[uri][0])))
     before = _EVERY if chars is None else chars
     read = await asyncio.gather(*(_rows(s, entry, v, before) for s, v in by_shard.items()))
     by_version: dict[_Version, list[dict[str, Any]]] = {}
@@ -123,7 +133,7 @@ async def segments_at(
         found = segments.opened(sealed, document_key, entry.org_id, entry.ns_id, doc_key, version)
         # A version its write left short is missing, as one never written is: one such
         # version leaves the rest of the page readable.
-        if segments.whole(found, chars):
+        if segments.whole(found, int(head["held"]), chars):
             out[uris[doc_key]] = found
     return out
 

@@ -280,7 +280,7 @@ def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
             "hidden_passage",
         }
         assert (r["window_start"], r["window_end"]) == (s.window_start, s.window_end)
-        assert r["chunk_count"] == len(chunks) == s.chunks
+        assert r["chunk_count"] == len(chunks) == s.chunk_count
         assert (r["hidden"], r["hidden_reason"], r["hidden_passage"]) == (
             s.hidden,
             s.hidden_reason,
@@ -313,19 +313,23 @@ def test_a_segment_opens_only_at_its_own_place() -> None:
 def test_a_version_is_whole_with_each_chunk_once_and_a_preview_with_its_first_characters() -> None:
     text = NO_HEADINGS
     found = sg.of_chunks(text, chunk_document(text, spec=window_spec(40, 0.82)))
-    assert len(found) > 3 and found[0].chunks == len(found)
-    assert sg.whole(found) and sg.whole(found, chars=10)
+    n = len(found)
+    assert n > 3 and found[0].chunk_count == n
+    assert sg.whole(found, n) and sg.whole(found, n, chars=10)
     for short in (found[1:], found[:-1], [found[0], *found[2:]], [*found, found[-1]]):
-        assert not sg.whole(short)
-    assert not sg.whole([found[0], found[0], *found[1:]])
-    assert not sg.whole([])
+        assert not sg.whole(short, n)
+    assert not sg.whole([found[0], found[0], *found[1:]], n)
+    assert not sg.whole([], 0)
     # The chunks from 0 that hold a text's first characters serve a preview of them.
     first = found[:2]
-    held = len(sg.join(first))
-    assert sg.whole(first, chars=held) and not sg.whole(first, chars=held + 1)
-    assert not sg.whole(first)
+    chars = len(sg.join(first))
+    assert sg.whole(first, n, chars=chars) and not sg.whole(first, n, chars=chars + 1)
+    assert not sg.whole(first, n)
+    # A preview of a version its shard does not hold each chunk of is not served, though
+    # the chunks it opens are all there.
+    assert not sg.whole(first, n - 1, chars=chars)
     # Rows that disagree on their version's chunk count are not one version.
-    assert not sg.whole([found[0], dataclasses.replace(found[1], chunks=2)], chars=1)
+    assert not sg.whole([found[0], dataclasses.replace(found[1], chunk_count=2)], 2, chars=1)
 
 
 def test_a_raw_seal_is_the_compressed_json_and_28_bytes_and_keeps_every_character() -> None:

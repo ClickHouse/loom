@@ -300,27 +300,22 @@ async def test_a_cell_left_at_number_0_issues_no_id(monkeypatch: pytest.MonkeyPa
 
 
 def test_a_new_row_covers_every_bucket_and_a_key_finds_its_buckets_shard() -> None:
+    low, middle, high = bytes(16), bytes([0x80]) + bytes(15), b"\xff" * 16
     one = _entry(shards=content_directory.one_entry(5, 16), writer_buckets=16)
     content_directory.check_ranges(one.shards, 16)
-    assert {one.shard_of(k) for k in (0, 1 << 63, (1 << 64) - 1)} == {5}
+    assert {one.shard_of(k) for k in (low, middle, high)} == {5}
     spread = _entry(shards=(ShardRange(0, 31, 5), ShardRange(32, 63, 6)), writer_buckets=64)
     content_directory.check_ranges(spread.shards, 64)
-    assert spread.shard_of(0) == 5
-    assert spread.shard_of((1 << 64) - 1) == 6
-    assert content_directory.bucket_of(1 << 63, 64) == 32
+    assert (spread.shard_of(low), spread.shard_of(middle), spread.shard_of(high)) == (5, 6, 6)
+    assert content_directory.doc_bucket(middle, 64) == 32
     assert spread.shard_ids() == (5, 6)
 
 
 def test_a_documents_bucket_is_the_first_8_bytes_of_its_shard_key() -> None:
     """A document's writer and its readers place it by `doc_bucket` alone."""
-    spread = _entry(shards=(ShardRange(0, 31, 5), ShardRange(32, 63, 6)), writer_buckets=64)
-    low, high = bytes(16), bytes([0x80]) + bytes(15)
-    assert content_directory.doc_bucket(high, 64) == 32
-    # Only the first 8 bytes count, big-endian.
     assert content_directory.doc_bucket(bytes(8) + b"\xff" * 8, 64) == 0
     assert content_directory.doc_bucket(bytes(7) + b"\xff" + bytes(8), 2) == 0
-    assert (spread.shard_of_doc(low), spread.shard_of_doc(high)) == (5, 6)
-    assert spread.shard_of_doc(b"\xff" * 16) == 6
+    assert content_directory.doc_bucket(bytes([0x40]) + bytes(15), 4) == 1
 
 
 def test_writer_buckets_take_up_to_16_on_one_shard_and_64_spread() -> None:

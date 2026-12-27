@@ -13,8 +13,8 @@ context (`window`): the same characters the write embeds, so the input's digest 
 A segment's row (`seal`) holds its text sealed under its version's document key with its
 heading path and speakers, so any one segment opens alone, and plain: its window's start and
 end, so a read picks the segments a window reaches into without opening any, its version's
-chunk count, so a read knows when it holds them all (`whole`), and its chunk's hidden-text
-mark.
+chunk count, so a read knows whether its shard holds them all (`whole`), and its chunk's
+hidden-text mark.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ class Segment:
     hidden-text mark, the passage as its 64-bit id (`passage_id`)."""
 
     chunk: int
-    chunks: int
+    chunk_count: int
     window_start: int
     window_end: int
     text: str
@@ -96,7 +96,7 @@ def split(text: str, windows: Sequence[ChunkWindow], blanks: Iterable[Span] = ()
         out.append(
             Segment(
                 chunk=i,
-                chunks=len(windows),
+                chunk_count=len(windows),
                 window_start=w.start,
                 window_end=w.end,
                 text=text[a:b],
@@ -205,7 +205,7 @@ def seal(
         rows.append(
             {
                 "chunk": s.chunk,
-                "chunk_count": s.chunks,
+                "chunk_count": s.chunk_count,
                 "window_start": s.window_start,
                 "window_end": s.window_end,
                 "enc": content_seal.seal_bytes(payload, key, at),
@@ -236,7 +236,7 @@ def opened(
         out.append(
             Segment(
                 chunk=chunk,
-                chunks=int(r["chunk_count"]),
+                chunk_count=int(r["chunk_count"]),
                 window_start=int(r["window_start"]),
                 window_end=int(r["window_end"]),
                 text=payload["text"],
@@ -251,12 +251,16 @@ def opened(
     return out
 
 
-def whole(found: Sequence[Segment], chars: int | None = None) -> bool:
-    """Whether `found`, one version's segments in chunk order, are each of its chunks once
-    from 0, or, given `chars`, the chunks from 0 that hold its first `chars` characters (all
-    of a shorter text). A version its write left short, or a row stored twice, is not."""
-    counts = {s.chunks for s in found}
+def whole(found: Sequence[Segment], held: int, chars: int | None = None) -> bool:
+    """Whether a version is whole: `held`, how many distinct chunks of it its shard holds,
+    is its chunk count, and `found`, some of its segments in chunk order, are each of its
+    chunks once from 0, or, given `chars`, the chunks from 0 that hold its first `chars`
+    characters (all of a shorter text). A version its write left short, or a row stored
+    twice, is not, though a preview opens none of its missing rows."""
+    counts = {s.chunk_count for s in found}
     if len(counts) != 1 or [s.chunk for s in found] != list(range(len(found))):
         return False
-    left = counts.pop() - len(found)
-    return left == 0 or (chars is not None and left > 0 and len(join(found)) >= chars)
+    count = counts.pop()
+    if held != count:
+        return False
+    return len(found) == count or (chars is not None and len(join(found)) >= chars)

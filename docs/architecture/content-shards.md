@@ -329,20 +329,22 @@ marker lines its windows read as spaces, each left out when empty
 (`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed JSON. Each segment
 carries its own heading path, so one opens without the segments before it.
 
-A document's shard is the one its writer bucket names: `content_directory.doc_bucket`,
-`bucket_of` of the first 8 bytes of its `doc_key`, big-endian, for its writer and its
-readers alike. `shard_segments.text_at` (`server/knowledge/store/shard_segments.py`) reads
-the versions it is asked for in one statement on each shard that holds them, the shards
-concurrently: the segments of each version, each row once, joined with the version's newest
-head row, both read by their keys. It then reads the source keys those heads name in one
+A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
+the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
+`shard_segments.text_at` (`server/knowledge/store/shard_segments.py`) reads the versions it
+is asked for in one statement on each shard that holds them, the shards concurrently: the
+segments of each version, each row once, joined with the version's newest head row and with
+the number of distinct chunks of the version the shard holds, all read by their keys, the
+number from the key columns alone. It then reads the source keys those heads name in one
 Postgres statement. Versions whose keys pass what one form field carries take as many
 statements as their keys need (`ch_params.chunks`). A read of the preview alone takes chunk
 0 and the segments that start within the first `PREVIEW_BYTES` characters: a character takes
 at least one byte, so they hold the preview's bytes. A version the shard does not hold,
 whose newest head holds no wrapped key, whose source key was deleted, or whose rows are not
 each of its chunks once from 0 is left out, and its caller answers it as missing, so one
-version a write left short does not fail the rest of a page. A wrapped key or a segment that
-does not open is an internal error. `text_at` answers the text and its preview only; a
+version a write left short does not fail the rest of a page. A preview read leaves such a
+version out too: the number covers the rows it does not open. A wrapped key or a segment
+that does not open is an internal error. `text_at` answers the text and its preview only; a
 content namespace's description, hidden-text columns and change note are not read here.
 
 ## Postings and term counts

@@ -3,17 +3,17 @@ authority (docs/architecture/content-shards.md#segments), on a Postgres database
 shards of the test's own (LOOM_PG_DSN, LOOM_CH_*). Documents chunked as the write chunks
 them and stored by a test writer read back as each document's text and each chunk's window
 text; a page of them sends one statement on each shard that holds them and one Postgres
-statement; a version whose newest head holds no key, or whose source key was deleted,
-answers as missing. A BEIR corpus that `bench/beir_knowledge.py` fetches reads back too,
-and its stored segment bytes are within 15% of its segments' text compressed and sealed
-alone."""
+statement, a preview alone too; a version whose newest head holds no key, whose source key
+was deleted, or whose write left out a segment answers as missing, to a preview too. A
+BEIR corpus that `bench/beir_knowledge.py` fetches reads back too, and its stored segment
+bytes are within 15% of its segments' text compressed and sealed alone."""
 
 from __future__ import annotations
 
 import itertools
 import uuid
 import zlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from typing import Any
 
 import httpx
@@ -142,7 +142,9 @@ def _ids(entry: Entry, uri: str, version: int) -> dict[str, Any]:
     }
 
 
-def _head(entry: Entry, uri: str, source_id: uuid.UUID, key_no: int, wrapped: bytes) -> dict:
+def _head(
+    entry: Entry, uri: str, source_id: uuid.UUID, key_no: int, wrapped: bytes
+) -> dict[str, Any]:
     return {
         **_ids(entry, uri, VERSION),
         "head_version": 1,
@@ -156,22 +158,27 @@ def _head(entry: Entry, uri: str, source_id: uuid.UUID, key_no: int, wrapped: by
     }
 
 
-async def _write(entry: Entry, source_id: uuid.UUID, docs: Planned) -> None:
+async def _write(
+    entry: Entry, source_id: uuid.UUID, docs: Planned, *, short: Collection[str] = ()
+) -> None:
     """Each document of `docs` at `VERSION`, as a writer stores it under the source's key
     on the shard its writer bucket names: a head holding a fresh document key wrapped under
-    the source key, and the document's segments sealed under the document key."""
+    the source key, and the document's segments sealed under the document key, the last
+    one left out for the documents of `short`."""
     key_no, key = await _key(entry.org, entry.namespace, source_id)
     wrap_key, _ = cs.subkeys(key)
-    heads: dict[int, list[dict]] = {}
-    rows: dict[int, list[dict]] = {}
+    heads: dict[int, list[dict[str, Any]]] = {}
+    rows: dict[int, list[dict[str, Any]]] = {}
     for uri, (text, chunks) in docs.items():
         document = cs.new_document_key()
         ids = _ids(entry, uri, VERSION)
-        shard = entry.shard_of_doc(ids["doc_key"])
+        shard = entry.shard_of(ids["doc_key"])
         head = _head(entry, uri, source_id, key_no, cs.wrap(wrap_key, document))
         heads.setdefault(shard, []).append(head)
         found = sg.of_chunks(text, chunks)
         sealed = sg.seal(found, document, entry.org_id, entry.ns_id, ids["doc_key"], VERSION)
+        if uri in short:
+            sealed = sealed[:-1]
         rows.setdefault(shard, []).extend({**ids, **r} for r in sealed)
     for shard, held in heads.items():
         client = await content_directory.client(shard)
@@ -197,13 +204,19 @@ async def _read_back(org: str, namespace: str, docs: Planned) -> None:
     assert {u: t["content"] for u, t in texts.items()} == {u: t for u, (t, _) in docs.items()}
 
 
-async def _statements(org: str, namespace: str, at: dict[str, tuple[int, bool]]) -> tuple[int, int]:
-    """The ClickHouse and Postgres statements a read of `at` sends once the process holds
-    the directory's rows."""
-    await shard_segments.text_at(org, namespace, at)
+async def _statements(
+    org: str,
+    namespace: str,
+    at: dict[str, tuple[int, bool]],
+    columns: tuple[str, ...] = shard_segments.TEXT_COLUMNS,
+) -> tuple[int, int]:
+    """The ClickHouse and Postgres statements a read of `columns` of `at` sends once the
+    process holds the directory's rows."""
+    await shard_segments.text_at(org, namespace, at, columns=columns)
     bag = request_work.RequestWork()
     with request_work.bind(bag):
-        assert (await shard_segments.text_at(org, namespace, at)).keys() == at.keys()
+        read = await shard_segments.text_at(org, namespace, at, columns=columns)
+        assert read.keys() == at.keys()
     return bag.ch_statements, bag.pg_statements
 
 
@@ -216,7 +229,7 @@ async def test_a_page_takes_one_statement_on_each_shard_and_one_key_statement(
     docs = _synthetic(40)
     single = await _place(org, "single", shards.pooled[0])
     spread = await _spread(org, "spread", shards.pooled)
-    assert {spread.shard_of_doc(cs.doc_address(u)) for u in docs} == set(shards.pooled)
+    assert {spread.shard_of(cs.doc_address(u)) for u in docs} == set(shards.pooled)
     for entry in (single, spread):
         await _write(entry, cs.DIRECT, docs)
         await _read_back(org, entry.namespace, docs)
@@ -226,6 +239,7 @@ async def test_a_page_takes_one_statement_on_each_shard_and_one_key_statement(
     assert await _statements(org, "single", _at(docs)) == (1, 1)
     assert await _statements(org, "spread", _at(docs)) == (2, 1)
     # A preview alone reads the same page in as many statements.
+    assert await _statements(org, "spread", _at(docs), ("content_preview",)) == (2, 1)
     preview = await shard_segments.text_at(org, "spread", _at(docs), columns=("content_preview",))
     assert preview == {
         u: {"content_preview": t.encode()[:PREVIEW_BYTES].decode()} for u, (t, _) in docs.items()
@@ -258,6 +272,23 @@ async def test_a_version_without_its_key_answers_as_missing(shards: Shards) -> N
     async with pg.transaction() as conn:
         await source_keys.delete_namespace_keys(conn, org, ["papers"])
     assert await shard_segments.text_at(org, "papers", at) == {}
+
+
+async def test_a_version_missing_its_last_segment_answers_as_missing_to_a_preview_too(
+    shards: Shards,
+) -> None:
+    """A version whose write left out its last segment row is left out of a read of its text
+    and of a read of its preview alone, which does not open that row; the namespace's other
+    versions are read."""
+    org = unique_org("segments-short")
+    entry = await _place(org, "papers", shards.pooled[0])
+    docs = _synthetic(4)
+    short = next(iter(docs))
+    assert docs[short][1][-1].char_start >= PREVIEW_BYTES
+    await _write(entry, cs.DIRECT, docs, short={short})
+    for columns in (("content",), ("content_preview",)):
+        read = await shard_segments.text_at(org, "papers", _at(docs), columns=columns)
+        assert read.keys() == docs.keys() - {short}, columns
 
 
 async def test_a_corpus_reads_back_from_segments_within_15_percent_of_its_text_sealed_alone(

@@ -2,8 +2,8 @@
 statement on each shard that holds the versions asked, or as many as the versions' keys
 need, one key read takes the source keys its heads name, and the text is the join of the
 version's opened segments; a version the shard does not hold, an erased head, a deleted
-source key and a version missing a segment answer as missing. A preview alone opens only the
-segments it is in. The shards and the Postgres key read are fakes;
+source key and a version missing a segment answer as missing, to a preview too. A preview
+alone opens only the segments it is in. The shards and the Postgres key read are fakes;
 tests/integration/test_shard_segments_pg.py runs them for real."""
 
 from __future__ import annotations
@@ -38,7 +38,8 @@ TEXT = "The reading room opens at nine on weekdays and at ten on Saturdays. " * 
 class _Shard:
     """A content shard's `heads` and `segments`, answering the keyed read as its statement
     does: the segments of each version asked that start before `before` (and chunk 0), each
-    row once, beside its version's newest head row."""
+    row once, beside its version's newest head row and how many distinct chunks of the
+    version the shard holds."""
 
     heads: dict[tuple[int, bytes, int], dict[str, Any]] = field(default_factory=dict)
     segments: list[dict[str, Any]] = field(default_factory=list)
@@ -48,6 +49,10 @@ class _Shard:
         self.sent.append((sql, params))
         ns_id, asked = params["ns_id"], set(params["versions"])
         assert params["org_id"] == ENTRY.org_id
+        held: dict[tuple[bytes, int], set[int]] = {}
+        for s in self.segments:
+            if s["ns_id"] == ns_id:
+                held.setdefault((s["doc_key"], s["content_version"]), set()).add(s["chunk"])
         out, seen = [], set()
         for s in self.segments:
             at = (s["doc_key"], s["content_version"])
@@ -61,7 +66,8 @@ class _Shard:
                 and (s["chunk"] == 0 or s["window_start"] < params["before"])
             ):
                 seen.add(once)
-                out.append({**s, "enc": base64.b64encode(s["enc"]).decode(), **head})
+                enc = base64.b64encode(s["enc"]).decode()
+                out.append({**s, "enc": enc, **head, "held": len(held[at])})
         return out
 
 
@@ -129,7 +135,7 @@ def _write(
     wrap_key, _ = cs.subkeys(source_key)
     document_key = cs.new_document_key()
     doc = cs.doc_address(uri)
-    shard = world.shards[entry.shard_of_doc(doc)]
+    shard = world.shards[entry.shard_of(doc)]
     wrapped = "" if erased else cs.wrap(wrap_key, document_key).hex().upper()
     head = {"source_id": cs.DIRECT, "key_no": key_no, "wrapped_key": wrapped}
     shard.heads[entry.ns_id, doc, VERSION] = head
@@ -180,12 +186,13 @@ async def test_a_version_the_shard_lacks_an_erased_head_and_a_deleted_key_answer
 async def test_a_version_missing_a_segment_answers_as_missing_and_a_row_stored_twice_reads_once(
     world: _World,
 ) -> None:
-    """A version its write left short is left out and its neighbours on the page are read;
-    a row inserted again is read once (`LIMIT 1 BY`)."""
+    """A version its write left short is left out and its neighbours on the page are read,
+    by a preview too, which does not open the missing row; a row inserted again is read once
+    (`LIMIT 1 BY`)."""
     short = _write(world, "doc://short", TEXT)
     tail = _write(world, "doc://tail", TEXT)
     twice = _write(world, "doc://twice", TEXT)
-    assert len(short) > 2
+    assert len(short) > 2 and tail[-1]["window_start"] >= PREVIEW_BYTES
     shard = world.shards[1]
     shard.segments.remove(short[1])
     shard.segments.remove(tail[-1])
@@ -193,7 +200,11 @@ async def test_a_version_missing_a_segment_answers_as_missing_and_a_row_stored_t
     asked = {u: (VERSION, False) for u in ("doc://short", "doc://tail", "doc://twice")}
     got = await shard_segments.text_at("acme", "team", asked, columns=("content",))
     assert got == {"doc://twice": {"content": TEXT}}
-    assert "LIMIT 1 BY s.doc_key, s.content_version, s.chunk" in world.sent[0][0]
+    preview = await shard_segments.text_at("acme", "team", asked, columns=("content_preview",))
+    assert preview == {"doc://twice": {"content_preview": TEXT.encode()[:PREVIEW_BYTES].decode()}}
+    sql = world.sent[0][0]
+    assert "LIMIT 1 BY s.doc_key, s.content_version, s.chunk" in sql
+    assert "uniqExact(chunk) AS held" in sql
 
 
 async def test_a_preview_alone_opens_only_the_segments_its_bytes_are_in(
@@ -239,7 +250,7 @@ async def test_a_namespace_over_two_shards_takes_one_statement_on_each(world: _W
     uris = [f"doc://{i}" for i in range(40)]
     for uri in uris:
         _write(world, uri, f"{uri} {TEXT}", entry=SPREAD)
-    placed = {u: SPREAD.shard_of_doc(cs.doc_address(u)) for u in uris}
+    placed = {u: SPREAD.shard_of(cs.doc_address(u)) for u in uris}
     assert set(placed.values()) == {1, 2}
     got = await shard_segments.text_at(
         "acme", "spread", dict.fromkeys(uris, (VERSION, False)), columns=("content",)

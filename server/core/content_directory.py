@@ -115,11 +115,7 @@ class Entry:
                 return r.shard
         raise NamespaceNotPlaced("a writer bucket is in no shard entry of its namespace")
 
-    def shard_of(self, doc_key: int) -> int:
-        """The shard that holds document key `doc_key` (64 bits)."""
-        return self.shard_of_bucket(bucket_of(doc_key, self.writer_buckets))
-
-    def shard_of_doc(self, doc_key: bytes) -> int:
+    def shard_of(self, doc_key: bytes) -> int:
         """The shard that holds the document whose shard key is `doc_key` (`doc_bucket`)."""
         return self.shard_of_bucket(doc_bucket(doc_key, self.writer_buckets))
 
@@ -196,17 +192,12 @@ class Resolution:
         return left_out_coverage(self.left_out, leg)
 
 
-def bucket_of(doc_key: int, writer_buckets: int) -> int:
-    """The writer bucket of a 64-bit document key: buckets are equal ranges of the key, so
-    doubling the count splits each range in two."""
-    return (doc_key % (1 << 64)) * writer_buckets >> 64
-
-
 def doc_bucket(doc_key: bytes, writer_buckets: int) -> int:
     """The writer bucket of the document whose shard key is `doc_key` (`heads.doc_key`, the
-    16 bytes of `content_seal.doc_address`): `bucket_of` its first 8 bytes, big-endian. A
-    document's writer and its readers place it by this alone."""
-    return bucket_of(int.from_bytes(doc_key[:8], "big"), writer_buckets)
+    16 bytes of `content_seal.doc_address`), from its first 8 bytes, big-endian: buckets are
+    equal ranges of them, so doubling the count splits each range in two. A document's
+    writer and its readers place it by this alone."""
+    return int.from_bytes(doc_key[:8], "big") * writer_buckets >> 64
 
 
 def writer_leases(org_id: int, ns_id: int, writer_buckets: int) -> list[str]:
