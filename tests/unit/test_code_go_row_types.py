@@ -753,3 +753,43 @@ func read() { lib.Touch(); lib := %s; lib.Tick() }
         % binding,
     )
     assert receiver_types(pf, GoReceiverTyper(pf)) == {owner}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "declaration,receiver",
+    [
+        (b"type Clock struct{item lib.Detail}", b"c.item"),
+        (b"type Clock struct{}\nvar Main lib.Detail", b"Main"),
+        (b"type Clock []lib.Detail\nfunc (Clock) Tick() {}", b"c[0]"),
+        (b"type Clock = lib.Detail", b"c"),
+        (b"type Clock struct{lib.Detail}", b"c"),
+    ],
+)
+@pytest.mark.parametrize("header", [b"", b"//go:build linux\n\n", b"// +build linux\n\n"])
+async def test_an_imported_receiver_cannot_expose_an_unrelated_local_method(
+    monkeypatch, reverse, declaration, receiver, header
+):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": header
+        + b'package proto\nimport lib "example.com/m/real"\n'
+        + declaration,
+        "proto/use_test.go": (b"" if header else b"//go:build linux\n\n")
+        + b"""package proto
+import lib "example.com/m/real"
+type Wall struct{}
+func (Wall) Tick() {}
+func read(c Clock) { lib.Touch(); %s.Tick() }
+"""
+        % receiver,
+        "real/data.go": b"package real\ntype Detail struct{}\nfunc (Detail) Tick(){}\nfunc Touch() {}",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    calls = [(e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"]
+    # Without a trusted import map, a tagged sibling supplies no package proof.
+    expected = [("real.real::Touch", 1.0)]
+    if not header:
+        expected.append(("real.real::Detail::Tick", 0.9))
+    assert calls == expected

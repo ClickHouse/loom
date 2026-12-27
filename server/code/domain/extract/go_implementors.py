@@ -517,13 +517,16 @@ def receiver_owners(
     return keep
 
 
-def receiver_dependencies(pf: ParsedFile, rows: list[dict[str, Any]]) -> dict[str, set[str]]:
-    """Packages needed by indirect receivers, including links in the caller.
-    Import qualifiers in a sibling belong to that file. The caller's own
-    qualified links need a separate package check before using a bare name."""
+def receiver_dependencies(
+    pf: ParsedFile, rows: list[dict[str, Any]]
+) -> tuple[dict[str, set[str]], set[str]]:
+    """Required owner of each short name and declarations reachable from a
+    conditional receiver. Include intermediate aliases from the caller."""
     from itertools import chain
 
     needed: dict[str, set[str]] = {}
+    children: dict[str, set[str]] = {}
+    reached = set()
     local = ((s.kind, s.qualified_name, s.signature) for s in pf.symbols)
     other = ((r["kind"], r["qualified_name"], str(r.get("signature") or "")) for r in rows)
     for kind, qn, signature in chain(local, other):
@@ -538,12 +541,23 @@ def receiver_dependencies(pf: ParsedFile, rows: list[dict[str, Any]]) -> dict[st
             targets = [value_type(declaration)]
         else:
             continue
+        if signature != declaration:
+            reached.add(qn)
         scope = qn.partition("::")[0]
         for target in targets:
             alias, _, bare = target.rpartition(".")
             if bare:
-                needed.setdefault(bare, set()).add("" if alias else f"{scope}::{bare}")
-    return needed
+                name = "" if alias else f"{scope}::{bare}"
+                needed.setdefault(bare, set()).add(name)
+                if name:
+                    children.setdefault(qn, set()).add(name)
+    pending = list(reached)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child not in reached:
+                reached.add(child)
+                pending.append(child)
+    return needed, reached
 
 
 def implementor_edges(

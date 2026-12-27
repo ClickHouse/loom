@@ -47,6 +47,9 @@ _FUNC_NODES: frozenset[str] = frozenset(
 _CALL_PREFIX = "call:"
 _CALL_NODES: frozenset[str] = frozenset({"call_expression", "type_conversion_expression"})
 _REF_PREFIX = "ref:"
+# A declared receiver with no reliable package must still rule out a
+# same-file namesake or the method of the container instead of its element.
+UNRESOLVED_RECEIVER = "<unresolved>"
 _CONTAINER_TYPES: frozenset[str] = frozenset(
     {
         "slice_type",
@@ -612,6 +615,8 @@ class GoReceiverTyper:
             return ""
         current = self._element_of(head) if indexed[0] and head else head
         for fld, idx in zip(names[1:], indexed[1:], strict=True):
+            if current == UNRESOLVED_RECEIVER:
+                return current
             if not current:
                 return ""
             bare = current.rsplit(".", 1)[-1]
