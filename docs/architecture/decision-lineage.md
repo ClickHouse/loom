@@ -1442,8 +1442,10 @@ key's live edge at the gone document brings it back at the namespace's next swee
    restore) at a removed or gone document is written `kept` with `kept_by = restored`
    while a version it supports stays because a person or process stands behind it,
    live or not, so the restore holds until every document is back.
-8. The lineage link set is sent with `erase` under a privacy cause
-   ([lineage links](#lineage-links)).
+8. The lineage link set is sent as the plan left it, under the same lease. When a
+   privacy removal reached the decision, the set is first sent without the removed
+   sources and with `erase`, before step 1, so an erase that is not sent leaves the key
+   for the next pass with nothing written ([lineage links](#lineage-links)).
 
 Steps 1 to 3 delete nothing from the mutation tables, so they run at once, as a delete's
 phase 1 does: neither the row nor a record read about any time states a version that
@@ -1506,13 +1508,15 @@ the decision's next lineage event, which sends the whole set again.
   refused, so a mining of the same revision reads them again. The sets go eight at a
   time.
 - **The cascade** sends the set after it retires, keeps, revives, releases or drops a
-  decision. When a privacy removal reached the decision (by the verdict's cause, an edge's
-  own cause or its document's removal), the erase comes first: under the decision's
-  review lease, held through the act, the set is sent without the removed sources and
-  with `erase`, which deletes every row of a link it leaves out, then the act runs, then
-  the set as the act left it. An erase that is not sent (the lease busy, the write
-  failed) leaves the key for the next pass, acted on by none, so the key settles only
-  once no link row names the removed item.
+  decision, or applies a plan over its versions
+  ([a removal, version by version](#a-removal-version-by-version)). When a privacy
+  removal reached the decision (by the verdict's cause, an edge's own cause or its
+  document's removal), the erase comes first: under the decision's review lease, held
+  through the act, the set is sent without the removed sources and with `erase`, which
+  deletes every row of a link it leaves out, then the act runs, then the set as the act
+  left it. An erase that is not sent (the lease busy, the write failed) leaves the key
+  for the next pass, acted on by none, so the key settles only once no link row names
+  the removed item.
 - **The decision purge** deletes every link row of each purged decision before it marks
   the decision's edges `deleted`, under the review lease of the row the key held before
   its deletes, and keeps a key whose delete failed (the lease busy, the key taken again,

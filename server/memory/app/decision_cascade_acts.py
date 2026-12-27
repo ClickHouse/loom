@@ -105,7 +105,8 @@ class Batch:
     edges that are not deleted, in address order; `live`: whether each cited document is
     live where its last write is; `causes`: (cause, record time) of each gone edge;
     `purge_waits`: the keys whose version purge `act_versions` left for the mutation
-    tables."""
+    tables; `leased`: the keys whose review lease the cascade holds through their act
+    (`decision_cascade._act_privately`)."""
 
     org: str
     namespace: str
@@ -117,6 +118,7 @@ class Batch:
     counts: Counter[str]
     subjects: list[dict[str, Any]] = field(default_factory=list)
     purge_waits: set[str] = field(default_factory=set)
+    leased: set[str] = field(default_factory=set)
 
     def key(self, memory_key: str) -> MemoryKey:
         return (self.namespace, EXTRACTOR_AGENT, "-", "-", memory_key)
@@ -382,12 +384,14 @@ async def _release(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 async def _turn_live_leased(
     batch: Batch, memory_key: str, edges: list[LineageEdge], version: int
 ) -> bool:
-    """`_turn_live` under the decision's review lease, never waited for, for an act that
-    holds none: the unmark restamps the decision's records, which every other writer of
-    them does under that lease. False on a busy lease, which leaves the key for the next
-    pass."""
+    """`_turn_live` under the decision's review lease, never waited for, unless the
+    cascade holds it through the act (`batch.leased`): the unmark restamps the decision's
+    records, which every other writer of them does under that lease. False on a busy
+    lease, which leaves the key for the next pass."""
     if not edges:
         return True
+    if memory_key in batch.leased:
+        return await _turn_live(batch, memory_key, edges, version)
     try:
         async with review_lease(batch.org, str(batch.heads[memory_key].memory_id), wait_s=0):
             return await _turn_live(batch, memory_key, edges, version)
@@ -471,11 +475,15 @@ async def act_versions(
     now: datetime,
     *,
     behind: bool = False,
+    removed: Collection[str] | None = None,
 ) -> Verdict | None:
     """Judge each version of a decision `by_version` selects, under its review lease,
     never waited for: once its head and own edges read again stand as the batch read them,
-    the plan over its versions (`decision_removal.decide_versions`) is applied (`_apply`)
-    and the lineage links sent. `frozen` is why a person or a process stands behind the
+    the plan over its versions (`decision_removal.decide_versions`) is applied (`_apply`),
+    then its lineage link set sent as the plan left it. `removed`: the item addresses of
+    the sources a privacy removal reached (None when none reached the key), whose links
+    the set erases before the plan's first write, so the key settles only once no link
+    row names a removed item. `frozen` is why a person or a process stands behind the
     row (`verdict_of`). `behind`: the mutation tables are behind
     (`decision_purge.mutations_behind`), so the purge of a plan that purges a version
     waits for a later pass, and only the steps before it run. Answers the verdict left to
@@ -484,8 +492,8 @@ async def act_versions(
     applied or while a lock holds the row against a removal with no privacy cause (the
     row's live edge at the gone document brings the key back at the namespace's next
     sweep); None leaves the key for the next pass (a busy lease, a head or edge moved
-    since the read, a purge left for a later pass, which `batch.purge_waits` names, a
-    write contended or failed)."""
+    since the read, an erase not sent, a purge left for a later pass, which
+    `batch.purge_waits` names, a write contended or failed)."""
     head = batch.heads[memory_key]
     try:
         async with review_lease(batch.org, str(head.memory_id), wait_s=0):
@@ -502,20 +510,44 @@ async def act_versions(
                 return _whole(plan) if plan.cause in PRIVACY_CAUSES else Verdict("none")
             if plan.idle and not _to_keep(plan, int(head.version)):
                 return Verdict("none")
+            links = await _held_links(batch, memory_key)
+            if links is not None and removed is not None:
+                with pipeline_actor(CASCADE_ACTOR):
+                    await links.send(without=removed, erase=True)
             try:
                 applied = await _apply(batch, memory_key, plan, now, behind=behind)
             except HTTPException as e:
                 return _after_refusal(e, plan)
             if not applied:
                 return None
+            if links is not None:
+                await _send_left(links)
     except (OverloadedError, AdmissionContendedError, PreconditionFailedError):
         return None  # judged again next pass
     except Exception as e:  # noqa: BLE001 — one key's failure must not stop the batch
         log.warning("decision_cascade: versions of %s failed: %s", memory_key, e)
         pass_context.note_failure(e, "versions")
         return None
-    await relink(batch, memory_key, plan.cause)
     return Verdict("none")
+
+
+async def _held_links(batch: Batch, memory_key: str) -> decision_lineage_links.Held | None:
+    """The sends of the decision's lineage link set under the review lease `act_versions`
+    holds for its row; None before the gates open, when no link row is written."""
+    if not await decision_lineage_links.ready():
+        return None
+    memory_id = str(batch.heads[memory_key].memory_id)
+    return decision_lineage_links.Held(batch.org, batch.namespace, memory_key, memory_id)
+
+
+async def _send_left(links: decision_lineage_links.Held) -> None:
+    """The decision's lineage link set as the plan left it, as the cascade's; a set not
+    sent waits for the key's next lineage event."""
+    try:
+        with pipeline_actor(CASCADE_ACTOR):
+            await links.send()
+    except Exception as e:  # noqa: BLE001 — the plan landed; its links wait for the next event
+        log.warning("decision_cascade: lineage links of %s not sent: %s", links.memory_key, e)
 
 
 def _whole(plan: VersionPlan) -> Verdict:
@@ -729,22 +761,6 @@ async def _empty_dropped(batch: Batch, memory_key: str, plan: VersionPlan) -> bo
         if written < len(edges):
             return False
     return True
-
-
-async def relink(batch: Batch, memory_key: str, cause: str) -> None:
-    """The key's lineage link set once its act changed what its lineage keeps: without a
-    retired source and, when a privacy removal reached one of its sources, with
-    `erase`, so no link row names the removed item. A set not sent (a busy lease, a
-    failure) waits for the key's next lineage event."""
-    edges = batch.edges[memory_key]
-    causes = {cause, *(e.cause for e in edges)}
-    causes.update(batch.cause_of(memory_key, e) for e in edges)
-    try:
-        await decision_lineage_links.assert_set(
-            batch.org, batch.namespace, memory_key, erase=not causes.isdisjoint(PRIVACY_CAUSES)
-        )
-    except Exception as e:  # noqa: BLE001 — one key's links must not stop the batch
-        log.warning("decision_cascade: lineage links of %s not sent: %s", memory_key, e)
 
 
 async def retire_for_privacy(batch: Batch, deletes: Sequence[tuple[str, Verdict]]) -> set[str]:
@@ -1155,7 +1171,6 @@ __all__ = [
     "by_version",
     "due_by",
     "purge_derived_of",
-    "relink",
     "retire_for_privacy",
     "verdict_of",
 ]

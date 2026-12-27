@@ -2,14 +2,16 @@
 (`server.memory.app.decision_cascade_acts.by_version`, `act_versions`), over fakes of the
 lease, the version reader, the review records, the purge and the edge store: which keys
 are judged so, a removal that leaves a version applies the plan under the decision's lease
-with its edges written last and the links sent with `erase`, one that leaves none, or
+with its edges written last, a privacy removal's link erase sent before any write and the
+links after, one that leaves none, or
 whose version left the row cannot state, hands the whole key to the delete, a lock read
 before any write holds the row, a version a standing review names stays, the purge waits
 while the mutation tables are behind while the row still moves off what goes, and the
 purge lag counts that wait from the removed document's removal, the writes run past the
 protection rule, a busy lease or a head moved since the read leaves the key,
-an edge the whole decision's release turns live unmarks its versions under the lease, and
-before the version gate the whole decision is judged as before."""
+an edge the whole decision's release turns live unmarks its versions under the lease, or
+under the one a privacy keep holds through its act, and before the version gate the whole
+decision is judged as before."""
 
 from __future__ import annotations
 
@@ -134,6 +136,21 @@ class _World:
         self.reviews: list[ReviewRecord] = []
         # What the purge raises: a refusal of the row's move to the version left.
         self.refusal: HTTPException | None = None
+        self.links_open = True
+        self.links_failing = False
+        world = self
+
+        class Links:
+            """The decision's lineage link sends under a lease its caller holds."""
+
+            def __init__(self, org: str, ns: str, key: str, memory_id: str | None) -> None:
+                self.memory_key, self.memory_id = key, memory_id
+
+            async def send(self, *, without: Any = (), erase: bool = False) -> list[Any]:
+                if world.links_failing:
+                    raise RuntimeError("the link write failed")
+                world.calls.append(("links", (sorted(without), erase)))
+                return []
 
         @contextlib.asynccontextmanager
         async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
@@ -178,8 +195,21 @@ class _World:
         async def drop_edges(org: str, edges: Any, **kw: Any) -> None:
             self.calls.append(("drop_edges", ([e.source_uri for e in edges], kw)))
 
-        async def assert_set(org: str, ns: str, key: str, *, erase: bool) -> None:
-            self.calls.append(("links", erase))
+        async def links_ready() -> bool:
+            return self.links_open
+
+        @contextlib.asynccontextmanager
+        async def holding(org: str, ns: str, key: str) -> AsyncIterator[Links]:
+            """The decision's lease, held: any other take of it meanwhile finds it busy."""
+            self.calls.append(("holding", key))
+            self.busy = True
+            try:
+                yield Links(org, ns, key, MID)
+            finally:
+                self.busy = False
+
+        async def assert_set(org: str, ns: str, key: str, **kw: Any) -> None:
+            self.calls.append(("relinked", key))
 
         monkeypatch.setattr(acts, "review_lease", lease)
         monkeypatch.setattr(acts, "memory_rows_by_identity_keys", heads)
@@ -192,6 +222,9 @@ class _World:
         monkeypatch.setattr(acts.decision_purge, "purge_versions", purge_versions)
         monkeypatch.setattr(acts.store, "set_edge_state", set_edge_state)
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
+        monkeypatch.setattr(acts.decision_lineage_links, "ready", links_ready)
+        monkeypatch.setattr(acts.decision_lineage_links, "Held", Links)
+        monkeypatch.setattr(acts.decision_lineage_links, "holding", holding)
         monkeypatch.setattr(acts.decision_lineage_links, "assert_set", assert_set)
 
     def named(self, name: str) -> list[Any]:
@@ -223,10 +256,14 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
     head = _head()
     world = _World(monkeypatch, head, VERSIONS)
     batch = _batch(head, EDGES, gone={"m.md": "retention"})
-    verdict = await acts.act_versions(batch, KEY, Verdict("delete", "retention"), "", T0)
+    whole = Verdict("delete", "retention")
+    removed = dc._privately_removed(batch, KEY, whole)
+    assert removed
+    verdict = await acts.act_versions(batch, KEY, whole, "", T0, removed=removed)
     assert verdict == Verdict("none")
     assert [call for call, _ in world.calls] == [
         "lease",
+        "links",
         "settle_versions",
         "exempt",
         "purge_versions",
@@ -238,7 +275,8 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
     assert world.named("purge_versions") == [("v2",)]
     ((dropped, kw),) = world.named("drop_edges")
     assert dropped == ["m.md"] and kw == {"wait": True, "removed": True}
-    assert world.named("links") == [True]
+    # The erase without the removed document first, then the set as the plan left it.
+    assert world.named("links") == [(sorted(removed), True), ([], False)]
     assert batch.counts == Counter(versions_purged=1)
     (subject,) = batch.subjects
     assert (subject["action"], subject["cause"], subject["versions_purged"]) == (
@@ -246,6 +284,29 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
         "retention",
         1,
     )
+
+
+async def test_a_privacy_plan_whose_erase_is_not_sent_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a privacy removal's plan writes while the erase of the removed
+    document's links failed: the plan settles the key, and the link row naming the removed
+    item stays with no pass selecting the key again. Before the gates open no link is
+    sent and the plan runs alone."""
+    head = _head()
+    world = _World(monkeypatch, head, VERSIONS)
+    world.links_failing = True
+    batch = _batch(head, EDGES, gone={"m.md": "retention"})
+    whole = Verdict("delete", "retention")
+    removed = dc._privately_removed(batch, KEY, whole)
+    assert await acts.act_versions(batch, KEY, whole, "", T0, removed=removed) is None
+    assert world.named("settle_versions") == [] and world.named("drop_edges") == []
+
+    world = _World(monkeypatch, head, VERSIONS)
+    world.links_open = False
+    assert await acts.act_versions(batch, KEY, whole, "", T0, removed=removed) == Verdict("none")
+    assert world.named("settle_versions") == [(("v2",), "v1")]
+    assert world.named("links") == []
 
 
 async def test_a_version_a_person_stood_behind_keeps_its_removed_edge_emptied(
@@ -584,6 +645,25 @@ async def test_an_edge_the_whole_decision_releases_unmarks_its_versions_under_th
     world.busy = True
     assert not await acts.act(batch, KEY, Verdict("release"))
     assert world.named("unmark") == [] and world.named("set_edge_state") == []
+
+
+async def test_a_privacy_keep_turns_an_edge_live_under_the_lease_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the keep a privacy removal runs under the decision's lease, held from
+    its link erase through the act, takes that lease again to turn an edge at a document
+    that is back live: the lease reads busy, so the key is left on every pass."""
+    head = _head()
+    world = _World(monkeypatch, head, VERSIONS)
+    back = _edge("a.md", "states", ("v1",), state="kept", kept_by="pinned", cause="deleted")
+    batch = _batch(head, [back, EDGES[1]], gone={"m.md": "retention"})
+    verdict = Verdict("keep", "retention", "pinned")
+    removed = dc._privately_removed(batch, KEY, verdict)
+    assert removed is not None
+    assert await dc._act_privately(batch, KEY, verdict, removed)
+    assert world.named("unmark") == [["a.md"]] and world.named("lease") == []
+    assert world.named("links") == [(sorted(removed), True), ([], False)]
+    assert batch.leased == set()
 
 
 async def test_before_the_version_gate_the_whole_decision_is_judged(

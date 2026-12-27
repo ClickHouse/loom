@@ -728,7 +728,13 @@ async def _decide_batch(
                 # judges the delete's.
                 with protection.exempt("source_purge"):
                     verdict = await act_versions(
-                        batch, row.memory_key, verdict, frozen, now, behind=behind
+                        batch,
+                        row.memory_key,
+                        verdict,
+                        frozen,
+                        now,
+                        behind=behind,
+                        removed=_privately_removed(batch, row.memory_key, verdict),
                     )
         if verdict is None and row.memory_key in batch.purge_waits:
             res.wait_version_purge(row)
@@ -778,14 +784,20 @@ async def _act_privately(
     settles only once no link row names a removed item; once the erase landed, a set
     after the act that is not sent waits for the key's next lineage event. Before the
     gates open no link row is written, and the act runs alone. The sets are the
-    cascade's (`CASCADE_ACTOR`); the act writes as it does alone."""
+    cascade's (`CASCADE_ACTOR`); the act writes as it does alone, and a step of it that
+    takes the decision's review lease runs under the one held (`batch.leased`)."""
     if not await decision_lineage_links.ready():
         return await act(batch, memory_key, verdict)
     try:
         async with decision_lineage_links.holding(batch.org, batch.namespace, memory_key) as held:
             with pipeline_actor(CASCADE_ACTOR):
                 await held.send(without=removed, erase=True)
-            if not await act(batch, memory_key, verdict):
+            batch.leased.add(memory_key)
+            try:
+                acted = await act(batch, memory_key, verdict)
+            finally:
+                batch.leased.discard(memory_key)
+            if not acted:
                 return False
             try:
                 with pipeline_actor(CASCADE_ACTOR):
