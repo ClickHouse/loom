@@ -1,6 +1,6 @@
 """Mirror readiness: per-item paths serve only while the mirrored sources switch is on and
-every prerequisite holds, evaluated where the switch is read and kept for a short TTL, so a
-replica turns green within it of the fleet mark with no restart."""
+every prerequisite holds, evaluated where the switch is read, one evaluation at a time, and
+kept for a short TTL, so a replica turns green soon after the fleet mark with no restart."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from server.core.refusals import REFUSALS_BY_REASON
 from server.insights.app import settings_changes
 from server.knowledge.app import mirror_readiness
 from server.knowledge.app.mirror_readiness import State
+from server.operations import per_item_sinks
 
 
 class _Clock:
@@ -28,12 +29,20 @@ class _Clock:
 
 
 @pytest.fixture
-def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool | None]:
+def runs() -> dict[str, int]:
+    """How many times each prerequisite of `held` was checked."""
+    return dict.fromkeys(mirror_readiness.REQUIRED, 0)
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch, runs: dict[str, int]) -> dict[str, bool | None]:
     """Each required prerequisite answers what the test sets here; all hold to start."""
     answers: dict[str, bool | None] = dict.fromkeys(mirror_readiness.REQUIRED, True)
 
     def check(name: str) -> mirror_readiness.Check:
         async def _check() -> bool | None:
+            runs[name] += 1
+            await asyncio.sleep(0)  # a caller that arrives meanwhile finds it running
             return answers[name]
 
         return _check
@@ -55,9 +64,21 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
 
 @pytest.fixture(autouse=True)
 def _none_kept() -> Iterator[None]:
-    """Unlike the rest of the suite, each test here starts with no answer kept."""
-    mirror_readiness._kept = (0.0, False)
+    """Unlike the rest of the suite, each test here starts with no answer kept and no
+    evaluation in flight."""
+    mirror_readiness._kept, mirror_readiness._evaluating = (0.0, False), None
     yield
+    mirror_readiness._evaluating = None
+
+
+@pytest.fixture
+def stored_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A settings change reads no stored override, so it reaches the field's own check."""
+
+    async def refresh(*, ch: object = None) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(settings_overrides, "refresh", refresh)
 
 
 @pytest.fixture
@@ -78,6 +99,47 @@ async def test_fleet_mark_turning_true_turns_serving_green_in_the_same_process(
     clock.now += 2
     assert await mirror_readiness.serving() is True
     assert mirror_readiness.serving_now() is True
+
+
+@pytest.mark.usefixtures("switch_on")
+async def test_the_next_evaluation_starts_before_the_kept_answer_expires(
+    held: dict[str, bool | None], runs: dict[str, int], clock: _Clock
+) -> None:
+    """A call within a check's bound of the expiry reads the kept answer and starts the
+    next evaluation, which a later call finds done: no call waits while traffic flows."""
+    held["fleet_mark"] = False
+    assert await mirror_readiness.serving() is False
+    held["fleet_mark"] = True
+    clock.now += mirror_readiness.MIRROR_READINESS_TTL_S - 1
+    assert await mirror_readiness.serving() is False
+    running = mirror_readiness._evaluating
+    assert running is not None
+    await running
+    assert await mirror_readiness.serving() is True
+    assert runs["fleet_mark"] == 2
+
+
+@pytest.mark.usefixtures("switch_on")
+async def test_concurrent_callers_share_one_evaluation(
+    held: dict[str, bool | None], runs: dict[str, int], clock: _Clock
+) -> None:
+    answers = await asyncio.gather(*(mirror_readiness.serving() for _ in range(20)))
+    assert answers == [True] * 20
+    assert set(runs.values()) == {1}
+    clock.now += mirror_readiness.MIRROR_READINESS_TTL_S
+    await asyncio.gather(*(mirror_readiness.serving() for _ in range(20)))
+    assert set(runs.values()) == {2}
+
+
+@pytest.mark.usefixtures("switch_on")
+async def test_a_cancelled_caller_leaves_the_evaluation_to_the_others(
+    held: dict[str, bool | None], runs: dict[str, int], clock: _Clock
+) -> None:
+    first = asyncio.ensure_future(mirror_readiness.serving())
+    await asyncio.sleep(0)
+    first.cancel()
+    assert await mirror_readiness.serving() is True
+    assert set(runs.values()) == {1}
 
 
 @pytest.mark.usefixtures("switch_on")
@@ -170,11 +232,23 @@ async def test_describe_names_what_is_not_green_and_the_restart_step(
     held["census_complete"] = None
     line = mirror_readiness.describe(await mirror_readiness.state())
     assert line.startswith("unknown: census_complete unread, fleet_mark not green")
-    assert mirror_readiness.ROLLING_WINDOW in line
+    # With the switch off the previous release serves no mirrored source either.
+    assert mirror_readiness.ROLLING_WINDOW not in line
     assert "per-item paths stay off" in line
     assert line.endswith(
         "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off: " + mirror_readiness.RESTART_LINE
     )
+
+
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize(("fleet", "rolling"), [(False, True), (None, False)])
+async def test_describe_names_the_rolling_window_only_while_the_fleet_mark_is_red(
+    held: dict[str, bool | None], fleet: bool | None, rolling: bool
+) -> None:
+    """A fleet that could not be read shows no roll."""
+    held["fleet_mark"] = fleet
+    line = mirror_readiness.describe(await mirror_readiness.state())
+    assert (mirror_readiness.ROLLING_WINDOW in line) is rolling
 
 
 @pytest.mark.usefixtures("switch_on")
@@ -207,12 +281,47 @@ async def test_a_switch_write_while_red_is_refused_naming_what_is_not_green(
     assert REFUSALS_BY_REASON["mirror_readiness_red"].status == 409
 
 
+@pytest.mark.usefixtures("stored_nothing")
 async def test_a_switch_write_while_green_meets_the_restart_refusal(
     held: dict[str, bool | None],
 ) -> None:
-    await mirror_readiness.refuse_switch_write()
-    with pytest.raises(ValidationError, match="read once at startup"):
-        settings_overrides.check_field(mirror_readiness.SWITCH, True)
+    with pytest.raises(ValidationError, match="read once at startup") as caught:
+        await settings_changes.change(
+            mirror_readiness.SWITCH,
+            True,
+            actor="cli:ops",
+            ch=object(),  # type: ignore[arg-type]
+        )
+    assert caught.value.status_code == 422
+
+
+@pytest.mark.usefixtures("stored_nothing")
+@pytest.mark.parametrize(
+    ("value", "clear"), [(False, False), ("false", False), (None, True), ("maybe", False)]
+)
+async def test_a_switch_write_that_does_not_turn_it_on_waits_for_no_readiness(
+    held: dict[str, bool | None], value: object, clear: bool
+) -> None:
+    """Turning the switch off, clearing it or sending what it does not take never waits for
+    readiness: the write meets the settings' own refusals, red or not."""
+    held["fleet_mark"] = False
+    with pytest.raises(ValidationError, match="read once at startup|has no override"):
+        await settings_changes.change(
+            mirror_readiness.SWITCH,
+            value,
+            clear=clear,
+            actor="cli:ops",
+            ch=object(),  # type: ignore[arg-type]
+        )
+
+
+async def test_a_switch_write_as_text_is_refused_while_red(
+    held: dict[str, bool | None],
+) -> None:
+    """The CLI sends the environment's text, which turns the switch on as `true` does."""
+    held["fleet_mark"] = False
+    with pytest.raises(PreconditionFailedError):
+        await mirror_readiness.refuse_switch_write("true", clear=False)
 
 
 async def test_the_built_in_checks_of_this_build() -> None:
@@ -220,6 +329,14 @@ async def test_the_built_in_checks_of_this_build() -> None:
     assert await mirror_readiness._sinks_checked() is True
     assert await mirror_readiness._sessions_checked() is True
     assert set(mirror_readiness.REQUIRED) <= set(mirror_readiness._registered)
+
+
+def test_a_census_naming_a_store_this_build_lacks_reads_red() -> None:
+    gone = per_item_sinks.Store("gone", "kept nothing", "server.llm.cache:CachedLLMClient._gone")
+    assert per_item_sinks.present(per_item_sinks.SINKS) is True
+    assert per_item_sinks.present((*per_item_sinks.SINKS, gone)) is False
+    missing = per_item_sinks.Store("gone", "kept nothing", "server.no_such_module:f")
+    assert per_item_sinks.present((missing,)) is False
 
 
 @pytest.mark.parametrize(("switch", "level"), [(True, logging.WARNING), (False, logging.INFO)])

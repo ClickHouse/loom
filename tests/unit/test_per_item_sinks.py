@@ -1,12 +1,14 @@
 """The stores a content read's request writes keep nothing of a request that served a
 per-item item: each store `per_item_sinks` names consults the mirror mark before it writes,
-and each op that stores a session's turns is session content."""
+each op that stores a session's turns is session content, and no export op marks a request."""
 
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 import inspect
+import pathlib
 import textwrap
 from types import SimpleNamespace
 from typing import Any
@@ -22,16 +24,10 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.model_cache_fake import CacheTables, settle
 
 # The names whose read in a store's function is its check of the mark: the request's mark,
-# or an assistant answer's or ticket's `mirrored`, which the mark set.
-_MARK_READS = {"mirror_marked", "mirrored"}
-
-
-def _function(where: str) -> Any:
-    module, _, path = where.partition(":")
-    target: Any = importlib.import_module(module)
-    for part in path.split("."):
-        target = getattr(target, part)
-    return target
+# an assistant answer's or ticket's `mirrored`, or a knowledge plan's `marked`, which the
+# mark set.
+_MARK_READS = {"mirror_marked", "mirrored", "marked"}
+_SERVER = pathlib.Path(__file__).resolve().parents[2] / "server"
 
 
 def _reads_the_mark(fn: Any) -> bool:
@@ -44,13 +40,53 @@ def _reads_the_mark(fn: Any) -> bool:
     return False
 
 
+def _calls_mark_mirrored(tree: ast.AST) -> bool:
+    return any(
+        isinstance(node, ast.Call)
+        and (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "mark_mirrored"
+            or isinstance(node.func, ast.Attribute)
+            and node.func.attr == "mark_mirrored"
+        )
+        for node in ast.walk(tree)
+    )
+
+
+def _module_name(path: pathlib.Path) -> str:
+    return ".".join(path.relative_to(_SERVER.parent).with_suffix("").parts)
+
+
+@functools.cache
+def _marking_modules() -> frozenset[str]:
+    """Every server module that marks a request as one that served a mirrored item."""
+    return frozenset(
+        _module_name(path)
+        for path in _SERVER.rglob("*.py")
+        if "mark_mirrored" in (text := path.read_text()) and _calls_mark_mirrored(ast.parse(text))
+    )
+
+
+def _imported(tree: ast.AST) -> set[str]:
+    """The modules a module imports, at its top or in a function, and the names it imports
+    from each, as modules where they are."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module)
+            found.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return found
+
+
 @pytest.mark.parametrize(
     "store",
     [*per_item_sinks.SINKS, *per_item_sinks.SESSIONS],
     ids=lambda s: s.name,
 )
 def test_each_store_consults_the_mirror_mark(store: per_item_sinks.Store) -> None:
-    fn = _function(store.where)
+    fn = per_item_sinks.resolve(store.where)
     assert callable(fn), store.where
     assert _reads_the_mark(fn), f"{store.where} writes without consulting the mirror mark"
 
@@ -58,6 +94,26 @@ def test_each_store_consults_the_mirror_mark(store: per_item_sinks.Store) -> Non
 @pytest.mark.parametrize("op", sorted(per_item_sinks.SESSION_OPS))
 def test_each_session_store_op_is_session_content(op: str) -> None:
     assert OPERATIONS_BY_NAME[op].session_content
+
+
+def test_every_export_op_is_in_the_census() -> None:
+    exports = {n for n in OPERATIONS_BY_NAME if "export" in n or n.endswith(".snapshot")}
+    assert exports == set(per_item_sinks.EXPORTS)
+
+
+@pytest.mark.parametrize("op", sorted(per_item_sinks.EXPORTS))
+def test_no_export_op_marks_its_request(op: str) -> None:
+    """An export op's handler module neither marks its request nor reads through a module
+    that does: an export that read a mirror would store or hand on per-item content no
+    one checked, so a new read of one fails here first."""
+    module = importlib.import_module(OPERATIONS_BY_NAME[op].handler.__module__)
+    tree = ast.parse(inspect.getsource(module))
+    assert not _calls_mark_mirrored(tree), f"{op} marks its request"
+    assert not (_imported(tree) & _marking_modules()), f"{op} reads through a mirror reader"
+
+
+def test_the_marking_modules_are_found() -> None:
+    assert "server.knowledge.app.live_search" in _marking_modules()
 
 
 class _Inner:

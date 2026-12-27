@@ -6,9 +6,10 @@ Readiness is green while every required prerequisite holds:
 - `census_complete`: every registered op that answers content has a census class
   (`per_item_census.complete`).
 - `sinks_checked`: the stores a content read's own request writes consult its mirror mark
-  (`per_item_sinks.SINKS`).
+  (`per_item_sinks.SINKS`). The census test holds that each does; at run time the check
+  finds each listed function in this build.
 - `sessions_checked`: the session stores keep a session's per-item content to its reader
-  (`per_item_sinks.SESSIONS`).
+  (`per_item_sinks.SESSIONS`), held and checked the same way.
 - `write_attribution`: every live replica records per-item reads and attributes the writes
   drawn from them (`labels.per_item_ready`).
 - `fleet_mark`: every live replica runs the per-item migration
@@ -21,39 +22,51 @@ over `red`. A required prerequisite nobody registered reads red. Readiness is ev
 where the switch is read, never only at startup, because the fleet mark turns true only once
 the last replica of a roll starts: `serving()` is the switch and a green state, kept per
 process for `MIRROR_READINESS_TTL_S`, and `serving_now()` answers a synchronous reader the
-last answer `serving()` kept, False before the first. The transports refresh it once per
-call and the source sync once per pass. Startup only logs the state. Session admission reads
-the switch itself (`session_admission`), so session protection follows the operator's
-setting while readiness is not green.
+last answer `serving()` kept, False before the first. One evaluation runs at a time per
+process, started shortly before the kept answer expires, so a call waits for one only once
+the kept answer has expired, as after a quiet spell. The fleet's answer is kept
+`instances.FLEET_CACHE_S`, so a replica turns green within the sum of that and the TTL after
+the fleet mark. The transports refresh it once per call and the source sync once per pass.
+Startup only logs the state. Session admission reads the switch itself
+(`session_admission`), so session protection follows the operator's setting while
+readiness is not green.
+
+With the switch on, readiness that is not green is a wait, never a refusal of what a source
+stands on: a connected source's standing answers `connected_accounts.NotServing`, its media
+job waits on it with its transcript kept, and the sync leaves the connected and crawl
+sources for a later pass with their sync state as it was.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final
 
 from server.core.ch import query_step_tag
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
-from server.settings import settings
+from server.settings import Settings, settings
+from server.settings._live import coerce
 
 log = logging.getLogger(__name__)
 
 SWITCH: Final = "knowledge_mirrored_sources_enabled"
 SWITCH_ENV: Final = f"LOOM_{SWITCH.upper()}"
-# How long a replica keeps an answer: every replica turns green within this of the last
-# replica of a roll reaching the fleet mark, with no restart.
+# How long a replica keeps an answer. Its fleet answer is kept `instances.FLEET_CACHE_S`, so
+# every replica turns green within the sum of the two after the last replica of a roll
+# reaches the fleet mark, with no restart.
 MIRROR_READINESS_TTL_S: Final = 15.0  # not a setting: how long a replica may lag the fleet
 # The switch's own step, the last words of every answer that names it.
 RESTART_LINE: Final = (
     f"it is read at startup: once readiness is green, set {SWITCH_ENV} and restart"
 )
-# What doctor and Deployment settings say while the fleet mark is not green.
+# What doctor and Deployment settings say while the switch is on and the fleet mark is red.
 ROLLING_WINDOW: Final = (
     "replicas of the previous release serve mirrored sources until the fleet mark"
 )
@@ -106,6 +119,8 @@ _UNREGISTERED: Final = "no check of this build answers it"
 _registered: dict[str, Prerequisite] = {}
 # (monotonic time it expires, whether readiness was green), from the last evaluation.
 _kept: tuple[float, bool] = (0.0, False)
+# The evaluation in flight, which every caller that needs a new answer awaits.
+_evaluating: asyncio.Task[None] | None = None
 
 
 def register(name: str, means: str, check: Check) -> None:
@@ -142,22 +157,55 @@ def asked() -> bool:
     return bool(settings.knowledge_mirrored_sources_enabled)
 
 
+async def _evaluate() -> None:
+    global _kept
+    green = (await state()).state is State.GREEN
+    _kept = (time.monotonic() + MIRROR_READINESS_TTL_S, green)
+
+
+def _evaluation() -> asyncio.Task[None]:
+    """The evaluation in flight on this loop, started when none is. It runs in a context
+    of its own: its reads are no request's, and a caller's cancel leaves it running."""
+    global _evaluating
+    loop = asyncio.get_running_loop()
+    if _evaluating is None or _evaluating.done() or _evaluating.get_loop() is not loop:
+        _evaluating = loop.create_task(_evaluate(), context=contextvars.Context())
+    return _evaluating
+
+
 async def serving() -> bool:
     """Whether this replica serves per-item paths: the switch on and readiness green, the
     answer kept for `MIRROR_READINESS_TTL_S`. A red, unknown or failed evaluation answers
-    False for as long."""
-    global _kept
+    False for as long. The next evaluation starts up to a check's bound before the answer
+    expires, while callers go on reading it, and one awaits it only once it has expired."""
     if not asked():
         return False
-    if time.monotonic() >= _kept[0]:
-        green = (await state()).state is State.GREEN
-        _kept = (time.monotonic() + MIRROR_READINESS_TTL_S, green)
+    expires, green = _kept
+    left = expires - time.monotonic()
+    if left > min(settings.readiness_check_timeout_s, MIRROR_READINESS_TTL_S / 2):
+        return green
+    evaluation = _evaluation()
+    if left > 0:
+        return green
+    await asyncio.shield(evaluation)
     return _kept[1]
 
 
 def serving_now() -> bool:
     """`serving()`'s last answer, for a synchronous reader: False before the first."""
     return asked() and _kept[1]
+
+
+def waiting() -> bool:
+    """Whether this replica waits for readiness: the switch on and `serving()`'s last
+    answer False. A per-item path then waits rather than refuses."""
+    return asked() and not _kept[1]
+
+
+def settled(readiness: Readiness) -> bool:
+    """Whether `readiness` holds nothing up: green, or the switch off, so no per-item path
+    waits on it. Startup logs it at INFO, and `loom doctor` passes it."""
+    return readiness.state is State.GREEN or not asked()
 
 
 def why_off() -> str:
@@ -169,8 +217,9 @@ def why_off() -> str:
 
 def describe(readiness: Readiness) -> str:
     """One line on `readiness` under the switch: its state, what is not green, the rolling
-    window while the fleet mark is not green and, while the switch is off, its restart step.
-    `loom doctor` prints it and Deployment settings shows it."""
+    window while the switch is on and the fleet mark is red (a previous release is live)
+    and, while the switch is off, its restart step. `loom doctor` prints it and Deployment
+    settings shows it."""
     if readiness.state is State.GREEN:
         head = "green: every prerequisite holds"
     else:
@@ -180,7 +229,10 @@ def describe(readiness: Readiness) -> str:
             if p.state is not State.GREEN
         )
         head = f"{readiness.state}: {named}"
-        if "fleet_mark" in readiness.not_green:
+        rolling = any(
+            p.name == "fleet_mark" and p.state is State.RED for p in readiness.prerequisites
+        )
+        if rolling and asked():
             head = f"{head} ({ROLLING_WINDOW})"
         head = f"{head}; per-item paths stay off"
     if asked():
@@ -188,10 +240,20 @@ def describe(readiness: Readiness) -> str:
     return f"{head}; {SWITCH_ENV} is off: {RESTART_LINE}"
 
 
-async def refuse_switch_write() -> None:
+def _turns_on(value: Any) -> bool:
+    try:
+        return coerce(Settings, SWITCH, value) is True
+    except ValueError:  # a value the switch does not take meets the field's own refusal
+        return False
+
+
+async def refuse_switch_write(value: Any, *, clear: bool) -> None:
     """409 `mirror_readiness_red` naming each prerequisite that is not green, for a
-    settings write of the switch while readiness is not green. A green readiness passes:
-    the write then meets the refusal of every restart setting."""
+    settings write that turns the switch on while readiness is not green. Turning it off
+    or clearing it waits for nothing, and a green readiness passes: either write then
+    meets the refusal of every restart setting."""
+    if clear or not _turns_on(value):
+        return
     readiness = await state()
     if readiness.state is State.GREEN:
         return
@@ -213,13 +275,13 @@ async def _census_complete() -> bool:
 async def _sinks_checked() -> bool:
     from server.operations import per_item_sinks
 
-    return bool(per_item_sinks.SINKS)
+    return per_item_sinks.present(per_item_sinks.SINKS)
 
 
 async def _sessions_checked() -> bool:
     from server.operations import per_item_sinks
 
-    return bool(per_item_sinks.SESSIONS)
+    return per_item_sinks.present(per_item_sinks.SESSIONS)
 
 
 async def _write_attribution() -> bool:
@@ -230,10 +292,9 @@ async def _write_attribution() -> bool:
 
 async def _fleet_mark() -> bool | None:
     from server.core import instances
-    from server.core.ch import get_client
     from server.core.label_scope import PER_ITEM_MIGRATION
 
-    return await instances.fleet_state(get_client(), PER_ITEM_MIGRATION)
+    return await instances.fleet_state_cached(PER_ITEM_MIGRATION)
 
 
 register(
@@ -241,12 +302,14 @@ register(
 )
 register(
     "sinks_checked",
-    "every cache, receipt and record a content read writes checks its mirror mark",
+    "every cache, receipt and record a content read writes is in this build's sink census, "
+    "whose test holds that each checks the mirror mark",
     _sinks_checked,
 )
 register(
     "sessions_checked",
-    "every session store keeps per-item content to the session's reader",
+    "every session store is in this build's session census, whose test holds that each "
+    "keeps per-item content to the session's reader",
     _sessions_checked,
 )
 register(

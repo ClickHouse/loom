@@ -894,7 +894,9 @@ async def run_sync(
     longest hold (`failures.HOLD_MAX_S`). A pass over every source publishes their
     freshness from the states it read (`source_freshness.publish`). The pass first
     refreshes the mirror readiness answer under its period (`mirror_readiness.serving`),
-    which its turns' own synchronous checks read."""
+    which its turns' own synchronous checks read; while the switch is on and it is not
+    green, the connected and crawl sources wait as an upstream-held one does
+    (`_readiness_held`)."""
     await mirror_readiness.serving()
     result = PassResult()
     run = Pass(
@@ -946,7 +948,11 @@ async def run_sync(
     if not org and not only:
         _publish_freshness(active, details)
     now = utc_now()  # the clock the holds are stamped with
-    held_back = {_cursor_of(s) for s in usable if _upstream_held(_detail_of(details, s), now)}
+    held_back = {
+        _cursor_of(s)
+        for s in usable
+        if _upstream_held(_detail_of(details, s), now) or _readiness_held(s)
+    }
     usable = [s for s in usable if _cursor_of(s) not in held_back and _released(details, s)]
     mirrored = [s for s in usable if _mirrored(s)]
     if mirrored:
@@ -1047,6 +1053,15 @@ def _released(details: dict[str, dict[str, Any]], src: KnowledgeSource) -> bool:
     (`disabled_released`). Such a source does not keep the pass from going idle: only an
     admin's act turns it again."""
     return disabled_released(_detail_of(details, src), src.updated_at)
+
+
+def _readiness_held(src: KnowledgeSource) -> bool:
+    """Whether `src` waits for mirror readiness: a connected or crawl source, whose
+    standing holds only while this replica serves per-item paths, while the switch is on
+    and the answer the pass refreshed is not green (`mirror_readiness.waiting`). Its turn
+    would be refused a standing it still has, so it turns at a later pass, its sync state
+    as it was."""
+    return src.credential_mode in ("connected", "crawl") and mirror_readiness.waiting()
 
 
 def _upstream_held(detail: dict[str, Any], now: datetime) -> bool:

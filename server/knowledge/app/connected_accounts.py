@@ -96,6 +96,23 @@ class OwnerUnavailable(ValidationError):
         super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
 
 
+class NotServing(ValidationError):
+    """The mirrored sources switch is on and mirror readiness is not green: this replica
+    serves no per-item path until it is. A wait, never a loss of standing: a source media
+    job waits on it with its transcript kept. A caller is answered as for `unavailable`."""
+
+    def __init__(self) -> None:
+        super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
+
+
+async def _require_serving() -> None:
+    """Pass while this replica serves per-item paths (`mirror_readiness.serving`): with the
+    switch off a source is unavailable, as its operator set it, and with the switch on and
+    readiness not green it waits (`NotServing`)."""
+    if not await mirror_readiness.serving():
+        raise NotServing() if mirror_readiness.asked() else unavailable()
+
+
 def _next_connection(previous: str = "", *, inactive: bool = False) -> str:
     key = previous.partition("/")[0] if previous else secrets.token_hex(16)
     # The generation's first nibble distinguishes a durable stop from a live checkout.
@@ -851,7 +868,6 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not settings.auth_actually_required()
-        or not await mirror_readiness.serving()
         or not source.owner_subject
         or not source.active
         or not source_matches(
@@ -863,6 +879,7 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         )
     ):
         raise unavailable()
+    await _require_serving()
     await _require_source_fence(account)
     since = int(account.connected_at.timestamp()) if account.connected_at else 0
     await _standing(source.org, source.owner_subject, since)
@@ -921,7 +938,6 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
         or source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not source.active
-        or not await mirror_readiness.serving()
         or not source_matches(
             account,
             org=org,
@@ -929,8 +945,11 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
             kind=source.kind,
             connection_id=source.connection_id,
         )
-        or not await _fence_current(account)
-        or not await authz.row_in_scope(org, source.namespace, Role.WRITER)
+    ):
+        raise unavailable()
+    await _require_serving()
+    if not await _fence_current(account) or not await authz.row_in_scope(
+        org, source.namespace, Role.WRITER
     ):
         raise unavailable()
     if not await owner_writes(org, source.namespace, subject):

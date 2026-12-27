@@ -2442,8 +2442,9 @@ class KnowledgeSourceAccessRule(BaseModel):
     reader_policy: str
     # Why nobody reads an `unavailable` source: `auth_off` (the deployment requires no
     # sign-in, so no reader can be checked), `mirrored_sources_off`
-    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off), or, for a source worker's
-    # registration, `worker_copies_off` (it keeps a copy and
+    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off, or on while mirror readiness is not
+    # green on the answering replica, as during a rolling upgrade), or, for a source
+    # worker's registration, `worker_copies_off` (it keeps a copy and
     # LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off) or `worker_paused` (it is
     # paused); '' for another policy.
     reason: str = ""

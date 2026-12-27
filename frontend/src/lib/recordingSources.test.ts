@@ -141,7 +141,7 @@ describe("a recording refusal", () => {
     const f = recording({ audience: "participants" });
     expect(recordingRefusalText({ reason: "not_governable", message: "retention" }, f)).toBe(ATTENDEES_ONLY_TEXT);
     expect(recordingRefusalText({ reason: "mirrored_sources_off" }, f)).toBe(
-      "Only attendees needs mirrored sources, which this deployment has off",
+      "Only attendees needs mirrored sources, which this deployment has off or not ready yet",
     );
     expect(recordingRefusalText({ reason: "not_governable" }, { ...f, audience: "namespace" })).toBeNull();
     const over = "The account has more than 10 active users";

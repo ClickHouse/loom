@@ -3998,36 +3998,54 @@ prerequisite holds:
 | Prerequisite        | Holds while                                                                                                                      |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `census_complete`   | every op that answers content has a per-item census class                                                                        |
-| `sinks_checked`     | every cache, receipt and record a content read writes checks its request's mirror mark (`per_item_sinks.SINKS`)                  |
-| `sessions_checked`  | every session store keeps per-item content to the session's reader (`per_item_sinks.SESSIONS`)                                   |
+| `sinks_checked`     | every cache, receipt and record a content read writes is in this build's sink census (`per_item_sinks.SINKS`)                    |
+| `sessions_checked`  | every session store is in this build's session census (`per_item_sinks.SESSIONS`)                                                |
 | `write_attribution` | every live replica records per-item reads and attributes the writes drawn from them (`labels.per_item_ready`)                    |
 | `fleet_mark`        | every live replica runs the per-item migration (`label_scope.PER_ITEM_MIGRATION`), so no replica of the release before it serves |
 
-A prerequisite that does not hold reads `red`. One whose check raises, cannot read the
-fleet or runs past `readiness_check_timeout_s` reads `unknown`, and `unknown` wins over
-`red`; either serves nothing. Readiness is evaluated where the switch is read, not only at
-startup, because the fleet mark turns true only once the last replica of a roll starts:
-each replica keeps its answer 15 seconds, the transports refresh it once per call and the
-sync once per pass, so every replica turns green within that of the fleet mark, with no
-restart. Startup logs the state, `loom doctor` prints it (`mirror_readiness`) and
-Deployment settings shows it beside the switch, each prerequisite with its state, in the
-same words. The switch is read at startup: a `settings.set` of it while readiness is not
-green is refused 409 `mirror_readiness_red`, naming the prerequisites that are not green
-and the step, which is to set `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` once readiness is
-green and restart.
+The two censuses are build facts: `tests/unit/test_per_item_sinks.py` fails a build in
+which a listed store does not check the mark, and at run time each check finds every listed
+function in the build. A prerequisite that does not hold reads `red`. One whose check
+raises, cannot read the fleet or runs past `readiness_check_timeout_s` reads `unknown`, and
+`unknown` wins over `red`; either serves nothing. Readiness is evaluated where the switch is
+read, not only at startup, because the fleet mark turns true only once the last replica of
+a roll starts. Each replica keeps its answer 15 seconds and runs one evaluation at a time,
+started up to a check's bound before the answer expires, so a call waits for one only after
+a quiet spell; the transports refresh it once per call and the sync once per pass. The
+fleet's answer is kept `FLEET_CACHE_S` (30 seconds) per process, so every replica turns
+green within about 45 seconds of the fleet mark, with no restart. Startup logs the state,
+`loom doctor` prints it (`mirror_readiness`) and Deployment settings shows it beside the
+switch, each prerequisite with its state, in the same words; while the switch is on and the
+fleet mark is red, both name the rolling window in which replicas of the previous release
+serve mirrored sources. The switch is read at startup: a `settings.set` that turns it on
+while readiness is not green is refused 409 `mirror_readiness_red`, naming the
+prerequisites that are not green and the step, which is to set
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` once readiness is green and restart. Any other
+write of the switch meets the refusal of every setting read at startup.
+
+With the switch on, readiness that is not green is a wait, never a refusal of what a source
+stands on. The sync leaves the connected and crawl sources for its next pass with their
+sync state as it was, as it leaves a source whose upstream is held, and a connected
+source's media job waits (`source_busy`) with its transcript kept. Requests are refused as
+with the switch off: a source's access rule answers `unavailable` with
+`mirrored_sources_off`, and an add of a mirrored source is refused with that reason.
 
 What a request that served a per-item item stores after its reads consults its mirror mark
 (`request_work.mirror_marked`), and the transports answer a marked MCP call alone, so no
 later call of its batch writes after it: the model response cache and the code answer
-cache keep nothing of it, it records no search miss, and its read receipts go to the
-private table. An assistant answer that read a mirror is private to its session, keeps no
-proven query and is never recorded. The turns of a session arrive in later calls, each
-session content, which a client stops sending once it saw `mirrored: true`
-([the session rule](#the-session-rule)); a later write drawn from per-item reads, a run's
-outputs or an export, takes them through its label ([labels](labels.md)).
+cache keep nothing of it, `memory.ask` stores no precedent of it, it records no search
+miss, and its read receipts go to the private table. An assistant answer that read a
+mirror is private to its session, keeps no proven query and is never recorded. The turns
+of a session arrive in later calls, each session content, which a client stops sending
+once it saw `mirrored: true` ([the session rule](#the-session-rule)); a later write drawn
+from per-item reads, such as a run's outputs, takes them through its label
+([labels](labels.md)). A conversation turn carries no write label yet, so a turn of a
+conversation others read is kept from them by the session rule alone. No export op reads a
+mirror, and none stores what it reads inside its own request (`per_item_sinks.EXPORTS`).
 `tests/unit/test_per_item_sinks.py` reads each store's function and fails on one that does
-not consult the mark. [The session rule](#the-session-rule) reads the switch itself, so
-session protection follows the operator's setting while readiness is not green.
+not consult the mark, and on an export op whose handler module marks a request or reads
+through a module that does. [The session rule](#the-session-rule) reads the switch itself,
+so session protection follows the operator's setting while readiness is not green.
 
 ### The permission list
 

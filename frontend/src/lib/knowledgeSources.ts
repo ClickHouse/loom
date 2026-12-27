@@ -2093,7 +2093,7 @@ const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
   [
     "mirrored_sources_off",
-    "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+    "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
   ],
   [
     "worker_copies_off",
@@ -2138,7 +2138,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       : code === "unavailable"
         ? worker && rule.reason === "mirrored_sources_off"
           ? // The registration this reason stops is a live one, which keeps no copy.
-            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+            "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet."
           : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
         : "This server states a rule this dashboard does not know.";
   return {
@@ -4680,7 +4680,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which this deployment has off";
+    return "Only attendees needs mirrored sources, which this deployment has off or not ready yet";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;

@@ -55,7 +55,14 @@ from server.core.errors import (
 )
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.naming import is_mirror_name
-from server.knowledge.app import ingest_jobs, mirrors, source_controls, source_draw, source_tiers
+from server.knowledge.app import (
+    connected_accounts,
+    ingest_jobs,
+    mirrors,
+    source_controls,
+    source_draw,
+    source_tiers,
+)
 from server.knowledge.app import media as app_media
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
@@ -123,6 +130,7 @@ _NO_ORIGINAL = "0" * 64  # a source media job stores no original
 # acts, so the job ends and the next listing that names the item records the hold
 # (`queue_item`).
 _NOT_YET: tuple[type[Exception], ...] = (
+    connected_accounts.NotServing,
     ControlsUnreadable,
     RulesUnreadable,
     ExclusionsUnreadable,
@@ -139,7 +147,9 @@ class SourceMediaGone(Exception):
 class SourceBusy(Exception):
     """The source cannot take the copy now: its environment tier holds it or it is paused,
     its turn lease is held, its gate is blocked, a governance read failed, its org has no
-    room or its credential's checkout did not answer. The job waits; nothing is written."""
+    room, its credential's checkout did not answer or this replica serves no mirrored
+    source until mirror readiness is green (`connected_accounts.NotServing`). The job
+    waits; nothing is written."""
 
 
 class Deferred(Exception):
@@ -304,17 +314,18 @@ def _download_url(found: Mapping[str, Any] | None, file_id: str) -> str:
 async def _drive_token(src: KnowledgeSource) -> Credential:
     """The source's Drive credential, as a folder turn builds it (`drive_token`), whose
     checkout outlasts the longest call: CredentialRefused when it no longer opens or its
-    mode is unavailable; SourceBusy when the checkout did not answer in time, which may
-    pass, so a written transcript is kept and the job waits."""
+    mode is unavailable; SourceBusy when the checkout did not answer in time or this
+    replica waits for mirror readiness (`connected_accounts.NotServing`): either passes, so
+    a written transcript is kept and the job waits."""
     longest = media.call_deadline_s(
         settings.knowledge_stt_max_media_seconds, settings.knowledge_stt_timeout_factor
     )
     try:
         token = await gdrive_items.drive_token(src, deadline=time.monotonic() + longest)
+    except (TimeoutError, connected_accounts.NotServing) as e:
+        raise SourceBusy() from e
     except ValidationError as e:
         raise CredentialRefused("the source connection is unavailable", status=401) from e
-    except TimeoutError as e:
-        raise SourceBusy() from e
     if token is None:
         raise CredentialRefused("the stored credential no longer opens", status=401)
     return token

@@ -437,9 +437,8 @@ async def log_mirror_readiness() -> None:
     from server.knowledge.app import mirror_readiness
 
     readiness = await mirror_readiness.state()
-    held = readiness.state is mirror_readiness.State.GREEN or not mirror_readiness.asked()
     logging.getLogger(__name__).log(
-        logging.INFO if held else logging.WARNING,
+        logging.INFO if mirror_readiness.settled(readiness) else logging.WARNING,
         "mirror readiness %s",
         mirror_readiness.describe(readiness),
     )

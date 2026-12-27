@@ -1,7 +1,8 @@
 """The mirrored sources' share of a sync pass: they run first, apart from the namespace
 sources' document bound, rotate, keep their state under the mirror, attribute their
-model calls to the mirror, and read their lists on from a cursor
-(docs/architecture/document-sources.md, Every complete listing reads the lists again)."""
+model calls to the mirror, read their lists on from a cursor
+(docs/architecture/document-sources.md, Every complete listing reads the lists again), and
+the connected and crawl ones wait for mirror readiness."""
 
 from __future__ import annotations
 
@@ -346,3 +347,50 @@ def test_the_list_reads_get_half_of_what_is_left_of_the_mirrors_share(
     _pass(world, _mirrored())
     [leg], [read] = legs, lists
     assert read.stop_after - read.started == pytest.approx((leg.stop_after - read.started) / 2)
+
+
+def test_a_connected_or_crawl_source_waits_while_mirror_readiness_is_not_green(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the switch on and readiness not green, a connected or crawl source's turn would
+    be refused a standing it still has: the pass leaves it for a later one, its sync state as
+    it was, and turns it once the pass's own refresh reads readiness green. A source of the
+    shared credential turns either way."""
+    from server.knowledge.app import mirror_readiness
+
+    turned: list[str] = []
+    fleet = {"mark": False}
+
+    async def _seen(src: Any, *a: Any, **kw: Any) -> None:
+        turned.append(src.name)
+
+    def check(name: str) -> mirror_readiness.Check:
+        async def _check() -> bool:
+            return fleet["mark"] if name == "fleet_mark" else True
+
+        return _check
+
+    monkeypatch.setattr(source_sync, "_sync_one", _seen)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(
+        mirror_readiness,
+        "_registered",
+        {n: mirror_readiness.Prerequisite(n, n, check(n)) for n in mirror_readiness.REQUIRED},
+    )
+    monkeypatch.setattr(mirror_readiness, "_kept", (0.0, False))
+    sources = (
+        _mirrored(name="mine", credential_mode="connected", owner_subject="person"),
+        _mirrored(name="crawled", credential_mode="crawl"),
+        _mirrored(name="shared"),
+    )
+    held = {"mine": {"state_value": "", "detail": json.dumps({"status": "ok"})}}
+    world.states = dict(held)
+    _pass(world, *sources)
+    assert turned == ["shared"]
+    assert world.states == held
+    # The mark holds and the kept answer expires: the next pass reads readiness again.
+    fleet["mark"] = True
+    monkeypatch.setattr(mirror_readiness, "_kept", (0.0, False))
+    turned.clear()
+    _pass(world, *sources)
+    assert sorted(turned) == ["crawled", "mine", "shared"]

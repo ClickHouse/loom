@@ -209,8 +209,8 @@ ignores it. `WARN` with their sentences while any holds, `PASS`
 otherwise ([required receipts](../architecture/read-receipts.md#required-receipts)).
 `mirror_readiness` prints the line Deployment settings shows for mirror readiness: `green`,
 `red` or `unknown`, each prerequisite that is not green (`unread` where its check could not
-read what it needs), the rolling window while `fleet_mark` is not green, and, while
-`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, that the setting is read at startup:
+read what it needs), the rolling window while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is
+on and `fleet_mark` is red, and, while the setting is off, that it is read at startup:
 once readiness is green, set it and restart. `WARN` while the setting is on and readiness
 is not green, since per-item paths then stay off; `PASS` otherwise
 ([mirror readiness](../architecture/document-sources.md#mirror-readiness)).

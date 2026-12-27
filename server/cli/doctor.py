@@ -1234,10 +1234,10 @@ _MIRROR_READINESS_READ_S = 10.0  # not a setting: a bound on one diagnostic read
 
 def _doctor_mirror_readiness_check() -> tuple[str, str, str]:
     """The `mirror_readiness` doctor line: green, red or unknown, each prerequisite that is
-    not green, the rolling window while the fleet mark is not, and, while the switch is off,
-    the restart step of its settings refusal, in the words Deployment settings shows
-    (`mirror_readiness.describe`). A WARN while the switch is on and readiness is not
-    green, since per-item paths then stay off; never a FAIL."""
+    not green, the rolling window while the switch is on and the fleet mark is red, and,
+    while the switch is off, the restart step of its settings refusal, in the words
+    Deployment settings shows (`mirror_readiness.describe`). A WARN while the switch is on
+    and readiness is not green, since per-item paths then stay off; never a FAIL."""
     import asyncio
 
     from server.knowledge.app import mirror_readiness
@@ -1254,8 +1254,8 @@ def _doctor_mirror_readiness_check() -> tuple[str, str, str]:
         )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return _not_checked("mirror_readiness", e, _MIRROR_READINESS_READ_S)
-    held = readiness.state is mirror_readiness.State.GREEN or not mirror_readiness.asked()
-    return ("mirror_readiness", PASS if held else WARN, mirror_readiness.describe(readiness))
+    level = PASS if mirror_readiness.settled(readiness) else WARN
+    return ("mirror_readiness", level, mirror_readiness.describe(readiness))
 
 
 _VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not on serving

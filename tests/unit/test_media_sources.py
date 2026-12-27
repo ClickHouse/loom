@@ -22,6 +22,7 @@ from server.clients._vendor import CredentialRefused
 from server.core import environment_tier, gcra, instances
 from server.core.errors import ValidationError
 from server.knowledge.app import (
+    connected_accounts,
     ingest_jobs,
     media_sources,
     private_sync,
@@ -662,14 +663,16 @@ def test_a_source_that_cannot_take_the_copy_reads_neither_the_transcript_nor_the
     ("raised", "becomes"),
     [
         (TimeoutError("checkout"), media_sources.SourceBusy),
+        (connected_accounts.NotServing(), media_sources.SourceBusy),
         (ValidationError("the source credential mode is unavailable"), CredentialRefused),
     ],
 )
 def test_a_checkout_that_does_not_answer_waits_and_a_refused_one_fails(
     monkeypatch: pytest.MonkeyPatch, raised: Exception, becomes: type[Exception]
 ) -> None:
-    """A checkout timeout may pass, so the paid transcript is kept and the job waits; an
-    unavailable credential mode is the credential's refusal."""
+    """A checkout timeout may pass, and so does a replica waiting for mirror readiness, so
+    the paid transcript is kept and the job waits; an unavailable credential mode is the
+    credential's refusal."""
     from server.knowledge.app import sources as source_ops
 
     async def credential_for(src: KnowledgeSource, *, deadline: float) -> Any:

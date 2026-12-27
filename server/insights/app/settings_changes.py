@@ -34,9 +34,10 @@ async def change(
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """`settings_overrides.change`, audited; returns the setting's row after and the
-    warnings of the change. A change of the mirrored sources switch while mirror readiness
-    is not green is refused first, naming what is not green and how the switch is set
-    (`mirror_readiness.refuse_switch_write`), before the refusal of every restart setting.
+    warnings of the change. A change that turns the mirrored sources switch on while mirror
+    readiness is not green is refused first, naming what is not green and how the switch
+    is set (`mirror_readiness.refuse_switch_write`), before the refusal of every restart
+    setting, which any other change of the switch meets.
     A value that waits for the fleet is refused next, with nothing stored or audited
     (`setting_gates.refuse_early`), and so is a window setting past the serving embedder's
     limit (`window_settings.refuse_past_limit`). A warning never refuses or fails a
@@ -45,7 +46,7 @@ async def change(
     from server.knowledge.app import copy_bounds, mirror_readiness, window_settings
 
     if name == mirror_readiness.SWITCH:
-        await mirror_readiness.refuse_switch_write()
+        await mirror_readiness.refuse_switch_write(value, clear=clear)
     await setting_gates.refuse_early(name, value, clear=clear, ch=ch)
     if not clear and name in window_settings.WINDOW_SETTINGS:
         window_settings.refuse_past_limit(name, settings_overrides.check_field(name, value))

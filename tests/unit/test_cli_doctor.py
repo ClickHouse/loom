@@ -1692,11 +1692,18 @@ def _readiness(*states: str) -> Any:
 
 
 @pytest.mark.parametrize(
-    ("switch", "states", "grade", "starts"),
+    ("switch", "states", "grade", "starts", "rolling"),
     [
-        (True, ("green",) * 5, "PASS", "green: every prerequisite holds; "),
-        (False, ("green", "green", "green", "green", "red"), "PASS", "red: fleet_mark not green"),
-        (True, ("green", "red", "green", "green", "unknown"), "WARN", "unknown: sinks_checked"),
+        (True, ("green",) * 5, "PASS", "green: every prerequisite holds; ", False),
+        (False, ("green",) * 4 + ("red",), "PASS", "red: fleet_mark not green", False),
+        (True, ("green",) * 4 + ("red",), "WARN", "red: fleet_mark not green", True),
+        (
+            True,
+            ("green", "red", "green", "green", "unknown"),
+            "WARN",
+            "unknown: sinks_checked",
+            False,
+        ),
     ],
 )
 def test_mirror_readiness_names_what_is_not_green_and_the_switch(
@@ -1706,9 +1713,11 @@ def test_mirror_readiness_names_what_is_not_green_and_the_switch(
     states: tuple[str, ...],
     grade: str,
     starts: str,
+    rolling: bool,
 ) -> None:
     """A WARN only while the switch is on and readiness is not green; the detail is the
-    line Deployment settings shows, ending in the switch's restart step while it is off."""
+    line Deployment settings shows, naming the rolling window while the switch is on and the
+    fleet mark is red, and ending in the switch's restart step while it is off."""
     from server.cli import doctor
     from server.knowledge.app import mirror_readiness
     from server.settings import settings
@@ -1721,9 +1730,9 @@ def test_mirror_readiness_names_what_is_not_green_and_the_switch(
     name, got, detail = doctor._doctor_mirror_readiness_check()
     assert (name, got) == ("mirror_readiness", getattr(doctor, grade))
     assert detail.startswith(starts)
+    assert (mirror_readiness.ROLLING_WINDOW in detail) is rolling
     if not switch:
         assert detail.endswith(mirror_readiness.RESTART_LINE)
-        assert mirror_readiness.ROLLING_WINDOW in detail
 
 
 def test_unread_mirror_readiness_is_a_warning_naming_why(

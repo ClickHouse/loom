@@ -141,7 +141,7 @@ describe("EditSourceItemsDialog of a recording source", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Only attendees needs mirrored sources, which this deployment has off",
+      "Only attendees needs mirrored sources, which this deployment has off or not ready yet",
     );
   });
 });
