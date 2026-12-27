@@ -378,15 +378,15 @@ document searches (`knowledge.search`, `search.query`) and the knowledge of
 ([the read envelope](../reference/read-envelope.md)), and so do `memory.list`,
 `memory.keys`, `memory.bulk_get`, `memory.export_evidence`, the memories of
 `context.pack`, `profile.render` and `namespace.snapshot` when a label set they read
-carries a document the limit refuses, and `memory.get` and `memory.search` whatever they
-read. A search's entry counts the memories its memory legs leave out with its documents.
-Any other read, such as `knowledge.get` or `knowledge.list`, leaves the collection's
-content out and answers no entry. The entry names the limit whether or not any of the
-collection's documents or memories matched, and counts in `left_out` only what the
-caller's own access admits: each such document once, whether the document, a memory or a
-profile section carrying it was left out. A failed read of the limits serves no per-item
-content and answers `left_out: null`; a document read notes
-`mirror_unread` in `degraded`.
+carries a document the limit refuses. `memory.get` and `memory.search` answer the entry
+whatever they matched, and name the limit when a memory their label scope reads carries a
+document it refuses. A search's entry counts the memories its memory legs leave out with
+its documents. Any other read, such as `knowledge.get` or `knowledge.list`, leaves the
+collection's content out and answers no entry. The entry names the limit whether or not
+any of the collection's documents or memories matched, and counts in `left_out` only what
+the caller's own access admits: each such document once, whether the document, a memory or
+a profile section carrying it was left out. A failed read of the limits serves no per-item
+content and answers `left_out: null`; a document read notes `mirror_unread` in `degraded`.
 
 An administrator of the collection sets them through `collection.settings_set`, from a
 person's credential: an MCP call is refused. A call that sends the stored values changes

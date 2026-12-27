@@ -11,8 +11,9 @@ is superseded, nobody's does; and with `Q`, whose list names x alone, beside `P`
 read for x alone. A request loads the item set in one statement and checks each item once,
 whatever the number of rows that carry it, and binds the label set to its statements only
 for a reader every item admits. A read that does not send the field serves x neither row:
-a bulk read serves the caller's own rows alone, and so do `memory.get` and `memory.search`
-from a request that names no build, while this release's SDK is served both.
+a bulk read, and `memory.get` from a request that names no build, serve the caller's own
+rows alone, and that request's `memory.search` ranks no row that carries items, while this
+release's SDK is served both.
 """
 
 from __future__ import annotations
@@ -133,9 +134,10 @@ async def test_a_read_that_does_not_ask_serves_another_writers_rows_to_this_rele
     per_item: PerItemWorld,  # noqa: F811
 ) -> None:
     """Fails when a read that does not send `include_per_item` serves x w's rows from
-    `memory.list` and its count, or from `memory.get` and `memory.search` of a request that
-    names no build, which serve the caller's own rows alone; or when this release's SDK's
-    `memory.get` and `memory.search` are not served them."""
+    `memory.list` and its count, or from `memory.get` of a request that names no build,
+    which serve the caller's own rows alone, or that request's `memory.search`, which ranks
+    no row that carries items; or when this release's SDK's `memory.get` and
+    `memory.search` are not served them."""
     w = per_item
     assert await _reads(w, "x", {}) == NONE
     sent = {"X-Loom-SDK": release_build("loom-py")}
