@@ -3377,6 +3377,49 @@ async def test_a_later_dispute_survives_a_different_service_on_the_first_value(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("gap", [". ", ", and ", "; ", " but ", " and "])
+@pytest.mark.parametrize("second", ["billing", "shipping"])
+async def test_a_service_on_the_delay_does_not_qualify_a_later_limit(
+    row_env: NS, reverse: bool, gap: str, second: str
+) -> None:
+    a = f"The retry delay is 1ms for billing{gap}the retry limit is 20."
+    b = f"The retry delay is 1ms for {second}{gap}the retry limit is 30."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("gap", [". ", " and ", "; "])
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_a_later_limit_can_agree_or_name_two_different_services(
+    row_env: NS, reverse: bool, gap: str, explicit: bool
+) -> None:
+    a = f"The retry delay is 1ms for billing{gap}the retry limit is 20"
+    b = f"The retry delay is 1ms for shipping{gap}the retry limit is 20"
+    a += " for billing." if explicit else "."
+    b += " for shipping." if explicit else "!"
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_rollout_decision_is_independent_of_a_measurement_site(
+    row_env: NS, reverse: bool
+) -> None:
+    a = "The rollout was approved and the retry delay is 1ms in production."
+    b = "The rollout was rejected and the retry delay is 1ms in staging."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize(
     ("left", "right"),
     [
@@ -3384,15 +3427,22 @@ async def test_a_later_dispute_survives_a_different_service_on_the_first_value(
         ("at 8:00 AM", "at 08:00"),
         ("at 8 am on March 12", "on 3/12 at 8:00am"),
         ("at 08:00 UTC", "at 8 am UTC"),
+        ("on Monday at 8am UTC", "on Monday at 08:00Z"),
+        ("at 8 am", "at 08:00:00+00:00"),
+        ("at 8 am PDT", "at 8am America/Los_Angeles"),
+        ("at 8am UTC+05:30", "at 08:00+0530"),
         ("at 8 am in production", "in production at 08:00"),
     ],
 )
 @pytest.mark.parametrize("service", ["billing", "shipping"])
+@pytest.mark.parametrize(
+    "link", [" for ", ". This applies to ", ". It applies to ", ". That applies to "]
+)
 async def test_a_clock_on_a_service_does_not_change_its_name(
-    row_env: NS, reverse: bool, left: str, right: str, service: str
+    row_env: NS, reverse: bool, left: str, right: str, service: str, link: str
 ) -> None:
-    a = f"The retry delay is 1ms for billing {left}."
-    b = f"The retry delay is 2ms for {service} {right}."
+    a = f"The retry delay is 1ms{link}billing {left}."
+    b = f"The retry delay is 2ms{link}{service} {right}."
     _pair_values(row_env, *((a, b) if reverse else (b, a)))
     row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
     await _resolve("manual_review")

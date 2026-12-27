@@ -328,7 +328,6 @@ _ON_DAY = re.compile(rf"\bon\s+{_CALENDAR_DAY}\b", re.I)
 _DAY_NUMBER = rf"(?:the\s+)?(?:{_ORDINAL}|\d{{1,2}})"
 _SHORT_MONTH = r"(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)"
 _DATE_MONTH = rf"(?:{_MONTH}|{_SHORT_MONTH}\.)"
-_MONTH_STOP = re.compile(rf"\b({_SHORT_MONTH})\.(?=\s+{_DAY_NUMBER}\b)", re.I)
 _WRITTEN_DAY = (
     rf"(?:{_DATE_MONTH}\s+{_DAY_NUMBER}|{_DAY_NUMBER}\s+(?:of\s+)?{_MONTH})"
     r"(?:,?\s+\d{4})?"
@@ -339,7 +338,13 @@ _SERVICE_DAY = re.compile(
     rf"|{_WEEKDAY}|{_MONTH}(?:\s+\d{{4}})?|\d{{4}})\b",
     re.I,
 )
-_SERVICE_TIME = re.compile(rf"\s+at\s+{_TIME_OF_DAY}\b", re.I)
+_SERVICE_TIME = re.compile(
+    r"\s+at\s+(?:\d{1,2}:\d\d(?::\d\d)?(?:\s*[ap]m)?|\d{1,2}\s*[ap]m)"
+    r"(?:\s*(?:(?:utc|gmt)?[+\-−]\d{1,2}(?::?\d\d)?|z|utc|gmt|"
+    r"(?-i:[A-Z]{1,3}[SD]T|CET|[EW]ET|"
+    r"[A-Z]\w+(?:/[\w+-]+){1,2})))?\b",
+    re.I,
+)
 _CHANGE_PREFIX = (
     r"\b(?:(?P<actor>we|i|they)\s+)?(?:(?:was|were|has been|have been|has|have)\s+)?"
     r"(?:changed|updated|switched|increased|decreased|raised|lowered|reduced|"
@@ -885,6 +890,8 @@ def multiple_targets(text: str) -> bool:
         if _qualified_history(text):
             return True
         text = " ".join(_located_reading(sentence) for sentence in _READING_GAP.split(text))
+    if _names_service(text):
+        text = _service_text(text)
     if _compound_site(text) or _distinct_sites(text):
         return True
     targets = set(_applied_targets(text))
@@ -894,7 +901,8 @@ def multiple_targets(text: str) -> bool:
         return False
     if not targets and not _FOR_WORD.search(text, mention.end()):
         return False
-    targets.update(_service_targets(text))
+    for claim in _service_claims(text):
+        targets.update(_service_targets(claim))
     return len(targets) > 1
 
 
@@ -1528,27 +1536,40 @@ def several_changes(left: str, right: str) -> bool:
     return _separate_readings(*current_claims(left, right))
 
 
-def _claim_and_rest(text: str) -> tuple[str, str]:
-    """An explicit service in the next sentence belongs to this claim."""
-    end = len(first_statement(text))
-    if applies := _APPLIES.match(text, end):
-        end = applies.end()
-    return text[:end], text[end:].strip()
+def _service_claims(text: str) -> Iterator[str]:
+    """Keep “this applies to” with the claim it qualifies. A second
+    predicate after a comma or conjunction can name another limit."""
+    start = scan = 0
+    for gap in _CLAUSE_GAP.finditer(text):
+        if _APPLIES.match(text, gap.start()) or _NOW.match(text, gap.start()):
+            continue
+        if not _SENTENCE_GAP.match(text, gap.start()) and (
+            _LEADING_SITE.fullmatch(text, start, gap.start())
+            or (_FOR_WORD.match(text, start) and not _READING_FIELD.search(text, scan, gap.start()))
+        ):
+            # Scan each part of a list of services just once.
+            scan = gap.end()
+            continue
+        yield text[start : gap.start()].rstrip(".!?")
+        start = scan = gap.end()
+    yield text[start:].rstrip(".!?")
 
 
 def _separate_readings(left: str, right: str) -> bool:
     """A shared reading does not account for a second, independent claim."""
-    if _SENTENCE_GAP.search(left) and _SENTENCE_GAP.search(right):
-        # The period in “on Mar. 12” does not introduce another statement.
-        x, y = _after_intro(
-            _MONTH_STOP.sub(r"\1", left), _MONTH_STOP.sub(r"\1", right), for_review=True
-        )
-        first, rest = _claim_and_rest(x)
-        other, more = _claim_and_rest(y)
-        # Distinct services can explain the first pair of measurements
-        # without settling a disagreement in the following sentences.
-        if rest and more and rest != more and different_targets(first, other):
-            return True
+    if _names_service(left) and _names_service(right):
+        x, y = _after_intro(_service_text(left), _service_text(right), for_review=True)
+        distinct = disputed = False
+        for first, other in zip(_service_claims(x), _service_claims(y), strict=False):
+            if first == other:
+                continue
+            if _different_services(first, other):
+                distinct = True
+            else:
+                disputed = True
+        # Separate services explain only their own differences.
+        if distinct:
+            return disputed
     a, b = _joined_readings(left), _joined_readings(right)
     if a is None or b is None:
         return True
@@ -1758,14 +1779,25 @@ def _after_intro(a: str, b: str, *, for_review: bool = False) -> tuple[str, str]
     return a[i:], b[j:]
 
 
+def _names_service(text: str) -> bool:
+    return bool(_FOR_WORD.search(text) or _APPLIES.search(text))
+
+
+def _service_text(text: str) -> str:
+    """Dates and times qualify the reading. A different spelling of the
+    same moment cannot establish that the services differ."""
+    return _SERVICE_TIME.sub("", _SERVICE_DAY.sub("", text))
+
+
 def different_targets(a: str, b: str) -> bool:
     """A service can qualify the amount inline or in a sentence of its own."""
-    a, b = _after_intro(a, b, for_review=True)
-    # Dates and times qualify the reading. A different spelling of the
-    # same moment cannot establish that the services differ.
-    if _FOR_WORD.search(a) or _FOR_WORD.search(b):
-        a = _SERVICE_TIME.sub("", _SERVICE_DAY.sub("", a))
-        b = _SERVICE_TIME.sub("", _SERVICE_DAY.sub("", b))
+    if not (_names_service(a) or _names_service(b)):
+        return False
+    a, b = _after_intro(_service_text(a), _service_text(b), for_review=True)
+    return _different_services(next(_service_claims(a)), next(_service_claims(b)))
+
+
+def _different_services(a: str, b: str) -> bool:
     left, old = _split_target(a)
     right, new = _split_target(b)
     # A change from MB to Mb can need review on the same service.
@@ -1810,7 +1842,12 @@ def _reading_targets(text: str) -> dict[str, str]:
         return {}
     # A qualifier on the final measurement cannot settle a separate
     # disagreement earlier in the sentence.
-    if _MEASURE_START.search(subject) or _VALUE_RE.search(subject):
+    if (
+        _CLAUSE_GAP.search(subject)
+        or _READING_FIELD.search(subject)
+        or _MEASURE_START.search(subject)
+        or _VALUE_RE.search(subject)
+    ):
         return {}
     targets = {}
     if site:

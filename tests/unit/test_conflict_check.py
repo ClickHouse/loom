@@ -2636,6 +2636,21 @@ async def test_a_policy_with_the_opposite_state_is_never_a_duplicate(
             True,
         ),
         (
+            "The rollout was approved and the retry delay is 1ms in production.",
+            "The rollout was rejected and the retry delay is 1ms in staging.",
+            True,
+        ),
+        (
+            "The rollout passed, and the retry delay is 1ms for billing.",
+            "The rollout failed, and the retry delay is 1ms for shipping.",
+            True,
+        ),
+        (
+            "The retry delay is 1ms for billing, and the retry limit is 20.",
+            "The retry delay is 1ms for billing, and the retry limit is 30.",
+            True,
+        ),
+        (
             "The temperature is 3 degrees at station 1, global retry limit 2.",
             "The temperature is 3 degrees at station 2, global retry limit 4.",
             True,
