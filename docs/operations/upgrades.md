@@ -3885,13 +3885,13 @@ Once the newer build serves alone again, `loom settings reset read_receipts_enab
 receipts back on, and `audit_reads_required` is set back to the value it had
 (`loom settings history audit_reads_required`).
 Before rolling back to a build without citation credits (one before
-`470_citation_credits.sql`), run
+`473_citation_credits.sql`), run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.citation_credits SETTINGS max_table_size_to_drop = 0`,
 then run it again once every process of the newer build has exited, the send bound (80 s
 by default) has passed since the last one exited and the check above finds no insert
 into the table: that build's erasure has no step for the table, so an erasure it
 completes leaves the erased namespace's, user's or person's credits
-([read receipts](../architecture/read-receipts.md#citation-credits), rule 940). No
+([read receipts](../architecture/read-receipts.md#citation-credits), rule 946). No
 setting is turned off first: the newer build writes no credit once it reads a live
 replica of that build.
 Before rolling back to a build without knowledge reports, delete the rows of

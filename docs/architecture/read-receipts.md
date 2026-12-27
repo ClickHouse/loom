@@ -2479,7 +2479,7 @@ under private work or for a mirrored session, and none for an item under a reser
 the table refuses a mirror's or a code store's name with every row of its insert
 (`CONSTRAINT ordinary_namespaces_only`), and the writer drops a derived shadow's name,
 which the gate admits no token to, too. Nothing is written until every live replica runs
-the table's migration (`470_citation_credits.sql`, `MIGRATION` in the store), since an
+the table's migration (`473_citation_credits.sql`, `MIGRATION` in the store), since an
 older build's erasure has no step for it. The gate does not reach the credits already
 written: after a rollback below that migration, an erasure the older build completes
 leaves the erased namespace's, user's or person's credits, and its census does not count
