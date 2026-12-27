@@ -3487,7 +3487,7 @@
         "deployment_time_zone": {
           "default": "UTC",
           "type": "string",
-          "description": "The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date quoted in a mined conversation (\"tomorrow\", \"by Friday\") is read on the day it was said there."
+          "description": "The deployment's IANA time zone, such as Europe/Berlin: a relative due date in a mined conversation (\"by Friday\") counts from the day it was said there."
         },
         "doctor_rollback_scan_timeout_s": {
           "default": 600.0,

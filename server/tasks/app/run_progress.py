@@ -19,9 +19,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple, TypedDict
+from functools import partial
+from typing import Any, NamedTuple, TypedDict, cast
 
 from pydantic import TypeAdapter
 
@@ -32,7 +33,9 @@ from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import RunChecksLimitError
 from server.memory.api.models_decision import DecisionRow
+from server.memory.app import labels
 from server.memory.app.decision import decisions_for_runs
+from server.memory.app.labels import NO_LINE, Line, WriteContext
 from server.memory.app.provenance import label_actor
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import HUMAN_PREFIX
@@ -56,7 +59,7 @@ from server.tasks.api.models_run import (
     RunSummary,
     VisibleTo,
 )
-from server.tasks.app import repo_ref, run_text, run_visibility
+from server.tasks.app import per_item, repo_ref, run_text, run_visibility
 from server.tasks.app.common import _readable
 from server.tasks.app.linked_runs import stored_summary
 from server.tasks.app.questions import questions_for_run
@@ -110,7 +113,8 @@ from server.tasks.store.rows import (
 
 log = logging.getLogger(__name__)
 
-# What a run's state carries before its client reports any: a begin or a seed starts here.
+# What a run's state carries before its client reports any: a begin or a seed starts here,
+# and a begin carries each over from the stored row, the line with the texts it covers.
 _NO_LIVE_STATE: RunStateRow = {
     "repo_id": "",
     "repo_name": "",
@@ -127,6 +131,8 @@ _NO_LIVE_STATE: RunStateRow = {
     "live_signal_at": None,
     "doing": "",
     "last_action": "",
+    "item_set_id": 0,
+    "kept_person": "",
 }
 # The bounds `run_text.clean` cuts each reported text to; a text is also checked against
 # the namespace's blacklist (`run_text.masked`).
@@ -172,10 +178,14 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     out = RunProgressOutput(run_id=run_id)
     if stored is not None:
         out.live_signal_at = iso_utc_ms(stored.get("live_signal_at"))
-    checks, blacklisted = await check_rows(run, drafts, now)
-    if checks:
-        metrics.record_run_progress(part="check", accepted=True)
-    row, skipped = await _state_row(input, run, stored, checked=bool(checks))
+    # The checks' line and the board's are settled from one read of the write's reads.
+    with labels.one_call():
+        own = await checks_line(partial(_write_ctx, input), (d.check for d in drafts.values()))
+        checks, blacklisted = await check_rows(run, drafts, now, own)
+        if checks:
+            metrics.record_run_progress(part="check", accepted=True)
+        row, skipped, line = await _state_row(input, run, stored, checked=bool(checks))
+    out = out.model_copy(update=per_item.line_answer(line, own))
     try:
         async with asyncio.TaskGroup() as tg:
             if row is not None:
@@ -210,29 +220,59 @@ async def _state_row(
     stored: RunStateRow | None,
     *,
     checked: bool,
-) -> tuple[dict[str, Any] | None, list[str]]:
-    """The live-state row the report writes, or None, and each field it does not apply,
-    as `skipped` names it. A report of checks alone writes the run's activity when it
-    comes from the run's own person on an active run with a state row; from anyone else
-    (a CI job) it writes none."""
+) -> tuple[dict[str, Any] | None, list[str], Line | None]:
+    """The live-state row the report writes, or None, each field it does not apply, as
+    `skipped` names it, and the line its text was stored with (None when it wrote none).
+    A report of checks alone writes the run's activity when it comes from the run's own
+    person on an active run with a state row; from anyone else (a CI job) it writes none."""
     org, status = input.org, str(run.get("status") or "")
     reported = {f: v for f in STATE_FIELDS if (v := getattr(input, f)) is not None}
     if not reported:
         if checked and stored is not None and status == "active":
             if await _reports_own_run(org, stored):
                 # The run row's status, as a report's merge takes it.
-                return {**touched(stored, naive_utc_now_ms()), "status": status}, []
-        return None, []
+                return {**touched(stored, naive_utc_now_ms()), "status": status}, [], None
+        return None, [], None
     refusal = await _refusal(org, status, stored)
     metrics.record_run_progress(part="state", accepted=not refusal)
     if refusal:
-        return None, [f"{f}: {refusal}" for f in reported]
+        return None, [f"{f}: {refusal}" for f in reported], None
     now = naive_utc_now_ms()
     base = stored if stored is not None else _seed(run, now)
     changes, skipped = await _changes(org, input.namespace, reported, base)
+    line = await _board_line(input, base, changes)
     row, older = merge_progress(base, changes, now, signal_seq=input.signal_seq)
     row["status"] = status
-    return row, skipped + older
+    if line is not None:
+        row["item_set_id"], row["kept_person"] = line.item_set_id, line.kept_person
+    return row, skipped + older, line
+
+
+async def _board_line(
+    input: RunProgressInput, base: Mapping[str, Any], changes: Mapping[str, Any]
+) -> Line | None:
+    """The line `doing` and `last_action` are stored with once `changes` apply to `base`
+    (`labels.line_label`), None when the report writes neither: the row keeps its line. A
+    text the report leaves in place keeps its line, which joins the written text's; a
+    report that clears every text it writes stores the line of what is left."""
+    written = {f: bool(changes[f]) for f in per_item.BOARD_TEXT if f in changes}
+    return await per_item.text_line(
+        partial(_write_ctx, input),
+        base,
+        written,
+        left=any(base.get(f) for f in per_item.BOARD_TEXT if f not in written),
+    )
+
+
+def _write_ctx(input: RunProgressInput) -> WriteContext:
+    """The context of the report's lines (`labels.line_label`)."""
+    return WriteContext.current(
+        input.org,
+        input.namespace,
+        "run.progress",
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+    )
 
 
 async def _refusal(org: str, status: str, stored: RunStateRow | None) -> str:
@@ -384,12 +424,22 @@ async def admit_checks(ch: Any, org: str, ns: str, run_id: str, ids: Sequence[st
         raise RunChecksLimitError(RUN_CHECKS_MAX, held)
 
 
+async def checks_line(ctx: Callable[[], WriteContext], checks: Iterable[CheckIn]) -> Line:
+    """The line the `command` and `summary` of `checks` are stored with: the write's own
+    (`labels.line_label` over `ctx()`), since a check replaces its id's row whole; none
+    for checks that carry neither."""
+    if not any(c.command or c.summary for c in checks):
+        return NO_LINE
+    return await labels.line_label(ctx())
+
+
 async def check_rows(
-    run: RunLedgerRow, drafts: Mapping[str, CheckDraft], now: datetime
+    run: RunLedgerRow, drafts: Mapping[str, CheckDraft], now: datetime, line: Line
 ) -> tuple[list[RunCheckRow], list[str]]:
     """The rows the admitted `drafts` store for the run `run`, with the run's identity
-    tuple and the writer as `actor`; and each command or summary a blacklist pattern of
-    the run's namespace matches, stored empty and named as
+    tuple, the writer as `actor` and, on a row whose command or summary holds text, the
+    `line` they are stored with (`checks_line`); and each command or summary a blacklist
+    pattern of the run's namespace matches, stored empty and named as
     `"checks[<i>].<field>: blacklisted"`. A check is summed up by its name, so one whose
     name repeats a private note of the caller's is named by its id, and joins no other."""
     if not drafts:
@@ -409,6 +459,8 @@ async def check_rows(
     rows: list[RunCheckRow] = []
     for (check_id, d), name in zip(drafts.items(), names, strict=True):
         c, at = d.check, f"checks[{d.position}]"
+        command, summary = texts[f"{at}.command"], texts[f"{at}.summary"]
+        held = line if command or summary else NO_LINE
         rows.append(
             {
                 "org": org,
@@ -421,9 +473,11 @@ async def check_rows(
                 "actor": actor,
                 "source_class": source_class_for(default=CHECK_SOURCE_CLASS[c.source]),
                 "name": clean(name, CHECK_NAME_CHARS) or f"check {check_id}",
-                "command": texts[f"{at}.command"],
+                "command": command,
                 "result": c.result,
-                "summary": texts[f"{at}.summary"],
+                "summary": summary,
+                "item_set_id": held.item_set_id,
+                "kept_person": held.kept_person,
                 "requirement": c.requirement,
                 "source": c.source,
                 "subagent": clean(c.subagent, SUBAGENT_CHARS),
@@ -436,19 +490,22 @@ async def check_rows(
     return rows, skipped
 
 
-async def record_close_checks(ch: Any, run: RunLedgerRow, checks: Sequence[CheckIn]) -> int:
-    """Store a close's `checks` for the run `run`, admitted (`admit_checks`), and answer
-    how many ids were stored. The close calls it before it writes anything, so a refusal
-    or a failed insert closes nothing and counts no usage; checks stand whatever the run's
-    status, so a close that fails after them leaves rows a retry with the same ids
-    replaces. A text the blacklist empties is stored empty and not named: the close's
-    answer has no `skipped`, as for its summary's texts."""
+async def record_close_checks(
+    ch: Any, run: RunLedgerRow, checks: Sequence[CheckIn], line: Line
+) -> int:
+    """Store a close's `checks` for the run `run`, admitted (`admit_checks`), with the
+    `line` their texts are stored with (`checks_line`), and answer how many ids were
+    stored. The close calls it before it writes anything, so a refusal or a failed insert
+    closes nothing and counts no usage; checks stand whatever the run's status, so a close
+    that fails after them leaves rows a retry with the same ids replaces. A text the
+    blacklist empties is stored empty and not named: the close's answer has no `skipped`,
+    as for its summary's texts."""
     if not checks:
         return 0
     now, run_id = naive_utc_now_ms(), str(run["run_id"])
     drafts = check_drafts(run_id, checks, now)
     await admit_checks(ch, str(run["org"]), str(run["namespace"]), run_id, list(drafts))
-    rows, _ = await check_rows(run, drafts, now)
+    rows, _ = await check_rows(run, drafts, now, line)
     await checks_store.insert_checks(ch, rows)
     return len(rows)
 
@@ -867,6 +924,8 @@ async def _checks(ch: Any, run: RunLedgerRow) -> RunChecks:
         checks_store.summaries(ch, org, [(ns, run_id)]),
         checks_store.recent(ch, org, ns, run_id, limit=RUN_CHECK_ROWS),
     )
+    # Each check's command and summary as the caller reads its line.
+    rows = await per_item.lines_as_read(org, rows, per_item.CHECK_TEXT)
     return RunChecks(check_summaries(found).get((ns, run_id), []), rows)
 
 
@@ -950,6 +1009,10 @@ async def _live(ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]) -> _Li
         return _NO_LIVE
     org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
     stored: RunStateRow = await state_store.fetch_state(ch, org, ns, run_id) or {}
+    # Its text as the caller reads its line (`per_item.board_row`).
+    stored = cast(
+        "RunStateRow", per_item.board_row(stored, await per_item.refused_sets(org, [stored]))
+    )
     row = {**stored, "namespace": ns, "run_id": run_id}
     own, intents, waits = await asyncio.gather(
         RunCaller(org).owns(str(stored.get("actor") or "")),

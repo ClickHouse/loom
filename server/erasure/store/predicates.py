@@ -667,15 +667,25 @@ CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
 # The pages of the live results the user's calls cut, up to the second the erasure was
 # recorded in, as for `CODE_CALLER_UP_TO`: a user who keeps calling stores more behind it.
 HANDLE_CALLER_UP_TO = f"({CODE_CALLER} AND created_at <= {{recorded_at:DateTime}})"
-# A run's live state the user's runs wrote, up to the second the erasure was recorded in,
-# as for `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
-RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTime}})"
-# The rows the user's runs recorded beside their live state (their checks), by when the
+# A task or run line kept for the user: its holder (`kept_person`, a person stored
+# lower-cased) is one of their spellings. Its holder alone reads its text, so the line goes
+# with the holder's user erasure, as a memory kept for them does: the step that owns the
+# table blanks the line's texts and its holder (`steps_ledgers.scrub_kept_lines`), and the
+# row stays, with its state and every other text.
+KEPT_LINE = "has({spellings:Array(String)}, kept_person)"
+# A run row the user's runs wrote, or one that holds a line kept for them.
+_RUN_PERSON = f"({CODE_CALLER} OR {KEPT_LINE})"
+# A run's live state of that kind, up to the second the erasure was recorded in, as for
+# `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
+RUN_STATE_CALLER_UP_TO = f"({_RUN_PERSON} AND updated_at <= {{recorded_at:DateTime}})"
+# The rows the user's runs recorded beside their live state (their links), by when the
 # server stored each one, up to the second the erasure was recorded in.
 RUN_ROW_CALLER_UP_TO = f"({CODE_CALLER} AND recorded_at <= {{recorded_at:DateTime}})"
-# The same for the intents of the user's runs, by when each key was first reported: a row
-# written after the step is a new key or a key the step deleted, written again.
-RUN_INTENT_CALLER_UP_TO = f"({CODE_CALLER} AND first_seen <= {{recorded_at:DateTime}})"
+# The same for a run's checks, which may also hold a line kept for the user.
+RUN_CHECK_CALLER_UP_TO = f"({_RUN_PERSON} AND recorded_at <= {{recorded_at:DateTime}})"
+# The same for a run's intents, by when each key was first reported: a row written after
+# the step is a new key or a key the step deleted, written again.
+RUN_INTENT_CALLER_UP_TO = f"({_RUN_PERSON} AND first_seen <= {{recorded_at:DateTime}})"
 # The same for a code hook's events, by when the server stored each one: an event's `ts` is
 # the hook's clock, and a hook posts events it judged before the erasure after it.
 HOOK_CALLER_UP_TO = f"({CODE_CALLER} AND ingested_at <= {{recorded_at:DateTime}})"
@@ -702,6 +712,23 @@ QUESTION_PEOPLE = (
 )
 # The tasks a user erasure deletes: the reminders and the questions that name the user.
 PERSON_TASKS = f"({REMINDER_ACCOUNTS} OR {QUESTION_PEOPLE})"
+# A line kept for the user on a task row version, a task event or a run's row, up to the
+# second the erasure was recorded in, as for `RUN_STATE_CALLER_UP_TO`: a person who keeps
+# closing tasks and runs stores more behind it. A run's row is timed by its close, or by
+# its start while it is open: a later version that carries its line on keeps both.
+TASK_KEPT_LINE_UP_TO = f"({KEPT_LINE} AND updated_at <= {{recorded_at:DateTime}})"
+EVENT_KEPT_LINE_UP_TO = f"({KEPT_LINE} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+RUN_KEPT_LINE_UP_TO = (
+    f"({KEPT_LINE} AND toStartOfSecond(ifNull(completed_at, started_at))"
+    " <= {recorded_at:DateTime})"
+)
+# What a user census counts of `loom.tasks`: those tasks, and the row versions that hold a
+# line kept for the user, which the same step blanks.
+PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {TASK_KEPT_LINE_UP_TO})"
+# The same of `loom.task_events` and `loom.agent_runs`: the rows filed under the user id,
+# which the step deletes, and those that hold a line kept for the user, which it blanks.
+UID_OR_KEPT_EVENT_LINE = f"({UID} OR {EVENT_KEPT_LINE_UP_TO})"
+UID_OR_KEPT_RUN_LINE = f"({UID} OR {RUN_KEPT_LINE_UP_TO})"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

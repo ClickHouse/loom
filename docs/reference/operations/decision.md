@@ -93,7 +93,7 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `owner` | `str \| None` | `None` | Only decisions this person owns: a person address (entity:&lt;kind>/&lt;key>, as a decision row's `owner_address` serves it) or an email a Loom account holds verified, an inactive account's included. |
+| `owner` | `str \| None` | `None` | Only decisions this person owns, named by a person address (entity:&lt;kind>/&lt;key>, as `owner_address` serves it) or an email a Loom account holds verified; any other value is a 422. |
 | `decision_maker` | `str \| None` | `None` | Only decisions this person made, in the forms `owner` takes. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | `None` | Only decisions mined from a meeting, chat, email, issue or document while a source of that origin is still read or kept, or `recorded` ones (written by decision.record, or mined from sources that are all gone). |
 | `since` | `AwareDatetime \| None` | `None` | Only decisions said at or after this time, ISO 8601 with an offset: a decision's valid_at (a mined decision's said time), else when it was written. |
@@ -175,7 +175,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on those decisions, in (namespace, source_uri) order. |
 | `people` | `DecisionPeopleOut` | The people fields as stored, each with the basis the server set and each person's address for you; a field not stored is left out, and `unlinked` names the persons stored as a name alone. |
 | `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent, and `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets. |
-| `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes: `decision_evidence: unread` when the evidence could not be read or checked, so no field was stored as `stated`. |
+| `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes: `decision_evidence: unread` when the evidence could not be read or checked, so no field was stored as `stated`; `decision_people: person_unread` when a person could… |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 
 ## `decision.review`

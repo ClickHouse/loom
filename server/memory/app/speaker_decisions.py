@@ -31,6 +31,7 @@ from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
+from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
 from server.memory.app.decision_lineage import frozen_by, served
@@ -57,6 +58,7 @@ from server.memory.domain.lineage import (
     LineageEdge,
     MemoryKey,
 )
+from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
@@ -381,20 +383,22 @@ async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list
     busy fence, a content send that may land) are purged again once the decision tables
     run no mutation, for up to `PURGE_SETTLE_S`. Idempotent. Answers the keys still
     unconfirmed: their heads are gone, so no read finds them again, and the caller keeps
-    them for its next call."""
+    them for its next call. The lineage link erase and the holders' sets the purge sends
+    are the speaker erasure's (`SPEAKER_ERASURE_ACTOR`)."""
     left = sorted(set(keys))
     deadline = time.monotonic() + PURGE_SETTLE_S
     while left:
         done = 0
         for i in range(0, len(left), PURGE_BATCH):
-            done += await decision_purge.purge_decisions(
-                org,
-                left[i : i + PURGE_BATCH],
-                cause="erasure",
-                pass_id=erasure_id,
-                vectors="now",
-                saga=erasure_id,
-            )
+            with pipeline_actor(SPEAKER_ERASURE_ACTOR):
+                done += await decision_purge.purge_decisions(
+                    org,
+                    left[i : i + PURGE_BATCH],
+                    cause="erasure",
+                    pass_id=erasure_id,
+                    vectors="now",
+                    saga=erasure_id,
+                )
         if done >= len(left):
             return []
         left = await _unconfirmed(org, left)

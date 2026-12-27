@@ -7,8 +7,9 @@ No writer rewrites a stored edge from its own copy: `set_edge_state` and `rewrit
 land only while the edge's head is still at the version its caller read, at that version
 + 1, and `drop_edges` deletes only up to it. The erasure scrubs stamp above every version
 they read (`server/erasure/store/steps_lineage.py`), so a stale act can neither bring an
-erased quote back nor replace the `erasure` cause, and `drop_edges` never deletes a
-stamped edge. The one write of an own copy is the extractor's put-back of an edge its
+erased quote back nor replace the `erasure` cause, and `drop_edges` deletes a stamped edge
+only for the cascade applying a removal's plan, which names each edge to go
+(`any_state`). The one write of an own copy is the extractor's put-back of an edge its
 retire dropped (`decision_extract._put_back`): at the version read, so a stamp written
 since outranks it, and only while the key's newest version is a principal's delete of
 the row, which a namespace erasure or a purge does not leave. Every list a caller sizes
@@ -583,9 +584,10 @@ _LINEAGE: Final = (
 )
 # What an edge supports: the versions and its stance. A placement's rewrite writes the
 # caller's. Any other keeps the stored head's when the head names the caller's row, since
-# a re-mine keeps what its edge supports, which only a placement or a version write's pin
-# (`pin_edges`) sets; over an earlier incarnation's edge it writes the caller's, as that
-# edge's versions and stance are of a row that is gone.
+# a re-mine keeps what its edge supports, which only a placement sets: on its own edge,
+# and on each edge of its target that names no version, pinned first (`pin_edges`); over
+# an earlier incarnation's edge it writes the caller's, as that edge's versions and stance
+# are of a row that is gone.
 _SUPPORT: Final = (("record_ids", "Array(String)"), ("stance", "String"))
 
 
@@ -892,22 +894,22 @@ async def drop_edges(
     edges: Sequence[LineageEdge],
     *,
     wait: bool = False,
-    removed: bool = False,
+    any_state: bool = False,
     ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
     """Delete edges of `edges`, each at the version read and every older one, by its full
     sort key and no state: an older `kept` version cannot surface under FINAL, and a
     version written since the read (an erasure stamp) stays. Only the `live` edges go,
     and not one read with its erasure stamp: the stamp is the mark the cascade purges the
-    key's versions by. With `removed` (the cascade applying a removal's plan, which names
-    each edge to go) every edge given that is not `deleted` goes, in any state and
-    stamped or not. Callers pass own edges: an earlier edge is the record of its
+    key's versions by. With `any_state` every edge given that is not `deleted` goes, in
+    any state and stamped or not: the cascade applying a removal's plan, which names each
+    edge to go. Callers pass own edges: an earlier edge is the record of its
     incarnation. Without `wait` the delete applies after the call returns, and a read
     until then still finds the edges; with it the call returns once it applied, for a
     caller whose next reader decides on the edges that remain. Answers the edges it asked
     to delete, whether or not a row was still there."""
     _read_copies(edges)
-    if removed:
+    if any_state:
         dropped = [e for e in edges if e.state != "deleted"]
     else:
         dropped = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]

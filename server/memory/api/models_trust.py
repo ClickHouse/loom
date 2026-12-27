@@ -266,8 +266,9 @@ class DecisionPeopleOut(DecisionPeopleFields):
     omitted_when_empty: ClassVar[tuple[str, ...]] = (*PEOPLE_OMITTED_WHEN_EMPTY, "unlinked")
 
     # The person fields (`decision_maker`, `owner`) stored as a name alone, linked to no
-    # person: an email of someone with a Loom account, or a person's address, links the
-    # person; other text is kept as a name. Left out when empty.
+    # person, a `self` decision maker excepted: an email of someone with a Loom account, or
+    # a person's address, links the person; other text is kept as a name. Left out when
+    # empty.
     unlinked: list[str] = Field(default_factory=list)
 
     def set_people(
@@ -281,11 +282,12 @@ class DecisionPeopleOut(DecisionPeopleFields):
 class DecisionTrustOut(DecisionPeopleFields):
     """The fields every decision row carries."""
 
-    # Where the decision came from, as the source that speaks for it holds it (its live
-    # sources before its kept ones before the others; among those, one that holds a quote
-    # before one that holds none, then the latest said): meeting (a meeting transcript),
-    # chat (a Slack thread or channel-day), email (an email thread), issue (an issue
-    # thread), document (any other document); recorded for a decision with no source
+    # Where the decision came from, as the source that speaks for it holds it (never one
+    # that supports a proposal waiting for review; one that supports its current version
+    # first, then its live sources before its kept ones before the others, then one that
+    # holds a quote before one that holds none, then the latest said): meeting (a meeting
+    # transcript), chat (a Slack thread or channel-day), email (an email thread), issue (an
+    # issue thread), document (any other document); recorded for a decision with no source
     # (decision.record by an agent or a person). The `origin` filter keeps a decision while
     # any live or kept source of that origin remains, so such a decision may serve another
     # origin, and a mined decision whose sources are all gone, kept by `recorded`, serves a
