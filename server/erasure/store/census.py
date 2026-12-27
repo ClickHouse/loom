@@ -1412,13 +1412,20 @@ _CENSUS: tuple[Substrate, ...] = (
 # version are those of the user's heads, read within the org's range of them, since tenants
 # share a shard: postings, vectors and vector codes carry no identity, and a read of
 # segments names the versions it reads, as its key leads with them. Term counts, centres
-# and access bitmaps hold no document, so no user count finds one in them.
+# and access bitmaps hold no document, so no user count finds one in them. A posting names
+# its document by the first 8 bytes of the key (`content_postings.doc_key8`), so postings
+# are read by the user's heads' keys cut to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
 _OF_USER_HEADS = (
     "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key, "
     f"content_version FROM heads WHERE org_id = {{org_id:UInt64}} AND {UID})"
+)
+_OF_USER_HEADS_KEY8 = (
+    "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, "
+    "reinterpretAsUInt64(reverse(substring(doc_key, 1, 8))), content_version FROM heads "
+    f"WHERE org_id = {{org_id:UInt64}} AND {UID})"
 )
 # The cell's per-document tables whose rows of a content document live on its shard. Each
 # keeps the cell table's user and speaker predicates, over the same columns, and scopes the
@@ -1475,7 +1482,10 @@ def _moved_row(cell: Substrate) -> Substrate:
 
 CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     _content_row("heads", f"({UID} OR {DOCUMENT_PERSON})", speaker_step="speaker.rewrite"),
-    *(_content_row(t, _OF_USER_HEADS) for t in ("segments", "postings", "vectors", "vector_codes")),
+    *(_content_row(t, _OF_USER_HEADS) for t in ("segments", "vectors", "vector_codes")),
+    _content_row("postings", _OF_USER_HEADS_KEY8),
+    # Each chunk version's term ids and counts, derived from its text, as its vectors are.
+    _content_row("chunk_terms", _OF_USER_HEADS),
     # Sealed originals, whose rows every upload of the same bytes shares, so no user
     # predicate: the uploader is in the cell's upload records, as for `loom.document_blobs`.
     _content_row("document_blobs", None),

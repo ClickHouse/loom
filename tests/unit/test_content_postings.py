@@ -6,6 +6,7 @@ clickhouse-local for the word split the cell's postings use."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -118,7 +119,7 @@ def test_a_chunk_with_a_held_value_or_no_text_has_no_postings() -> None:
 def test_each_chunk_with_a_term_has_one_corpus_posting_with_its_length() -> None:
     rows = _rows([Chunk(0, "alpha beta alpha"), Chunk(1, "a b c"), Chunk(2, "gamma", "ctx")])
     corpus = [r for r in rows if r.term == postings.CORPUS_TERM]
-    assert [(r.chunk, r.bucket, r.term_count, r.chunk_length) for r in corpus] == [
+    assert [(r.chunk, r.level, r.term_count, r.chunk_length) for r in corpus] == [
         (0, 0, 0, 3),
         (2, 0, 0, 2),
     ]
@@ -132,11 +133,13 @@ def test_a_posting_carries_its_versions_group_and_its_chunks_hidden_mark() -> No
         (0, 0, 0),
         (1, 1, 0x0123456789ABCDEF),
     }
-    # The row is the table's columns, no identity tuple and no insert time.
+    # The row is the table's columns, no identity tuple and no insert time, and names its
+    # document by the first 8 bytes of the version's key.
     assert postings.Posting._fields == (
-        *("org_id", "ns_id", "term", "bucket", "doc_key", "content_version", "chunk"),
+        *("org_id", "ns_id", "term", "level", "doc_key", "content_version", "chunk"),
         *("term_count", "chunk_length", "group_index", "hidden", "hidden_passage"),
     )
+    assert {r.doc_key for r in rows} == {0x0001020304050607}
 
 
 def test_a_postings_hidden_mark_is_the_cells_chunk_mark_with_no_passage_shown() -> None:
@@ -155,20 +158,28 @@ def test_a_postings_hidden_mark_is_the_cells_chunk_mark_with_no_passage_shown() 
     assert shown[1].hidden == 0
 
 
-def test_a_postings_bucket_comes_from_its_own_chunk_alone() -> None:
-    assert [postings.bucket(tf, n) for tf, n in [(1, 200), (1, 50), (5, 50), (1, 1000)]] == [
-        8,
-        5,
-        1,
-        13,
+def test_a_postings_level_comes_from_its_own_chunk_alone() -> None:
+    assert [postings.level(tf, n) for tf, n in [(1, 200), (1, 50), (5, 50), (1, 1000)]] == [
+        558,
+        352,
+        97,
+        847,
     ]
-    # Term counts and chunk lengths reach every bucket, from the heaviest to the lightest.
-    grid = {postings.bucket(tf, n) for tf in range(1, 200) for n in range(1, 5000, 7)}
-    assert grid == set(range(postings.BUCKETS))
-    assert postings.bucket(60000, 3) == 0 and postings.bucket(1, 5000) == postings.BUCKETS - 1
-    # More of the term weighs more, a longer chunk less.
-    assert postings.bucket(4, 200) <= postings.bucket(2, 200) <= postings.bucket(1, 200)
-    assert postings.bucket(2, 100) <= postings.bucket(2, 400)
+    # 10 bits: the heaviest weight is level 0 and the lightest 1,023, and the counts and
+    # lengths of ordinary chunks reach every level between, none skipped.
+    assert postings.LEVELS == 1024
+    assert postings.level(60000, 3) == 0 and postings.level(1, 10**7) == postings.LEVELS - 1
+    grid = {postings.level(tf, n) for tf in range(1, 200) for n in range(1, 5000, 7)}
+    assert grid == set(range(1, 981))
+    # More of the term weighs more, a longer chunk less: ascending level is heaviest first.
+    assert postings.level(4, 200) < postings.level(2, 200) < postings.level(1, 200)
+    assert postings.level(2, 100) < postings.level(2, 400)
+    weights = sorted(
+        ((tf, n) for tf in range(1, 30) for n in range(10, 400, 13)),
+        key=lambda x: -postings.weight(*x),
+    )
+    levels = [postings.level(tf, n) for tf, n in weights]
+    assert levels == sorted(levels)
     # Another chunk of the version changes no posting of this one.
     alone = _rows([Chunk(0, "alpha alpha beta")])
     beside = _rows([Chunk(0, "alpha alpha beta"), Chunk(1, " ".join(["gamma"] * 500))])
@@ -176,7 +187,7 @@ def test_a_postings_bucket_comes_from_its_own_chunk_alone() -> None:
 
 
 def _counts(rows: list[postings.TermCount]) -> dict[tuple[int, int], tuple[int, int]]:
-    return {(r.term, r.bucket): (r.chunks, r.postings) for r in rows}
+    return {(r.term, r.level): (r.chunks, r.postings) for r in rows}
 
 
 def test_term_counts_count_the_visible_chunks_that_hold_a_term() -> None:
@@ -235,36 +246,42 @@ def test_the_delta_token_names_the_namespace_the_version_and_the_change() -> Non
 def test_statistics_sum_over_namespaces_as_the_cells_bm25_does() -> None:
     a, b = postings.term_id("alpha"), postings.term_id("beta")
     rows = [
-        {"ns_id": 1, "term": 0, "bucket": 0, "chunks": 10, "postings": 2000},
-        {"ns_id": 1, "term": a, "bucket": 0, "chunks": 2, "postings": 3},
-        {"ns_id": 1, "term": a, "bucket": 5, "chunks": 1, "postings": 4},
-        {"ns_id": 2, "term": 0, "bucket": 0, "chunks": 30, "postings": 3000},
-        {"ns_id": 2, "term": a, "bucket": 2, "chunks": 6, "postings": 6},
-        {"ns_id": 2, "term": b, "bucket": 1, "chunks": 0, "postings": 9},
+        {"ns_id": 1, "term": 0, "level": 0, "chunks": 10, "postings": 2000},
+        {"ns_id": 1, "term": a, "level": 900, "chunks": 1, "postings": 4},
+        {"ns_id": 1, "term": a, "level": 0, "chunks": 2, "postings": 3},
+        {"ns_id": 1, "term": a, "level": 700, "chunks": 0, "postings": 0},
+        {"ns_id": 2, "term": 0, "level": 0, "chunks": 30, "postings": 3000},
+        {"ns_id": 2, "term": a, "level": 2, "chunks": 6, "postings": 6},
+        {"ns_id": 2, "term": b, "level": 1, "chunks": 0, "postings": 9},
     ]
     stats = postings.namespace_stats(rows)
     assert stats[1].terms[a].chunks == 3
-    assert stats[1].terms[a].postings[:6] == (3, 0, 0, 0, 0, 4)
+    # Only the levels that hold postings, heaviest first.
+    assert stats[1].terms[a].levels == ((0, 3), (900, 4))
     found = postings.summed(stats.values(), [a, b])
     assert (found.n, found.avgdl) == (40, 5000 / 40)
     assert found.idfs == {a: bm25.idf(9, 40), b: bm25.idf(0, 40)}
 
 
-def test_a_term_range_reads_down_to_the_bucket_that_reaches_the_read() -> None:
-    counts = (10, 0, 50, 100)
+def test_a_term_range_reads_down_to_the_level_that_reaches_the_read() -> None:
+    counts = ((0, 10), (40, 50), (1023, 100))
     r = postings.term_range(1, 7, counts, 30)
-    assert r is not None and r.last_bucket == 2
-    # The 20 left of the read, a quarter more, of the bucket's 50: half its key space.
-    assert r.cutoff == (1 << 127).to_bytes(16, "big")
+    assert r is not None and r.last_level == 40
+    # The 20 left of the read, a quarter more, of the level's 50: half the posting keys.
+    assert r.cutoff == 1 << 63
     whole = postings.term_range(1, 7, counts, 1000)
-    assert whole is not None and (whole.last_bucket, whole.cutoff) == (3, None)
-    # A cut-off past the bucket's keys reads all of it.
+    assert whole is not None and (whole.last_level, whole.cutoff) == (1023, None)
+    # A cut-off past the level's keys reads all of it.
     full = postings.term_range(1, 7, counts, 55)
-    assert full is not None and (full.last_bucket, full.cutoff) == (2, None)
-    assert postings.term_range(1, 7, (0, -3, 0), 30) is None
-    # A count below zero is an empty bucket: stale counts move only the range.
-    stale = postings.term_range(1, 7, (-5, 0, 50), 30)
-    assert stale is not None and stale.last_bucket == 2
+    assert full is not None and (full.last_level, full.cutoff) == (40, None)
+    assert postings.term_range(1, 7, ((3, -3),), 30) is None
+    assert postings.term_range(1, 7, (), 30) is None
+    # A count below zero is an empty level: stale counts move only the range.
+    stale = postings.term_range(1, 7, ((0, -5), (6, 50)), 30)
+    assert stale is not None and stale.last_level == 6
+    # A cut-off is a posting key, never past the last one.
+    tiny = postings.term_range(1, 7, ((0, 1 << 62),), 1)
+    assert tiny is not None and tiny.cutoff is not None and 0 < tiny.cutoff < 1 << 64
 
 
 def test_a_narrow_reader_widens_its_read() -> None:
@@ -275,38 +292,84 @@ def test_a_narrow_reader_widens_its_read() -> None:
         [1.0, 1.0, 3.0, 8.0, 8.0, 8.0, 8.0]
     )
     t = postings.term_id("alpha")
-    stats = {1: NamespaceStats(100, 1000, {t: TermStats(5, (10_000,) + (0,) * 15)})}
+    stats = {1: NamespaceStats(100, 1000, {t: TermStats(5, ((0, 10_000),))})}
     (one,) = postings.ranges(stats, [t], {1: 1.0}, per_term=1000, widen_below=0.3, widen_max=8)
     (three,) = postings.ranges(stats, [t], {1: 0.1}, per_term=1000, widen_below=0.3, widen_max=8)
     assert one.cutoff is not None and three.cutoff is not None
-    share = int.from_bytes(three.cutoff, "big") / int.from_bytes(one.cutoff, "big")
-    assert share == pytest.approx(3.0, rel=1e-6)
+    assert three.cutoff / one.cutoff == pytest.approx(3.0, rel=1e-6)
     # A term the namespace does not hold reads nothing.
     assert postings.ranges(stats, [t + 1], {}, per_term=10, widen_below=0.3, widen_max=8) == []
 
 
+# Document keys as the shards hold them, the bounds of the key space among them.
+_DOC_KEYS = [hashlib.sha256(str(i).encode()).digest()[:16] for i in range(400)] + [
+    bytes(16),
+    b"\xff" * 16,
+    bytes(7) + b"\x01" + b"\xff" * 8,
+    bytes(7) + b"\x02" + bytes(8),
+]
+
+
+def test_a_posting_key_orders_as_the_first_8_bytes_of_the_document_key() -> None:
+    keys = _DOC_KEYS
+    assert sorted(keys, key=postings.doc_key8) == sorted(keys, key=lambda k: k[:8])
+    for a, b in zip(keys, keys[1:], strict=False):
+        assert (postings.doc_key8(a) < postings.doc_key8(b)) == (a[:8] < b[:8])
+    assert postings.doc_key8(bytes(16)) == 0 and postings.doc_key8(b"\xff" * 16) == (1 << 64) - 1
+    # A table keyed by the full key reads a posting's document as the keys that start with
+    # its 8 bytes, and a slice of posting keys as the full keys between its ends' ranges.
+    for k in keys:
+        first, last = postings.full_keys(postings.doc_key8(k))
+        assert first <= k <= last and first[:8] == last[:8] == k[:8]
+    slices = postings.key_slices(5)
+    for k in keys:
+        held = [
+            i
+            for i, (lo, hi) in enumerate(slices)
+            if postings.full_keys(lo)[0] <= k <= postings.full_keys(hi)[1]
+        ]
+        assert held == [i for i, (lo, hi) in enumerate(slices) if lo <= postings.doc_key8(k) <= hi]
+        assert len(held) == 1
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_shards_posting_key_of_a_document_key_is_the_builders() -> None:
+    """The statements join postings to heads by `store.DOC_KEY8` over the heads' 16-byte key:
+    the key `content_postings.doc_key8` writes."""
+    expression = store.DOC_KEY8.format("toFixedString(unhex(k), 16)")
+    (row,) = clickhouse_local.run(
+        [],
+        f"SELECT arrayMap(k -> {expression}, {{keys:Array(String)}}) AS found",
+        {"keys": [k.hex() for k in _DOC_KEYS]},
+    )
+    assert [int(v) for v in row["found"]] == [postings.doc_key8(k) for k in _DOC_KEYS]
+
+
 def test_one_row_a_chunk_version() -> None:
-    hit = postings.Hit(1, KEY, 3, 0, 4, 0, 0, 2.5)
+    hit = postings.Hit(1, postings.doc_key8(KEY), 3, 0, 4, 0, 0, 2.5)
     other = hit._replace(chunk=1)
     assert postings.one_per_chunk([hit, hit._replace(group_index=5), other]) == [hit, other]
 
 
 def test_the_leg_statement_reads_one_range_a_term_and_only_readable_groups() -> None:
     ranges = [
-        postings.TermRange(1, 7, 3, b"\x80" + bytes(15)),
-        postings.TermRange(2, 7, 15, None),
+        postings.TermRange(1, 7, 3, 1 << 63),
+        postings.TermRange(2, 7, 1015, None),
     ]
     readable = store.readable_groups({1: [0, 4], 2: [1]})
     sql, params = store.leg_sql(9, ranges, {7: 1.5}, 200.0, readable, 200)
     assert sql.count("term = {t0:UInt64}") == 1 and sql.count("term = {t1:UInt64}") == 1
-    assert params["k0"] == "80" + "00" * 15 and "k1" not in params
+    assert "level = {l0:UInt16} AND doc_key <= {k0:UInt64}" in sql
+    assert "level <= {l1:UInt16}" in sql
+    assert (params["l0"], params["k0"], params["l1"]) == (3, 1 << 63, 1015)
+    assert "k1" not in params
     assert (params["rn0"], params["rg0"], params["rn1"], params["rg1"]) == (1, [0, 4], 2, [1])
     assert store.readable_groups({}) == ("0", {})
 
 
 def test_the_leg_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     t = postings.term_id("alpha")
-    stats = {1: NamespaceStats(100, 1000, {t: TermStats(5, (10_000,) + (0,) * 15)})}
+    stats = {1: NamespaceStats(100, 1000, {t: TermStats(5, ((0, 10_000),))})}
     s = content_bm25.settings
     monkeypatch.setattr(s, "knowledge_content_lexical_postings_per_term", 1000)
     monkeypatch.setattr(s, "knowledge_content_lexical_widen_below_share", 0.3)
@@ -315,7 +378,7 @@ def test_the_leg_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatch
     def cutoff(share: float) -> int:
         (r,) = content_bm25.leg_ranges(stats, [t], {1: share})
         assert r.cutoff is not None
-        return int.from_bytes(r.cutoff, "big")
+        return r.cutoff
 
     full = cutoff(1.0)
     assert cutoff(0.1) / full == pytest.approx(3.0, rel=1e-6)
@@ -368,9 +431,10 @@ def test_a_recount_steps_through_even_term_ranges_with_its_heavy_terms_in_slices
     )
     third = -(-(1 << 64) // 3)
     assert [(s.lo, s.heavy) for s in steps] == [(0, ((0, 3),)), (third, ((t, 2),)), (2 * third, ())]
+    # The slices cover the posting keys, each next to the one before.
     slices = postings.key_slices(3)
-    assert slices[0][0] == bytes(16) and slices[-1][1] == b"\xff" * 16
-    ends = [int.from_bytes(k, "big") for pair in slices for k in pair]
+    assert slices[0][0] == 0 and slices[-1][1] == (1 << 64) - 1
+    ends = [k for pair in slices for k in pair]
     assert all(ends[i] + 1 == ends[i + 1] for i in range(1, len(ends) - 1, 2))
 
 
@@ -403,9 +467,9 @@ async def test_statistics_read_once_per_shard_cold_and_not_warm() -> None:
     a = postings.term_id("alpha")
     c = FakeShard(
         [
-            {"ns_id": 1, "term": 0, "bucket": 0, "chunks": 4, "postings": 40},
-            {"ns_id": 1, "term": a, "bucket": 2, "chunks": 2, "postings": 3},
-            {"ns_id": 2, "term": 0, "bucket": 0, "chunks": 6, "postings": 60},
+            {"ns_id": 1, "term": 0, "level": 0, "chunks": 4, "postings": 40},
+            {"ns_id": 1, "term": a, "level": 2, "chunks": 2, "postings": 3},
+            {"ns_id": 2, "term": 0, "level": 0, "chunks": 6, "postings": 60},
         ]
     )
     cold = await content_bm25.namespace_stats(c, shard=1, org_id=5, ns_ids=[1, 2, 3], terms=[a])
@@ -428,7 +492,7 @@ async def test_statistics_are_not_served_past_their_ttl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     a = postings.term_id("alpha")
-    c = FakeShard([{"ns_id": 1, "term": a, "bucket": 2, "chunks": 2, "postings": 3}])
+    c = FakeShard([{"ns_id": 1, "term": a, "level": 2, "chunks": 2, "postings": 3}])
     content_bm25.reset_cache()
     now = [1_000.0]
     monkeypatch.setattr(content_bm25, "time", SimpleNamespace(time=lambda: now[0]))
@@ -546,7 +610,7 @@ class Recount:
         return [postings.TermCount(org_id, ns_id, t, b, *v) for (t, b), v in answer.items()]
 
     async def term_slice(
-        self, c: int, org_id: int, ns_id: int, term: int, first: bytes, last: bytes
+        self, c: int, org_id: int, ns_id: int, term: int, first: int, last: int
     ) -> store.Counts:
         self.sent.append(("slice", ns_id, term, first, last))
         return {0: (1, 10)}
@@ -948,7 +1012,7 @@ async def test_a_heavy_term_is_read_in_document_slices_less_its_term_df(
     result, _ = await _pass()
     assert reads == [[postings.CORPUS_TERM]]
     assert [s[2:] for s in _sent(fake, "slice")] == postings.key_slices(3)
-    # Three slices of (1, 10) in bucket 0 against term_df's (2, 20), and bucket 1's (0, 4)
+    # Three slices of (1, 10) at level 0 against term_df's (2, 20), and level 1's (0, 4)
     # against none.
     assert _sent(fake, "insert") == [(2, [(0, 0), (0, 1)])]
     assert result.corrections == 2
