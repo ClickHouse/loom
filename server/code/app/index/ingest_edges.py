@@ -128,6 +128,32 @@ async def _py_lane_context(
 # not a setting: the backfill's second resolution walks as many levels down as a file's
 # hierarchy read climbs (base, grandparent, great-grandparent), so the two must not drift
 PY_BASES_DEPTH = 3
+# not a setting: the rows one level of a file's hierarchy read keeps and the class ids it
+# binds, which decide the bases a file resolves
+PY_BASES_ROWS = 2000
+PY_BASES_IDS = 400
+
+
+def py_base_names(pf: ParsedFile) -> list[str]:
+    """The bare names of the bases `pf`'s heritage clauses name."""
+    return [base.rsplit(".", 1)[-1].split("::")[-1] for _derived, base in pf.inherits]
+
+
+def py_base_ids(pf: ParsedFile, name_table: dict[str, list[tuple[str, str, str]]]) -> list[str]:
+    """The ids of the classes `pf`'s heritage clauses name: the first level of its hierarchy
+    read."""
+    return [c[0] for bare in py_base_names(pf) for c in name_table.get(bare, []) if c[2] == "class"]
+
+
+def py_bases_level(ids: list[str], seen: set[str]) -> list[str]:
+    """The ids one level of a file's hierarchy read binds: those of `ids` no earlier level
+    read, the first `PY_BASES_IDS` of them."""
+    return [i for i in dict.fromkeys(ids) if i not in seen][:PY_BASES_IDS]
+
+
+def py_bases_next(rows: list[dict[str, Any]]) -> list[str]:
+    """The ids the next level reads: the bases one level's rows name."""
+    return [str(r["to_symbol_id"]) for r in rows if r.get("to_symbol_id")]
 
 
 async def _py_class_bases(
@@ -141,17 +167,15 @@ async def _py_class_bases(
     heritage clauses name and their bases, from the `inherits` rows — so
     `self.process()` in a compiler subclass reaches `Compiled.process` two files up, and
     `super().__init__()` a mixin's. One keyed edge read per level, `PY_BASES_DEPTH`
-    levels, only for files with clauses."""
+    levels, only for files with clauses; a round answers them from its own reads
+    (`RoundReads.prefetch`)."""
     if not pf.inherits:
         return {}
-    ids: list[str] = []
-    for _derived, base in pf.inherits:
-        bare = base.rsplit(".", 1)[-1].split("::")[-1]
-        ids.extend(c[0] for c in name_table.get(bare, []) if c[2] == "class")
+    ids = py_base_ids(pf, name_table)
     out: dict[str, list[str]] = {}
     seen: set[str] = set()
     for _ in range(PY_BASES_DEPTH):
-        wanted = [i for i in dict.fromkeys(ids) if i not in seen][:400]
+        wanted = py_bases_level(ids, seen)
         if not wanted:
             break
         seen.update(wanted)
@@ -162,18 +186,16 @@ async def _py_class_bases(
                 wanted,
                 direction="callees",
                 edge_kinds=["inherits"],
-                limit=2000,
+                limit=PY_BASES_ROWS,
             )
         except Exception as e:  # noqa: BLE001 — a missing hierarchy costs recall, not the file
             logger.debug("code ingest: inherits read failed for %s: %s", pf.path, e)
             break
-        ids = []
         for r in rows:
             frm, to = str(r.get("from_qualified_name") or ""), str(r.get("to_qualified_name") or "")
             if frm and to and to not in out.setdefault(frm, []):
                 out[frm].append(to)
-            if r.get("to_symbol_id"):
-                ids.append(str(r["to_symbol_id"]))
+        ids = py_bases_next(rows)
     return out
 
 

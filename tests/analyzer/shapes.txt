@@ -5164,6 +5164,7 @@ adf01d545ba2	SELECT count() AS live_docs, countIf(ifNull(c.live, ?) = ?) AS with
 adf060bf5937	SELECT count() AS n FROM loom.blob_uploads WHERE (org = {org:String} AND namespace = {ns:String}) AND ((namespace, toString(sha256)) IN {f_b0:Array(Tuple(String, String))})
 adfdc8957b62	SELECT pr_number, merge_sha, payload, sections, built_at, indexed_commit, tokens, build_ms, version FROM loom.code_review_briefs FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombston
 ae01bf7e0da4	SELECT source_uri, count() AS n FROM loom.chunk_vectors WHERE org = {org:String} AND namespace = {ns:String} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_uri
+ae08ab50d4a1	SELECT namespace, source_uri, revision, kind, item_type, item_time, time_precision, recording_start, recording_link, recording_files, topic, participants, confidence_available, turn_speaker, turn_spea
 ae0c9a3ff97c	SELECT toString(memory_id) AS id, memory_key, version, content_sha256, sensitivity = ? AS high, (user_id != ? OR session_id != ?) AS scoped FROM loom.memory FINAL WHERE org = {org:String} AND ((namesp
 ae0d740c0a0a	SELECT pr_number, namespace, run_id, groupUniqArray(source) AS link_sources, argMinIf(actor, version, actor != ?) AS link_actor, argMinIf(client, version, client != ?) AS link_client, if(minIf(presenc
 ae0dbc7f05b4	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
@@ -5632,7 +5633,6 @@ be42bcf4a48f	SELECT category_id, description, summary, embedding_dim FROM loom.c
 be5fc914fc94	DELETE FROM loom.document_mark_events WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_
 be69bf8c1be2	DELETE FROM loom.vector_centroids WHERE org = {org:String} AND namespace = {ns:String} AND vector_class = {cls:String} AND scope = {scope:String} AND generation < {g:UInt32} AND generation != {keep:UI
 be735bd4b1cf	ALTER TABLE loom.namespace_guides DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
-be74ccb5c33e	SELECT namespace, source_uri, revision, kind, item_type, item_time, time_precision, recording_start, recording_link, recording_files, topic, participants, confidence_available, turn_speaker, turn_spea
 be76bbbad631	SELECT count() AS n FROM loom.run_state WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 be77f83e96e3	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
 be809bf1f16a	SELECT count() AS n, uniqExact(scope, item_key, version) AS keys, countIf((scope, item_key, version) NOT IN (SELECT ?, arrayStringConcat([hex(path), concat(substring(replaceAll(toString(chunk_id), ?,

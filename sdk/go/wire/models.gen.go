@@ -15035,6 +15035,7 @@ type KnowledgeSourceKindOptions struct {
 	Archived                    Optional[string]                       `json:"archived,omitempty"`
 	PrivateTeams                Optional[KnowledgeSourcePrivateAccess] `json:"private_teams,omitempty"`
 	PrivateTeamsAttested        Optional[bool]                         `json:"private_teams_attested,omitempty"`
+	IssueEventFields            Optional[[]string]                     `json:"issue_event_fields,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -32870,6 +32871,7 @@ type Turn struct {
 	TurnID        int64             `json:"turn_id"`
 	Speaker       *string           `json:"speaker,omitempty"`
 	AuthorKind    *string           `json:"author_kind,omitempty"`
+	TurnKind      *string           `json:"turn_kind,omitempty"`
 	OffsetStartMs Optional[int64]   `json:"offset_start_ms,omitempty"`
 	OffsetEndMs   Optional[int64]   `json:"offset_end_ms,omitempty"`
 	RecordingFile *int64            `json:"recording_file,omitempty"`

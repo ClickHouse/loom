@@ -31,8 +31,9 @@ of its transcript a turn of the speaker named, and its notes their blocks' creat
 turns, all at `section` precision.
 
 A **turn** is one speaker's contiguous speech, or one chat message. In an issue thread
-the issue's body is one turn, cited by the issue's link, and each comment is one more,
-cited by its own link when the tracker gives one. In an [email thread](#email-threads)
+the issue's body is one turn, cited by the issue's link, each comment is one more, cited
+by its own link when the tracker gives one, and each change of a field after them is one
+event turn ([issue history](#issue-history)). In an [email thread](#email-threads)
 each message is one turn, cited by its own link when the mail store gives one. A turn
 holds:
 
@@ -43,6 +44,7 @@ holds:
   or `agent`, and `''` when the store does not say: a meeting's turns, and every turn of
   a map written before the kind was kept. A chat message carrying a bot id or the bot
   subtype, or posted by a member the store's user record calls a bot, is `bot`;
+- `turn_kind`: `event` for a change of an issue's field, `message` for every other turn;
 - `offset_start_ms` and `offset_end_ms`: milliseconds from the start of the turn's own
   recording file, and `recording_file`, which file (from 1). A meeting recorded in one
   file has `recording_file` 1 and `recording_files` 1; a chat and a Meet export have 0;
@@ -76,6 +78,47 @@ How precisely a turn is placed in time is the map's `time_precision`:
 Offsets read as people say them (`offset_text`): `12:34 into the recording`,
 `12:34 into the meeting` at a Meet export's markers, or `0:05 into recording 2 of 2` for
 a meeting recorded in several files, each of which plays from 0:00.
+
+### Issue history
+
+An issue thread's document ends with the issue's field changes, after its comments, under
+a `History` line: each change is one turn, `<actor> changed <field> at <time>: <from> →
+<to>`, oldest first, with `turn_kind` `event`, the actor as its speaker and participant
+(keyed by the tracker's user id), the change's time as `said_at` and its link, the
+issue's own where the tracker gives a change none. The values are the tracker's, byte for
+byte, an empty one shown `(none)` and one past 1,000 characters cut there with `…`; no
+Markdown hygiene runs over them. A change by an ignored commenter is kept, as it holds no
+words of theirs.
+
+A source's `issue_event_fields` option picks the fields: on `github` status, resolution,
+assignee, labels, title and milestone, on `linear` team and workspace sources status,
+assignee, priority, project, cycle, title and labels; status, resolution and assignee
+where the kind reports them by default, and `[]` reads no history. A github closing shows
+its reason in the status change when resolution is picked too (`open → closed (not
+planned)`), or as a resolution change alone. A linear history node that changed several
+fields is one turn per field.
+
+Past `knowledge_issue_events_max` changes (500) the document keeps the first and the
+latest, and one line after the first counts the others, dated by the kept changes on each
+side of the gap: `100 changes between 2025-03-04 and 2025-03-08 are not included.` A
+history read past its bound, which the tracker does not count, says `More than`. A github
+issue's timeline is read for the picked types alone, its first item and newest page with
+the issue's first comment page and each older page of 100 by itself, so a changed issue
+with up to 101 changes costs one GraphQL query. A linear issue's newest 50 history nodes
+come with its first comment page, so a changed issue with up to 50 of each costs one
+query; the rest are read 250 nodes a query, up to 10,000 nodes in all, and past that its
+oldest page once. Past `max_bytes` the head, the body and the changes stay and the oldest
+comments leave first; changes that alone would pass it fold more of their middle into the
+count line, so the text stays within the bound. The changes left out are counted in
+`events_folded` beside the document's other counts and in
+`loom.knowledge.issue_events_folded_total`.
+
+An issue's revision carries the digest of its source's fields once they differ from the
+kind's default, so an upgrade rewrites no issue and a changed list writes each one again:
+a github repository is listed whole, its pull requests passed over at the revisions they
+hold, since a pull request's document has no History, and a linear source's next turns
+are full until one lists every team whole, fetching each issue whose copy carries another
+digest.
 
 ### Char offsets count code points
 
@@ -264,7 +307,10 @@ costs a second Keeper round trip after the row read's, so the request is priced 
 `turn_author_kind` (migration `285_discussion_turn_author_kind.sql`) holds each turn's
 author kind. A row whose array is not as long as `turn_speaker`, such as the default `[]`
 of a row a build without the column wrote, reads `''` for every turn, and a kind the
-reading build does not know reads `''`; the document's next write fills the array. The
+reading build does not know reads `''`; the document's next write fills the array.
+`turn_kind` (migration `479_discussion_turn_kind.sql`) holds each turn's kind the same
+way, written only for a map that holds an event turn: every other map writes the default
+`[]`, and a row whose array does not match its turns reads every turn as a message. The
 `participants` JSON holds `non_human: true` only for such a participant,
 `email_verified: true` only for a verified email, and `person_keys` only for a
 participant that has keys, so a map without them is written byte for byte as a map
@@ -536,6 +582,9 @@ whose attachments or blocks add a line is written again by each in turn
 ([rule 511](rolling-upgrades.md#the-rules)). A build that predates person identities
 ignores a participant's `email_verified` and `person_keys` and writes the column's default
 `[]`, so no writer stamps a participant's keys until every live replica runs migration 395
-([rule 779](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
+([rule 779](rolling-upgrades.md#the-rules)). No source reads an issue's history, and no
+call that sets `issue_event_fields` is taken, until every live replica runs migration 479,
+since a build without `turn_kind` reads an event turn as a comment
+([rule 962](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
 `email_thread` item types before any source writes one, so a build that predates them
 never meets an issue or email thread's map.

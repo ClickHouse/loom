@@ -5607,6 +5607,15 @@ pub enum TurnAuthorKind {
     Agent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TurnTurnKind {
+    #[serde(rename = "message")]
+    Message,
+    #[serde(rename = "event")]
+    Event,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Turn {
@@ -5615,6 +5624,8 @@ pub struct Turn {
     pub speaker: String,
     #[serde(default = "default_turn_author_kind")]
     pub author_kind: TurnAuthorKind,
+    #[serde(default = "default_turn_turn_kind")]
+    pub turn_kind: TurnTurnKind,
     #[serde(default = "default_turn_offset_start_ms")]
     pub offset_start_ms: Option<Integer>,
     #[serde(default = "default_turn_offset_end_ms")]
@@ -75711,6 +75722,8 @@ pub struct KnowledgeSourceKindOptions {
     pub private_teams: Option<KnowledgeSourcePrivateAccess>,
     #[serde(default = "default_knowledge_source_kind_options_private_teams_attested")]
     pub private_teams_attested: Option<bool>,
+    #[serde(default = "default_knowledge_source_kind_options_issue_event_fields")]
+    pub issue_event_fields: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76007,6 +76020,12 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub private_teams_attested: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub issue_event_fields: Option<Option<Vec<String>>>,
 }
 impl Default for KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     fn default() -> Self {
@@ -76028,6 +76047,7 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
             archived: None,
             private_teams: None,
             private_teams_attested: None,
+            issue_event_fields: None,
         }
     }
     pub fn author_tags(mut self, author_tags: bool) -> Self {
@@ -76133,6 +76153,19 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn private_teams_attested_null(mut self) -> Self {
         self.private_teams_attested = Some(None);
+        self
+    }
+    pub fn issue_event_fields(
+        mut self,
+        issue_event_fields: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.issue_event_fields = Some(Some(
+            issue_event_fields.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn issue_event_fields_null(mut self) -> Self {
+        self.issue_event_fields = Some(None);
         self
     }
 }
@@ -84528,6 +84561,12 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub private_teams_attested: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub issue_event_fields: Option<Option<Vec<String>>>,
 }
 impl Default for KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     fn default() -> Self {
@@ -84549,6 +84588,7 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
             archived: None,
             private_teams: None,
             private_teams_attested: None,
+            issue_event_fields: None,
         }
     }
     pub fn author_tags(mut self, author_tags: bool) -> Self {
@@ -84654,6 +84694,19 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn private_teams_attested_null(mut self) -> Self {
         self.private_teams_attested = Some(None);
+        self
+    }
+    pub fn issue_event_fields(
+        mut self,
+        issue_event_fields: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.issue_event_fields = Some(Some(
+            issue_event_fields.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn issue_event_fields_null(mut self) -> Self {
+        self.issue_event_fields = Some(None);
         self
     }
 }
@@ -169770,6 +169823,9 @@ fn default_turn_speaker() -> String {
 fn default_turn_author_kind() -> TurnAuthorKind {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_turn_turn_kind() -> TurnTurnKind {
+    serde_json::from_str("\"message\"").expect("schema default")
+}
 fn default_turn_offset_start_ms() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -182134,6 +182190,9 @@ fn default_knowledge_source_kind_options_private_teams() -> Option<KnowledgeSour
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_kind_options_private_teams_attested() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_kind_options_issue_event_fields() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_add_output_kind_options() -> Option<KnowledgeSourceKindOptions> {
