@@ -13,7 +13,7 @@ DROP TABLE IF EXISTS postings;
 DROP TABLE IF EXISTS term_df;
 
 -- Term postings by the 64-bit hash of the normalised term and impact level, then by
--- `doc_key`: the first 8 bytes of the 16-byte document key, big-endian, so its order is
+-- `doc_key8`: the first 8 bytes of the 16-byte document key, big-endian, so its order is
 -- the full key's, and a table keyed by the full key reads a posting's document as the range
 -- of keys that start with them. A posting carries the chunk's term count and length, its
 -- version's access-group index, so the lexical leg filters while it scans, and its plain
@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS postings
     `ns_id` UInt64,
     `term` UInt64,
     `level` UInt16,
-    `doc_key` UInt64,
+    `doc_key8` UInt64,
     `content_version` UInt64,
     `chunk` UInt32,
     `term_count` UInt16,
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS postings
 )
 ENGINE = MergeTree
 PARTITION BY ns_id % 64
-ORDER BY (org_id, ns_id, term, level, doc_key, content_version, chunk)
+ORDER BY (org_id, ns_id, term, level, doc_key8, content_version, chunk)
 SETTINGS index_granularity = 1024, min_compress_block_size = 4096, max_compress_block_size = 4096, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 137438953472, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- Signed counts per (term, impact level): `chunks`, the chunks of namespace-wide documents

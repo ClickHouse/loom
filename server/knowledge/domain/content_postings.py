@@ -15,7 +15,7 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from server.core import bm25
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
@@ -112,14 +112,13 @@ class Chunk:
 
 
 class Posting(NamedTuple):
-    """A `postings` row, its fields named as the table's columns; `doc_key` is the posting
-    key (`doc_key8`)."""
+    """A `postings` row, its fields named as the table's columns."""
 
     org_id: int
     ns_id: int
     term: int
     level: int
-    doc_key: int
+    doc_key8: int
     content_version: int
     chunk: int
     term_count: int
@@ -235,11 +234,13 @@ def dedup_token(
 @dataclass(frozen=True)
 class TermStats:
     """A term's counts in one namespace: its counted chunks over every level (its document
-    frequency), and its postings by level, (level, postings) for each level whose count is
-    not 0, best first."""
+    frequency), and its crossings, best level first: (level, postings in the levels before
+    it, postings in it) for each level where the running count of postings reaches a power
+    of two, and for the last level. Only levels whose count is above 0 hold postings. A term
+    keeps at most 65 levels, however many hold postings."""
 
     chunks: int
-    levels: tuple[tuple[int, int], ...]
+    crossings: tuple[tuple[int, int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -252,30 +253,22 @@ class NamespaceStats:
     terms: Mapping[int, TermStats]
 
 
-def namespace_stats(rows: Iterable[Mapping[str, int]]) -> dict[int, NamespaceStats]:
-    """The statistics of each namespace from `term_df`'s summed rows (ns_id, term, level,
-    chunks, postings)."""
+def namespace_stats(rows: Iterable[Mapping[str, Any]]) -> dict[int, NamespaceStats]:
+    """The statistics of each namespace from `term_df`'s rows summed a (namespace, term):
+    ns_id, term, chunks, postings and crossings."""
     corpus: dict[int, tuple[int, int]] = {}
-    chunks: dict[int, dict[int, int]] = {}
-    per_level: dict[int, dict[int, Counter[int]]] = {}
+    terms: dict[int, dict[int, TermStats]] = {}
     for r in rows:
         ns, term = int(r["ns_id"]), int(r["term"])
         if term == CORPUS_TERM:
             corpus[ns] = (int(r["chunks"]), int(r["postings"]))
             continue
-        chunks.setdefault(ns, {}).setdefault(term, 0)
-        chunks[ns][term] += int(r["chunks"])
-        counts = per_level.setdefault(ns, {}).setdefault(term, Counter())
-        counts[int(r["level"])] += int(r["postings"])
-    out: dict[int, NamespaceStats] = {}
-    for ns in corpus.keys() | chunks.keys():
-        n, length = corpus.get(ns, (0, 0))
-        terms: dict[int, TermStats] = {}
-        for t, count in chunks.get(ns, {}).items():
-            levels = sorted((lv, p) for lv, p in per_level[ns][t].items() if p)
-            terms[t] = TermStats(count, tuple(levels))
-        out[ns] = NamespaceStats(n, length, terms)
-    return out
+        crossings = tuple((int(lv), int(before), int(n)) for lv, before, n in r["crossings"])
+        terms.setdefault(ns, {})[term] = TermStats(int(r["chunks"]), crossings)
+    return {
+        ns: NamespaceStats(*corpus.get(ns, (0, 0)), terms.get(ns, {}))
+        for ns in corpus.keys() | terms.keys()
+    }
 
 
 @dataclass(frozen=True)
@@ -328,24 +321,25 @@ def _key_at(share: float) -> int:
 
 
 def term_range(
-    ns_id: int, term: int, levels: Sequence[tuple[int, int]], read: float
+    ns_id: int, term: int, crossings: Sequence[tuple[int, int, int]], read: int
 ) -> TermRange | None:
-    """The range that reads about `read` postings of `term` from its posting counts by level
-    (`TermStats.levels`, best first): down to the first level where the running count
-    reaches `read`, and in it up to the cut-off the rest needs, a quarter more as margin. A
-    term with fewer postings reads them all; one with none reads nothing (None). A count of
-    0 or less is an empty level: stale counts change only what the range reads."""
-    running = 0
-    last = None
-    for lv, n in levels:
-        if n <= 0:
+    """The range that reads about `read` postings of `term` (`read` at least 1) from its
+    `TermStats.crossings`, at the first kept level where the running count reaches `read`.
+    When the levels before it hold fewer, the range reads them and, in this level, up to the
+    cut-off the rest needs, a quarter more as margin. When they hold `read` or more, the
+    count reached `read` in a level not kept, and the range reads every level before this
+    one: the count at the kept level before was below `read`, and no power of two lies
+    between it and the count before this level, so that is fewer than twice `read`. A term
+    with fewer postings reads them all; one with none reads nothing (None). Stale counts
+    change only what the range reads."""
+    for lv, before, n in crossings:
+        if before + n < read:
             continue
-        last = lv
-        if running + n >= read:
-            share = (read - running) * CUTOFF_MARGIN / n
-            return TermRange(ns_id, term, lv, None if share >= 1 else _key_at(share))
-        running += n
-    return None if last is None else TermRange(ns_id, term, last, None)
+        if before >= read:
+            return TermRange(ns_id, term, lv - 1, None)
+        share = (read - before) * CUTOFF_MARGIN / n
+        return TermRange(ns_id, term, lv, None if share >= 1 else _key_at(share))
+    return TermRange(ns_id, term, crossings[-1][0], None) if crossings else None
 
 
 def ranges(
@@ -364,7 +358,7 @@ def ranges(
         read = per_term * widening(shares.get(ns), below=widen_below, most=widen_max)
         for t in dict.fromkeys(terms):
             held = found.terms.get(t)
-            r = term_range(ns, t, held.levels, math.ceil(read)) if held else None
+            r = term_range(ns, t, held.crossings, math.ceil(read)) if held else None
             if r is not None:
                 out.append(r)
     return out
@@ -376,7 +370,7 @@ class Hit(NamedTuple):
     the terms read."""
 
     ns_id: int
-    doc_key: int
+    doc_key8: int
     content_version: int
     chunk: int
     group_index: int
@@ -393,7 +387,7 @@ def one_per_chunk(hits: Iterable[Hit]) -> list[Hit]:
     seen: set[tuple[int, int, int, int]] = set()
     out: list[Hit] = []
     for h in hits:
-        key = (h.ns_id, h.doc_key, h.content_version, h.chunk)
+        key = (h.ns_id, h.doc_key8, h.content_version, h.chunk)
         if key not in seen:
             seen.add(key)
             out.append(h)

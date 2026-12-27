@@ -20,7 +20,7 @@ that database's own `_migrations` ledger, under the rules of the cell's
 [migrations](../development/migrations.md): additive only, and an applied file never
 edited. ClickHouse retypes no sort-key column, so a file that changes one drops the table
 and makes it again, after a statement that refuses a shard where the table holds a row
-(`004_lexical_layout.sql`): no such file drops a row. Table names are unqualified: the
+(`005_lexical_layout.sql`): no such file drops a row. Table names are unqualified: the
 runner connects to the shard's database, so a warehouse holds several shards, each with its
 tables and ledger.
 
@@ -64,7 +64,7 @@ rebuilds them on its target.
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
 | `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
-| `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                   | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
+| `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key8, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                  | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
 | `chunk_terms`                                        | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | completion, by key                                                                                                                                       |
 | `access_groups`, `access_members`                    | ReplacingMergeTree, `(…, access_group, bucket)` and `(…, access_group, principal)`                                                   | the head check, joined on the candidates' groups and the caller's principals                                                                             |
 | `sync_entries`                                       | ReplacingMergeTree, `(…, source_id, consumer, scope, map, entry)`                                                                    | a source's sync cursor entries, one row per map and entry                                                                                                |
@@ -333,12 +333,12 @@ first. It depends on its own chunk alone, so a posting never changes level as th
 namespace grows. The reference length and the level count are part of the stored format,
 not settings.
 
-A posting names its chunk by `doc_key`, the first 8 bytes of the document's 16-byte key
+A posting names its chunk by `doc_key8`, the first 8 bytes of the document's 16-byte key
 read big-endian as a `UInt64` (`content_postings.doc_key8`), with the content version and
-the chunk; every other table keeps the full key. Integer order is the keys' byte order, so a
-table keyed by the full key reads a posting's document as the range of keys that start with
-those bytes (`content_postings.full_keys`), and a range of posting keys is the range of full
-keys between them.
+the chunk; every other table keeps the full key `doc_key`. Integer order is the keys' byte
+order, so a table keyed by the full key reads a posting's document as the range of keys that
+start with those bytes (`content_postings.full_keys`), and a range of posting keys is the
+range of full keys between them.
 
 `chunk_terms` holds one row a chunk version: the low 32 bits of each of its term ids
 (`terms`), each term's count in the chunk at the same position (`tfs`) and the chunk's
@@ -374,19 +374,26 @@ included: where hidden or labelled documents are many, rankings differ slightly.
 
 ## The lexical leg
 
-Each process caches each namespace's corpus row and each query term's counts, by level for
-the levels that hold postings, on each shard for `knowledge_bm25_corpus_ttl_s`, keyed by the
-shard and the org and namespace ids (`server/knowledge/app/content_bm25.py`). A miss reads
-`term_df` with one statement per shard for every namespace of the search the shard holds. A
+Each process caches each namespace's corpus row and each query term's document frequency and
+its posting counts at a few levels, on each shard for `knowledge_bm25_corpus_ttl_s`, keyed
+by the shard and the org and namespace ids (`server/knowledge/app/content_bm25.py`). The
+levels kept are a term's crossings: each level, heaviest first, where its running count of
+postings reaches a power of two, and its last level, at most 65 however many levels hold
+postings. A miss reads `term_df` with one statement per shard for every namespace of the
+search the shard holds, which sums each term's counts and returns its crossings alone. A
 search sums N, the summed length and each term's document frequency over the namespaces it
 reads and the shards that hold them, as the cell's BM25 sums each namespace's, and scores
 the postings of every shard with those sums.
 
-For each (namespace, term) the leg reads one range of the `postings` key: from level 0 down
-to the first level where the term's posting counts reach
-`knowledge_content_lexical_postings_per_term`, and in that level the posting keys up to a
-cut-off. Document keys are uniform hashes, so a cut-off at the share of the key space the
-remaining postings need, a quarter more as margin, reads about that many. A term with fewer
+For each (namespace, term) the leg reads one range of the `postings` key, sized to read
+`knowledge_content_lexical_postings_per_term` postings. At the first kept level where the
+term's running count reaches that many, when the levels before it hold fewer, the range
+reads them and, in that level, the posting keys up to a cut-off. Document keys are uniform
+hashes, so a cut-off at the share of the key space the remaining postings need, a quarter
+more as margin, reads about that many. When the levels before it hold that many or more, the
+count reached it in a level not kept, and the range reads every level before this one: the
+count at the kept level before was below that many, and no power of two lies between it and
+the count before this level, so the range reads fewer than twice as many. A term with fewer
 postings reads them all. A stale count changes only how many postings a range reads, never a
 score. A caller who can read a share of the namespace below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as

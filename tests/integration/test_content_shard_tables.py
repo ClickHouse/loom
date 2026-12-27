@@ -206,7 +206,7 @@ async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) 
             assert f"index_granularity = {granularity}," in query, table
     # The lexical layout: postings by level and the first 8 bytes of the document key, term
     # counts by the same level, and each chunk's terms at vectors' granularity.
-    assert found["postings"][1] == ("org_id, ns_id, term, level, doc_key, content_version, chunk")
+    assert found["postings"][1] == "org_id, ns_id, term, level, doc_key8, content_version, chunk"
     assert found["term_df"][1] == "org_id, ns_id, term, level"
     assert found["chunk_terms"][1] == "content_version, org_id, ns_id, doc_key, chunk"
 
@@ -236,7 +236,7 @@ def test_every_census_predicate_reads_its_table(shard: str) -> None:
         )
         client.command(heads)
         client.command(
-            "INSERT INTO postings (org_id, ns_id, term, level, doc_key, content_version) "
+            "INSERT INTO postings (org_id, ns_id, term, level, doc_key8, content_version) "
             f"SELECT 1, 5, 7, 0, {store.DOC_KEY8.format(_DOC_KEY.format(n='number'))}, number"
             " FROM numbers(4)"
         )

@@ -330,7 +330,7 @@ async def test_statistics_leave_out_what_a_reader_of_the_namespace_may_not_see(
     mirrored = await of(mirror)
     assert (mirrored.chunks, mirrored.length) == (0, 0)
     assert {s.chunks for s in mirrored.terms.values()} == {0}
-    assert sum(n for s in mirrored.terms.values() for _, n in s.levels) > 0
+    assert mirrored.terms and all(s.crossings for s in mirrored.terms.values())
     for ns in (mixed, mirror):
         assert await store.recount(c, ns.org_id, ns.ns_id) == []
 
@@ -343,7 +343,7 @@ _TERM = 7
 # The level weight: bm25.K1 and bm25.B at the reference length.
 _WEIGHT = "tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * words / 200))"
 _FILL = f"""
-INSERT INTO postings (org_id, ns_id, term, level, doc_key, content_version, chunk,
+INSERT INTO postings (org_id, ns_id, term, level, doc_key8, content_version, chunk,
     term_count, chunk_length, group_index)
 SELECT {{org_id:UInt64}}, {{ns_id:UInt64}}, {_TERM},
     1023 - least(1023, toUInt16(floor(({_WEIGHT}) * 1024 / 2.2))),
@@ -412,8 +412,10 @@ class _Leg:
         are."""
         stats = await self.stats()
         held = stats.terms[_TERM]
-        levels = tuple((lv, int(n * stale)) for lv, n in held.levels)
-        terms = {_TERM: postings.TermStats(held.chunks, levels)}
+        crossings = tuple(
+            (lv, int(before * stale), int(n * stale)) for lv, before, n in held.crossings
+        )
+        terms = {_TERM: postings.TermStats(held.chunks, crossings)}
         found = {self.ns.ns_id: postings.NamespaceStats(stats.chunks, stats.length, terms)}
         ranges = content_bm25.leg_ranges(found, [_TERM], {self.ns.ns_id: share})
         summed = postings.summed(found.values(), [_TERM])
@@ -460,6 +462,8 @@ async def test_the_leg_reads_a_bounded_range_and_a_narrow_reader_finds_its_best_
     try:
         _fill(client, ns, parts)
         leg = _Leg(client, c, shards.pooled[0], ns)
+        # The term's postings fill hundreds of levels; its statistics keep a few.
+        assert len((await leg.stats()).terms[_TERM].crossings) <= _ROWS.bit_length() + 1
         per_term = settings.knowledge_content_lexical_postings_per_term
         everyone = list(range(100))
         scores, read = await leg.run(everyone, 1.0)

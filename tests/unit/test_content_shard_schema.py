@@ -224,11 +224,11 @@ def test_segments_postings_and_vectors() -> None:
     # the document key.
     assert _key("postings") == (
         *("org_id", "ns_id", "term", "level"),
-        *("doc_key", "content_version", "chunk"),
+        *("doc_key8", "content_version", "chunk"),
     )
     assert "bucket" not in postings.columns
     assert postings.columns["level"] == "UInt16"
-    assert postings.columns["doc_key"] == "UInt64"
+    assert postings.columns["doc_key8"] == "UInt64"
     assert postings.columns["term"] == "UInt64"
     # The version's access-group index, as a code row carries it.
     assert postings.columns["group_index"] == "UInt32"
@@ -502,8 +502,9 @@ def test_every_table_is_in_the_erasure_census() -> None:
         assert rows[f"content.{name}"].user_pred == census._OF_USER_HEADS, name
     assert rows["content.postings"].user_pred == census._OF_USER_HEADS_KEY8
     assert census._OF_USER_HEADS_KEY8 == census._OF_USER_HEADS.replace(
-        "SELECT org_id, ns_id, doc_key,",
-        f"SELECT org_id, ns_id, {postings_store.DOC_KEY8.format('doc_key')},",
+        "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key,",
+        "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, "
+        f"{postings_store.DOC_KEY8.format('doc_key')},",
     )
     # Every table's rows go with a namespace's drop, but the `dropped` placement row, which
     # keeps the ids from being issued again: no residue.

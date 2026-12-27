@@ -1423,7 +1423,7 @@ _OF_USER_HEADS = (
     f"content_version FROM heads WHERE org_id = {{org_id:UInt64}} AND {UID})"
 )
 _OF_USER_HEADS_KEY8 = (
-    "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, "
+    "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, "
     "reinterpretAsUInt64(reverse(substring(doc_key, 1, 8))), content_version FROM heads "
     f"WHERE org_id = {{org_id:UInt64}} AND {UID})"
 )

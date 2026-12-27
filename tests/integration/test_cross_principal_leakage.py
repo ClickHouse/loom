@@ -28105,7 +28105,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     )
     hits = await store.leg(c, sql, params)
     assert {h.group_index for h in hits} == {0}
-    keys = {h.doc_key: h for h in hits}
+    keys = {h.doc_key8: h for h in hits}
     assert postings.doc_key8(documents.doc_key("listed")) not in keys
     # A hidden chunk's hit says so, for the page to withhold.
     assert keys[postings.doc_key8(documents.doc_key("hidden"))].hidden == 1

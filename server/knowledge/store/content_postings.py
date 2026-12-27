@@ -133,7 +133,7 @@ WITH (
 _COUNTS = """
     toInt64(l.counted AND p.hidden = 0) AS chunks,
     toInt64(if(p.term = 0, if(l.counted AND p.hidden = 0, p.chunk_length, 0), 1)) AS postings"""
-_JOIN = """p.doc_key = l.key8 AND p.content_version = l.content_version
+_JOIN = """p.doc_key8 = l.doc_key8 AND p.content_version = l.content_version
         AND p.group_index = l.group_index"""
 
 
@@ -141,7 +141,8 @@ def _live(docs: str = "") -> str:
     """The namespace's live versions by posting key, with their group index and whether their
     chunks count; `docs` narrows the heads read (SQL that starts with AND)."""
     return f"""
-        SELECT {DOC_KEY8.format("h.doc_key")} AS key8, h.content_version AS content_version,
+        SELECT {DOC_KEY8.format("h.doc_key")} AS doc_key8,
+            h.content_version AS content_version,
             g.group_index AS group_index,
             h.label_set_id = 0 AND bitmapContains(wide, g.group_index) AS counted
         FROM (
@@ -195,7 +196,7 @@ FROM (
     INNER JOIN ({_live(_HEADS_SLICE)}
     ) AS l ON {_JOIN}
     WHERE p.org_id = {{org_id:UInt64}} AND p.ns_id = {{ns_id:UInt64}}
-      AND p.term = {{term:UInt64}} AND p.doc_key BETWEEN {{first8:UInt64}} AND {{last8:UInt64}}
+      AND p.term = {{term:UInt64}} AND p.doc_key8 BETWEEN {{first8:UInt64}} AND {{last8:UInt64}}
 )
 GROUP BY level
 """
@@ -346,7 +347,7 @@ TOUCHED_SQL = f"""
 SELECT DISTINCT term, level FROM postings
 WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
   AND (term, level) IN {{keys:Array(Tuple(UInt64, UInt16))}}
-  AND doc_key IN (
+  AND doc_key8 IN (
       SELECT {DOC_KEY8.format("doc_key")} FROM heads
       WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
         AND ins_time > fromUnixTimestamp64Milli({{since:Int64}})
@@ -374,20 +375,42 @@ async def touched(
 
 # -- statistics ---------------------------------------------------------------------------
 
+# Each (namespace, term)'s chunks, postings and crossings (`content_postings.TermStats`),
+# from its counts by level. A level's postings `n` take the running count past a power of
+# two when they set a bit higher than any the count before them, `before`, holds: when
+# `before < bitXor(before, before + n)`.
 STATS_SQL = """
-SELECT ns_id, term, level, sum(chunks) AS chunks, sum(postings) AS postings
-FROM term_df
-WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
-  AND term IN {terms:Array(UInt64)}
-GROUP BY ns_id, term, level
+SELECT ns_id, term, chunks, postings,
+    arrayFilter(
+        (p, i) -> p.2 < bitXor(p.2, p.2 + p.3) OR i = length(points),
+        points,
+        arrayEnumerate(points)
+    ) AS crossings
+FROM (
+    SELECT ns_id, term, sum(level_chunks) AS chunks, sum(level_postings) AS postings,
+        arraySort(groupArrayIf((level, level_postings), level_postings > 0)) AS levels,
+        arrayMap(
+            (l, upto) -> (l.1, upto - l.2, l.2), levels, arrayCumSum(arrayMap(l -> l.2, levels))
+        ) AS points
+    FROM (
+        SELECT ns_id, term, level,
+            sum(chunks) AS level_chunks, sum(postings) AS level_postings
+        FROM term_df
+        WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
+          AND term IN {terms:Array(UInt64)}
+        GROUP BY ns_id, term, level
+    )
+    GROUP BY ns_id, term
+)
 """
 
 
 async def term_rows(
     c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int], terms: Sequence[int]
 ) -> list[dict[str, Any]]:
-    """`term_df`'s summed rows of `terms` (the corpus term among them) in `ns_ids`: one
-    statement on the shard for every namespace it holds."""
+    """`term_df`'s rows of `terms` (the corpus term among them) in `ns_ids`, summed a
+    (namespace, term) (`STATS_SQL`): one statement on the shard for every namespace it
+    holds."""
     return await c.query_all(
         STATS_SQL, {"org_id": org_id, "ns_ids": list(ns_ids), "terms": list(terms)}
     )
@@ -445,17 +468,17 @@ def leg_sql(
             params[f"k{i}"] = r.cutoff
             clauses.append(
                 f"({head} AND (level < {{l{i}:UInt16}} OR (level = {{l{i}:UInt16}} "
-                f"AND doc_key <= {{k{i}:UInt64}})))"
+                f"AND doc_key8 <= {{k{i}:UInt64}})))"
             )
     idf = "transform(term, {terms:Array(UInt64)}, {idfs:Array(Float64)}, toFloat64(0))"
     score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{avgdl:Float64}")
     sql = f"""
-SELECT ns_id, doc_key, content_version, chunk, group_index,
+SELECT ns_id, doc_key8, content_version, chunk, group_index,
     any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum({score}) AS score
 FROM postings
 WHERE org_id = {{org_id:UInt64}} AND ({" OR ".join(clauses) or "0"}) AND {test}
-GROUP BY ns_id, doc_key, content_version, chunk, group_index
-ORDER BY score DESC, ns_id, doc_key, content_version, chunk, group_index
+GROUP BY ns_id, doc_key8, content_version, chunk, group_index
+ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index
 LIMIT {{keep:UInt32}}
 """
     return sql, params
@@ -467,7 +490,7 @@ async def leg(c: ch.ContentShardClient, sql: str, params: Mapping[str, Any]) -> 
     return [
         Hit(
             int(r["ns_id"]),
-            int(r["doc_key"]),
+            int(r["doc_key8"]),
             int(r["content_version"]),
             int(r["chunk"]),
             int(r["group_index"]),
