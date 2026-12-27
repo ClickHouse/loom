@@ -5014,9 +5014,10 @@ has since named its owner, gains them, while the rest of its row stays as it is.
 decision maker, or a stated owner and the due date it committed to, that a later run's
 reply leaves out is kept while that run restates the decision as stored; a run that
 finds the decision changed records only the people its own quotes state of it. An
-assignee lead is read from the issue's head as it is on each run. A decision whose
-outcome is recorded keeps the people it has, since recording it again would lose the
-outcome.
+assignee lead is read from the issue's head as it is on each run; a run that cannot read
+the thread's turns keeps the stored lead of the same name with its keys. A decision
+whose outcome is recorded keeps the people it has, since recording it again would lose
+the outcome.
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the

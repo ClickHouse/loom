@@ -7,11 +7,12 @@ A narrow key page orders, filters, counts and pages one row per decision
 (`server/memory/store/review_queue.py`): S-Q1 judges "waits for a person" by the
 attestation `verified_by` projects, S-Q2 lists the decisions with a reject record. Then one
 round of keyed reads fetches what the page's rows show, and the review records decide
-again: a row they read confirmed, or whose head moved, is dropped, so a page can be short
-and `total` is an upper bound. The records and the heads are what a row's state and
-actions are judged on, so a failed read of either fails the request; a failed read of the
-items' facts, of the caller's roles or of the turns around a quote serves the rows without
-what it decides, named in `degraded`.
+again: a row they read confirmed, or whose head moved, is dropped, and so is one whose
+speaking edge, which it is served by, falls outside the filters the page applied to the
+edge it lists it by, so a page can be short and `total` is an upper bound. The records
+and the heads are what a row's state and actions are judged on, so a failed read of
+either fails the request; a failed read of the items' facts, of the caller's roles or of
+the turns around a quote serves the rows without what it decides, named in `degraded`.
 
 A document in another namespace than the decision's serves its facts, links and turns only
 to a caller who may read that namespace; its recorded participant emails decide only
@@ -64,9 +65,11 @@ from server.memory.app.decision_trust import (
     recording_files,
     review_choice,
     row_facts,
+    served_flags,
     skipped,
     source_gone_of,
     speaking_documents,
+    took_part,
 )
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import deciding_actor
@@ -149,6 +152,7 @@ class _Kept:
     stating: LineageEdge | None = None
     cite: tuple[str, list[str]] | None = None
     page_time: datetime | None = None  # the time S-Q1 ordered it by
+    page_item: DocAddress | None = None  # the item S-Q1 listed it by
 
     @property
     def high(self) -> bool:
@@ -301,7 +305,10 @@ async def _waiting_rows(
     keys: Sequence[store.QueueKey],
 ) -> list[QueueRow]:
     """The served rows of a waiting page: one round of keyed reads, the rows the records
-    and heads leave in, then the turns around their quotes."""
+    and heads leave in, then the turns around their quotes. The page selected and counted
+    its rows by the edge it lists them by; a row is served by the edge that speaks for
+    it, so `origin`, `has_check_flags` and `participant_mine` are judged again on that
+    edge, and a row that edge leaves out is dropped, as a confirmed one is."""
     org, ns = input.org, input.namespace
     cited: dict[str, set[str]] = {}
     for k in keys:
@@ -338,19 +345,34 @@ async def _waiting_rows(
             continue
         if input.needs_evidence not in (None, row.confirmation.needs_evidence):
             continue
-        # The page lists the row by that edge; it is served, judged and filtered by origin
-        # as the edge that speaks for it, as every read of the decision and decision.review
-        # take it, and as the marked view filters.
+        # The page lists the row by that edge; it is served, judged and filtered as the
+        # edge that speaks for it, as every read of the decision and decision.review take
+        # it, and as the marked view filters: by its origin and the check flags it serves.
         speaking = versions.edge(k.memory_id, mined, key_edges) or edge
+        stating = versions.edge(k.memory_id, mined, key_edges, stated=True)
         if input.origin not in (None, speaking.origin):
             continue
+        if input.has_check_flags not in (None, bool(served_flags(speaking, stating))):
+            continue
         row.edge, row.origin, row.page_time = speaking, speaking.origin, k.item_time
-        row.stating = versions.edge(k.memory_id, mined, key_edges, stated=True)
+        row.stating, row.page_item = stating, edge.address
         kept.append(row)
     # The speaking edge may quote a document the page's edge does not name.
     edges_read = [r.edge for r in kept if r.edge is not None]
     quoted = await speaking_documents(org, edges_read, cited, docs, {ns}, for_emails=True)
+    if input.participant_mine:
+        kept = [r for r in kept if _attended(r, caller, aliases or (), quoted)]
     return await _served(input, caller, aliases, kept, quoted, parts, grants)
+
+
+def _attended(r: _Kept, caller: str, aliases: Sequence[str], docs: CitedDocs) -> bool:
+    """Whether the caller took part in the item a waiting row is judged on: the page found
+    so for the item it lists the row by, so only a row whose speaking edge quotes another
+    is judged again, on that item's facts, as its review actions are."""
+    edge = r.edge
+    if edge is None or edge.address == r.page_item:
+        return True
+    return took_part(caller, aliases, r.origin, cited_facts(edge, r.cite, docs.facts))
 
 
 def _purge_pending(edges: Sequence[LineageEdge]) -> bool:
@@ -528,10 +550,10 @@ async def _served(
     grants: _Grants | None,
 ) -> list[QueueRow]:
     """The rows `kept` as served, after one round of reads side by side: the turns around
-    their quotes in the namespaces the caller reads, the addresses of the persons of the
-    rows that serve them, and their use guidance's inputs within what the request's budget
-    leaves, at most GUIDANCE_TIMEOUT_S. `docs` holds the documents the rows cite and those
-    their edges quote."""
+    their quotes in the namespaces the caller reads, and the addresses of the persons of
+    the rows that serve them and their use guidance's inputs, each within what the
+    request's budget leaves, at most GUIDANCE_TIMEOUT_S. `docs` holds the documents the
+    rows cite and those their edges quote."""
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
@@ -551,7 +573,7 @@ async def _served(
     (maps, texts), guidance, addresses = await asyncio.gather(
         _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
         decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=left, op=_OP),
-        served_addresses(input.org, list(people.values())),
+        served_addresses(input.org, list(people.values()), timeout_s=left),
     )
     ctx = _Context(
         caller,

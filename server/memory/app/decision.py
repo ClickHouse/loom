@@ -56,6 +56,7 @@ from server.memory.api.models_trust import DecisionPeopleOut
 from server.memory.app import (
     decision_evidence,
     decision_gates,
+    decision_lineage_links,
     decision_people_resolve,
     upstream_settle,
 )
@@ -115,6 +116,7 @@ from server.memory.domain.decision_schema import (
     Basis,
 )
 from server.memory.domain.decision_statement import alternatives, memory_value
+from server.memory.domain.entity_kinds import names_entity_address
 from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.provenance import (
@@ -226,8 +228,10 @@ async def _decision_rows(
         decision_people_resolve.served_addresses(org, people),
     )
     rows: dict[str, DecisionRow] = {}
-    for (key, rec), found in zip(recs.items(), addresses, strict=True):
-        rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace, addresses=found)
+    for (key, rec), of_rec, found in zip(recs.items(), people, addresses, strict=True):
+        rows[key] = row = _row(
+            key, rec, sims.get(key, 0.0), namespace=namespace, people=of_rec, addresses=found
+        )
         writer = writers.get(key)
         stored = rec.get("_source_class", "") if writer is None else writer.source_class
         row.source_class = copied_of(str(stored or ""))
@@ -247,11 +251,12 @@ def _row(
     similarity: float = 0.0,
     *,
     namespace: str,
+    people: People | None = None,
     addresses: PeopleAddresses | None = None,
 ) -> DecisionRow:
     """The decision read from `rec`, a record read in `namespace` with its writer's
-    identity, its people fields as `read_people` serves them with the reader's
-    `addresses` of its persons."""
+    identity, its people fields as `read_people` serves them (`people`, when the caller
+    read them already) with the reader's `addresses` of its persons."""
     conf = rec.get("confidence")
     succ = rec.get("success")
     row = DecisionRow(
@@ -274,7 +279,9 @@ def _row(
         question_id=str(rec.get("question_id") or ""),
         record_id=str(rec.get("record_id") or ""),
     )
-    row.set_people(read_people(rec, writer_agent=rec["_identity"][0]), addresses)
+    if people is None:
+        people = read_people(rec, writer_agent=rec["_identity"][0])
+    row.set_people(people, addresses)
     return row
 
 
@@ -1054,10 +1061,11 @@ async def _people(
     `owner`, `due` or `evidence`). `payload` is the record before its people fields, its
     `decision_maker` the one stored, which is `self` when `maker_is_writer`. Before a model
     is sent the evidence, the record's fields with the owner pass the blacklist the row
-    write applies, so a refused call pays for no model call. A decision maker or owner the
-    call sent is stored with the person keys of the person it names verifiably
-    (`decision_people_resolve.identify_sent`), else as a name; a `decision_maker` of ''
-    stores none."""
+    write applies, so a refused call pays for no model call; a person address is never
+    sent, since no turn says one. A decision maker or owner the call sent is stored with
+    the person keys of the person it names verifiably
+    (`decision_people_resolve.identify_sent`, beside the model call), else as a name; a
+    `decision_maker` of '' stores none."""
     maker: str = payload["decision_maker"]
     owner = input.owner.strip()
     if not await decision_gates.people_ready():
@@ -1073,14 +1081,23 @@ async def _people(
     if input.due is not None:
         sent["due"] = input.due
     asked = {name: value for name, value in sent.items() if value}
+    quotable = {
+        name: value
+        for name, value in asked.items()
+        if not (isinstance(value, str) and names_entity_address(value))
+    }
+    # The decision maker sent is not the one stored when the server proved another.
+    named = [maker if maker == input.decision_maker.strip() else "", owner]
     verdicts = decision_evidence.EvidenceVerdicts()
-    if input.evidence and asked and not person:
+    if input.evidence and quotable and not person:
         fields = svc.blacklist_fields({**payload, "owner": owner})
         await check_blacklist(input.org, input.namespace, "\n".join(fields))
-        verdicts = await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
-    refs = await decision_people_resolve.identify_sent(
-        input.org, [input.decision_maker.strip(), owner]
-    )
+        verdicts, refs = await asyncio.gather(
+            decision_evidence.check(input.org, input.namespace, input.evidence, quotable),
+            decision_people_resolve.identify_sent(input.org, named),
+        )
+    else:
+        refs = await decision_people_resolve.identify_sent(input.org, named)
 
     def basis(field: str) -> Basis | None:
         return record_basis(
@@ -1263,8 +1280,6 @@ def _precedent_search(
         until=input.until,
     )
     search._decision_filter = decision_filter
-    # `_decision_rows` reads the people fields from the records the precedents read.
-    search._hit_people = False
     return search
 
 
@@ -1580,6 +1595,12 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
             log.warning("decision.outcome: run credit skipped for %s: %s", run_id, e)
     if written.pending is not None:
         raise written.pending  # committed, with its record and the run's credit
+    await decision_lineage_links.after_rewrite(
+        input.org,
+        input.namespace,
+        input.memory_key,
+        (writer.agent, writer.user_id, writer.session_id),
+    )
     # A new outcome changes what the documents resting on the decision rest on.
     after = outcome_digest(payload)
     before = outcome_digest(svc.parse_record_json(writer.record_json))

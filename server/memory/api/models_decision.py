@@ -234,7 +234,8 @@ class DecisionRecordOutput(AudienceEcho):
     ignored_args: list[str] = Field(default_factory=list)
     # Reads that failed and what they left out, as "<plane>: <effect>" notes:
     # `decision_evidence: unread` when the evidence could not be read or checked, so no
-    # field was stored as `stated`.
+    # field was stored as `stated`; `decision_people: person_unread` when a person could
+    # not be looked up, so it was stored as a name alone or served with no address.
     degraded: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
     next: str = ""

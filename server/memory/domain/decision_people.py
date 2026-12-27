@@ -39,7 +39,7 @@ FIELD_KEYS: Final = {
     "due": ("due", "due_basis", "due_text"),
 }
 # The record keys beside a decision maker's name, which an emptied maker holds no value of.
-_MAKER_EXTRAS: Final = ("decision_maker_basis", "decision_maker_ref")
+_MAKER_EXTRAS: Final = FIELD_KEYS["decision_maker"][1:]
 # not a setting: the longest name a ref keeps, as quoted or sent
 NAME_CHARS: Final = 200
 
@@ -73,11 +73,15 @@ class PeopleAddresses(NamedTuple):
 
 
 def unlinked(people: People) -> list[str]:
-    """The person fields of `people` stored as a name alone: no person keys and no group."""
+    """The person fields of `people` stored as a name alone: no person keys and no group.
+    A `self` decision maker is the writer, which no sent address links, so it is none."""
     return [
         name
-        for name, ref in (("decision_maker", people.decision_maker), ("owner", people.owner))
-        if ref is not None and not ref.keys and not ref.group
+        for name, ref, basis in (
+            ("decision_maker", people.decision_maker, people.decision_maker_basis),
+            ("owner", people.owner, people.owner_basis),
+        )
+        if ref is not None and not ref.keys and not ref.group and basis != "self"
     ]
 
 

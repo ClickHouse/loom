@@ -157,7 +157,8 @@ lists the answer's places to edit:
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
 - A test, or a file of a test data directory, is a place when the request asks for tests
-  or the prompt names its file.
+  or the prompt names its file. This includes type tests such as `merge.test-d.ts`
+  and `merge.spec-d.mts`, and property tests such as `merge.test-prop.ts`.
 - A document is a place when the request asks for documentation or the prompt names
   its file. This includes `.html` and `.htm` files under `_site/`, `_build/html/` and
   `_build/dirhtml/`. HTML templates elsewhere and scripts in those directories remain

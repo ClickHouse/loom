@@ -656,6 +656,15 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `go_receivers.py`) bind member calls. Edge kinds are `calls`, `includes`, `inherits`,
 `overrides`, `uses_type`, `fixture_use`, `reads` and `writes`.
 
+For a TypeScript function or method with overloads, the syntax parser keeps the
+implementation under the declared name, even when a signature repeats its exact
+parameters and return type. Only adjacent overloads in the same declaration list
+and on the same side of a class (static or instance) share that body. Calls and
+source locations then point to the implementation. Each namespace has its own
+declaration list, whether or not the enclosing module exports it.
+In the absence of a body, the parser retains the declarations. Repeated signatures
+in a declaration file and separate bindings in a script keep distinct symbol ids.
+
 For a Java `Type.method(...)` call at 0.6, the ingest checks the explicit import and the
 owner's source at the indexed commit. A public static method with one matching fixed
 argument count gets 0.9 and the matching overload's symbol id. The check requires an
