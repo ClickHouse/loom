@@ -10,8 +10,10 @@ import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
 import { administersAccess, claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
-import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
-import { useRepositoryRoleRead } from "../lib/useGrantRows";
+import { needsRole } from "../lib/namespaceRole";
+import { tokenRolesUnread } from "../lib/role";
+import { allows } from "../lib/canCall";
+import { useRoleRead } from "../lib/useGrantRows";
 import { manageLine } from "../lib/callReason";
 import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
@@ -373,9 +375,7 @@ export function MembersDialog({
   // The role the token holds here by its claim, which the grant list does not carry: a scoped
   // or delegated token's own, or a flat admin claim's where no grant row caps it. On a
   // repository, never an org or platform admin's own reach, which covers none.
-  const namespaceRead = useNamespaceRoleRead(namespace);
-  const repositoryRead = useRepositoryRoleRead(org, namespace, isCode);
-  const roleRead = isCode ? repositoryRead : namespaceRead;
+  const roleRead = useRoleRead(org, namespace, isCode);
   const held = roleRead.role;
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
   const isCollection = isCollectionName(namespace);
@@ -475,13 +475,20 @@ export function MembersDialog({
   const myRow = rows?.find((r) => namesMe(r, me));
   // A repository's readers are also an org admin's own token's to change: the server admits
   // it to the ops that administer access there (`administersAccess`).
-  const canManage =
-    manage ??
-    (holdsAdminGrant(whoami, myRow, held, namespace, isCode ? org : undefined) ||
-      (isCode && administersAccess(whoami, org)));
+  const administers = holdsAdminGrant(whoami, myRow, held, namespace, isCode ? org : undefined);
+  const canManage = manage ?? (administers || (isCode && administersAccess(whoami, org)));
   // What a change of members does to the documents imported here, read at each open for
-  // whoever can make one.
-  const copies = useImportedCopies(org, namespace, open && canManage);
+  // whoever can make one. Listing the sources administers no access, so the role read
+  // decides: viewer or above, or a role not known under an admin grant or claim, where the
+  // server decides. Where the role read answered nothing (list_mine failed, or did not read
+  // the token's roles), the caller's own active row in the list read here names the role.
+  // A caller who changes the members by the grant ops alone, with no role here, is sent no
+  // read.
+  const unread = !roleRead.loading && (roleRead.rows === null || (!!whoami && tokenRolesUnread(whoami, roleRead.rows)));
+  const ownRole = unread && myRow && myRow.status !== "pending" ? myRow.role : null;
+  const readsSources =
+    canManage && (!!manage || allows("viewer", held) || (held === null && (administers || allows("viewer", ownRole))));
+  const copies = useImportedCopies(org, namespace, open && readsSources);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
   // by its address.
   const name = label ?? namespace;
@@ -1024,14 +1031,21 @@ export function MembersDialog({
         />
       )}
 
-      {/* Under the rows and above the add controls, so nothing above it moves when it arrives. */}
-      {canManage && (
+      {/* Under the rows and above the add controls, so nothing above it moves when it arrives.
+          While the role read is out, whoever can change the members sees the note's loading
+          line: the sources are read, or said not to be, once the role is known. */}
+      {(readsSources || (canManage && roleRead.loading)) && (
         <ImportedCopiesNote
           copies={copies}
           who="Anyone you add"
           noun={isCollection ? "collection" : isCode ? "repository" : "namespace"}
           removal
         />
+      )}
+      {canManage && !readsSources && !roleRead.loading && (
+        <p role="status" className="mt-3 text-sm text-text-muted">
+          The sources here were not read: this change may open imported documents.
+        </p>
       )}
 
       {canManage && adding && (

@@ -133,7 +133,7 @@ export interface AssistantCitation {
   quote?: string;
   ref?: string;
   anchor?: string;
-  /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
+  /** The cited item's title; for a decision, the title of the source its quote is from, which a `memory.history` source or a `search.query` hit serves. */
   title?: string;
   /** The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens. */
   link?: string;
@@ -228,17 +228,17 @@ export interface DocSetWindow {
 }
 
 export interface CitationDecision {
-  /** Where the decision came from: meeting, chat, email, issue, document or recorded. */
+  /** Where the decision's quote was said, else where the decision came from: meeting, chat, email, issue, document or recorded. */
   origin: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   /** The title of the source the decision's quote is from, on one line. */
   source_title?: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker?: string;
-  /** When the quote was said, else when the decision was made, ISO UTC. */
+  /** When the quote was said, else when its decision version was, else when the decision was made, ISO UTC. */
   said_at?: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offset_ms?: number | null;
-  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote. */
+  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, for file 1 of a search hit, and for a history source. */
   recording_file?: number;
   /** Who made the decision, as its row names them. */
   decision_maker?: string;

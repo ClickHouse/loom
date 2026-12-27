@@ -23400,16 +23400,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      and in `policy.check`. On N two such calls that differ only in those lists or in
      undeclared arguments are one call to such a leaf, and for a call left with no
      `_sha256` the leaf does not hold (`skipped: args reference unresolved`), as rule 712
-     says; for a call that sends such a list, such a leaf matches only the rows of the
-     build that judges the call, until every replica runs N and the leaf's window has
-     passed. N's audit row of either op keeps `default_label`, `preferred_namespaces` and
-     `assistant_default_namespaces` as how many namespaces each names, null for one the
-     call leaves out; N-1's keeps each as `{"chars": <n>}`, the length of the list's JSON.
-     The dashboard's Audit log words the row from other keys and shows either form in the
-     row's details. Each build writes its own rows and no build rewrites one, so a row N-1
-     wrote keeps the length or the digest, which cover the names: an audit row for as long
-     as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it, forever at its default of 0, and a
-     ledger row for the window of rule 712. Rolled back, N-1 writes both again
+     says; for a call that sends such a list or an undeclared argument, such a leaf
+     matches only the rows of the build that judges the call, until every replica runs N
+     and the leaf's window has passed. N's audit row of either op keeps `default_label`,
+     `preferred_namespaces` and `assistant_default_namespaces` as how many namespaces each
+     names, null for one the call leaves out; N-1's keeps each as `{"chars": <n>}`, the
+     length of the list's JSON. The dashboard's Audit log words the row from other keys
+     and shows either form in the row's details. Each build writes its own rows and no
+     build rewrites one, so a row N-1 wrote keeps the length or the digest, which cover
+     the names: an audit row for as long as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it,
+     forever at its default of 0, and a ledger row for the window of rule 712. Rolled
+     back, N-1 writes both again
      ([audit](../features/observability/audit.md#what-leaves-an-audit-row)).
      `tests/unit/test_ledger_keyed_args.py` and
      `tests/unit/test_attribution_optout_change.py` check N's side; the mixed-version gate
@@ -23695,8 +23696,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      the columns and their values stay, so there an add on N-1 over a repository that was
      removed with such values keeps them. The mixed-version gate does not check this rule.
 
-964. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
-     (Postgres migration `185_memory_deliveries_vectors_follow.sql` adds a column; no wire
+964. **A document move's and a declassification's audit rows name the namespaces their
+     reader reads** (no migration; the `transport` of a `namespace.restricted_access`
+     row): N's `audit.list`, `erasure.export` and `namespace.snapshot` audit tail answer a
+     `knowledge.move` row with the namespace at the move's other end (`to_namespace` on
+     the row filed where the documents were, `from_namespace` on the row filed where they
+     went) only to a caller who reads it as a viewer, and blank to any other. They answer
+     a `governance.declassified` row with `dropped` holding the namespaces the caller
+     reads, in stored order, and `dropped_hidden` beside it counting the others, and a row
+     that leaves a name out carries its `preview_sha256`, which covers the entries
+     dropped, as `{"chars": 64}`; a caller who reads every name gets each row as stored.
+     `audit.list` answers no `row_hash` beside a row of either event that leaves a name
+     out, as rule 953 says of its rows. N-1 answers the subjects as stored. While both
+     builds serve, and after a rollback, a reader of the row's namespace is told every
+     name and the hash by an N-1 replica, and only the names it reads by an N one. The
+     dashboard and `loom audit document` word a move whose `to_namespace` is blank "Moved
+     to another namespace"; a dashboard bundle or an SDK a release behind words it with
+     the namespace the documents were in. Both builds store the same rows of the two
+     events, so a rollback leaves nothing behind
+     ([reading the trail](../features/observability/audit.md#reading-the-trail)). The
+     `namespace.restricted_access` row a read of a restricted namespace leaves differs:
+     N's snapshot writes it with the transport `op` for a namespace its audit tail or a
+     memory row's lineage names, where N-1's writes `copy_lineage`, and N's three readers
+     write one for a restricted namespace a row of either event names, where N-1 writes
+     none. No reader of either build reads the transport.
+     `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+965. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
+     (Postgres migration `186_memory_deliveries_vectors_follow.sql` adds a column; no wire
      change). N commits the row of a write that `set_after_answer` takes owing its search
      document, with no vectors staged, marks its delivery `vectors_follow`, and answers
      `conflict_verdict` `pending`; the step after the answer embeds the row, stores its

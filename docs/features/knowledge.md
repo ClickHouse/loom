@@ -11052,6 +11052,12 @@ document that moved the first time answers `not_found`. Under the Postgres autho
 the two writes is its own commit. The ordering and what a cut-off move leaves are in
 [failure and recovery](../architecture/failure-and-recovery.md#knowledge-move).
 
+A move is audited in both places: the op's own `knowledge.move` row where the documents
+were names where they went (`to_namespace`), and a row where they went names where they
+came from (`from_namespace`). Each name is answered only to a caller who reads that
+namespace, and blank to any other, by `audit.list`, `erasure.export` and the audit tail of
+`namespace.snapshot` ([reading the trail](./observability/audit.md#reading-the-trail)).
+
 ### Documents under legal hold
 
 A namespace admin can keep documents from being deleted or moved while a matter is open
