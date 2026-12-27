@@ -2454,8 +2454,8 @@ The citer is the caller: `actor` is `kind:subject` from the token, and the agent
 and session are read as a receipt reads them. `user_bound` is 1 when the credential
 vouches for the user: the user the token is pinned to (`read_user_id`), the folded person
 who asked the answer, or the folded person who labelled it. A user the request only names
-is stored with 0, so that erasure finds the row: a body `user_id` under a token with no
-pin, whether its scope is the whole namespace or `own_user`, and a user named to the
+is stored with `user_bound` 0, so a user erasure still finds the row and the citer count
+leaves the user out: a body `user_id` under a token with no pin, whether its scope is the whole namespace or `own_user`, and a user named to the
 transport. So is the `-` of a call under a narrowed audience, whose scope reads the rows
 of no one user. A count of
 distinct citers, `credit_counts`, counts a person's own credential (a `human:` actor)
