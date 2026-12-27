@@ -122,8 +122,8 @@ export function starOnly(whoami: WhoAmI, namespace: string): boolean {
  *  own reach is capped by no row (`authz._platform_covers`), and auth off checks nothing.
  *  A collection is reached only through grants (`server/auth/sharing.py`): no claim and no
  *  org admin's reach covers one, and a platform admin passes its gate (`sharing.check`).
- *  The reach covers no repository either, which the pages that show one read apart
- *  (`roleOnRepository` in `lib/namespaceUpdate.ts`). */
+ *  The reach covers no repository either, beyond a platform admin's read of one, which the
+ *  pages that show one read apart (`roleOnRepository` in `lib/namespaceUpdate.ts`). */
 export function adminOn(whoami: WhoAmI | null, namespace: string): boolean {
   if (!adminEverywhere(whoami)) return false;
   if (isCollectionName(namespace)) return hasPlatformAdminClaim(whoami);

@@ -171,13 +171,20 @@ describe("roleOnNamespace", () => {
     const platform = user(["PLATFORM_ADMIN"]);
     const none = listed([], true);
     expect(roleOnRepository(orgAdmin, none, "code-app", "dev")).toBeNull();
-    expect(roleOnRepository(platform, none, "code-app", "dev")).toBeNull();
     expect(roleOnRepository(orgAdmin, null, "code-app", "dev")).toBeNull();
+    // `authz._platform_repository_read`: a platform admin reads every repository, so it
+    // holds viewer where the rows give no role, read or not.
+    expect(roleOnRepository(platform, none, "code-app", "dev")).toBe("viewer");
+    expect(roleOnRepository(platform, null, "code-app", "dev")).toBe("viewer");
+    const refused = listed([{ ...row("code-app", "jwt"), token_role: null }], true);
+    expect(roleOnRepository(platform, refused, "code-app", "dev")).toBe("viewer");
+    expect(roleOnRepository(orgAdmin, refused, "code-app", "dev")).toBe("none");
     expect(roleOnRepository(orgAdmin, listed([row("code-app", "viewer")], true), "code-app", "dev")).toBe("viewer");
     expect(roleOnRepository(orgAdmin, listed([row("code-app", "admin")], true), "code-app", "dev")).toBe("admin");
     // A row the tab added for a link the reach opened says nothing of a role there.
     const reached = listed([{ ...row("code-app", "jwt"), added: true as const }], true);
-    expect(roleOnRepository(platform, reached, "code-app", "dev")).toBeNull();
+    expect(roleOnRepository(platform, reached, "code-app", "dev")).toBe("viewer");
+    expect(roleOnRepository(orgAdmin, reached, "code-app", "dev")).toBeNull();
     // A token that names the repository: the gate's answer on its claim-only row.
     const named: WhoAmI = { ...orgAdmin, namespaces: ["code-app"] };
     const claimOnly = listed([{ ...row("code-app", "jwt"), token_role: "admin" as const }], true);
@@ -189,8 +196,8 @@ describe("roleOnNamespace", () => {
     // org a platform admin opened, it adds nothing to the reach, whatever row the tab holds.
     const star: WhoAmI = { ...platform, namespaces: ["*"] };
     expect(roleOnRepository(star, none, "code-app", "dev")).toBe("admin");
-    expect(roleOnRepository(star, none, "code-app", "acme")).toBeNull();
-    expect(roleOnRepository(star, reached, "code-app", "acme")).toBeNull();
+    expect(roleOnRepository(star, none, "code-app", "acme")).toBe("viewer");
+    expect(roleOnRepository(star, reached, "code-app", "acme")).toBe("viewer");
     expect(roleOnRepository(star, listed([row("code-app", "viewer")], true), "code-app", "acme")).toBe("viewer");
     // A token of `*` claims every org's.
     expect(roleOnRepository({ ...star, org: "*" }, none, "code-app", "acme")).toBe("admin");
@@ -388,14 +395,26 @@ describe("useNamespaceRoleRead", () => {
     expect(result.current).toMatchObject({ role: "viewer", loading: false });
   });
 
+  // Fails if an org admin's own reach settles the role on a token that names a namespace:
+  // the row of a restricted one it names can answer no role, and would never be read.
+  it("reads list_mine for an org admin's token that names a namespace", async () => {
+    listMine.mockResolvedValue(listed([{ ...row("sealed", "jwt"), token_role: null }], true));
+    signIn();
+    useStore.setState({ whoami: { ...user(["ORG_ADMIN"]), namespaces: ["sealed"], reads_org: true } });
+    const { result } = renderHook(() => useNamespaceRoleRead("sealed"));
+    expect(result.current).toMatchObject({ loading: true });
+    await act(async () => {});
+    expect(listMine).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({ role: "none", loading: false });
+  });
+
   // Pins the skip that stays: a claim that reads the same on every namespace needs no row;
   // passes before this change.
-  it("reads no list_mine for an admin claim that is capped on no namespace", async () => {
+  it("reads no list_mine for an admin claim on a token that names no namespace", async () => {
     signIn();
     const settled: WhoAmI[] = [
       { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true },
-      // An org admin's own reach is capped on no namespace its token names.
-      { ...user(["ORG_ADMIN"]), namespaces: ["team"], reads_org: true },
+      { ...user(["ORG_ADMIN"]), reads_org: true },
       { authenticated: false },
     ];
     for (const whoami of settled) {

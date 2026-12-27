@@ -273,13 +273,18 @@ describe("Memories on a trunk: the repository's own role", () => {
 
   // Fails if the page reads the admin claim as a role on the repository: Status would offer
   // Conflicted, a read of conflicts.list, to a caller with no role there.
-  it.each([
-    ["an org admin's own token", "ORG_ADMIN"],
-    ["a platform admin", "PLATFORM_ADMIN"],
-  ])("Status offers no Conflicted to %s with no grant on the repository", async (_, role) => {
-    reach(role, { role: "jwt", added: true });
+  it("Status offers no Conflicted to an org admin's own token with no grant on the repository", async () => {
+    reach("ORG_ADMIN", { role: "jwt", added: true });
     await openStatus();
     expect(item("conflicted")).toBeNull();
+  });
+
+  // Fails if a platform admin's read of every repository is dropped with its reach: the
+  // gate admits its viewer reads there with no grant.
+  it("Status offers Conflicted to a platform admin with no grant on the repository", async () => {
+    reach("PLATFORM_ADMIN", { role: "jwt", added: true });
+    await openStatus();
+    expect(item("conflicted")).not.toBeNull();
   });
 
   // Pins the other side: the same caller as a maintainer by grant is offered it; passes
