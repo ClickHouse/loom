@@ -151,9 +151,7 @@ describe("WhyPanel", () => {
   });
 
   it("says a failed read, and Retry reads again with the focus on the heading", async () => {
-    readChain.mockRejectedValueOnce(
-      new ApiError({ status: 404, code: "UNKNOWN_OPERATION", message: "unknown operation" }),
-    );
+    readChain.mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "unknown operation" }));
     show();
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/^The chain could not be read\. .*unknown operation/);
