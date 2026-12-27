@@ -218,6 +218,14 @@ def _may_exit(step: Node) -> bool:
     return False
 
 
+def ok_value(result: Node) -> Node | None:
+    """Return the sole argument of a direct success constructor."""
+    if result.type != "call_expression" or _text(result.child_by_field_name("function")) != "Ok":
+        return None
+    args = _steps(result.child_by_field_name("arguments"))
+    return args[0] if len(args) == 1 else None
+
+
 def _returns_field(steps: list[Node], owner: str, field: str) -> bool:
     """The parsed value must still be in scope at the final construction."""
     if not field.isidentifier():
@@ -233,17 +241,14 @@ def _returns_field(steps: list[Node], owner: str, field: str) -> bool:
             rf"\b{field}\b", _text(step.child_by_field_name("pattern"))
         ):
             return False
-    result = steps[-1]
-    if result.type != "call_expression" or _text(result.child_by_field_name("function")) != "Ok":
-        return False
-    args = _steps(result.child_by_field_name("arguments"))
+    literal = ok_value(steps[-1])
     if (
-        len(args) != 1
-        or args[0].type != "struct_expression"
-        or _text(args[0].child_by_field_name("name")) != owner
+        not literal
+        or literal.type != "struct_expression"
+        or _text(literal.child_by_field_name("name")) != owner
     ):
         return False
-    fields = _steps(args[0].child_by_field_name("body"))
+    fields = _steps(literal.child_by_field_name("body"))
     return any(
         item.type == "shorthand_field_initializer" and _text(item) == field for item in fields
     )

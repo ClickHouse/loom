@@ -2369,10 +2369,16 @@ labels the run once `loom.done` arrives finds the record. `false` means the serv
 confirm the record, so a label on that run may answer as missing; a server that predates
 answer feedback sends neither field. A mirrored answer and an answer whose asker the
 directory could not fold to one person are never recorded. Nor is an answer an erasure
-may have passed: an erasure of a user, or of a namespace the answer read, that had not
-finished when the request arrived, or finished since (`unfinished_since` on the erasure
-ledger), may already have run its step for the table, and a row written then would keep
-what it erased. An erasure ledger that cannot be read leaves the answer unrecorded too.
+may have passed: an erasure of a namespace the answer read, or of a user the row names
+(its asker, or the user its audience names), that had not finished when the request
+arrived, or finished since (`unfinished_since` on the erasure ledger), may already have
+run its step for the table, and a row written then would keep what it erased. Another
+user's erasure leaves the answer alone, and so does an abandoned one, which would stay
+unfinished for good. Resumed, a namespace's erasure counts the row in its residue census,
+while a user's counts only the rows stamped up to the second it was recorded: the answer
+row, stamped when written, is no residue of it. An erasure ledger, or a directory read the
+check needs, that cannot be read leaves the answer unrecorded too, as do 100 or more
+unfinished erasures in the org.
 An answer whose write failed or was not confirmed within two seconds
 reads `false`, though a write that reached the store before the wait ended may still be
 stored. Every unrecorded answer but a mirrored one counts in
@@ -2552,7 +2558,8 @@ credits no citation and changes nothing else.
 **Readiness.** The judge is ready when server-side LLM jobs run (`LOOM_LLM_PROVIDER` is
 not `none`, even though the assistant still answers on its own provider),
 `answer_judge_model` is set, its provider's API key is set (without it the client is the
-offline stand-in), its family differs from the assistant model's, and
+offline stand-in while the main model is fake, and one that refuses every call otherwise),
+its family differs from the assistant model's, and
 `answer_judge_calibration` holds a trust snapshot for the judge fingerprint in force that
 passes the trust thresholds. A family is read from the model's bare name, after a route
 prefix such as `bedrock:` and any region or vendor prefix: `anthropic` for a name starting
@@ -2701,11 +2708,16 @@ not read every namespace the answer read is refused with 403 `note_unreadable`, 
 namespace; one whose grants on such a namespace could not be read is refused with a retry
 (503). A close of a label that does not wait answers `closed: false`. The closed copy
 keeps the label's note and stamp, so a close is refused with 409 `ERASURE_RUNNING` while
-an erasure that deletes the label (of its labeler, of the home namespace or of a
-namespace the answer read) is unfinished or has finished since the close began: a close
-never writes back a label an erasure removed. A newer label by the same labeler replaces
-the closed one and waits again when it is a report. MCP does not serve the close: only a
-person settles a label.
+an erasure that deletes the label (of its labeler, of the home namespace or of a namespace
+the answer read) is unfinished or has finished since the close began, read in one look at
+the erasure ledger that leaves out an abandoned one, as the record does. That look takes
+at most 100 unfinished erasures in the org, and a full page refuses the close whatever its
+erasures reach. An erasure ledger, or a directory read the check needs, that cannot be read
+fails the close with that read's error, and nothing is written. The check and the write
+share no fence with the eraser: an erasure recorded between them can leave the copy
+behind, and its residue census then counts the copy and re-opens the step that deletes it.
+A newer label by the same labeler replaces the closed one and waits again when it is a
+report. MCP does not serve the close: only a person settles a label.
 
 ## Stored data and erasure
 

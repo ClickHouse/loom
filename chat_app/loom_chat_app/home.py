@@ -113,9 +113,8 @@ class Home:
                 required=self._cfg.identity.required_grant,
             )
         if isinstance(who, Retry) or (isinstance(who, Refused) and who.entry == "unavailable"):
-            # A warning when Loom could not confirm the person, which only a Home logs, as
-            # it is not tried again as a question is; an error, as a question's grant check
-            # logs it, when Loom refused the app's own setup.
+            # A Retry warns: a Home is not tried again as a question is. Loom refusing the
+            # app's own setup is an error, as for a question.
             log = logs.warning if isinstance(who, Retry) else logs.error
             log("grant_check_failed", request_id=request_id, reason=who.reason)
             return await self._publish(ev, "home_limited", {"note": limited["unread"]}, "failed")

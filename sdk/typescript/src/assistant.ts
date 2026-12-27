@@ -397,9 +397,10 @@ export interface AnswerFeedback {
   label: AnswerLabel;
   labeler_kind: string;
   recorded_at: string;
-  /** The review drafts (open knowledge reports on the items the answer cited) the label
-   *  holds, filed now or by an earlier send of it; 0 for any label but a person's `wrong`,
-   *  and absent from an older server. */
+  /** The review drafts (knowledge reports on the items the answer cited) this send filed or
+   *  found on the items that pass every check now; an item skipped counts none, even when an
+   *  earlier send filed its draft. 0 for any label but a person's `wrong`, and absent from
+   *  an older server. */
   drafts_opened?: number;
   /** True when the label waits for the admins of the answer's namespace as an answer report
    *  (a person's thumbs-down with a note); absent from an older server. */

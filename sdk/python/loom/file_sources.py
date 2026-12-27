@@ -25,6 +25,8 @@ from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
+from loom.file_omissions import can_omit, omission_paths, omission_sites
+from loom.file_options import OptionProof, can_follow, option_paths, option_routes
 from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, leading_error
@@ -434,9 +436,11 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         _can_use_single(query, paths, catalog)
         or delegated_error(catalog, query) is not None
         or bool(validation_paths(catalog, query))
+        or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
         or can_stage(catalog, query, paths)
         or can_check_integer(catalog, query)
+        or can_omit(catalog, query)
     )
 
 
@@ -670,7 +674,9 @@ def source_catalog(
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
+        _options=MappingProxyType(option_routes(catalog, scripts, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
+        _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
     )
 
@@ -871,8 +877,10 @@ class SourceCatalog:
     _stages: Mapping[tuple[str, str], Stage | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
+    _options: Mapping[bytes, OptionProof] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
+    _omitted: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
@@ -1159,12 +1167,16 @@ class SourceCatalog:
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None
         ):
             return selection
+        if self._omitted and (omitted := omission_paths(query, self._omitted, _digest)):
+            return omitted
         if self._interfaces and (default := default_request(query, self.catalog)):
             return _locations(query, default_paths(default, self._interfaces))
         if self._limits and (limit := _limit_request(self.catalog, query)):
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
+        if self._options and (flow := option_paths(query, self._options, _digest)):
+            return flow
         if self._traces and (trace := trace_request(self.catalog, query)):
             return _locations(query, trace.paths(self._traces, _digest))
         if self._copies and (key := copy_setting(query)) is not None:

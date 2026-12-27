@@ -985,8 +985,8 @@ and posted again where the answer now goes, and under `asker` delivery the statu
 earlier pass set is set idle. A pass whose lease lapsed may still claim its progress
 message, where it sent the answer, before the current pass claims its own: the current
 pass deletes that message and shows its own in its place, and `dm_conversation` never
-names the question's conversation. Loom reads for `asker` delivery with the asker's own reach, so no step
-label of it reaches the conversation.
+names the question's conversation. Loom reads for `asker` delivery with the asker's own
+reach, so no step label of it reaches the conversation.
 
 Every exit clears the signals (`Progress.settle`): the answer posted, a refusal or
 failure after the checks, a dead turn, a lost answer and a Stop. The progress message is

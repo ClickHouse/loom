@@ -550,10 +550,10 @@ class AssistantUsage(BaseModel):
 
 
 class AssistantCompletion(BaseModel):
-    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and
-    whether its run takes a label.
+    """How an answer ran, and whether its run takes a label.
 
-    Sent once the answer ended and its checks passed."""
+    Its cost, time, usage, steps, tool calls, ids and outcome, sent once the answer ended
+    and its checks passed."""
 
     cost_usd: float | None = Field(
         ge=0,
@@ -917,9 +917,9 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
-    # Review drafts (knowledge reports on the items the answer cited) this submit filed or
-    # found, whatever their state, on the items still at their cited version in a
-    # namespace the labeler reads; 0 for any label but a person's wrong.
+    # Review drafts this submit filed or found, whatever their state, on the cited items that
+    # pass every check now: still at their cited version, in a namespace the labeler reads
+    # whose rules admit the call; 0 for any label but a person's wrong.
     drafts_opened: int = 0
     # True when the label waits for the home namespace's admins as an answer report.
     answer_report: bool = False
