@@ -48,7 +48,7 @@ from server.core import (
 from server.core.background import retrieve_task
 from server.core.ch_errors import error_line
 from server.core.error_summary import error_summary
-from server.core.errors import LoomServerError, OverloadedError, ValidationError
+from server.core.errors import BACKEND_NOT_NOW, LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
 from server.settings import settings
 
@@ -153,6 +153,12 @@ class PgPoolBusyError(OverloadedError):
 class PgSessionBusyError(OverloadedError):
     """503 OVERLOADED: every dedicated Postgres session of its class in this process
     stayed open for as long as the task may wait (`acquire_wait_s`)."""
+
+
+# A store that cannot answer now, so a later try may: ClickHouse or Postgres down, busy or
+# past a statement's deadline (`BACKEND_NOT_NOW`, the busy errors above among them), or
+# Postgres not answering. Here, as server.core.errors cannot import this module.
+STORE_NOT_NOW = (*BACKEND_NOT_NOW, PostgresUnavailableError)
 
 
 # not a setting: the connections a web process opens beside pg_pool_max_size for the pool's
