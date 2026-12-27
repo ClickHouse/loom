@@ -64,6 +64,10 @@ _ASK = "Where is the inclusive lower bound on priority enforced for fields annot
     "definition",
     [
         "Where is the Floor annotation declared?",
+        "Which Java file defines the inclusive lower priority bound annotation @Floor?",
+        "Which file defines the inclusive lower priority bound @Floor?",
+        "Where is the @Floor annotation for an inclusive lower priority bound defined?",
+        "Where is @Floor, the inclusive lower priority bound, defined?",
         "Which Java file declares @Floor, used for an inclusive lower bound?",
         "Which file defines the @Floor annotation for an inclusive lower bound?",
         "Where is the inclusive lower bound annotation @Floor defined?",

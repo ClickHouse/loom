@@ -48,12 +48,12 @@ _BOUND = re.compile(
 _TARGET = re.compile(rf"(?i:for|on) {_FIELD}$")
 
 
+_QUALIFIER = r"(?:inclusive|exclusive) (?:upper|lower) (?:[a-z]+ )?(?:bound|limit)"
+_SUBJECT = rf"(?:the )?(?:{_QUALIFIER} )?(?:annotation )?@\w+(?: annotation)?"
+_DESCRIPTION = rf"(?: for (?:an? |the )?{_QUALIFIER}|, (?:an? |the )?{_QUALIFIER},)"
 _DECLARATION = re.compile(
-    r"(?:where is (?:the )?"
-    r"(?:(?:inclusive|exclusive) (?:upper|lower) (?:[a-z]+ )?(?:bound|limit) )?"
-    r"(?:annotation )?@\w+(?: annotation)? (?:declared|defined)"
-    r"|(?:which|what) (?:java )?(?:file|class) (?:declares|defines) "
-    r"(?:the )?(?:annotation )?@\w+(?: annotation)?)"
+    rf"(?:where is {_SUBJECT}{_DESCRIPTION}? (?:declared|defined)"
+    rf"|(?:which|what) (?:java )?(?:file|class) (?:declares|defines) {_SUBJECT})"
     r"(?:(?:, | (?:for|as|with) )[\w ]+)?",
     re.I,
 )

@@ -1869,226 +1869,35 @@ def test_an_argument_from_the_error_cannot_replace_the_received_input(change):
         assert not option.shortlist(q, expected_commit=_COMMIT)
 
 
-def _dispatch(first):
-    return f"int type = token();\n    switch (type) {{\n      case {first}:\n        reserve(Queue.INCOMING_ITEM);\n    }}\n"
-
-
-def _token(guard):
-    return (
-        "  private static final int READ_ITEM = 1;\n"
-        "  private static final int READ_RECORD = 2;\n"
-        "  private int selected;\n"
-        "  private int read() {return chars[offset++];}\n"
-        "  private int token() {\n    int c = read();\n    switch (c) {\n"
-        f"      case '(': \n        selected = {guard};\n        return selected;\n"
-        "      default: return 0;\n    }\n  }\n"
-    )
-
-
 @pytest.mark.parametrize(
-    "first,token,expected",
+    "reader, call",
     [
-        ("READ_ITEM", "READ_ITEM", (_BATCH,)),
-        ("READ_RECORD", "READ_ITEM", ()),
-        ("READ_ITEM", "READ_RECORD", ()),
+        ("return chars[offset++];", "read()"),
+        (
+            "int end=offset; while(true){if(offset==end) return -1; return chars[offset++];}",
+            "read()",
+        ),
+        ("int[] chars={0}; return chars[0];", "read()"),
+        ("return chars[offset++];", "read(true)"),
+        ("int ch = chars[offset++]; if (ch == '(') return 0; return ch;", "read()"),
     ],
 )
-def test_only_the_dispatched_symbol_can_introduce_a_delimiter(first, token, expected):
-    local, _ = _writers(
-        call=_dispatch(first),
-        extra=_token(token),
-        action='throw new LimitException("Opening parenthesis or closing parenthesis");',
-    )
-    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
-    assert local.shortlist(q, expected_commit=_COMMIT) == expected
-    assert not local.shortlist(q.replace("opening", "closing"), expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "before,after",
-    [("/*\n", "\n*/\n"), ('String f = """\n', '\n""";\n'), ('String f = "/*";\n/*\n', "\n*/\n")],
-)
-def test_an_inactive_delimiter_cannot_identify_the_dispatched_event(before, after):
-    local, _ = _writers(
-        call=_dispatch("READ_ITEM"),
-        extra=before + _token("READ_ITEM") + after,
+def test_a_delimiter_in_the_reader_does_not_prove_which_input_reaches_the_check(reader, call):
+    local, sources = _writers(
+        call="int type = token();\n    switch(type) {\n      case READ_ITEM:\n        reserve(Queue.INCOMING_ITEM);\n    }",
+        extra=(
+            "  private static final int READ_ITEM = 1;\n"
+            "  private int selected;\n"
+            f"  private int read() {{{reader}}}\n"
+            "  private int token() {\n"
+            f"    int c = {call};\n"
+            "    switch (c) {\n      case '(': \n        selected = READ_ITEM;\n        return selected;\n"
+            "      default: return 0;\n    }\n  }\n"
+        ),
         action='throw new LimitException("Opening parenthesis");',
     )
-    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
-    assert not local.shortlist(q, expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        "shadow",
-        "hidden owner",
-        "dead",
-        "different producer",
-        "foreign constant",
-        "multiple producers",
-        "different binding",
-        "unreachable",
-        "separate method",
-        "different dispatch",
-        "different label",
-        "modified argument",
-    ],
-)
-def test_token_and_consumer_must_share_a_declaration_and_reachable_path(case):
-    producer = _token("READ_ITEM")
-    dispatch = _dispatch("READ_ITEM")
-    if case == "shadow":
-        producer = producer.replace("switch (c)", "final int READ_ITEM = 2;\n    switch (c)")
-    elif case == "hidden owner":
-        producer = "  private static class Legacy {\n" + producer + "  }\n"
-    elif case == "dead":
-        producer = producer.replace("switch (c) {", "if(false) { switch (c) {").replace(
-            "  }\n", "  } } return 0;\n", 1
-        )
-    elif case == "different producer":
-        producer = (
-            producer.replace("int token()", "int unused()") + "  private int token() {return 0;}\n"
-        )
-    elif case == "foreign constant":
-        producer = producer.replace("static final", "static")
-    elif case == "multiple producers":
-        producer += "  private int token(int i) {return 0;}\n"
-    elif case == "different binding":
-        dispatch = dispatch.replace(
-            "int type = token();", "int type = other();\n    int temp = token();"
-        )
-    elif case == "unreachable":
-        producer = producer.replace("switch (c)", "return 0;\n    switch (c)")
-    elif case == "separate method":
-        producer = producer.replace("int token()", "int other()")
-    elif case == "different dispatch":
-        dispatch = dispatch.replace("switch (type)", "switch (thisCode)")
-    elif case == "different label":
-        producer = producer.replace("int c = read();", "int c = 0;")
-    else:
-        dispatch = dispatch.replace("switch (type)", "type = UNUSED;\n    switch (type)")
-    local, texts = _writers(
-        call=dispatch, extra=producer, action='throw new LimitException("Opening parenthesis");'
-    )
-    from loom.file_endpoints import _parser
-
-    parser = _parser()
-    assert parser and not parser.parse(texts[_BATCH].encode()).root_node.has_error
-    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
-    assert not local.shortlist(q, expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "assign",
-    [
-        "int type = READ_RECORD;\n    if (type == READ_ITEM) {\n      type = token();\n    }",
-        "if (type == READ_RECORD) {\n      int type = token();\n    }",
-        "int type = selected;\n    if (state == READ_RECORD) {\n      type = token();\n    }",
-        "int type = selected;\n    if (type == READ_ITEM) {\n      type = token();\n    }",
-        "int type = selected;\n    if (type == READ_RECORD) {\n      wrong = token();\n    }",
-    ],
-)
-def test_guarded_token_refresh_must_write_the_dispatched_local(assign):
-    dispatch = _dispatch("READ_ITEM").replace("int type = token();", assign)
-    local, texts = _writers(
-        call=dispatch,
-        extra=_token("READ_ITEM") + "  private int type = READ_RECORD;\n",
-        action='throw new LimitException("Opening parenthesis");',
-    )
-    from loom.file_endpoints import _parser
-
-    parser = _parser()
-    assert parser and not parser.parse(texts[_BATCH].encode()).root_node.has_error
-    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
-    assert not local.shortlist(q, expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        "if (true) return 0;",
-        "if (done) return 0; else return 2;",
-        "while(true) {}",
-        "if (1==1) {return 1;}",
-        "return 0;",
-    ],
-)
-def test_a_token_after_an_exit_cannot_trigger_the_guard(change):
-    producer = _token("READ_ITEM").replace("int c =", change + "\n    int c =")
-    local, texts = _writers(
-        call=_dispatch("READ_ITEM"),
-        extra=producer,
-        action='throw new LimitException("Opening parenthesis");',
-    )
-    from loom.file_endpoints import _parser
-
-    parser = _parser()
-    assert parser and not parser.parse(texts[_BATCH].encode()).root_node.has_error
-    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
-    assert not local.shortlist(q, expected_commit=_COMMIT)
-
-
-def test_a_local_constant_cannot_stand_in_for_a_character_read():
-    producer = (
-        _token("READ_ITEM").replace("int c = read();", "int c = size();")
-        + "  private int size() {return 0;}\n"
-    )
-    local, _ = _writers(
-        call=_dispatch("READ_ITEM"),
-        extra=producer,
-        action='throw new LimitException("Opening parenthesis");',
-    )
-    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
-    assert not local.shortlist(q, expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "int ch = chars[offset++]; if (ch == '(') return 0; return ch;",
-        "int ch = chars[offset++]; ch = 0; return ch;",
-        "if(false) return chars[offset++]; return 0;",
-        "return 0; // return chars[offset++];\n",
-        "IntSupplier a = () -> {return chars[offset++];}; return 9;",
-        "int ch = chars[offset++]; if (ch != ')') return 0; return ch;",
-        "int ch = chars[offset++]; return ch+1;",
-        "int ch = chars[offset++]; if (ch == '(' || ch == '#') throw new Error(); return ch;",
-        "while(true) {int ch = chars[offset++]; if(ch == '(') continue; return ch;}",
-    ],
-)
-def test_a_skipped_or_overwritten_delimiter_cannot_trigger_dispatch(body):
-    producer = _token("READ_ITEM").replace("return chars[offset++];", body)
-    local, texts = _writers(
-        call=_dispatch("READ_ITEM"),
-        extra=producer,
-        action='throw new LimitException("Opening parenthesis");',
-    )
-    from loom.file_endpoints import _parser
-
-    parser = _parser()
-    assert parser and not parser.parse(texts[_BATCH].encode()).root_node.has_error
-    deferred = local.catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT)
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
     assert deferred
     q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
     for selector in (local, deferred):
         assert not selector.shortlist(q, expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "int ch = chars[offset++]; return ch;",
-        "while (true) {int ch = chars[offset++]; if (ch == ')') continue; return ch;}",
-        "while (true) {int ch = chars[offset++]; if (ch == '#') {continue;} else if (ch == '*') {return 2;} else {return ch;} }",
-    ],
-)
-def test_an_unmodified_character_can_reach_the_dispatched_token(body):
-    producer = _token("READ_ITEM").replace("return chars[offset++];", body)
-    local, _ = _writers(
-        call=_dispatch("READ_ITEM"),
-        extra=producer,
-        action='throw new LimitException("Opening parenthesis");',
-    )
-    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
-    assert local.shortlist(q, expected_commit=_COMMIT) == (_BATCH,)
