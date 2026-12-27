@@ -587,7 +587,7 @@ def test_the_journal_files() -> None:
         "474_sql_views_leave_out_org_layer.sql",
         "475_link_check_labels.sql",
         "476_citation_credits.sql",
-        "470_memory_scope_builds.sql",
+        "477_memory_scope_builds.sql",
     ]
 
 
