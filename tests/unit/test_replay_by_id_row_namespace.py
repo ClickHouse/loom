@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import dataclasses
+import importlib
 import inspect
 import textwrap
 from types import SimpleNamespace
@@ -455,14 +456,22 @@ def test_a_narrowed_token_is_refused_before_the_cache(
     assert len(served.cache_reads) == cache_reads
 
 
+# A function `_FINDS_IT_FOR` lists that looks the id's namespace up only to refuse the
+# call there: (file, function) -> the function its caller answers through once it returns,
+# which drops the namespace the lookup noted. It hands its caller no namespace and a
+# refusal keeps no stored answer, so no stored answer records the namespace it looked up.
+_ONLY_REFUSES_THERE = {("server/memory/app/share.py", "refuse_unwritten"): "_no_live_row"}
+
+
 def _checks_of_the_rows_namespace(op: Operation) -> list[ast.Call]:
     """Each call in the functions that find the namespace of the row `op` acts on that
-    looks the id's namespace up or passes `files_row=True` to its check."""
+    looks the id's namespace up or passes `files_row=True` to its check. A function of
+    `_ONLY_REFUSES_THERE` finds it for no stored answer and is left out."""
     handler = inspect.unwrap(op.handler)
     where = (inspect.getmodule(handler).__name__.replace(".", "/") + ".py", handler.__name__)  # type: ignore[union-attr]
     sources = [_source_that_finds_the_row(op)]
     for (file, finder), callers in _FINDS_IT_FOR.items():
-        if where in callers:
+        if where in callers and (file, finder) not in _ONLY_REFUSES_THERE:
             module = inspect.getmodule(handler)
             assert file == where[0]
             sources.append(inspect.getsource(getattr(module, finder)))
@@ -533,6 +542,45 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
     ):
         unkept = OPERATIONS_BY_NAME[name]
         assert (unkept.row_scoped, unkept.idempotent, unkept.replays) == (True, True, False), name
+
+
+def _function(file: str, name: str) -> Any:
+    """The function `name` of the module in `file`, under its decorators."""
+    module = importlib.import_module(file.removesuffix(".py").replace("/", "."))
+    return inspect.unwrap(getattr(module, name))
+
+
+def _awaits(statement: ast.stmt, name: str) -> bool:
+    """Whether `statement` is a bare `await` of a call to the function `name`."""
+    awaited = statement.value if isinstance(statement, ast.Expr) else None
+    call = awaited.value if isinstance(awaited, ast.Await) else None
+    func = call.func if isinstance(call, ast.Call) else None
+    return name in (getattr(func, "attr", None), getattr(func, "id", None))
+
+
+def test_a_lookup_that_only_refuses_leaves_a_stored_answer_no_namespace() -> None:
+    """Fails when a function of `_ONLY_REFUSES_THERE` returns a value, which could hand
+    its caller the namespace it looked up at another role than the op's own; when a
+    function that awaits it does anything next but answer through the function named
+    beside it; or when that function keeps the namespace the lookup noted, which the
+    stored answer would record for a caller admitted there below the op's role."""
+    for (file, finder), answer in _ONLY_REFUSES_THERE.items():
+        found = ast.parse(textwrap.dedent(inspect.getsource(_function(file, finder))))
+        returned = [node.value for node in ast.walk(found) if isinstance(node, ast.Return)]
+        assert all(value is None for value in returned), finder
+        for caller_file, caller in _FINDS_IT_FOR[(file, finder)]:
+            tree = ast.parse(textwrap.dedent(inspect.getsource(_function(caller_file, caller))))
+            follows = [
+                ast.unparse(block[at + 1]) if at + 1 < len(block) else ""
+                for node in ast.walk(tree)
+                for block in (getattr(node, "body", None), getattr(node, "orelse", None))
+                if isinstance(block, list)
+                for at, statement in enumerate(block)
+                if _awaits(statement, finder)
+            ]
+            assert follows == [f"return {answer}()"], (caller, follows)
+            answered = inspect.getsource(_function(caller_file, answer))
+            assert "request_work.drop_row_namespace()" in answered, (caller, answer)
 
 
 def _stored_with(op: Any, monkeypatch: pytest.MonkeyPatch, note: Any) -> list[str]:
