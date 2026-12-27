@@ -3051,6 +3051,52 @@ async def test_a_changed_shared_fact_cannot_replace_a_rejected_name(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("current", ["active", "conflicted", "duplicate"])
+async def test_an_ordinary_recency_result_survives_reindexing_on_the_next_page(
+    world: SimpleNamespace, current: str
+) -> None:
+    from server.memory.app.retrieval.pool import _recency_backfill
+    from server.memory.store.rows import reemit_version
+    from tests.unit.test_memory_search_service import StubCH, _q
+
+    _hold(world, guide=(HERE,))
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "agent": "a",
+                "user_id": "-",
+                "session_id": "-",
+                "namespace": "ns",
+                "memory_key": "second",
+                "memory_type": "semantic",
+                "content_excerpt": "fact about the second policy",
+                "source_class": "asserted",
+                "distance": 0.2,
+                "tags": [HERE],
+                "status": "active",
+                "version": reemit_version({"version": 42}),
+                "content_sha256": "a" * 64,
+            }
+        ]
+    )
+    q = _q(tags=[HERE], recency_intent=True, recency_pool_weight=0.3)
+    guide, recent = await _recency_backfill(ch, q, world.hits_by_ns["ns"])
+    world.hits_by_ns["ns"] = [
+        replace(guide, source_class="asserted", status="active", content_sha256="b" * 64),
+        replace(recent, rank_score=0.7),
+    ]
+    world.heads["guide"] = {"content_sha256": "b" * 64, "source_class": "asserted"}
+    world.heads["second"] = {"version": 42, "source_class": "asserted", "content_sha256": "a" * 64}
+    first = await handler.handle_memory_search_op(_asked(paging=True, top_k=1))
+    assert _keys(first) == ["guide"] and first.next_page
+    world.heads["second"]["status"] = current
+    after = await handler.handle_memory_search_op(_asked(page=first.next_page, top_k=1))
+    assert _keys(after) == (["second"] if current == "active" else [])
+    assert not after.next_page
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("memory_type", ["semantic", "reflection"])
 async def test_a_continuation_rechecks_the_memory_type_even_without_an_exact_match(
