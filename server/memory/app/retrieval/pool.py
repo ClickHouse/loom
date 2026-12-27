@@ -186,6 +186,7 @@ class SetChunkRow(NamedTuple):
     source_class: str
     verified: bool
     content_sha256: str = ""
+    memory_type: str = ""
 
 
 # the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class and
@@ -289,6 +290,7 @@ def _fold(
                 source_class=row.source_class,
                 verified=row.verified,
                 content_sha256=row.content_sha256,
+                chunk_parent_type=row.memory_type,
                 repeats_unattested_external=None,
             )
         at[target] = len(out)
@@ -462,6 +464,7 @@ async def _set_chunk_rows(
                             str(r.get("source_class") or ""),
                             bool(int(r.get("verified") or 0)),
                             digest,
+                            memory_type,
                         ),
                     )
     return out

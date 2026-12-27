@@ -505,6 +505,19 @@ async def _recheck_named_hits(hits: list[_MemorySearchHit], input: MemorySearchI
                 hit._code_settled = True
 
 
+def _expandable_hits(
+    hits: list[_MemorySearchHit], input: MemorySearchInput
+) -> list[_MemorySearchHit]:
+    """A page need not repeat the original request for IDs alone. An empty
+    excerpt below the floor must stay empty even if the page asks for text."""
+    ids_only = _floor_mode(input) == "ids_only"
+    return [
+        hit
+        for hit in hits
+        if not hit.score_components.get("below_floor") or (not ids_only and hit.content_excerpt)
+    ]
+
+
 async def _shape_page_hits(
     hits: list[_MemorySearchHit], input: MemorySearchInput, *, ranked: bool = False
 ) -> tuple[int, int, int]:
@@ -514,21 +527,16 @@ async def _shape_page_hits(
     # A parked page was serialised without tags unless the first call asked; fill on this
     # call's own switch.
     await _fill_hit_tags(hits, input)
+    allowed = _expandable_hits(hits, input)
     if ranked and input.bodies in ("unit", "source"):
         # A key on its own cannot identify the writer of a stored body.
         expandable = [
-            h
-            for h in hits
-            if h.governed
-            or (
-                (is_shared_row(h) or h._row_identity is not None)
-                and not (_floor_mode(input) == "ids_only" and h.score_components.get("below_floor"))
-            )
+            h for h in allowed if h.governed or is_shared_row(h) or h._row_identity is not None
         ]
         unit_counts = await _expand_unit_bodies(expandable, input, checked_page=True)
         await _expand_source_bodies(expandable, input)
     else:
-        unit_counts = await _expand_unit_bodies([h for h in hits if h.governed], input)
+        unit_counts = await _expand_unit_bodies([h for h in allowed if h.governed], input)
     # A fact or anchor row parked without its tags (by the previous build) cannot be told
     # from a decision or a constraint, so only `none` reaches it.
     _apply_bodies([h for h in hits if _shaped_on_a_page(h, input)], input)
@@ -1051,10 +1059,7 @@ async def _shape_final_hits(
     namespaces = ctx.namespaces
     actual_work = ctx.actual_work
     _clock = ctx.clock
-    # An ID-only hit must stay empty through both the unit and evidence reads.
-    expandable = final_hits
-    if _floor_mode(input) == "ids_only":
-        expandable = [h for h in final_hits if not h.score_components.get("below_floor")]
+    expandable = _expandable_hits(final_hits, input)
     _unit_bodies = await _expand_unit_bodies(
         expandable, input, prefer_entities=list(ctx.effective_entity_filter)
     )

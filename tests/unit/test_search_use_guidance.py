@@ -458,6 +458,108 @@ async def test_key_match_superseded_hit_survives_a_handle_only_continuation(
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
 
 
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_page_checks_the_parent_without_giving_its_approval_to_a_passage(
+    monkeypatch, postgres
+):
+    async def heads(keys):
+        return {_KEY: _head(memory_type="semantic")}
+
+    async def states(org, rows):
+        return ["not_applicable"] * len(rows)
+
+    monkeypatch.setattr(guidance.pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "guidance_code_states", states)
+    monkeypatch.setattr(guidance, "guidance_source_states", states)
+    # A passage ranked above the fact already in the pool. The fact keeps its
+    # own type and digest, while the excerpt comes from the passage.
+    hit = _hit()
+    hit._row_chunk = ("a", "u", 1, "b" * 64)
+    hit.content_excerpt = "the matching passage"
+    hit.score_components = {"folded_lift": 1.0, "folded_chunks": 1.0}
+    hit.verified = True
+    hit.source_class = "asserted"
+    hit.status = "active"
+    (first,) = await guidance.attach_search_guidance(_INPUT, [hit])
+    assert first._guidance_content_sha256 == "a" * 64
+    saved = search_pages.unparked(search_pages.parked_row(first))
+    assert saved is not None
+    (page,) = await guidance.attach_search_guidance(_INPUT, [saved], parked=True)
+    for shown in (first, page):
+        assert shown.use_guidance.review == "unknown"
+        assert shown.use_guidance.next_step == "validate_lead"
+        assert shown._row_chunk == hit._row_chunk
+
+
+@pytest.mark.parametrize("later_type", ["semantic", "reflection"])
+@pytest.mark.parametrize("source", [True, False])
+async def test_a_folded_passage_remembers_the_type_even_when_the_head_read_failed(
+    monkeypatch, later_type, source
+):
+    import json
+
+    from server.memory.app.retrieval import pool
+    from server.memory.app.search import payload
+    from server.memory.app.search.vector_legs import _stamp_row_fields
+    from server.memory.app.set_chunks import set_chunk_identities
+    from server.memory.domain.search_types import SearchHit, row_key_of
+
+    key = _KEY[-1]
+    body = "The deployment notes for this service. " * 80
+    idx, sha = min(set_chunk_identities(body, "semantic", key))
+    chunk = SearchHit(
+        memory_key=f"chunk:memory.set:{key}:{idx}",
+        memory_type="episodic",
+        source="chunk",
+        identity=("a", "u", "s"),
+        parent_memory_key=key,
+        content_excerpt="the matching passage",
+        chunk_sha256=sha,
+        distance=0.1,
+    )
+
+    async def found():
+        row = dict(
+            agent="a",
+            user_id="u",
+            session_id="s",
+            memory_key=key,
+            version=42,
+            tags=[],
+            source_class="asserted",
+        )
+        values = {row_key_of("n", row): (json.dumps(body), "semantic")}
+        return pool.SetRows(frozenset({("a", "u", key)}), [row], values)
+
+    rows = await pool._set_chunk_rows(None, _INPUT, [chunk], found())
+    (leg,) = pool.fold_set_chunks([chunk], rows)
+    hit = _stamp_row_fields(leg, _hit())
+    hit.memory_type, hit.source_class = leg.memory_type, leg.source_class
+    hit.content_excerpt, hit.score_components = leg.content_excerpt, leg.score_components
+    assert hit._chunk_typed and hit._row_content_sha256 == leg.content_sha256
+
+    async def passages(hits, input):
+        return {
+            payload.memory_name(hit, "n"): payload._Passage(
+                "e", "A separate receipt", (0, 0), "external"
+            )
+        }
+
+    async def heads(keys):
+        return {_KEY: _head(memory_type=later_type, version=43, content_sha256=leg.content_sha256)}
+
+    # The optional guidance read returned no head before the reply was cut.
+    if source:
+        monkeypatch.setattr(payload, "_source_passages", passages)
+        await payload._expand_source_bodies([hit], _INPUT.model_copy(update={"bodies": "source"}))
+        assert hit.content_excerpt == "A separate receipt"
+    saved = search_pages.unparked(search_pages.parked_row(hit))
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    page = await guidance.attach_search_guidance(_INPUT, [saved], parked=True)
+    assert page == ([saved] if later_type == "semantic" else [])
+
+
 async def test_previous_build_cursor_cannot_give_folded_passage_parent_approval(monkeypatch):
     async def heads(keys):
         return {_KEY: _head()}

@@ -180,7 +180,7 @@ def _memory_evidence(
             # A search can serve the whole value behind an episodic chunk.
             # The status and type belong to the memory that supplied it.
             hit._row_fact = (
-                str(row.get("memory_type") or ""),
+                hit._row_fact[0] if hit._row_fact else str(row.get("memory_type") or ""),
                 str(row.get("status") or ""),
                 hit.source_class,
                 hit.verified,
@@ -199,7 +199,9 @@ def _memory_evidence(
                     continue
             if (
                 named
-                and hit.verified
+                # A passage is unverified. Its match by name can still
+                # depend on the verification of the underlying fact.
+                and (hit._row_fact[3] if hit._row_fact else hit.verified)
                 and is_content_hash(digest)
                 and not attests(
                     row.get("verified_by"), hash_text(row.get("verified_sha256")), digest
@@ -672,12 +674,12 @@ async def _guidance_states(
     usable: dict[int, dict[str, Any]],
     marking: Coroutine[Any, Any, dict[int, Mark]],
     *,
+    code_rows: dict[int, dict[str, Any]],
     timeout_s: float,
 ) -> tuple[dict[int, str], dict[int, str], dict[int, EventFlag | None], dict[int, Mark]]:
-    """hit index -> the code state, the source state and the event flag of each `usable`
-    hit, and the dispute marks `marking` reads. Off Postgres, the row in `usable` of each
-    procedural hit in `keys` gets its `procedure_fields`; a shared copy's row gets none."""
-    if usable:
+    """Look up code state for the named passages too. Only a hit showing
+    the fact itself can use that fact's review, events and procedure fields."""
+    if code_rows:
         eligible = list(usable.values())
         # A procedural hit's fields are read apart from its head, which leaves out the
         # stored body they come from; the heads Postgres serves carry them.
@@ -692,7 +694,12 @@ async def _guidance_states(
         )
         # The event read bounds and catches itself: it never fails the others.
         code_states, source_states, flags, marks, fields = await asyncio.gather(
-            _evidence_states(guidance_code_states(input.org, eligible), usable, timeout_s, "code"),
+            _evidence_states(
+                guidance_code_states(input.org, list(code_rows.values())),
+                code_rows,
+                timeout_s,
+                "code",
+            ),
             _evidence_states(
                 guidance_source_states(input.org, eligible), usable, timeout_s, "source"
             ),
@@ -784,6 +791,8 @@ async def attach_search_guidance(
         for i, row in evidence.items()
         if not hits[i]._chunk_typed
         and hits[i]._row_chunk is None
+        # A saved source passage names its fact for the head check alone.
+        and hits[i]._row_fact is None
         and (not parked or hits[i]._guidance_content_sha256)
         # Review is the head's: it applies only to the body this hit served.
         and (parked or _served_the_head(hits[i], row))
@@ -800,8 +809,17 @@ async def attach_search_guidance(
             timeout_s=timeout_s,
         )
     )
+    code_rows = dict(usable)
+    if parked:
+        # A named passage can lose its priority on a code change. Check
+        # the fact's code links without lending the passage its review.
+        code_rows.update(
+            (i, row)
+            for i, row in evidence.items()
+            if i not in denied and hits[i].score_components.get("named_match")
+        )
     code_states, source_states, event_flags, marks = await _guidance_states(
-        input, hits, keys, usable, marking, timeout_s=timeout_s
+        input, hits, keys, usable, marking, code_rows=code_rows, timeout_s=timeout_s
     )
     trust, _ = await asyncio.gather(trusting, protecting)
     kept = []
@@ -830,8 +848,9 @@ async def attach_search_guidance(
             )
             if parked:
                 _relink_parked(hit, hit.use_guidance)
+                code_row = code_rows.get(i, row)
                 if hit.score_components.get("named_match") and demote_for_code(
-                    row | {"sha": hash_text(row.get("content_sha256"))}, hit.code_state
+                    code_row | {"sha": hash_text(code_row.get("content_sha256"))}, hit.code_state
                 ):
                     hit._code_settled = True
             if i in authorized:
