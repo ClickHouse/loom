@@ -578,7 +578,7 @@ def test_the_journal_files() -> None:
         "466_task_per_item.sql",
         "467_collection_per_item_limits.sql",
         "468_question_readers.sql",
-        "468_citation_credits.sql",
+        "469_citation_credits.sql",
     ]
 
 
