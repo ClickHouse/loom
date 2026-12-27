@@ -344,3 +344,97 @@ def test_numbered_interface_declarations_also_compete_for_the_name(path, second)
     assert local is not None
     assert not local.shortlist(_QUERY, expected_commit=_SHA)
     assert not catalog.source_paths_for(_QUERY, expected_commit=_SHA)
+
+
+_IDENTITY_QUESTION = "How does Relay's signature keep the exact type of a message I give it?"
+_BINDING = "Can you trace the default type argument back to its definition that permits extra fields of type number?"
+
+
+def _decision(q: str, ok: bool) -> None:
+    src = {_FIRST: _GATE, _SECOND: _PACKET}
+    catalog = _listing(_rows())
+    local = catalog.with_sources(src, expected_commit=_SHA)
+    lazy = catalog.defer_sources(lambda *_: src, expected_commit=_SHA)
+    assert local and lazy
+    if ok:
+        assert catalog.source_paths_for(q, expected_commit=_SHA)
+    for pick in (local.shortlist, lazy.shortlist):
+        assert not pick(q, expected_commit="f" * 40)
+        assert pick(q, expected_commit=_SHA) == ((_FIRST, _SECOND) if ok else ())
+
+
+@pytest.mark.parametrize(
+    "trace",
+    [
+        _BINDING,
+        _BINDING.replace("Can you ", "Could you please "),
+        _BINDING.replace("Can you trace the", "Follow its").replace("back to", "to"),
+        _BINDING.replace("Can you trace the", "I'd like to follow Relay’s"),
+        _BINDING.replace("Can you trace the", "Please trace its").replace(
+            "fields of type number", "properties whose values have type number"
+        ),
+    ],
+)
+@pytest.mark.parametrize("reversed_order", [True, False])
+def test_signature_and_trace_bind_independently_of_presentation(trace, reversed_order):
+    parts = (_IDENTITY_QUESTION, trace)
+    _decision(" ".join(reversed(parts) if reversed_order else parts), True)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Why does the default signature of Relay preserve the message type I supply?",
+        "How does the TypeScript call signature for Relay retain the message's original type?",
+        "How does Relay’s signature return the precise type of the message I pass to it?",
+        "How does the Relay signature preserve the concrete type of my message?",
+        "Why does the Relay signature keep the original message type that I give it?",
+    ],
+)
+def test_preserving_the_argument_binds_to_the_parameter(question):
+    _decision(question + " " + _BINDING, True)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("give it", "receive"),
+        ("give it", "return"),
+        ("give it", "give Packet"),
+        ("message", "payload"),
+        ("signature", "other signature"),
+        ("Can you trace", "Can you skip"),
+        ("Can you trace", "Can you not trace"),
+        ("trace the", "trace Example's"),
+        ("the default", "the second default"),
+        ("back to", "back from"),
+        ("type number", "type string"),
+        ("fields of", "keys of"),
+        ("extra", "required"),
+        ("permits", "rejects"),
+        ("keep", "replace"),
+        ("definition", "usage"),
+        ("Can you", "Can you also compare Output and"),
+        ("Relay's", "Packet’s"),
+    ],
+)
+def test_other_requests_cannot_reuse_the_same_signature(a, b):
+    pair = _IDENTITY_QUESTION + " " + _BINDING
+    assert a in pair
+    _decision(pair.replace(a, b), False)
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _IDENTITY_QUESTION,
+        _BINDING,
+        _IDENTITY_QUESTION + " " + _BINDING + " Which tests verify this?",
+        _IDENTITY_QUESTION + " " + _BINDING + " I need the initializer too.",
+        _IDENTITY_QUESTION + " " + _IDENTITY_QUESTION,
+        _BINDING + " " + _BINDING,
+        _BINDING.replace("the default", "my default"),
+    ],
+)
+def test_every_request_must_be_bound_to_the_same_interface(q):
+    _decision(q, False)
