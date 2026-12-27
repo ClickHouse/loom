@@ -116,7 +116,7 @@ async def test_a_run_row_whose_subject_is_no_object_answers_no_hash(
     caller: dict[str, set[str]], subject: str
 ) -> None:
     """Its source cannot be read from it, so the subject is withheld whole, to a reader
-    of every namespace too."""
+    of its source too."""
     row = _stored(RUN_EVENT, RUN).model_copy(update={"subject": subject})
     caller["reads"].add("board")
     assert await _answered(row) == (False, "")

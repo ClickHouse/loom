@@ -5030,9 +5030,10 @@ and request id. Every memory write leaves a hash-only row; ops that declare `aud
 leave one per successful call. An op whose input carries a credential (a tracker source's
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
 the audit log outlives the source, the repository and every erasure. `audit.list` answers a
-row's `row_hash` beside the subject it covers, or beside that subject without its labels
-alone: a row whose answered subject leaves a name, a count or an error's text out answers
-`row_hash` as `''` ([the row](../features/observability/audit.md#the-row)).
+row's `row_hash` beside the subject it covers, or beside that subject without the labels of
+the rows it names (`row_labels`) alone: a row whose answered subject leaves a name, a count
+or an error's text out answers `row_hash` as `''`
+([the row](../features/observability/audit.md#the-row)).
 
 The `audit_verifier` worker recomputes the hash of every row once its window has
 closed, oldest window first under a durable watermark, and seals closed windows into

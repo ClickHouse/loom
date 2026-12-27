@@ -23378,16 +23378,17 @@ in ClickHouse as before.
      and in `policy.check`. On N two such calls that differ only in those lists or in
      undeclared arguments are one call to such a leaf, and for a call left with no
      `_sha256` the leaf does not hold (`skipped: args reference unresolved`), as rule 712
-     says; for a call that sends such a list, such a leaf matches only the rows of the
-     build that judges the call, until every replica runs N and the leaf's window has
-     passed. N's audit row of either op keeps `default_label`, `preferred_namespaces` and
-     `assistant_default_namespaces` as how many namespaces each names, null for one the
-     call leaves out; N-1's keeps each as `{"chars": <n>}`, the length of the list's JSON.
-     The dashboard's Audit log words the row from other keys and shows either form in the
-     row's details. Each build writes its own rows and no build rewrites one, so a row N-1
-     wrote keeps the length or the digest, which cover the names: an audit row for as long
-     as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it, forever at its default of 0, and a
-     ledger row for the window of rule 712. Rolled back, N-1 writes both again
+     says; for a call that sends such a list or an undeclared argument, such a leaf
+     matches only the rows of the build that judges the call, until every replica runs N
+     and the leaf's window has passed. N's audit row of either op keeps `default_label`,
+     `preferred_namespaces` and `assistant_default_namespaces` as how many namespaces each
+     names, null for one the call leaves out; N-1's keeps each as `{"chars": <n>}`, the
+     length of the list's JSON. The dashboard's Audit log words the row from other keys
+     and shows either form in the row's details. Each build writes its own rows and no
+     build rewrites one, so a row N-1 wrote keeps the length or the digest, which cover
+     the names: an audit row for as long as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it,
+     forever at its default of 0, and a ledger row for the window of rule 712. Rolled
+     back, N-1 writes both again
      ([audit](../features/observability/audit.md#what-leaves-an-audit-row)).
      `tests/unit/test_ledger_keyed_args.py` and
      `tests/unit/test_attribution_optout_change.py` check N's side; the mixed-version gate
