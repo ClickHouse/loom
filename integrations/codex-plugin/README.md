@@ -81,7 +81,7 @@ gate chooses a Python interpreter without starting it. At session start the plug
 to remove most temporary state untouched for a day; it can remain longer, especially
 when no new session starts. A queued write whose process stopped before sending it stays
 until you replay or delete it, an `observe.record` or `cost.record_turns` that got no
-answer waits in an owner-only spool file, never sent after 24 hours and removed from
+answer, a 5xx to send again or a 2xx that cannot be read waits in an owner-only spool file, never sent after 24 hours and removed from
 disk soon after, and is posted again once the server answers (`loom doctor --client`
 shows it), and the code hook's record of the reads and searches it checked stays until
 the server has stored it, at most seven days. The `loom-status`

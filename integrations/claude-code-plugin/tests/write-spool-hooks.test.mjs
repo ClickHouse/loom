@@ -662,24 +662,29 @@ test("a usage write answered 200 starts a replayer only when the server recorded
   }
 });
 
-test("a usage write whose 200 is cut off is spooled under its key, and starts no replayer", async () => {
-  const box = sandbox();
-  const loom = await standIn({ cut: ["cost.record_turns"] });
-  try {
-    await stop(box, loom.url);
-    const [sent] = loom.ofOp("cost.record_turns");
-    assert.ok(sent.body.turns.length, "the hook posted its usage");
-    assert.deepEqual(
-      spooled(box).map((l) => [l.op, l.key]),
-      [["cost.record_turns", sent.key]],
-    );
-    assert.deepEqual(
-      fs.readdirSync(box.tmp).filter((f) => f.startsWith("loom-write-spool-replayed-")),
-      [],
-    );
-  } finally {
-    await loom.close();
-    cleanup(box);
+test("a write whose 200 is cut off is spooled under its key, and starts no replayer", async () => {
+  for (const [op, hook] of [
+    ["cost.record_turns", stop],
+    ["observe.record", capture],
+  ]) {
+    const box = sandbox();
+    const loom = await standIn({ cut: [op] });
+    try {
+      await hook(box, loom.url);
+      const [sent] = loom.ofOp(op);
+      assert.ok(sent, `the hook posted its ${op}`);
+      assert.deepEqual(
+        spooled(box).map((l) => [l.op, l.key]),
+        [[op, sent.key]],
+      );
+      assert.deepEqual(
+        fs.readdirSync(box.tmp).filter((f) => f.startsWith("loom-write-spool-replayed-")),
+        [],
+      );
+    } finally {
+      await loom.close();
+      cleanup(box);
+    }
   }
 });
 

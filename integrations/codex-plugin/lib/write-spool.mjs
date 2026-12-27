@@ -1,5 +1,6 @@
-// The write spool: a fire-and-forget write the server never answered (a
-// refused connection, or no answer inside the request bound) waits here in
+// The write spool: a fire-and-forget write with no answer that settles it (a
+// refused connection, no answer inside the request bound, a 5xx to send again,
+// a 2xx that cannot be read: `spoolable`, `writeOutcome`) waits here in
 // $TMPDIR and is posted again later, with the Idempotency-Key it was first
 // sent with, so a write the server committed whose answer was lost is not
 // stored twice. Only the ops in SPOOLED_OPS opt in.
@@ -458,10 +459,12 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   return out;
 }
 
-/** What the 2xx answer `res` to a write says of it: "sent"; for a usage write that
- *  sent turns, "unrecorded" when its insert failed (`recorded: 0`), and "keep" when no
- *  count can be read (a body cut off after the 200), since it may be that failure. */
+/** What the 2xx answer `res` to a write says of it: "sent"; "keep" when its body is
+ *  not a JSON object (cut off, or a proxy's page: the server may not have the write);
+ *  for a usage write that sent turns, "unrecorded" when its insert failed
+ *  (`recorded: 0`), and "keep" when it has no count, since it may be that failure. */
 export function writeOutcome(res, { op, body }) {
+  if (outcomeOf(res) !== "ok") return "keep";
   if (op !== "cost.record_turns" || !body?.turns?.length) return "sent";
   if (!Number.isInteger(res.body?.recorded)) return "keep";
   return res.body.recorded === 0 ? "unrecorded" : "sent";

@@ -1342,6 +1342,18 @@ test("a usage write answered 200 with nothing recorded counts as a drop, and the
     assert.equal(spoolBacklog({ tmp, now }).drops.refused, 1);
   }));
 
+test("a 200 whose body is no JSON object ends no line, and stops the pass", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const ws = [0, 1].map((i) => write({ ts_ms: now - 2000 + i }));
+    for (const w of ws) appendWrite(w, { tmp, now });
+    const s = server(() => ({ status: 200, body: null }));
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+    assert.equal(s.calls.length, 1);
+    assert.deepEqual([out.sent, out.kept], [0, 2]);
+    assert.deepEqual(keys(tmp), ws.map((w) => w.key));
+  }));
+
 test("a usage write whose 200 has no count that can be read waits under its key, and so do the lines behind it", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();

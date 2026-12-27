@@ -1413,10 +1413,9 @@ function spoolInflight() {
  *
  * An op in SPOOLED_OPS sent with a token that has a jti carries an
  * Idempotency-Key, and a request that got no answer (spoolable: refused or
- * unreachable, or past its bound, or cut off by the process's exit), or a usage
- * write whose 2xx answer has no count that can be read (`writeOutcome`), is kept in
- * the write spool with the headers it was sent with, to be posted again with
- * the same key. The bound, the exit timer and the hook's wait do not change.
+ * unreachable, or past its bound, or cut off by the process's exit), or one
+ * whose 2xx answer cannot be read (`writeOutcome`), is kept in the write spool
+ * with the headers it was sent with, to be posted again with the same key. The bound, the exit timer and the hook's wait do not change.
  */
 export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } = {}) {
   const bearer = token || resolveToken();

@@ -601,7 +601,8 @@ each script themselves.
 An `observe.record` or `cost.record_turns` request that gets no answer (the
 connection is refused or unreachable, the bound passes first, the hook process
 exits first, or a proxy in front of a stopped server answers 502, 503 or 504
-with no Loom error), or a 5xx the server marks retryable, is kept for a replay:
+with no Loom error), a 5xx the server marks retryable, or a 2xx whose body cannot be
+read (cut off, or the page of a proxy) is kept for a replay:
 the hook appends it to an owner-only spool file in the temporary directory,
 `loom-write-spool-<hash>.writes.jsonl`, one for each server and token. A line
 holds the body as sent, redacted before it left the hook, and the headers except
@@ -617,8 +618,8 @@ usually at the next append. A detached
 answer is stored once. It stops at the first answer that says to retry, which
 includes a server configuration it has not finished, and keeps the rest. A write
 the server refuses for good is dropped. So is a usage write it answers without
-recording, which also ends the replay. A usage write whose answer was cut off
-before its count waits for the next replay. A replay also drops every write it took
+recording, which also ends the replay. A write whose 2xx
+answer cannot be read waits for the next replay. A replay also drops every write it took
 of this server and token whose session is off the record, one it did not post
 included. A write whose cited run the server does not know is sent once
 more without the citation. A usage write waits while `LOOM_USAGE` is off. A write
