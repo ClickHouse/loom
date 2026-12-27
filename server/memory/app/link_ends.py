@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Iterable
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import label_scope
+from server.core import ch_params, label_scope
 from server.core.background import gather_or_cancel
 from server.core.ch import decision_reads, get_client
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX, digest_key
@@ -47,15 +47,13 @@ async def withheld_digests(org: str, namespace: str, keys: Iterable[str]) -> set
         return set()
     from server.memory.store.summary_pages import verified_summary_page
 
-    params: dict[str, Any] = {"org": org, "sessions": sorted(sessions)}
+    # A page of links names thousands of sessions: bound in as many parameters as fit a form
+    # field each.
+    named_sessions, bound = ch_params.one_of("session_id", sorted(sessions), "sessions")
+    params: dict[str, Any] = {"org": org, **bound}
     # The digests hold no label column: the namespace's names alone, and the rows they repeat.
     key = label_scope.key_sql(await label_scope.scope(org, [namespace]), params)
-    where = [
-        key,
-        "org = {org:String}",
-        "tombstoned_at IS NULL",
-        "session_id IN {sessions:Array(String)}",
-    ]
+    where = [key, "org = {org:String}", "tombstoned_at IS NULL", named_sessions]
     with decision_reads():
         served = await verified_summary_page(
             get_client(),

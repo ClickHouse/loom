@@ -995,7 +995,8 @@ async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
-    from server.memory.store import reads
+    from server.memory.app import link_ends
+    from server.memory.store import operator_edges, reads
 
     # memory.keys' one read of the namespace, and the write fence's reads before an insert:
     # the versions above, then the column hashes of a copy and the row it copies
@@ -1005,6 +1006,15 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.hidden_keys(ORG, NS, ["k1", "k2"], ch=ch)
     parents = [M.WriterKey(AGENT, "-", "k1"), M.WriterKey(AGENT, "u1", "k2")]
     await M.withheld_writer_keys(ORG, NS, parents, ch=ch)
+    # the check of the session digests the links of an export page or of memory.backlinks
+    # name: the latest digest of each session
+    await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"])
+    # memory.backlinks' links into and out of a key: a first page, and one past a cursor
+    for direction in ("in", "out"):
+        for after in (None, ("2026-01-01 00:00:00", "k2", "supports")):
+            await operator_edges.key_links(
+                ORG, NS, "k1", direction=direction, limit=10, after=after, ch=ch
+            )
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)

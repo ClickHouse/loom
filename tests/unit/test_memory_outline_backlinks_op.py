@@ -182,14 +182,14 @@ async def test_backlinks_reads_the_six_inverse_sources(
                 {"version": 2, "status": "superseded", "created_at": "2026-09-12 08:00:00"},
             ],
             "has(derived_from, {k:String})": [{"session_id": "ns:s3", "d": "2025-09-03 00:00:00"}],
-            "AND to_key = {k:String}": [
+            "AND to_key = {key:String}": [
                 {
                     "memory_key": "user_new_pref",
                     "relation": "supersedes",
                     "created_at": "2026-09-13",
                 }
             ],
-            "AND from_key = {k:String}": [
+            "AND from_key = {key:String}": [
                 {
                     "memory_key": "user_old_pref",
                     "relation": "derived_from",
@@ -214,8 +214,9 @@ async def test_backlinks_reads_the_six_inverse_sources(
         out.links_in[0].memory_key == "user_new_pref" and out.links_in[0].relation == "supersedes"
     )
     assert out.links_out[0].relation == "derived_from"
-    # Both ends of every link are checked at once: this key and the other.
-    assert link_ends_asked == [{"user_pref", "user_new_pref", "user_old_pref"}]
+    # The key is checked first, then the other end of each list's links.
+    assert link_ends_asked[0] == {"user_pref"}
+    assert sorted(map(sorted, link_ends_asked[1:])) == [["user_new_pref"], ["user_old_pref"]]
     assert out.evidence_count == 4
     assert out.related[0].shared_entities == ["parish", "ottawa"]
     # each related key names the strictest class of its rows, one with no row reads as copied
@@ -227,7 +228,7 @@ async def test_backlinks_reads_the_six_inverse_sources(
     assert "org = {org:String} AND namespace = {ns:String}" in keys_sql
     # every version of the key, a replaced one too: the history, with no `FINAL`
     assert "FROM loom.memory_versions" in keys_sql and "FINAL" not in keys_sql
-    assert all(p.get("k") == "user_pref" for sql, p in ch.calls if sql != keys_sql)
+    assert all("user_pref" in (p.get("k"), p.get("key")) for sql, p in ch.calls if sql != keys_sql)
     # The link tables are ReplacingMergeTree(created_at): a tombstoned link is a
     # newer version of the same key, so the reads take the latest version only.
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
@@ -456,8 +457,8 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
 
     ch = _RoutedCH(
         {
-            "AND to_key = {k:String}": [link("secret"), link("plan")],
-            "AND from_key = {k:String}": [link("summary:s9"), link("notes")],
+            "AND to_key = {key:String}": [link("secret"), link("plan")],
+            "AND from_key = {key:String}": [link("summary:s9"), link("notes")],
             "loom.memory_versions": [{"version": 1, "status": "active"}],
             "loom.memory_belief_sources": [{"c": 2}],
         }
@@ -471,15 +472,62 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
     assert [e.memory_key for e in out.links_in] == ["plan"]
     assert [e.memory_key for e in out.links_out] == ["notes"]
     assert (out.found, out.dependents_total, out.evidence_count) == (True, 3, 2)
-    # A key whose rows the caller does not read answers as a key nothing names, with or
-    # without links, and nothing past its links is read.
+    # A key whose rows the caller does not read answers as a key nothing names, whatever
+    # links it has: it is checked first, and nothing is read past that check.
     unserved.add("user_pref")
     ch.calls.clear()
+    asked.clear()
     assert await cur.handle_memory_backlinks(inp) == MemoryBacklinksOutput(memory_key="user_pref")
-    assert all("loom.operator_edges" in sql for sql, _ in ch.calls)
-    ch.by_table["AND to_key = {k:String}"] = ch.by_table["AND from_key = {k:String}"] = []
-    assert await cur.handle_memory_backlinks(inp) == MemoryBacklinksOutput(memory_key="user_pref")
-    assert asked[-1] == {"user_pref"}
+    assert ch.calls == [] and asked == [{"user_pref"}]
+
+
+async def test_backlinks_read_on_past_the_links_they_leave_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a list of links is cut at `limit` before the links left out are dropped:
+    a reader whose label scope hides the newest links of a key would get fewer than
+    `limit`, or none, though it reads older ones, and the length of a list would count the
+    hidden links among the newest."""
+    from server.memory.store import operator_edges
+
+    def link(key: str, day: int) -> dict[str, Any]:
+        at = f"2026-09-{day:02} 08:00:00"
+        return {"memory_key": key, "relation": "supports", "created_at": at}
+
+    # Newest first, as `key_links` answers.
+    stored = {
+        "in": [link("secret1", 14), link("secret2", 13), link("secret3", 12), link("plan", 11)]
+        + [link("older", 10)],
+        "out": [link("secret4", 14), link("notes", 9)],
+    }
+    reads: list[tuple[str, Any, int]] = []
+
+    async def key_links(
+        _org: str, _ns: str, key: str, *, direction: str, limit: int, after: Any, ch: Any
+    ) -> list[dict[str, Any]]:
+        assert key == "k"
+        reads.append((direction, after, limit))
+        return [r for r in stored[direction] if after is None or cur._link_at(r) < after][:limit]
+
+    async def unserved_ends(_org: str, _ns: str, keys: Any) -> set[str]:
+        return {k for k in keys if k.startswith("secret")}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _RoutedCH({}))
+    monkeypatch.setattr(operator_edges, "key_links", key_links)
+    monkeypatch.setattr(cur, "unserved_ends", unserved_ends)
+    out = await cur.handle_memory_backlinks(
+        MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="k", limit=1)
+    )
+    assert [e.memory_key for e in out.links_in] == ["plan"]
+    assert [e.memory_key for e in out.links_out] == ["notes"]
+    # Each list reads one past its limit, then on from the last link it read, twice as
+    # many, until it holds one past its limit or its links end.
+    assert sorted(reads, key=lambda r: r[0]) == [
+        ("in", None, 2),
+        ("in", ("2026-09-13 08:00:00", "secret2", "supports"), 4),
+        ("out", None, 2),
+        ("out", ("2026-09-09 08:00:00", "notes", "supports"), 4),
+    ]
 
 
 async def test_backlinks_refuse_a_request_bound_below_the_namespace(

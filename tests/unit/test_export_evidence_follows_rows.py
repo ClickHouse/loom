@@ -16,17 +16,18 @@ before any read."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import label_scope
+from server.core import ch_params, label_scope
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
-from server.memory.app import chunk_links, evidence_transfer, link_ends
+from server.memory.app import chunk_links, evidence_transfer, filled_pages, link_ends
 from server.memory.store import HiddenKeys, operator_edges, reads, summary_sources
 from server.observability import audit
 from tests.unit.ch_fake import RecordingCH
@@ -255,12 +256,12 @@ async def test_a_page_short_of_its_limit_after_its_scan_budget_is_refused(
     which would count the links it left out."""
     stored = [_edge(f"k{i}", "secret") for i in range(6)] + [_edge("z", "b")]
     monkeypatch.setattr(operator_edges, "list_live", _listing(stored))
-    monkeypatch.setattr(evidence_transfer, "_PAGE_SCAN_MAX", 6)
+    monkeypatch.setattr(filled_pages, "_PAGE_SCAN_MAX", 6)
     with pytest.raises(BackendUnavailableError):
         await _edge_pages(1)
     # Two links, then four, and the budget is spent.
     assert hidden == [{"k0", "k1", "secret"}, {"k2", "k3", "k4", "k5", "secret"}]
-    monkeypatch.setattr(evidence_transfer, "_PAGE_SCAN_MAX", 7)
+    monkeypatch.setattr(filled_pages, "_PAGE_SCAN_MAX", 7)
     assert await _edge_pages(1) == [([("z", "b")], None)]
 
 
@@ -350,6 +351,31 @@ async def test_a_link_to_a_row_keyed_like_a_session_digest_follows_the_row(
     # Both ends are read as rows and as digests, the two reads side by side.
     assert asked == [["s9", "weekly"]]
     assert hidden == [{"summary:weekly", "summary:s9", "plan"}]
+
+
+async def test_the_sessions_a_page_of_links_names_are_bound_a_form_field_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, scope: None
+) -> None:
+    """Fails when the sessions of a page's digest keys are bound in one parameter: the digest
+    chain links each session to the next, so a page names thousands, past the bytes
+    ClickHouse takes in one form field, and it would refuse the read."""
+    sessions = [str(uuid.UUID(int=i)) for i in range(4_000)]
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            asked.append((sql, params))
+            return []
+
+    monkeypatch.setattr(link_ends, "get_client", lambda: _CH())
+    keys = [f"summary:{s}" for s in sessions]
+    # No session has a digest: every link to one is left out.
+    assert await link_ends.withheld_digests("o", "team", keys) == set(keys)
+    [(sql, params)] = asked
+    bound = {name: part for name, part in params.items() if name.startswith("sessions")}
+    assert len(bound) > 1 and all(ch_params.fits(part) for part in bound.values())
+    assert [s for part in bound.values() for s in part] == sorted(sessions)
+    assert all(f"{{{name}:Array(String)}}" in sql for name in bound)
 
 
 def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[str, Any]:

@@ -2,7 +2,9 @@
 authors survive a merge side by side, every read answers an edge once, live while any
 author's row is, and `other_authors` counts the live rows of the caller's namespace only.
 A listing of one author's own edges answers the edges that author's row holds live, with
-that row's fields, and the export answers it for the calling token's subject.
+that row's fields, and the export answers it for the calling token's subject. A key's
+links in or out are listed newest first, each at its newest live author row's write, and a
+page goes on strictly after the link it ended on.
 The migration that adds `author` to the sort key first tombstones, on the old key, each
 author's link that a removal under that key retracted, changing no read under the old key,
 and a rerun writes nothing; copied as the rebuild tool copies, the new key reads live the
@@ -12,7 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -135,6 +137,41 @@ async def test_reads_answer_an_edge_once_while_any_authors_row_is_live(local: Ke
         "o", "team", [("a", "b", "depends_on"), ("a", "c", "depends_on")], ch=local
     )
     assert sorted(r["to_key"] for r in found) == ["b", "c"]
+
+
+async def test_a_keys_links_are_listed_newest_first_past_a_cursor(local: KeptCH) -> None:
+    await local.insert(
+        "loom.operator_edges",
+        [
+            # into `k`, held by two authors: placed at the newer write
+            edge("a", "k", "ana", OCT),
+            edge("a", "k", "bo", NOV),
+            # into `k`, two relations written at one time
+            edge("b", "k", "ana", NOV, relation="supports"),
+            edge("b", "k", "ana", NOV, relation="refutes"),
+            # into `k`, removed
+            edge("c", "k", "ana", DEC, gone=True),
+            edge("k", "d", "ana", OCT),
+        ],
+    )
+
+    async def listed(
+        direction: Literal["in", "out"], *, limit: int = 10, after: Any = None
+    ) -> list[tuple[str, str, str]]:
+        rows = await operator_edges.key_links(
+            "o", "team", "k", direction=direction, limit=limit, after=after, ch=local
+        )
+        return [(r["created_at"], r["memory_key"], r["relation"]) for r in rows]
+
+    nov = "2026-11-01 10:00:00"
+    every = [(nov, "b", "supports"), (nov, "b", "refutes"), (nov, "a", "depends_on")]
+    assert await listed("in") == every
+    assert await listed("out") == [("2026-10-01 10:00:00", "d", "depends_on")]
+    # A page goes on strictly after the link it ended on, in the same order.
+    (first,) = await listed("in", limit=1)
+    assert await listed("in", after=first) == every[1:]
+    assert await listed("in", after=every[1]) == every[2:]
+    assert await listed("in", after=every[2]) == []
 
 
 # Held by two authors; removed by ana, held by bo; held by bo alone; written with no token.

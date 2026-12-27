@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 
@@ -28,6 +28,7 @@ from server.core import (
     naming,
     request_work,
 )
+from server.core.background import gather_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -88,6 +89,7 @@ from server.memory.api.models_temporal import (
 from server.memory.app import decision_history, entity_communities, webhooks
 from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
+from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import unserved_ends
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
@@ -107,6 +109,7 @@ from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import conflicts as conflicts_repo
+from server.memory.store import operator_edges as operator_edges_repo
 from server.memory.store import protection_gate
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, MemoryRow
@@ -357,12 +360,14 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     (`_key_classes`). A digest is listed only while `memory.digests` would serve it
     (`verified_summary_page`, which reads its source rows), and a link only beside the items
     at both its ends (`link_ends.unserved_ends`, which reads their rows and the digests of
-    the sessions they name). A key the label scope leaves out is answered, after the link
-    reads and that check, as one nothing names: `found` false and nothing listed or
-    counted. A decision key adds the resting documents' reads (the reverse link table's
-    prefix, a readability read per namespace, the readable ones' heads and the listed ones'
-    titles). Like memory.export_evidence it reads the whole namespace: a request bound
-    below it is refused, by the transports first (`read_scope.honours_read_scope`)."""
+    the sessions they name). The key is checked first: one the label scope leaves out is
+    answered, before any other read, as one nothing names, `found` false and nothing listed
+    or counted. Each list of links then reads on past the links it leaves out, the two side
+    by side (`filled_pages.filled`). A decision key adds the resting documents' reads (the
+    reverse link table's prefix, a readability read per namespace, the readable ones' heads
+    and the listed ones' titles). Like memory.export_evidence it reads the whole namespace:
+    a request bound below it is refused, by the transports first
+    (`read_scope.honours_read_scope`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page
 
@@ -370,33 +375,40 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         raise AuthInsufficientError(
             "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
         )
+    # A key the caller is not served is answered as one nothing names, whatever links it
+    # has: its lists and counts would tell of it.
+    if input.memory_key in await unserved_ends(input.org, input.namespace, [input.memory_key]):
+        return MemoryBacklinksOutput(memory_key=input.memory_key)
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
-    # Each link once, at its newest live author row's write.
-    links_in = await ch.query_all(
-        "SELECT from_key AS memory_key, relation, toString(max(created_at)) AS created_at "
-        "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
-        "AND to_key = {k:String} AND tombstoned_at IS NULL "
-        "GROUP BY from_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
-    )
-    links_out = await ch.query_all(
-        "SELECT to_key AS memory_key, relation, toString(max(created_at)) AS created_at "
-        "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
-        "AND from_key = {k:String} AND tombstoned_at IS NULL "
-        "GROUP BY to_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
-    )
-    # The link table is read by namespace name alone: a link is listed only beside the items
-    # at both its ends, this key and the other. A key the caller is not served is answered
-    # as one nothing names, whatever links it has: its lists and counts would tell of it.
-    ends = {str(r["memory_key"]) for r in (*links_in, *links_out)}
-    unserved = await unserved_ends(input.org, input.namespace, {input.memory_key, *ends})
-    if input.memory_key in unserved:
-        return MemoryBacklinksOutput(memory_key=input.memory_key)
-    links_in = [r for r in links_in if str(r["memory_key"]) not in unserved]
-    links_out = [r for r in links_out if str(r["memory_key"]) not in unserved]
+
+    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # The link table is read by namespace name alone: a link is listed only beside the
+        # items at both its ends, this key and the other.
+        unserved = await unserved_ends(
+            input.org, input.namespace, {str(r["memory_key"]) for r in rows}
+        )
+        return [r for r in rows if str(r["memory_key"]) not in unserved]
+
+    async def links(direction: Literal["in", "out"]) -> list[dict[str, Any]]:
+        async def read(after: tuple[str, str, str] | None, size: int) -> list[dict[str, Any]]:
+            return await operator_edges_repo.key_links(
+                input.org,
+                input.namespace,
+                input.memory_key,
+                direction=direction,
+                limit=size,
+                after=after,
+                ch=ch,
+            )
+
+        # Read on past the links left out, so a list holds `limit` links while that many
+        # are served, and its length says nothing of those left out.
+        listed, _ = await filled(read, served, _link_at, None, lim, op="memory.backlinks")
+        return listed
+
+    links_in, links_out = await gather_or_cancel(links("in"), links("out"))
     versions = await key_versions(input.org, input.namespace, input.memory_key, limit=lim, ch=ch)
     digests = await verified_summary_page(
         ch,
@@ -491,6 +503,12 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         resting_documents=resting.listed,
         resting_documents_total=resting.total,
     )
+
+
+def _link_at(row: dict[str, Any]) -> tuple[str, str, str]:
+    """A backlinks link's place in its list, the cursor `operator_edges.key_links` reads
+    past."""
+    return str(row["created_at"]), str(row["memory_key"]), str(row["relation"])
 
 
 async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:

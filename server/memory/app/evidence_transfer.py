@@ -8,7 +8,7 @@ of a row the caller does not read is left out, and so is a chunk's link to such 
 (`hidden_keys`, `withheld_writer_keys`) and a typed link to a session digest the export
 leaves out (`link_ends.unserved_ends`). A page reads on past the items it leaves out until
 it holds `limit` items or the listing ends, and its cursor names the last item it serves
-(`_filled`), so nothing in a page tells of an item left out.
+(`filled_pages.filled`), so nothing in a page tells of an item left out.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
@@ -35,7 +35,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
-from server.core.errors import AuthInsufficientError, BackendUnavailableError
+from server.core.errors import AuthInsufficientError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
@@ -48,6 +48,7 @@ from server.memory.api.models_evidence_transfer import (
     MemoryImportEvidenceInput,
     MemoryImportEvidenceOutput,
 )
+from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import unserved_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitive_passages import embed_plain
@@ -119,42 +120,6 @@ def _decode_edge_cursor(cursor: str) -> tuple[str, str, str] | None:
         return None
 
 
-# An export page first reads `limit + 1` items. While the items it leaves out keep it short
-# of `limit + 1` it serves, it reads on, twice as many each time up to `_READ_MAX`, and once
-# it has read `_PAGE_SCAN_MAX` it refuses: a short page that says more follow would count
-# the items it left out. Scale bounds, not settings.
-_READ_MAX = 4096
-_PAGE_SCAN_MAX = 50_000
-
-
-async def _filled[R, P](
-    read: Callable[[P | None, int], Awaitable[list[R]]],
-    serve: Callable[[list[R]], Awaitable[list[R]]],
-    position: Callable[[R], P],
-    after: P | None,
-    limit: int,
-) -> tuple[list[R], P | None]:
-    """The first `limit` items `serve` keeps of a listing, read past `after` with
-    `read(after, size)`, and the position of the last of them when another kept item
-    follows, else None: the next page starts after an item served, never after one left
-    out. Raises once `_PAGE_SCAN_MAX` items are read."""
-    kept: list[R] = []
-    size, scanned = limit + 1, 0
-    while scanned < _PAGE_SCAN_MAX:
-        rows = await read(after, size)
-        if rows:
-            kept += await serve(rows)
-        if len(kept) > limit or len(rows) < size:
-            page = kept[:limit]
-            return page, (position(page[-1]) if len(kept) > limit else None)
-        scanned += len(rows)
-        after = position(rows[-1])
-        size = min(2 * size, _READ_MAX)
-    raise BackendUnavailableError(
-        "memory.export_evidence read past its scan budget without filling the page"
-    )
-
-
 def _edge_at(row: dict[str, Any]) -> tuple[str, str, str]:
     return str(row["from_key"]), str(row["to_key"]), str(row["relation"])
 
@@ -182,8 +147,13 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
             r for r in rows if str(r["from_key"]) not in hidden and str(r["to_key"]) not in hidden
         ]
 
-    rows, last = await _filled(
-        read, serve, _edge_at, _decode_edge_cursor(input.cursor), input.limit
+    rows, last = await filled(
+        read,
+        serve,
+        _edge_at,
+        _decode_edge_cursor(input.cursor),
+        input.limit,
+        op="memory.export_evidence",
     )
     edges = [
         EvidenceEdge(
@@ -319,8 +289,13 @@ async def _export_chunks(
             if parent.memory_key not in keys.hidden and parent not in withheld
         ]
 
-    shown, last = await _filled(
-        read_chunks, serve, _chunk_at, _decode_cursor(input.cursor), input.limit
+    shown, last = await filled(
+        read_chunks,
+        serve,
+        _chunk_at,
+        _decode_cursor(input.cursor),
+        input.limit,
+        op="memory.export_evidence",
     )
     chunks = [
         EvidenceChunk(

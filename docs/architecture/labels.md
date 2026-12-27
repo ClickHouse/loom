@@ -694,6 +694,8 @@ lists a link the same way. A page reads on past the items it leaves out until it
 `limit` items or the listing ends, and its cursor names the last item it serves, so neither
 a short page that says more follow nor the cursor, which any client can decode, tells of an
 item left out. A page still short after its scan budget refuses rather than answer short.
+Each list of links of `memory.backlinks`, newest first, reads on the same way
+(`filled_pages.filled`), so it holds `limit` links while the caller reads that many.
 A link with an end at a key the caller reads no row of is left out, and a chunk's links
 name only the keys the caller reads a row of (`reads.hidden_keys`). A chunk is cut from
 its parent key's row at the chunk's writer `(agent, user_id)`, in a session the chunk does
@@ -708,9 +710,9 @@ a session's digest key (`summary:<session>`) that no live row holds is also left
 unless the session's latest digest is proved from rows the caller reads, since the link
 names the session and its place in the chain of digests (`link_ends.unserved_ends`). The
 `high` guard judges a chunk by every row it is linked to before those links are dropped,
-and the audit row of a chunk it would have held back names only the keys it serves. When
-the asked key is itself one the caller is not served, `memory.backlinks` answers as for a
-key nothing names: `found` false, and nothing listed or counted.
+and the audit row of a chunk it would have held back names only the keys it serves.
+`memory.backlinks` checks the asked key before any other read, and when the caller is not
+served it, answers as for a key nothing names: `found` false, and nothing listed or counted.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
