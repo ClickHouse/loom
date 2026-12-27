@@ -55,9 +55,10 @@ class LoomMemoryDb(BaseDb):
     Every read of the memories is a read the client makes on its own
     (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
     (``loom.per_item``): a memory that carries per-item content, one Loom kept or
-    labelled, comes back only at ``True``, and ``clear_memories`` clears the ones it
-    reads. So at ``"own"`` and ``False`` a kept memory stays when the memories are
-    cleared, and an upsert of its id writes over it with a new ``created_at``. A save kept
+    labelled, comes back at ``True``, and at ``"own"`` when the client's token wrote it,
+    and ``clear_memories`` clears the ones it reads. So at ``False``, and at ``"own"`` for
+    one another writer saved, a kept memory stays when the memories are cleared, and an
+    upsert of its id writes over it with a new ``created_at``. A save kept
     in another namespace or under another user, where the database does not read it back,
     warns with ``loom.LoomKeptWriteWarning``.
     """

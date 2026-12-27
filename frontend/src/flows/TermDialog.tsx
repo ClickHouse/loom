@@ -926,7 +926,8 @@ export function TermDialog({
   return (
     <Modal
       open
-      onOpenChange={(open) => !open && !busy && onClose()}
+      onOpenChange={(open) => !open && onClose()}
+      closeDisabled={busy}
       title={
         creating
           ? t("ui.structure.title_add")

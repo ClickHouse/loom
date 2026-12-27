@@ -44,6 +44,20 @@ def _catalog(
                         "end_line": node.end_lineno,
                     }
                 )
+                if isinstance(node, ast.ClassDef):
+                    owner = decls[-1]["qualified_name"]
+                    for method in node.body:
+                        if isinstance(method, ast.FunctionDef):
+                            decls.append(
+                                dict(
+                                    name=method.name,
+                                    qualified_name=owner + "::" + method.name,
+                                    tier="treesitter",
+                                    kind="function",
+                                    start_line=method.lineno,
+                                    end_line=method.end_lineno,
+                                )
+                            )
         files.append(
             dict(
                 path=path,
@@ -316,3 +330,164 @@ def test_initials_are_neither_stop_words_nor_plural_nouns():
     altered = {p: t.replace("validate_zone", "validate_http_zone") for p, t in _SOURCE.items()}
     _check(altered, query.replace("CAN", "HTTP"), _FILES)
     _check(altered, query.replace("CAN", "HTTPS"), ())
+
+
+_NUMBER = {
+    _FILES[0]: """\
+from .packing import Number
+def format_number(data: Number | str, *, remove_padding: bool = True):
+    if isinstance(data, str):
+        try:
+            data = Number(data)
+        except ValueError:
+            return str(data)
+    return str(data.shorten() if remove_padding else data)
+""",
+    _FILES[1]: """\
+class Number:
+    def shorten(self):
+        series = self._series
+        end = len(series)
+        while end > 1 and series[end - 1] == 0:
+            end -= 1
+        if end == len(series):
+            return self
+        copy = Number.__new__(Number)
+        copy._series = series[:end]
+        return copy
+""",
+    "lib/other.py": "def alternate(): pass\n",
+}
+_SWITCH = (
+    "Follow the choice in format_number to strip trailing zeros to the loop "
+    "that retains one series component. Why does 4.0.0 end up as 4?"
+)
+_EDGE = ((0, 0, 1, 1),)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _SWITCH,
+        _SWITCH.partition(". ")[0] + ".",
+        "Why does format_number turn 0.0 into 0? Trace the decision to remove trailing zeros to the loop that keeps one series component.",
+        "I get 3.2 from format_number when I give it 3.2.0. Walk me from the option to trim trailing zeros to the loop that leaves one series component in place.",
+    ],
+)
+def test_a_conditional_call_can_identify_the_loop_and_its_caller(question):
+    _check(_NUMBER, question, _FILES, links=_EDGE)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("4.0.0", "4.1.0"),
+        ("as 4?", "as 4.0?"),
+        ("series", "width"),
+        ("one", "two"),
+        ("retains", "drops"),
+        ("trailing", "leading"),
+        ("strip", "keep"),
+        ("choice", "comment"),
+        ("format_number", "alternate"),
+        ("zeros", "ones"),
+        ("loop", "signature"),
+        ("component.", "component and explain errors."),
+    ],
+)
+def test_an_example_must_match_the_operation_and_its_bound(before, after):
+    assert before in _SWITCH
+    _check(_NUMBER, _SWITCH.replace(before, after), (), links=_EDGE)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("remove_padding: bool = True", "remove_padding: bool = False"),
+        ("if remove_padding", "if not remove_padding"),
+        ("if remove_padding", "if debug"),
+        ("data.shorten()", "other.shorten()"),
+        ("data = Number(data)", "data = Other(data)"),
+        ("else data)", "else other)"),
+        ("from .packing", "from .other"),
+        ("def format_number", "str = format\ndef format_number"),
+        ("class Number:", "len = sum\nclass Number:"),
+        ("return copy", "return copy\nNumber.shorten = alternate"),
+        ("return copy", "return copy\n    shorten = alternate"),
+        ("end > 1", "end > 1.0"),
+        ("end - 1", "end - 1.0"),
+        ("end -= 1", "end -= 1.0"),
+        ("end -= 1", "end -= True"),
+        ("copy", "len"),
+        ("return copy", "return copy\n    def __init__(self, value): self.shorten = lambda: self"),
+        (
+            "return copy",
+            "return copy\n    def __init__(self, value): setattr(self, 'shorten', other)",
+        ),
+        (
+            "return copy",
+            "return copy\n    def __init__(self, value): self.__dict__['shorten'] = other",
+        ),
+        ("end > 1", "end > 0"),
+        ("end > 1", "end > 2"),
+        ("end - 1", "end - 2"),
+        ("== 0", "!= 0"),
+        ("== 0", "== 1"),
+        ("end -= 1", "end -= 2"),
+        ("series[:end]", "series[end:]"),
+        ("series[:end]", "series[:1]"),
+        ("copy._series", "copy._width"),
+        ("return copy", "return self"),
+        ("return copy", "copy._series = self._series\n        return copy"),
+        ("if end ==", "if end !="),
+        ("len(series)", "len(segments)"),
+        ("self._series", "self._width"),
+    ],
+)
+def test_a_matching_name_cannot_replace_the_decision_or_the_returned_slice(before, after):
+    changed = {k: v.replace(before, after) for k, v in _NUMBER.items()}
+    assert changed != _NUMBER
+    changed[_FILES[1]] += "# " + _SWITCH + "\n"
+    _check(changed, _SWITCH, (), links=_EDGE)
+
+
+def test_a_local_base_can_supply_an_attribute_hook():
+    for method, expected in (("display", _FILES), ("__getattribute__", ())):
+        text = f"class Base:\n    def {method}(self, name): return other\n" + _NUMBER[
+            _FILES[1]
+        ].replace("class Number:", "class Number(Base):")
+        _check(_NUMBER | {_FILES[1]: text}, _SWITCH, expected, links=((0, 0, 1, 3),))
+
+
+def test_a_slice_trace_requires_the_indexed_call_in_the_forward_direction():
+    for links in ((), ((0, 0, 1, 0),), ((1, 1, 0, 0),)):
+        _check(_NUMBER, _SWITCH, (), links=links)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "setattr(Number, 'shorten', lambda self: self)",
+        "Number.__dict__['shorten'] = replacement",
+        "delattr(Number, 'shorten')",
+        "setattr(Number, '__getattribute__', trap)",
+    ],
+)
+def test_the_importing_module_cannot_replace_the_trim_method(change):
+    text = _NUMBER[_FILES[0]] + change + "\n"
+    _check(_NUMBER | {_FILES[0]: text}, _SWITCH, (), links=_EDGE)
+
+
+@pytest.mark.parametrize(
+    "field,expected",
+    [
+        ("_series: tuple[int, ...]", _FILES),
+        ("_series = property(get_values, append_zero)", ()),
+        ("_series: tuple = property(get_values, append_zero)", ()),
+        ("_series: tuple\n    _series = property(get_values, append_zero)", ()),
+    ],
+)
+def test_plain_storage_is_required_even_with_an_inherited_type_hint(field, expected):
+    base = f"class Base:\n    {field}\n"
+    text = base + _NUMBER[_FILES[1]].replace("class Number:", "class Number(Base):")
+    _check(_NUMBER | {_FILES[1]: text}, _SWITCH, expected, links=((0, 0, 1, 2),))

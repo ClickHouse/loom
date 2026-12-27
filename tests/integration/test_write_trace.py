@@ -2,7 +2,8 @@
 request row naming their operation, with the insert funnel's spans (under the ClickHouse
 authority) or the memory commit's (under Postgres), an acceptance inside the request's wall
 and the statements the request ran; a step memory.set left after its answer records a row
-under its request, in the same (org, namespace), over HTTP and over MCP alike."""
+under its request, in the same (org, namespace), over HTTP and over MCP alike; a capture
+queued in a session answers on its one inbox statement and lands in a step of its own."""
 
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ postgres_authority = pytest.mark.skipif(
 )
 
 
-def _post(base: str, token: str, op: str, body: dict[str, Any], request_id: str) -> None:
+def _post(base: str, token: str, op: str, body: dict[str, Any], request_id: str) -> Any:
     r = httpx.post(
         f"{base}/v1/{op}",
         json=body,
@@ -37,6 +38,7 @@ def _post(base: str, token: str, op: str, body: dict[str, Any], request_id: str)
         timeout=60.0,
     )
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+    return r.json()
 
 
 _COLUMNS = (
@@ -183,6 +185,49 @@ async def test_a_step_after_the_answer_records_its_lag(
     rows = await eventually(landed, max_wait=30, description="the request and step rows")
     _assert_step(rows["loom-set-entities"], org, ns)
     _written_since(rows["loom-set-entities"], sent)
+
+
+@clickhouse_authority
+async def test_a_queued_capture_answers_on_its_inbox_entry_and_lands_in_a_step(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """A capture in a session answers once its inbox entry is written, the one statement of
+    its request, and its row lands in the `observe.land` step after the answer."""
+    org, ns = unique_org("write-trace-capture"), "traced"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    body = {
+        "org": org,
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "tool_name": "Bash",
+        "tool_input": {"command": "ls"},
+    }
+    # An org's first call reads what its later calls find cached.
+    first = _post(control_plane_url, token, "observe.record", body, f"wt-{uuid.uuid4().hex[:16]}")
+    request_id = f"wt-{uuid.uuid4().hex[:16]}"
+    sent = naive_utc_now()
+    body["tool_input"] = {"command": "pwd"}
+    out = _post(control_plane_url, token, "observe.record", body, request_id)
+    assert (first["queued"], out["queued"]) == (True, True)
+
+    async def landed() -> dict[str, dict[str, Any]] | None:
+        rows = {r["step"]: r for r in _rows(ch_client, "request_id", request_id)}
+        return rows if {"", "observe.land"} <= set(rows) else None
+
+    rows = await eventually(landed, max_wait=30, description="the request and step rows")
+    request, step = rows[""], rows["observe.land"]
+    assert request["ch_statements"] == 1
+    assert (step["org"], step["namespace"], step["operation"], step["failed"]) == (
+        org,
+        ns,
+        "observe.record",
+        False,
+    )
+    assert 0 < step["latency_ms"] <= step["lag_ms"]
+    assert step["ch_statements"] > 0
+    _written_since(step, sent)
 
 
 async def test_an_mcp_write_records_its_request_and_its_step(

@@ -20,7 +20,7 @@ import pytest
 import server.memory.store as M
 from server.core.hashing import sha256_value
 from server.embedding.fake import FakeNGramEmbedder
-from server.memory.app import set_commit
+from server.memory.app import set_after_answer, set_commit
 from server.memory.domain.embed_text import embedding_texts, key_axis_text
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.import_keys import import_key
@@ -230,6 +230,42 @@ async def test_a_stub_fill_stores_the_texts_memory_set_stores(
     )
     assert filled["content_excerpt"] == excerpt and len(excerpt) <= EXCERPT_LIMIT
     assert embedder.calls == [[embed_text, key_text]]
+    assert filled["version"] == stub["version"] + 1
+
+
+@pytest.mark.asyncio
+async def test_the_stub_a_revision_answered_before_its_step_fills_as_the_step_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key's next value stores a held stub of its document at the row's version
+    (`set_after_answer._document_stub`), which a step that ends before its document leaves
+    held. Once the hold ends the embedding read takes it (`test_embedding_stubs_local_ch`),
+    and the fill stores the texts and vectors the step would, one version above the stub."""
+    embedder = _Embedder()
+    run = _Pass(monkeypatch, embedder)
+    value = "the staging cluster drains before a deploy"
+    memory_row = _memory_row("semantic", value, "deploy_window")
+    write = SimpleNamespace(
+        head=SimpleNamespace(tombstoned_at=None, memory_type="semantic", sensitivity=""),
+        existing=None,
+        restated=False,
+        input=SimpleNamespace(memory_type="semantic", value=value, memory_key="deploy_window"),
+        serialized_value=memory_row["value"],
+        memory_row=memory_row,
+        memory_id=memory_row["memory_id"],
+    )
+    stub = set_after_answer._document_stub(write, embedder.model_name)  # type: ignore[arg-type]
+    assert stub is not None and stub["version"] == memory_row["version"]
+    run.stubs.append(stub)
+    run.heads.append(_head(memory_row))
+
+    assert (await run.run()).embedded_count == 1
+
+    filled = run.filled("deploy_window")
+    written = await _row_memory_set_writes(memory_row, value, _Embedder())
+    assert {c: filled[c] for c in TEXT_AND_VECTOR_COLUMNS} == {
+        c: written[c] for c in TEXT_AND_VECTOR_COLUMNS
+    }
     assert filled["version"] == stub["version"] + 1
 
 

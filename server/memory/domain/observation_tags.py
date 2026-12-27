@@ -9,6 +9,8 @@ tool calls are observed without content.
 from __future__ import annotations
 
 import fnmatch
+from collections.abc import Collection, Mapping
+from typing import Any
 
 from server.settings import settings
 
@@ -32,6 +34,29 @@ SELF_REFERENTIAL_REASON = "self_referential"
 # same way: the step, not the content.
 BLACKLISTED_TAG = "skipped:blacklisted"
 BLACKLISTED_REASON = "blacklisted"
+# The ids of the tool call an observation stores beside its narrative.
+CALL_ID_KEYS = ("tool_use_id", "agent_id", "agent_type")
+
+
+def step_narrative(kind: str, tool_name: str) -> str:
+    """The first line of a step's narrative, and the whole of one stored without content."""
+    return f"[{kind}] tool={tool_name}"
+
+
+def blacklist_texts(value: Mapping[str, Any], tags: Collection[str]) -> tuple[str, ...]:
+    """The texts of a stored observation a blacklist pattern is matched against, as its
+    request matched them: the narrative, then the call ids. The narrative of a step marked
+    self-referential or blacklisted is the step alone (`step_narrative`) and is left out. A
+    call with no input, output or error stores the same line unmarked, which is matched. A
+    caller may send the marks too, so a narrative with content is matched whatever its tags
+    say."""
+    ids = tuple(v for k in CALL_ID_KEYS if isinstance(v := value.get(k), str))
+    narrative = value.get("narrative")
+    step = step_narrative(str(value.get("kind", "")), str(value.get("tool_name", "")))
+    marked = SELF_REFERENTIAL_TAG in tags or BLACKLISTED_TAG in tags
+    if not isinstance(narrative, str) or (narrative == step and marked):
+        return ids
+    return (narrative, *ids)
 
 
 def _skip_patterns() -> list[str]:
