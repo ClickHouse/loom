@@ -3024,12 +3024,13 @@ rewrites; under the ClickHouse authority that row's removals, on every record a 
 stores at a key), and the declassification rewrites the row alone: under the Postgres
 authority it rewrites `memory_current`, so a read of the record's head, which judges the
 head by that row, serves the record, while `memory.record.query` and
-`memory.record.history` leave its published versions out until the record is written again or a `loom reconcile` over its key sends its head again with
-the row's label. The record stays hidden, never served sooner than its row. The other
-labelled tables keep the label columns of the head they are built from, so no selection
-finds a labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row
-whose label carries [per-item entries](#per-item-entries) is never selected: a narrowed
-label holds entries alone, so it would serve the row to readers its items refuse.
+`memory.record.history` leave its published versions out until the record is written
+again or a `loom reconcile` over its key sends its head again with the row's label. The
+record stays hidden, never served sooner than its row. The other labelled tables keep
+the label columns of the head they are built from, so no selection finds a labelled row
+there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
+[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
+alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read
