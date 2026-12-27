@@ -42,6 +42,8 @@ CHARS_PER_TOKEN: dict[str, float] = {
     "yaml": 2.8,
     "default": 4.0,
 }
+# Keep the size bound in integer arithmetic even for very large budgets.
+_MAX_CHARS_PER_TOKEN = math.ceil(max(CHARS_PER_TOKEN.values()))
 _KIND_BY_EXT: dict[str, str] = {
     "sql": "sql",
     "sh": "sh",
@@ -541,7 +543,7 @@ def budget_units(
         whole = _without_repeated_context(unit)
         # Even before JSON escaping and metadata, this body cannot fit at any rate.
         room = token_budget - used + reserved
-        if len(whole.body) >= (room + 1) * max(CHARS_PER_TOKEN.values()):
+        if len(whole.body) >= (room + 1) * _MAX_CHARS_PER_TOKEN:
             continue
         # A short body can cost less than its pointer and free room for a later body.
         total = used - reserved + estimate_unit_tokens(whole)

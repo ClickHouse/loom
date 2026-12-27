@@ -181,3 +181,10 @@ def test_card_budget_rejects_oversized_source_after_trimming_context(
 
     monkeypatch.setattr(pricing, "estimate_unit_tokens", estimate)
     assert budget_units([large, small], budget) == ([large_card, trimmed], budget)
+
+
+def test_large_valid_budget_stays_an_integer() -> None:
+    request = CodeSearchInput(query="find parser", token_budget=10**309, bodies="auto")
+    unit = CodeUnit(path="src/parser.py", body="def parse(): pass")
+    budget = page_plan(request).token_budget
+    assert budget_units([unit], budget) == ([unit], estimate_unit_tokens(unit))
