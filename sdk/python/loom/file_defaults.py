@@ -30,9 +30,16 @@ _TRACE = re.compile(
 
 def _owner(catalog: FileCatalog, name: str) -> _Declaration | None:
     rows = catalog._owners.get(name, ())
-    if len(rows) != 1:
+    if len(rows) != 1 or "#" in name:
         return None
     row = rows[0]
+    # The parser numbers merged declarations in source order. A second
+    # signature can change the return type even if the first fits.
+    if any(
+        d.path == row.path and d.qualified == row.qualified + "#2"
+        for d in catalog._owners.get(name + "#2", ())
+    ):
+        return None
     if (
         row.tier == "treesitter"
         and row.path.endswith(".ts")

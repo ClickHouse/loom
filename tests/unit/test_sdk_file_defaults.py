@@ -13,7 +13,7 @@ export interface Relay<E extends Event = Packet> {
   <R extends E>(message: R): R
 }
 """
-_PACKET = """export type Event = { code: string }
+_PACKET = """export type Event = { code: number }
 
 export interface Packet extends Event {
   [key: string]: number
@@ -245,3 +245,32 @@ export interface Mailbox<Content = Receipt> {
         "Trace its default type argument to the declaration.",
         expected_commit=_SHA,
     )
+
+
+@pytest.mark.parametrize(
+    "path,second",
+    [
+        (_FIRST, "export interface Relay<E extends Event = Packet> { (message: Packet): string }"),
+        (_SECOND, "export interface Packet extends Event { weight: number }"),
+    ],
+)
+def test_numbered_interface_declarations_also_compete_for_the_name(path, second):
+    texts = {_FIRST: _GATE, _SECOND: _PACKET}
+    texts[path] += second + "\n"
+    rows = _rows(texts[_FIRST], texts[_SECOND])
+    row = next(item for item in rows if item["path"] == path)
+    first = row["declarations"][-1]
+    row["declarations"].append(
+        dict(
+            first,
+            name=first["name"] + "#2",
+            qualified_name=first["qualified_name"] + "#2",
+            start_line=6,
+            end_line=6,
+        )
+    )
+    catalog = _listing(rows)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local is not None
+    assert not local.shortlist(_QUERY, expected_commit=_SHA)
+    assert not catalog.source_paths_for(_QUERY, expected_commit=_SHA)
