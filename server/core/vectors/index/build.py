@@ -2439,9 +2439,8 @@ def _turned_off(
     """Whether the pass turns a build unit off (`turn_off`, `disable`): its `build` row is
     not `off` and its method row holds a scan, or `ivf` of a scope (`_scan_off`), or says
     `hnsw` with every index turned off for the deployment (`disabled`); or it holds no
-    override and a
-    `build` row that is neither none nor `off`, of a graph turned off for the deployment
-    or one the pass does not build (`built`, `_default_asked`)."""
+    override and a `build` row that is neither none nor `off`, of a graph turned off for the
+    deployment or one the pass does not build (`built`, `_default_asked`)."""
     if state.build != vi.OFF and (_scan_off(state) or (disabled and state.method == vi.HNSW)):
         return True
     return (

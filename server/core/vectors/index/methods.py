@@ -56,10 +56,10 @@ one, after its kind and class, which hold none.
   until then. A memory scope whose `ivf` is the class default serves it only while a
   scope's row asks for that build (`_copy_asked`): with none, no write copies into the
   copy and the build's sweep deletes it, so the scan serves, with the reason
-  `default_not_built`. Its `build` and `generation`
-  rows are those of its clusters' build scope (`build_scope`): the memory scopes
-  `private` and `shared` read the namespace-wide ones, since one `ivf` build of the
-  namespace fills its copy with both scopes' rows and one generation clusters both;
+  `default_not_built`. Its `build` and `generation` rows are those of its clusters'
+  build scope (`build_scope`): the memory scopes `private` and `shared` read the
+  namespace-wide ones, since one `ivf` build of the namespace fills its copy with both
+  scopes' rows and one generation clusters both;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
   keeps the method it moves from serving until the index build's check of it passes
   (`state.SlotValues.moves`): queued, verifying or failed, its `build` row names what

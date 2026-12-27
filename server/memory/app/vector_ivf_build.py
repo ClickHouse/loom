@@ -70,7 +70,7 @@ The fill, the moves and every write file a row under the band the namespace's `b
 row names, which a pass reads once for every namespace of the copy (`Pass.bands`).
 
 An hourly sweep deletes the copy rows, centroids and `generation` rows of every
-namespace whose `method` row no longer says `ivf`, once no write and no read still takes
+namespace none of whose memory scopes reads `ivf`, once no write and no read still takes
 the row it replaced, and empties its `band` row, inside the pass's budget: the next
 pass goes on with a sweep the budget cut from the namespace it stopped at, and one with
 no budget left reads nothing. The sweep finds a namespace by its copy rows and by a band
@@ -1018,7 +1018,7 @@ async def sweep(
 ) -> tuple[Counter[str], tuple[str, str] | None]:
     """Delete the copy rows, the centroids and the `generation` row, and empty the `band`
     row, of every namespace after `after` holding copy rows or a band (`bands`, each
-    namespace's band as `read_bands` read it) whose `method` row no longer says `ivf`,
+    namespace's band as `read_bands` read it) none of whose memory scopes reads `ivf`,
     once every write and every read that took the row it replaced has ended, until
     `deadline` (`time.monotonic()`), the pass's budget. A namespace cleared leaves
     `bands`. The namespaces cleared (`swept`) and those whose delete failed (`errors`),

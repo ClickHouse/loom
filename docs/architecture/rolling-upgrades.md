@@ -23978,14 +23978,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      the same mark, a scan as a graph: N-1 builds and drops a namespace's graph by the
      namespace-wide `method` row alone, so it would keep serving the graph of a scope
      set to a scan, and no scope's row is written while N-1 is live. Meanwhile N reads
-     the namespace-wide
-     `method` and `build` rows as N-1 does for two things alone
-     (`MEMORY_INDEX.scopes_migration`, `state.whole_builds_live`, which takes a fleet
-     it cannot read for one without N-1): a write copies each `hnsw` scope's rows that
-     have no `build` row of their own into the graph N-1 serves for that scope, by the
-     model and width of the namespace-wide `build` row, so N-1's searches propose keys
-     written through N; and the budget counts each namespace's whole build as a unit of
-     scope `''`, the graph N-1 loads and its build in flight beside N's units
+     the namespace-wide `method` and `build` rows as N-1 does for two things alone
+     (`MEMORY_INDEX.scopes_migration`, `state.whole_builds_live`, which takes a fleet it
+     cannot read for one without N-1): a write copies each `hnsw` scope's rows that have
+     no `build` row of their own into the graph N-1 serves for that scope, by the model
+     and width of the namespace-wide `build` row, so N-1's searches propose keys written
+     through N; and the budget counts each namespace's whole build as a unit of scope
+     `''`, the graph N-1 loads and its build in flight beside N's units
      (`state.budget_states`, `StateSql.graph_bytes_held_whole`). Once N-1 is gone, each
      scope whose method is `hnsw` builds its graph again from an empty partition, which
      drops those copies: no scope takes the namespace-wide `build` row for its own, since
@@ -23998,11 +23997,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      scopes' rows, writes it on N as on N-1 (`methods.build_scope`), and reads the
      namespace's own `build`, `reset` and `purge` rows (`state.copy_state`). N-1 builds
      and fills that copy by the namespace-wide `method` row; N by both scopes' rows,
-     with `ivf` while either scope's is, which read the namespace-wide row while N-1
-     is live, so both builds copy the same namespaces. While both serve, N-1 answers a memory set that names
-     `private` or `shared` with 422 `invalid_scope`, and N one that names no scope; a
-     memory set N-1 serves writes the namespace-wide `method` row, which each scope with
-     no row of its own follows on N, so it can turn such a scope's graph on or off there.
+     with `ivf` while either scope's is, which read the namespace-wide row while N-1 is
+     live, so both builds copy the same namespaces. While both serve, N-1 answers a
+     memory set that names `private` or `shared` with 422 `invalid_scope`, and N one
+     that names no scope; a memory set N-1 serves writes the namespace-wide `method`
+     row, which each scope with no row of its own follows on N, so it can turn such a
+     scope's graph on or off there.
      N's memory chunk index (rule 922) follows the two scopes (`IndexSpec.follows`): it
      builds while either scope's method, its own row or with none the namespace-wide
      one, is `hnsw`, and again after the newer of the namespace-wide `reset` and its own

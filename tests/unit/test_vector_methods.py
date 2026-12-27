@@ -1075,6 +1075,26 @@ def test_the_chunks_scope_serves_what_the_chunk_build_builds(
     )
 
 
+def test_two_scopes_of_the_class_default_ivf_leave_the_chunks_scope_unbuilt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the chunks scope serves the chunk copy, or names no reason, while both
+    memory scopes take the class default `ivf` and no row asks for a copy: neither the
+    copy nor the chunk copy is built, so the chunks scope reads as the scopes do."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
+    values = state.SlotValues({}, clustered=[])
+    private = methods.method_from(values, NS, "memory", "private")
+    found = methods.method_from(values, NS, "memory", "chunks")
+    assert private.reason == "default_not_built"
+    assert (found.configured, found.source, found.phase, found.reason) == (
+        "ivf",
+        "default",
+        private.phase,
+        "default_not_built",
+    )
+    assert found.serving != "ivf"
+
+
 async def test_an_unreadable_state_serves_the_chunks_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

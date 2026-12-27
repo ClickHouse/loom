@@ -327,11 +327,11 @@ the index.
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
 method: the `private` scope's row, else the namespace's memory `method` row, or
-`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where it has neither. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
-On `exact`, every write reads its candidates at full precision, which on a large
-namespace costs several times the CPU of a codes-first read. An install that set the
-setting to `exact` sets it to `codes_first` before the upgrade unless it wants that cost
-on every write.
+`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where it has neither. Memory search takes the same
+method ([next section](#memory-search-reads-its-graphs)). On `exact`, every write reads
+its candidates at full precision, which on a large namespace costs several times the CPU
+of a codes-first read. An install that set the setting to `exact` sets it to
+`codes_first` before the upgrade unless it wants that cost on every write.
 
 ## Memory search reads its graphs
 
@@ -413,21 +413,21 @@ and `shared`, has a graph of its own, built under its own state rows
 `knowledge.vector_search_set`, `--class memory` and `--scope private` or `--scope
 shared`. While a process below the migration is live, this build builds, moves in,
 turns off and drops no memory graph, its searches scan every memory scope, and every
-memory set answers `rollout_incomplete`. Its writes still copy each
-memory's index row into the graph the previous build serves for the namespace, and its
-memory budget counts that graph and that build. Once none is live, every memory graph
-is built again per scope, and a scope's searches scan until its graph is ready. Each
-memory namespace whose method reads a scan or `ivf` has both scopes turned off once then, since
-neither scope has a `build` row of its own yet: the build drops each scope's partitions
-and writes its `off` row, two turn-offs for each such namespace. A namespace-wide memory
-`method` row written before stays the method of each scope with no row of its own; no
-set writes that row any more. The graph of the
-namespace's memory chunks is built while either scope's method is `hnsw`. A set that
-turns it on, `hnsw` on a scope while the other holds a scan, builds it again, and so
-does a set that queues a scope's build while the chunk build failed; `hnsw` on the
-second scope leaves it serving. A scope set to `ivf` holds no graph: one build fills
-the namespace's coded copies for both scopes under the namespace-wide `build` row,
-which the build's hourly sweep keeps while a scope's method is `ivf`.
+memory set answers `rollout_incomplete`. Its writes still copy each memory's index row
+into the graph the previous build serves for the namespace, and its memory budget counts
+that graph and that build. Once none is live, every memory graph is built again per
+scope, and a scope's searches scan until its graph is ready. Each memory namespace whose
+method reads a scan or `ivf` has both scopes turned off once then, since neither scope
+has a `build` row of its own yet: the build drops each scope's partitions and writes its
+`off` row, two turn-offs for each such namespace. A namespace-wide memory `method` row
+written before stays the method of each scope with no row of its own; no set writes that
+row any more. The graph of the namespace's memory chunks is built while either scope's
+method is `hnsw`. A set that turns it on, `hnsw` on a scope while the other holds a
+scan, builds it again, and so does a set that queues a scope's build while the chunk
+build failed; `hnsw` on the second scope leaves it serving. A scope set to `ivf` holds
+no graph: one build fills the namespace's coded copies for both scopes under the
+namespace-wide `build` row, which the build's hourly sweep keeps while a scope's method
+is `ivf`.
 
 While the previous build serves beside this one:
 
