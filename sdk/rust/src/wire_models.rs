@@ -3223,7 +3223,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("cost.summary", &[("measures", ""), ("reply_offset", "")]),
     (
         "decision.precedents",
-        &[("namespaces", ""), ("page", ""), ("audience", "audience")],
+        &[
+            ("decision_maker", ""),
+            ("origin", ""),
+            ("owner", ""),
+            ("since", ""),
+            ("until", ""),
+            ("namespaces", ""),
+            ("page", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "decision.record",
@@ -3714,6 +3723,18 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("entries[].labels", "labels_applied"),
             ("per_item_outcome", ""),
             ("entries[].valid_to", "valid_to_written"),
+        ],
+    ),
+    (
+        "memory.list",
+        &[
+            ("decision_maker", ""),
+            ("origin", ""),
+            ("owner", ""),
+            ("since", ""),
+            ("until", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
         ],
     ),
     (
@@ -4477,10 +4498,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.lineage",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    (
-        "memory.list",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
     ("memory.move", &[("audience", "audience")]),
     (
         "memory.outline",
@@ -5110,6 +5127,51 @@ pub struct CheckFlagOut {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ContextUseGuidanceDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContextUseGuidanceOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContextUseGuidanceDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum UseGuidanceNextStep {
     #[serde(rename = "inspect_only")]
     InspectOnly,
@@ -5421,6 +5483,18 @@ pub struct ContextUseGuidance {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_context_use_guidance_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_context_use_guidance_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_context_use_guidance_decision_maker_basis")]
+    pub decision_maker_basis: Option<ContextUseGuidanceDecisionMakerBasis>,
+    #[serde(default = "default_context_use_guidance_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_context_use_guidance_owner_basis")]
+    pub owner_basis: Option<ContextUseGuidanceOwnerBasis>,
+    #[serde(default = "default_context_use_guidance_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_context_use_guidance_due_basis")]
+    pub due_basis: Option<ContextUseGuidanceDueBasis>,
     pub section: String,
     pub citation: String,
     pub item_index: Integer,
@@ -11611,6 +11685,23 @@ impl MemoryDeleteInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetOutputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetOutputDecisionMakerBasis {
     #[serde(rename = "stated")]
     Stated,
@@ -11652,23 +11743,6 @@ pub enum MemoryGetOutputDueBasis {
     Reviewed,
     #[serde(rename = "self")]
     VSelf,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum MemoryGetOutputOrigin {
-    #[serde(rename = "meeting")]
-    Meeting,
-    #[serde(rename = "chat")]
-    Chat,
-    #[serde(rename = "email")]
-    Email,
-    #[serde(rename = "issue")]
-    Issue,
-    #[serde(rename = "document")]
-    Document,
-    #[serde(rename = "recorded")]
-    Recorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12201,49 +12275,13 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub decision_maker: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub decision_maker_basis: Option<Option<MemoryGetOutputDecisionMakerBasis>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
     pub decision_maker_address: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub owner: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub owner_basis: Option<Option<MemoryGetOutputOwnerBasis>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
     pub owner_address: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub due: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub due_basis: Option<Option<MemoryGetOutputDueBasis>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -12262,6 +12300,42 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker_basis: Option<Option<MemoryGetOutputDecisionMakerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner_basis: Option<Option<MemoryGetOutputOwnerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due_basis: Option<Option<MemoryGetOutputDueBasis>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -13205,6 +13279,51 @@ pub enum MemorySearchHitOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemorySearchHitDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySearchHitOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySearchHitDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemorySearchHitMatchedOn {
     #[serde(rename = "vector")]
     Vector,
@@ -13328,6 +13447,18 @@ pub struct MemorySearchHit {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_search_hit_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_memory_search_hit_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_memory_search_hit_decision_maker_basis")]
+    pub decision_maker_basis: Option<MemorySearchHitDecisionMakerBasis>,
+    #[serde(default = "default_memory_search_hit_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_memory_search_hit_owner_basis")]
+    pub owner_basis: Option<MemorySearchHitOwnerBasis>,
+    #[serde(default = "default_memory_search_hit_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_memory_search_hit_due_basis")]
+    pub due_basis: Option<MemorySearchHitDueBasis>,
     pub memory_key: String,
     pub memory_type: String,
     pub content_excerpt: String,
@@ -40610,6 +40741,51 @@ pub enum ConflictRowOrigin {
     Recorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConflictRowDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConflictRowOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConflictRowDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ClaimOrder {
@@ -40642,6 +40818,42 @@ pub struct ConflictRow {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker_basis: Option<Option<ConflictRowDecisionMakerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner_basis: Option<Option<ConflictRowOwnerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due_basis: Option<Option<ConflictRowDueBasis>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -47928,9 +48140,56 @@ pub struct DecisionPrecedentsOutput {
     pub embedding_model: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionPrecedentsInputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionPrecedentsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub origin: Option<Option<DecisionPrecedentsInputOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -48002,6 +48261,11 @@ pub struct DecisionPrecedentsInput {
 impl DecisionPrecedentsInput {
     pub fn new(query: impl Into<String>) -> Self {
         Self {
+            owner: None,
+            decision_maker: None,
+            origin: None,
+            since: None,
+            until: None,
             audience: None,
             reply_chars: None,
             org: None,
@@ -48015,6 +48279,46 @@ impl DecisionPrecedentsInput {
             page: None,
             include_per_item: None,
         }
+    }
+    pub fn owner(mut self, owner: impl Into<String>) -> Self {
+        self.owner = Some(Some(owner.into()));
+        self
+    }
+    pub fn owner_null(mut self) -> Self {
+        self.owner = Some(None);
+        self
+    }
+    pub fn decision_maker(mut self, decision_maker: impl Into<String>) -> Self {
+        self.decision_maker = Some(Some(decision_maker.into()));
+        self
+    }
+    pub fn decision_maker_null(mut self) -> Self {
+        self.decision_maker = Some(None);
+        self
+    }
+    pub fn origin(mut self, origin: DecisionPrecedentsInputOrigin) -> Self {
+        self.origin = Some(Some(origin));
+        self
+    }
+    pub fn origin_null(mut self) -> Self {
+        self.origin = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -62741,6 +63045,8 @@ pub struct CorrectionPlanExisting {
     pub version_text: String,
     #[serde(default = "default_correction_plan_existing_content_sha256")]
     pub content_sha256: String,
+    #[serde(default = "default_correction_plan_existing_source_class")]
+    pub source_class: String,
     #[serde(default = "default_correction_plan_existing_graph")]
     pub graph: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_correction_plan_existing_revision")]
@@ -78581,6 +78887,8 @@ pub struct KnowledgeSourceDocument {
     pub source_uri: String,
     #[serde(default = "default_knowledge_source_document_title")]
     pub title: String,
+    #[serde(default = "default_knowledge_source_document_source_class")]
+    pub source_class: String,
     #[serde(default = "default_knowledge_source_document_source_revision")]
     pub source_revision: String,
     #[serde(default = "default_knowledge_source_document_ingested_at")]
@@ -101568,6 +101876,23 @@ impl MemoryBriefInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryBulkGetOutputMemoryGetOutputDecisionMakerBasis {
     #[serde(rename = "stated")]
     Stated,
@@ -101609,23 +101934,6 @@ pub enum MemoryBulkGetOutputMemoryGetOutputDueBasis {
     Reviewed,
     #[serde(rename = "self")]
     VSelf,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum MemoryBulkGetOutputMemoryGetOutputOrigin {
-    #[serde(rename = "meeting")]
-    Meeting,
-    #[serde(rename = "chat")]
-    Chat,
-    #[serde(rename = "email")]
-    Email,
-    #[serde(rename = "issue")]
-    Issue,
-    #[serde(rename = "document")]
-    Document,
-    #[serde(rename = "recorded")]
-    Recorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101806,49 +102114,13 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub decision_maker: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub decision_maker_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputDecisionMakerBasis>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
     pub decision_maker_address: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub owner: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub owner_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputOwnerBasis>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
     pub owner_address: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub due: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub due_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputDueBasis>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -101867,6 +102139,42 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputDecisionMakerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputOwnerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputDueBasis>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -107141,6 +107449,51 @@ pub enum MemoryEvidenceOutputOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryEvidenceOutputDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryEvidenceOutputOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryEvidenceOutputDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryEvidenceItemScope {
     #[serde(rename = "cited")]
     Cited,
@@ -107193,6 +107546,18 @@ pub struct MemoryEvidenceOutput {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_evidence_output_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_memory_evidence_output_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_memory_evidence_output_decision_maker_basis")]
+    pub decision_maker_basis: Option<MemoryEvidenceOutputDecisionMakerBasis>,
+    #[serde(default = "default_memory_evidence_output_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_memory_evidence_output_owner_basis")]
+    pub owner_basis: Option<MemoryEvidenceOutputOwnerBasis>,
+    #[serde(default = "default_memory_evidence_output_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_memory_evidence_output_due_basis")]
+    pub due_basis: Option<MemoryEvidenceOutputDueBasis>,
     pub found: bool,
     #[serde(default = "default_memory_evidence_output_memory_key")]
     pub memory_key: String,
@@ -108203,6 +108568,51 @@ pub enum MemoryForFileHitOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryForFileHitDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryForFileHitOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryForFileHitDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryForFileHitSupersedesKind {
     #[serde(rename = "rule")]
     Rule,
@@ -108301,6 +108711,18 @@ pub struct MemoryForFileHit {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_for_file_hit_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_memory_for_file_hit_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_memory_for_file_hit_decision_maker_basis")]
+    pub decision_maker_basis: Option<MemoryForFileHitDecisionMakerBasis>,
+    #[serde(default = "default_memory_for_file_hit_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_memory_for_file_hit_owner_basis")]
+    pub owner_basis: Option<MemoryForFileHitOwnerBasis>,
+    #[serde(default = "default_memory_for_file_hit_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_memory_for_file_hit_due_basis")]
+    pub due_basis: Option<MemoryForFileHitDueBasis>,
     pub memory_key: String,
     pub memory_type: String,
     pub value: String,
@@ -108832,6 +109254,23 @@ impl MemoryForFileInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetByIdOutputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetByIdOutputDecisionMakerBasis {
     #[serde(rename = "stated")]
     Stated,
@@ -108873,23 +109312,6 @@ pub enum MemoryGetByIdOutputDueBasis {
     Reviewed,
     #[serde(rename = "self")]
     VSelf,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum MemoryGetByIdOutputOrigin {
-    #[serde(rename = "meeting")]
-    Meeting,
-    #[serde(rename = "chat")]
-    Chat,
-    #[serde(rename = "email")]
-    Email,
-    #[serde(rename = "issue")]
-    Issue,
-    #[serde(rename = "document")]
-    Document,
-    #[serde(rename = "recorded")]
-    Recorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109008,28 +109430,28 @@ pub struct MemoryGetByIdOutput {
     pub audience: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_kind_state")]
     pub kind_state: Option<KindState>,
-    #[serde(default = "default_memory_get_by_id_output_decision_maker")]
-    pub decision_maker: Option<String>,
-    #[serde(default = "default_memory_get_by_id_output_decision_maker_basis")]
-    pub decision_maker_basis: Option<MemoryGetByIdOutputDecisionMakerBasis>,
     #[serde(default = "default_memory_get_by_id_output_decision_maker_address")]
     pub decision_maker_address: Option<String>,
-    #[serde(default = "default_memory_get_by_id_output_owner")]
-    pub owner: Option<String>,
-    #[serde(default = "default_memory_get_by_id_output_owner_basis")]
-    pub owner_basis: Option<MemoryGetByIdOutputOwnerBasis>,
     #[serde(default = "default_memory_get_by_id_output_owner_address")]
     pub owner_address: Option<String>,
-    #[serde(default = "default_memory_get_by_id_output_due")]
-    pub due: Option<String>,
-    #[serde(default = "default_memory_get_by_id_output_due_basis")]
-    pub due_basis: Option<MemoryGetByIdOutputDueBasis>,
     #[serde(default = "default_memory_get_by_id_output_origin")]
     pub origin: Option<MemoryGetByIdOutputOrigin>,
     #[serde(default = "default_memory_get_by_id_output_confirmation")]
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_get_by_id_output_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_memory_get_by_id_output_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_decision_maker_basis")]
+    pub decision_maker_basis: Option<MemoryGetByIdOutputDecisionMakerBasis>,
+    #[serde(default = "default_memory_get_by_id_output_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_owner_basis")]
+    pub owner_basis: Option<MemoryGetByIdOutputOwnerBasis>,
+    #[serde(default = "default_memory_get_by_id_output_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_due_basis")]
+    pub due_basis: Option<MemoryGetByIdOutputDueBasis>,
     #[serde(default = "default_memory_get_by_id_output_code_state")]
     pub code_state: MemoryGetByIdOutputCodeState,
     #[serde(default = "default_memory_get_by_id_output_changed_since")]
@@ -111042,6 +111464,51 @@ pub enum InspectRowOrigin {
     Recorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum InspectRowDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum InspectRowOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum InspectRowDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InspectRow {
@@ -111051,6 +111518,18 @@ pub struct InspectRow {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_inspect_row_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_inspect_row_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_inspect_row_decision_maker_basis")]
+    pub decision_maker_basis: Option<InspectRowDecisionMakerBasis>,
+    #[serde(default = "default_inspect_row_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_inspect_row_owner_basis")]
+    pub owner_basis: Option<InspectRowOwnerBasis>,
+    #[serde(default = "default_inspect_row_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_inspect_row_due_basis")]
+    pub due_basis: Option<InspectRowDueBasis>,
     pub memory_key: String,
     pub memory_id: String,
     pub version: Integer,
@@ -112646,6 +113125,51 @@ pub enum MemoryListEntryOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryListEntryDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryListEntryOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryListEntryDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryListEntryCodeState0 {
     #[serde(rename = "fresh")]
     Fresh,
@@ -112812,6 +113336,42 @@ pub struct MemoryListEntry {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker_basis: Option<Option<MemoryListEntryDecisionMakerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner_basis: Option<Option<MemoryListEntryOwnerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due_basis: Option<Option<MemoryListEntryDueBasis>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -113177,6 +113737,25 @@ pub struct MemoryListOutput {
     pub private_total: Integer,
     #[serde(default = "default_memory_list_output_private_namespace")]
     pub private_namespace: String,
+    #[serde(default = "default_memory_list_output_applied")]
+    pub applied: Vec<Applied>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryListInputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113239,6 +113818,36 @@ impl<'de> Deserialize<'de> for MemoryListInputKnownVersion {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub origin: Option<Option<MemoryListInputOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -113500,6 +114109,11 @@ impl Default for MemoryListInput {
 impl MemoryListInput {
     pub fn new() -> Self {
         Self {
+            owner: None,
+            decision_maker: None,
+            origin: None,
+            since: None,
+            until: None,
             audience: None,
             reply_chars: None,
             reply_offset: None,
@@ -113543,6 +114157,46 @@ impl MemoryListInput {
             known_version: None,
             include_per_item: None,
         }
+    }
+    pub fn owner(mut self, owner: impl Into<String>) -> Self {
+        self.owner = Some(Some(owner.into()));
+        self
+    }
+    pub fn owner_null(mut self) -> Self {
+        self.owner = Some(None);
+        self
+    }
+    pub fn decision_maker(mut self, decision_maker: impl Into<String>) -> Self {
+        self.decision_maker = Some(Some(decision_maker.into()));
+        self
+    }
+    pub fn decision_maker_null(mut self) -> Self {
+        self.decision_maker = Some(None);
+        self
+    }
+    pub fn origin(mut self, origin: MemoryListInputOrigin) -> Self {
+        self.origin = Some(Some(origin));
+        self
+    }
+    pub fn origin_null(mut self) -> Self {
+        self.origin = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -118575,6 +119229,51 @@ pub enum MemoryRelatedHitOrigin {
     Recorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryRelatedHitDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryRelatedHitOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryRelatedHitDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryRelatedHit {
@@ -118584,6 +119283,18 @@ pub struct MemoryRelatedHit {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_related_hit_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_memory_related_hit_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_memory_related_hit_decision_maker_basis")]
+    pub decision_maker_basis: Option<MemoryRelatedHitDecisionMakerBasis>,
+    #[serde(default = "default_memory_related_hit_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_memory_related_hit_owner_basis")]
+    pub owner_basis: Option<MemoryRelatedHitOwnerBasis>,
+    #[serde(default = "default_memory_related_hit_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_memory_related_hit_due_basis")]
+    pub due_basis: Option<MemoryRelatedHitDueBasis>,
     pub memory_key: String,
     pub memory_type: String,
     pub content_excerpt: String,
@@ -121458,6 +122169,51 @@ pub enum StackEntryOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum StackEntryDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StackEntryOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StackEntryDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum StackEntrySection {
     #[serde(rename = "profile")]
     Profile,
@@ -121482,6 +122238,18 @@ pub struct StackEntry {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_stack_entry_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_stack_entry_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_stack_entry_decision_maker_basis")]
+    pub decision_maker_basis: Option<StackEntryDecisionMakerBasis>,
+    #[serde(default = "default_stack_entry_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_stack_entry_owner_basis")]
+    pub owner_basis: Option<StackEntryOwnerBasis>,
+    #[serde(default = "default_stack_entry_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_stack_entry_due_basis")]
+    pub due_basis: Option<StackEntryDueBasis>,
     #[serde(default = "default_stack_entry_use_guidance")]
     pub use_guidance: Option<UseGuidance>,
     pub section: StackEntrySection,
@@ -122615,6 +123383,51 @@ pub enum MemoryTimelineEntryOrigin {
     Recorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryTimelineEntryDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryTimelineEntryOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryTimelineEntryDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryTimelineEntry {
@@ -122624,6 +123437,18 @@ pub struct MemoryTimelineEntry {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_timeline_entry_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_memory_timeline_entry_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_memory_timeline_entry_decision_maker_basis")]
+    pub decision_maker_basis: Option<MemoryTimelineEntryDecisionMakerBasis>,
+    #[serde(default = "default_memory_timeline_entry_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_memory_timeline_entry_owner_basis")]
+    pub owner_basis: Option<MemoryTimelineEntryOwnerBasis>,
+    #[serde(default = "default_memory_timeline_entry_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_memory_timeline_entry_due_basis")]
+    pub due_basis: Option<MemoryTimelineEntryDueBasis>,
     pub memory_key: String,
     pub memory_type: String,
     pub content_excerpt: String,
@@ -136773,6 +137598,51 @@ pub enum WorklistItemOrigin {
     Recorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorklistItemDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorklistItemOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorklistItemDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WorklistItem {
@@ -136784,6 +137654,18 @@ pub struct WorklistItem {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_worklist_item_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_worklist_item_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_worklist_item_decision_maker_basis")]
+    pub decision_maker_basis: Option<WorklistItemDecisionMakerBasis>,
+    #[serde(default = "default_worklist_item_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_worklist_item_owner_basis")]
+    pub owner_basis: Option<WorklistItemOwnerBasis>,
+    #[serde(default = "default_worklist_item_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_worklist_item_due_basis")]
+    pub due_basis: Option<WorklistItemDueBasis>,
     pub kind: String,
     pub memory_key: String,
     pub memory_id: String,
@@ -143649,6 +144531,51 @@ pub enum QuestionPrecedentOrigin {
     Recorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QuestionPrecedentDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QuestionPrecedentOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QuestionPrecedentDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QuestionPrecedent {
@@ -143658,6 +144585,18 @@ pub struct QuestionPrecedent {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_question_precedent_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_question_precedent_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_question_precedent_decision_maker_basis")]
+    pub decision_maker_basis: Option<QuestionPrecedentDecisionMakerBasis>,
+    #[serde(default = "default_question_precedent_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_question_precedent_owner_basis")]
+    pub owner_basis: Option<QuestionPrecedentOwnerBasis>,
+    #[serde(default = "default_question_precedent_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_question_precedent_due_basis")]
+    pub due_basis: Option<QuestionPrecedentDueBasis>,
     pub memory_key: String,
     pub namespace: String,
     #[serde(default = "default_question_precedent_source_class")]
@@ -143668,8 +144607,6 @@ pub struct QuestionPrecedent {
     pub outcome: String,
     #[serde(default = "default_question_precedent_similarity")]
     pub similarity: f64,
-    #[serde(default = "default_question_precedent_decision_maker")]
-    pub decision_maker: String,
     #[serde(default = "default_question_precedent_answered_via")]
     pub answered_via: String,
     #[serde(default = "default_question_precedent_addressed_to")]
@@ -163826,6 +164763,25 @@ fn default_check_flag_out_offset_text() -> String {
 fn default_context_use_guidance_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_context_use_guidance_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_context_use_guidance_decision_maker_basis(
+) -> Option<ContextUseGuidanceDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_context_use_guidance_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_context_use_guidance_owner_basis() -> Option<ContextUseGuidanceOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_context_use_guidance_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_context_use_guidance_due_basis() -> Option<ContextUseGuidanceDueBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_guidance_lifecycle_archived_on() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -165843,6 +166799,24 @@ fn default_memory_search_hit_confirmation() -> Option<Confirmation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_decision_maker_basis() -> Option<MemorySearchHitDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_owner_basis() -> Option<MemorySearchHitOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_due_basis() -> Option<MemorySearchHitDueBasis> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_hit_below_threshold() -> Option<bool> {
@@ -174331,6 +175305,9 @@ fn default_correction_plan_existing_version_text() -> String {
 fn default_correction_plan_existing_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_correction_plan_existing_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_correction_plan_existing_graph() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -176976,6 +177953,9 @@ fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
     serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_document_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_document_source_revision() -> String {
@@ -181588,6 +182568,25 @@ fn default_memory_evidence_output_confirmation() -> Option<Confirmation> {
 fn default_memory_evidence_output_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_evidence_output_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_evidence_output_decision_maker_basis(
+) -> Option<MemoryEvidenceOutputDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_evidence_output_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_evidence_output_owner_basis() -> Option<MemoryEvidenceOutputOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_evidence_output_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_evidence_output_due_basis() -> Option<MemoryEvidenceOutputDueBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_evidence_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -181807,6 +182806,25 @@ fn default_memory_for_file_hit_confirmation() -> Option<Confirmation> {
 fn default_memory_for_file_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_for_file_hit_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_hit_decision_maker_basis() -> Option<MemoryForFileHitDecisionMakerBasis>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_hit_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_hit_owner_basis() -> Option<MemoryForFileHitOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_hit_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_hit_due_basis() -> Option<MemoryForFileHitDueBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_for_file_hit_value_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -182002,29 +183020,10 @@ fn default_memory_get_by_id_output_audience() -> Option<String> {
 fn default_memory_get_by_id_output_kind_state() -> Option<KindState> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_memory_get_by_id_output_decision_maker() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_memory_get_by_id_output_decision_maker_basis(
-) -> Option<MemoryGetByIdOutputDecisionMakerBasis> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_memory_get_by_id_output_decision_maker_address() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_memory_get_by_id_output_owner() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_memory_get_by_id_output_owner_basis() -> Option<MemoryGetByIdOutputOwnerBasis> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_memory_get_by_id_output_owner_address() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_memory_get_by_id_output_due() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_memory_get_by_id_output_due_basis() -> Option<MemoryGetByIdOutputDueBasis> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_origin() -> Option<MemoryGetByIdOutputOrigin> {
@@ -182034,6 +183033,25 @@ fn default_memory_get_by_id_output_confirmation() -> Option<Confirmation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_decision_maker_basis(
+) -> Option<MemoryGetByIdOutputDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_owner_basis() -> Option<MemoryGetByIdOutputOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_due_basis() -> Option<MemoryGetByIdOutputDueBasis> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_code_state() -> MemoryGetByIdOutputCodeState {
@@ -182583,6 +183601,24 @@ fn default_inspect_row_confirmation() -> Option<Confirmation> {
 fn default_inspect_row_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_inspect_row_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_row_decision_maker_basis() -> Option<InspectRowDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_row_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_row_owner_basis() -> Option<InspectRowOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_row_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_row_due_basis() -> Option<InspectRowDueBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_inspect_row_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -182919,6 +183955,9 @@ fn default_memory_list_output_private_total() -> Integer {
 }
 fn default_memory_list_output_private_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_list_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_lock_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -183541,6 +184580,24 @@ fn default_memory_related_hit_confirmation() -> Option<Confirmation> {
 fn default_memory_related_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_related_hit_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_related_hit_decision_maker_basis() -> Option<MemoryRelatedHitDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_related_hit_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_related_hit_owner_basis() -> Option<MemoryRelatedHitOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_related_hit_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_related_hit_due_basis() -> Option<MemoryRelatedHitDueBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_related_hit_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -183755,6 +184812,24 @@ fn default_stack_entry_confirmation() -> Option<Confirmation> {
 fn default_stack_entry_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_stack_entry_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stack_entry_decision_maker_basis() -> Option<StackEntryDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stack_entry_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stack_entry_owner_basis() -> Option<StackEntryOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stack_entry_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stack_entry_due_basis() -> Option<StackEntryDueBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_stack_entry_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -183927,6 +185002,25 @@ fn default_memory_timeline_entry_confirmation() -> Option<Confirmation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_timeline_entry_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_timeline_entry_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_timeline_entry_decision_maker_basis(
+) -> Option<MemoryTimelineEntryDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_timeline_entry_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_timeline_entry_owner_basis() -> Option<MemoryTimelineEntryOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_timeline_entry_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_timeline_entry_due_basis() -> Option<MemoryTimelineEntryDueBasis> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_timeline_entry_valid_at() -> Option<String> {
@@ -185684,6 +186778,24 @@ fn default_worklist_item_confirmation() -> Option<Confirmation> {
 fn default_worklist_item_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_worklist_item_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_decision_maker_basis() -> Option<WorklistItemDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_owner_basis() -> Option<WorklistItemOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_due_basis() -> Option<WorklistItemDueBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_worklist_item_memory_type() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -186356,6 +187468,25 @@ fn default_question_precedent_confirmation() -> Option<Confirmation> {
 fn default_question_precedent_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_question_precedent_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_precedent_decision_maker_basis() -> Option<QuestionPrecedentDecisionMakerBasis>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_precedent_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_precedent_owner_basis() -> Option<QuestionPrecedentOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_precedent_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_precedent_due_basis() -> Option<QuestionPrecedentDueBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_question_precedent_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -186367,9 +187498,6 @@ fn default_question_precedent_outcome() -> String {
 }
 fn default_question_precedent_similarity() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
-}
-fn default_question_precedent_decision_maker() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_question_precedent_answered_via() -> String {
     serde_json::from_str("\"\"").expect("schema default")

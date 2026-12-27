@@ -186,6 +186,7 @@ async def _single_search(
             delivered_ranges=input.delivered_ranges if not input.fresh else None,
             rerank_endpoint=rerank,
             allow_source_pick=input.allow_source_pick,
+            page_offset=input._page_offset,
             embedder=embedder,
             abstain_threshold=abstain_threshold,
             kind_prior=input.kind_prior,
@@ -1012,6 +1013,7 @@ async def _page_by_research(
             "token_budget": budget * want // size,
         }
     )
+    fresh._page_offset = offset
     out = await handle_code_search(fresh)
     out.history = code_history.fit_section_budget(out.history, budget)
     history_tokens = int(out.history.get("tokens", 0))

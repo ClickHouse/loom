@@ -362,6 +362,17 @@ async def test_a_failed_read_of_the_readers_keeps_the_write(
     assert world.checks == []
 
 
+async def test_unread_item_evidence_keeps_the_write(world: World, person_read: Any) -> None:
+    """Fails when a reader check that cannot be read (`check_for_readers` answering None)
+    admits the target's readers: the write is kept, and a labelled one answers no count."""
+    world.admitted = None
+    person_read(1)
+    assert (await _write()).resolved.outcome == "kept"
+    held = labels.per_item_fields(await _write(requested="labelled"))
+    assert held["withheld_from_readers"] is None and held["withheld"].kept_in is None
+    assert world.checks == [True, False]
+
+
 async def test_a_calls_entries_settle_the_same_items_once(
     world: World, person_read: Any, cite: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

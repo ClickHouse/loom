@@ -149,7 +149,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
-from server.memory.app import speaker_decisions
+from server.memory.app import decision_purge, speaker_decisions
 from server.memory.domain.decision_verdicts import Judged, Kept
 from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import MemoryKey, pr_citation
@@ -1853,7 +1853,7 @@ async def _keep(org: str, actor: str, kept: Kept, pkeys: frozenset[str]) -> None
             f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
         )
     if kept.clear:
-        await speaker_decisions.clear_people(org, k, pkeys)
+        await decision_purge.clear_people(org, k, pkeys)
 
 
 async def _keep_recorded(run: SpeakerRun, pkeys: frozenset[str]) -> tuple[set[str], Counter[str]]:

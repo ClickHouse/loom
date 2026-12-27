@@ -37,6 +37,7 @@ from server.memory.api.models_trust import DecisionTrustOptional, without_unset_
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+from server.memory.domain.decision_filters import DecisionFilter
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
@@ -585,6 +586,14 @@ class MemorySearchFields(BaseModel):
     # search.query's memory section and passed on to its repository-decisions pass; a
     # parked page never reads it.
     _serve_quotes: bool = False
+    # Internal: the people and origin a decision read searching through memory.search
+    # (decision.precedents) keeps, applied by every leg the search's filters reach; its
+    # said-time window rides as `since` and `until`. Never on the wire. None = no filter.
+    _decision_filter: DecisionFilter | None = None
+    # Internal: False leaves the people fields out of the decision hits' trust read
+    # (`guidance._hit_trust`): decision.precedents reads its decisions' records itself, and
+    # search.query's `fields` may keep none of them.
+    _hit_people: bool = True
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
@@ -823,7 +832,8 @@ class _MemorySearchHit(
     _chunk_typed: bool = False
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
     # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
-    # reads in place of the hit's class and `verified`. None for every other hit.
+    # reads in place of the hit's class and `verified`; set, true or false, on every hit
+    # served its source passage (`_expand_source_bodies`). None for every other hit.
     _repeats_unattested_external: bool | None = None
     # Digest recorded by the leg that retrieved this body and digest confirmed by the head.
     _row_content_sha256: str = ""
@@ -1045,8 +1055,11 @@ class _MemorySearchHit(
     # text. Under shared scope a set chunk made its row's hit names the chunk's class
     # read as a row's (`provenance.fenced_class`), `imported` for Loom's own text, and a
     # fact hit that shows a copied set chunk's passage names the stricter of its own
-    # class and the chunk's. '' on another hit of no memory row (a record, the computed
-    # date interval).
+    # class and the chunk's. A hit served its source passage (`bodies: "source"`) names
+    # the stricter of its own class and the class of the evidence row that holds the
+    # passage. A record hit names the class its typed record is read by
+    # (`provenance.fenced_class`). '' on another hit of no memory row (the computed date
+    # interval).
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row
@@ -1056,7 +1069,8 @@ class _MemorySearchHit(
     audience_label: str = UNKNOWN
 
     # Provenance: how the content entered memory and whether
-    # an attestation is live — so a caller can filter on trust post-hoc.
+    # an attestation is live — so a caller can filter on trust post-hoc. False on a hit
+    # served its source passage (`bodies: "source"`): no attestation binds that text.
     verified: bool = False
     # Use guidance for maintained memory, derived from evidence for the served revision.
     use_guidance: UseGuidance | None = None

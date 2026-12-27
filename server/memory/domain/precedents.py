@@ -24,6 +24,7 @@ from typing import Any
 
 from server.core.label_scope import LabelScope
 from server.core.naming import is_shadow, shadow_of, target_of
+from server.memory.domain.probation import read_row_is_probationary
 from server.memory.domain.search_types import stored_namespace
 
 _WS_RE = re.compile(r"\s+")
@@ -232,6 +233,33 @@ def fast_namespaces(prec: Precedent, namespace: str, targets: Iterable[str] = ()
         if ns and not ns.startswith("#"):
             out.add(target_of(ns))
     return sorted(out | {shadow_of(t) for t in out})
+
+
+# The plane of a typed record's hit (`local_evidence`).
+RECORD_PLANE = "#record"
+
+
+def record_evidence_keys(prec: Precedent) -> list[str]:
+    """The keys of the typed records in the window `prec` was written from, sorted, each
+    as its hit was keyed: the record's memory key, or `record:<schema>:<id>` for a record
+    that names none."""
+    return sorted(key for ns, key in prec.evidence.hashes if ns == RECORD_PLANE)
+
+
+def records_block(keys: Iterable[str], classes: Mapping[str, Iterable[str]]) -> str:
+    """'' when a pool that holds probationary rows out keeps the typed record at each of
+    `keys`; otherwise which key blocks. `classes` holds, by key, the class each active
+    record at it stores. A key one of whose records probation holds blocks whatever the
+    others store, as a window pair names every identity's row at its key: a record
+    carries no attestation, so that is one read as `external`
+    (`read_row_is_probationary`). A key with no record cannot be classed, and blocks."""
+    for key in keys:
+        stored = list(classes.get(key) or ())
+        if not stored:
+            return f"record_unclassed:{key}"
+        if any(read_row_is_probationary({"source_class": named}) for named in stored):
+            return f"record_held:{key}"
+    return ""
 
 
 def marks_block(

@@ -27,6 +27,7 @@ from server.code.app.index.ingest_resolve import (
     _git_blob_paths,
     _git_text,
     _go_module_index,
+    _java_methods,
     _live_paths,
     _package_json_text,
     _py_roots_for,
@@ -329,7 +330,7 @@ async def _derive_edges(
         if pf.lang in LANE_UNIT_LANGS:
             edges.extend(await _lane_site_edges(repo, org, ns, pf))
         if pf.lang == "java":
-            edges.extend(await _java_heritage_edges(repo, org, ns, pf))
+            edges = await _java_edges(repo, org, ns, pf, edges, name_table)
         if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
             edges.extend(await _simple_lane_edges(repo, org, ns, pf))
         # A reference such as <Label/> can share a key with Label() on this line.
@@ -927,6 +928,29 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
         # a fake without the live set: fewer edges, never a wrong one
         present = live if live is not None else set(pf.includes)
     return bind_lane_sites(pf, lane, sites, table, present)
+
+
+async def _java_edges(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    edges: list[Edge],
+    table: dict[str, list[tuple[str, str, str]]],
+) -> list[Edge]:
+    """Check at most three imported classes (192 KiB total) per caller."""
+    from server.code.domain.extract.lang_java import bind_static_calls, static_sites
+
+    try:
+        if pf.includes and table:
+            sites = await off_loop(static_sites, pf, edges)
+            if sites:
+                methods = {owner: await _java_methods(org, ns, owner) for owner in list(sites)[:3]}
+                edges = await off_loop(bind_static_calls, edges, sites, methods, table)
+    except Exception as exc:  # noqa: BLE001 — a sibling parse must not drop the caller's edges
+        logger.warning("code ingest: Java static calls failed for %s: %s", pf.path, exc)
+    edges.extend(await _java_heritage_edges(repo, org, ns, pf))
+    return edges
 
 
 async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
