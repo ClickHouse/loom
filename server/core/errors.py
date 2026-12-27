@@ -462,11 +462,12 @@ class ValidationError(LoomServerError):
     be written alone for their labels, which another call writes.
     `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
     `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
-    its `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom
-    writes, as does the check of a correction plan's `procedure` item; nothing was
-    written. The row's writer writes it again in Loom's shape: with `procedure.add` when
-    a name makes its key, with `memory.set` of the value otherwise, and a copied row by
-    the import that copied it."""
+    its `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of
+    its writes, in another shape than Loom writes, as does the check of a correction
+    plan's `procedure` item, and `procedure.record_run` for `ledger_folded_through`
+    alone, before it records its run; nothing was written. The row's writer writes it
+    again in Loom's shape: with `procedure.add` when a name makes its key, with
+    `memory.set` of the value otherwise, and a copied row by the import that copied it."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

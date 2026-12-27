@@ -7,19 +7,26 @@ locate. `procedure.record_run` records its run against revision 1. A write over 
 (`procedure.evolve`, `procedure.revise`, `procedure.fork` of it) answers 422 with
 `reason` `procedure_unreadable` and the `fields` at fault, each named once, and writes
 nothing, whichever of the five fields it is: no version is written over a row the reads
-serve by a default. A graph that holds a node's run count or an edge's weight that is no
-finite number from -9223372036854775807 to 9223372036854775807 is read as one the graph's
-model refuses, and `procedure.add` and `procedure.revise` refuse one a caller sends. A
-run count that is no integer from 0 to the largest a 64-bit integer holds is read as 0 on
-every op, and a write goes on. A count or a revision a write stores is one the reads
-serve: a fold keeps a count at the largest, and a revision opened, withdrawn or reverted
-keeps the largest number. A never-run row stays a candidate where its `tags` name `mined`
-in a string or an object. `procedure.locate` lists no more entry ids than a graph Loom
-accepts holds nodes, and no more transitions than it holds edges."""
+serve by a default. A write answers the same 422 for a bookkeeping record it reads off the
+row (`pending_revision`, `revisions`, `rejected`, `runs`, `baseline_revision`,
+`ledger_folded_through`) held in another shape, names the record and writes nothing, the
+gate's revert and a withdrawal included: no conversion of a record runs before the
+refusal. `procedure.record_run` answers it for `ledger_folded_through` alone, before it
+inserts its run, and no read refuses such a row. A graph that holds a node's run count or
+an edge's weight that is no finite number from -9223372036854775807 to
+9223372036854775807 is read as one the graph's model refuses, and `procedure.add` and
+`procedure.revise` refuse one a caller sends. A run count that is no integer from 0 to the
+largest a 64-bit integer holds is read as 0 on every op, and a write goes on. A count or a
+revision a write stores is one the reads serve: a fold keeps a count at the largest, and a
+revision opened, withdrawn or reverted keeps the largest number. A never-run row stays a
+candidate where its `tags` name `mined` in a string or an object. `procedure.locate` lists
+no more entry ids than a graph Loom accepts holds nodes, and no more transitions than it
+holds edges."""
 
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections.abc import Callable
 from typing import Any
 
@@ -49,7 +56,7 @@ from server.memory.app.procedure_evolve import (
     handle_procedure_fork,
     handle_procedure_revise,
 )
-from server.memory.domain.procedure_graph import COUNT_MAX, MAX_EDGES, MAX_NODES
+from server.memory.domain.procedure_graph import COUNT_MAX, MAX_EDGES, MAX_NODES, MAX_RUNS_KEPT
 from tests.unit.test_procedure_fork import _auth, _wire
 from tests.unit.test_procedure_reads_name_their_class import (
     _REVISED,
@@ -313,12 +320,35 @@ def test_a_run_answers_no_count_past_the_largest_the_reads_serve(
     assert out.run_stats == {"total": COUNT_MAX, "ok": COUNT_MAX, "unfolded": 3}
 
 
+def _ledger(
+    monkeypatch: pytest.MonkeyPatch, by_revision: dict[int, tuple[int, int]] | None = None
+) -> None:
+    """The run ledger holds no run the row has not folded and no costed run, and
+    `by_revision` as each revision's `(total, ok)` runs: none where it names none."""
+    _no_unfolded_runs(monkeypatch)
+
+    async def _by_revision(**_k: Any) -> dict[int, tuple[int, int]]:
+        return dict(by_revision or {})
+
+    async def _no_costs(**_k: Any) -> dict[int, dict[str, float]]:
+        return {}
+
+    monkeypatch.setattr(procedure_ledger, "stats_by_revision", _by_revision)
+    monkeypatch.setattr(procedure_ledger, "cost_by_revision", _no_costs)
+
+
 def _a_write(
     monkeypatch: pytest.MonkeyPatch, write: str, held: dict[str, Any]
 ) -> tuple[Callable[[], Any], list[Any]]:
     """The call of `write` over a row that holds `held` beside its procedure, written in
     Loom, and the list the versions it writes are recorded in. A fork copies the row from
-    another namespace."""
+    another namespace. A `revert` is an evolve of a row at revision 9 whose revision
+    under test (`_UNDER_TEST`, unless `held` names another) lost every run, and a
+    `withdrawal` a revise of that row to the accepted graph. The row holds a copy of
+    `held`: a write changes the records it reads in place."""
+    if write in ("revert", "withdrawal"):
+        held = {"revision": 9, "pending_revision": _UNDER_TEST} | held
+    held = copy.deepcopy(held)
     if write == "fork":
         rec = _wire(monkeypatch, auth=_auth(namespaces=("team", "library")), source_holds=held)
         fork = ProcedureForkInput(
@@ -326,10 +356,13 @@ def _a_write(
         )
         return (lambda: asyncio.run(handle_procedure_fork(fork))), rec["sets"]
     sets = _stub_row(monkeypatch, "asserted", **held)
-    _no_unfolded_runs(monkeypatch)
+    _ledger(monkeypatch, {7: (10, 10), 9: (10, 0)} if write == "revert" else None)
     at = {"org": "o", "namespace": "ns", "memory_key": KEY}
     if write == "evolve":
         return (lambda: asyncio.run(handle_procedure_evolve(ProcedureEvolveInput(**at)))), sets
+    if write == "revert":
+        evolve = ProcedureEvolveInput(gate_mode="margin", **at)
+        return (lambda: asyncio.run(handle_procedure_evolve(evolve))), sets
     revise = ProcedureReviseInput(graph=_REVISED, **at)
     return (lambda: asyncio.run(handle_procedure_revise(revise))), sets
 
@@ -474,18 +507,341 @@ def test_a_revert_stores_no_revision_past_the_largest_the_reads_serve(
     under the same number where the row is at the largest revision the ledger stores."""
     held = {"revision": _LAST_REVISION, "pending_revision": _UNDER_TEST}
     sets = _stub_row(monkeypatch, "asserted", **held)
-    _no_unfolded_runs(monkeypatch)
-
-    async def _by_revision(**_k: Any) -> dict[int, tuple[int, int]]:
-        return {7: (10, 10), _LAST_REVISION: (10, 0)}
-
-    async def _no_costs(**_k: Any) -> dict[int, dict[str, float]]:
-        return {}
-
-    monkeypatch.setattr(procedure_ledger, "stats_by_revision", _by_revision)
-    monkeypatch.setattr(procedure_ledger, "cost_by_revision", _no_costs)
+    _ledger(monkeypatch, {7: (10, 10), _LAST_REVISION: (10, 0)})
     asked = ProcedureEvolveInput(org="o", namespace="ns", memory_key=KEY, gate_mode="margin")
     out = asyncio.run(handle_procedure_evolve(asked))
     (written,) = sets
     assert out.gate == "revert"
     assert out.revision == _LAST_REVISION == written.value["revision"]
+
+
+# The topology of `_REVISED` beside a node the serving graph lacks, whose run count is
+# past the bound: the graph's model takes it and no read serves it.
+_COUNT_PAST = {
+    "nodes": [*_REVISED["nodes"], {"id": "q", "stats": {"runs": 2**64 - 1}}],
+    "edges": _REVISED["edges"],
+}
+# A graph none of whose nodes holds text: a revert or a withdrawal to it reads no step
+# from the graph, so it stores the steps the revision under test keeps.
+_NO_TEXT = {"nodes": [{"id": "p"}, {"id": "q"}], "edges": [{"src": "p", "dst": "q"}]}
+# Each bookkeeping record a write reads off the row, held in another shape than Loom
+# writes: the record, what the row holds there, and the case's name.
+_HELD: list[tuple[str, Any, str]] = [
+    ("pending_revision", SAID, "no_object"),
+    ("pending_revision", {"prior_revision": SAID}, "prior_revision_string"),
+    ("pending_revision", {"prior_revision": "7"}, "prior_revision_digits"),
+    ("pending_revision", {"prior_revision": None}, "prior_revision_null"),
+    ("pending_revision", {"prior_revision": 2**32}, "prior_revision_past_the_ledger_column"),
+    ("pending_revision", _UNDER_TEST | {"same_graph_revisions": 3}, "same_graph_number"),
+    ("pending_revision", _UNDER_TEST | {"same_graph_revisions": [SAID]}, "same_graph_string"),
+    ("pending_revision", _UNDER_TEST | {"graph": SAID}, "graph_string"),
+    ("pending_revision", _UNDER_TEST | {"graph": {"nodes": [{"text": SAID}]}}, "graph_refused"),
+    ("pending_revision", _UNDER_TEST | {"graph": _COUNT_PAST}, "graph_count_past_64_bits"),
+    ("pending_revision", _UNDER_TEST | {"steps": SAID}, "steps_string"),
+    ("pending_revision", _UNDER_TEST | {"steps": [7, "start"]}, "steps_hold_a_number"),
+    ("revisions", 7, "number"),
+    ("revisions", SAID, "string"),
+    ("revisions", [SAID], "holds_a_string"),
+    ("revisions", [{"revision": SAID}], "revision_string"),
+    ("revisions", [{"revision": None}], "revision_null"),
+    ("revisions", [{"revision": 9.0}], "revision_float"),
+    ("revisions", [{"digest": "abc"}], "no_revision"),
+    ("rejected", 7, "number"),
+    ("rejected", SAID, "string"),
+    ("rejected", [SAID], "holds_a_string"),
+    ("runs", 7, "number"),
+    ("runs", SAID, "string"),
+    ("runs", [SAID], "holds_a_string"),
+    ("runs", [{"path": SAID}], "path_string"),
+    ("runs", [{"path": ["s"], "steps": -1}], "steps_below_0"),
+    ("runs", [{"path": ["s"]}] * (MAX_RUNS_KEPT + 1), "more_than_a_fold_keeps"),
+    ("baseline_revision", SAID, "no_object"),
+    ("baseline_revision", {"serving": 1, "revisions": 7}, "revisions_number"),
+    ("baseline_revision", {"serving": 1, "revisions": [SAID]}, "revisions_hold_a_string"),
+    ("baseline_revision", {"serving": 1, "revisions": [True]}, "revisions_hold_a_boolean"),
+    ("ledger_folded_through", SAID, "words"),
+    ("ledger_folded_through", 7, "number"),
+    ("ledger_folded_through", 0, "number_0"),
+    ("ledger_folded_through", False, "false"),
+    ("ledger_folded_through", "2026-05-17T12:00:00Z", "another_format"),
+]
+_RECORDS = pytest.mark.parametrize(
+    ("record", "held"),
+    [(record, held) for record, held, _ in _HELD],
+    ids=[f"{record}_{name}" for record, _, name in _HELD],
+)
+_WRITES_OVER = pytest.mark.parametrize(
+    "write", ["evolve", "revise", "fork", "revert", "withdrawal"]
+)
+# A timestamp as the run ledger prints one, which a fold stores as the row's watermark.
+_FOLDED_THROUGH = "2026-05-17 12:00:00.000"
+# A run as a fold keeps it in the row's `runs`.
+_RUN = {"path": ["s", "t", "d"], "ts": _FOLDED_THROUGH}
+# Each bookkeeping record as Loom writes it, on a row at revision 9: `runs` holds as many
+# as a fold keeps, the last one failed.
+_AS_WRITTEN: dict[str, Any] = {
+    "pending_revision": _UNDER_TEST
+    | {"same_graph_revisions": [5, 3], "reason": SAID, "by": "coder", "ts": _FOLDED_THROUGH},
+    "revisions": [{"revision": 9, "digest": "abc", "reason": SAID, "outcome": "pending"}],
+    "rejected": [{"revision": 8, "digest": "abc", "reason": SAID, "steps": [SAID]}],
+    "runs": [_RUN] * (MAX_RUNS_KEPT - 1) + [_RUN | {"ok": False, "note": SAID}],
+    "baseline_revision": {"serving": 9, "revisions": [7]},
+    "ledger_folded_through": _FOLDED_THROUGH,
+}
+
+
+@_WRITES_OVER
+@_RECORDS
+def test_a_write_over_a_row_that_holds_a_record_in_another_shape_is_refused(
+    monkeypatch: pytest.MonkeyPatch, write: str, record: str, held: Any
+) -> None:
+    """`procedure.evolve`, `procedure.revise` and a `procedure.fork` of the row, an evolve
+    whose gate would revert and a revise that would withdraw answer 422
+    `procedure_unreadable` with the record at fault, in words that repeat none of the
+    row's text, and write no version. Fails when a write converts the record first: it
+    then fails with an internal error, or stores what the conversion made of it."""
+    run, sets = _a_write(monkeypatch, write, {record: held})
+    with pytest.raises(ValidationError) as refused:
+        run()
+    assert refused.value.status_code == 422
+    assert refused.value.extra == {"reason": "procedure_unreadable", "fields": [record]}
+    said = str(refused.value)
+    assert f"`{record}`" in said and SAID not in said
+    assert said.endswith("in another shape than Loom writes")
+    assert sets == []
+
+
+@pytest.mark.parametrize("write", ["revert", "withdrawal"])
+@pytest.mark.parametrize(
+    ("held", "accepted"),
+    [
+        ({"steps": "start"}, _NO_TEXT),
+        ({"steps": [7]}, _NO_TEXT),
+        ({}, _COUNT_PAST),
+    ],
+    ids=["steps_string", "steps_hold_a_number", "graph_count_past_64_bits"],
+)
+def test_a_revert_or_a_withdrawal_stores_nothing_of_a_record_held_in_another_shape(
+    monkeypatch: pytest.MonkeyPatch, write: str, held: dict[str, Any], accepted: dict[str, Any]
+) -> None:
+    """A revert and a withdrawal serve the accepted graph the revision under test keeps
+    and, where that graph has no step, the steps it keeps. Fails when one stores the
+    characters of a string of steps as the row's steps, or a graph with a count no read
+    serves, and when the refusal comes after the fold and the gate and names the field
+    the write made (`steps`, `graph`) for the record the row holds."""
+    under_test = {"prior_revision": 7, "graph": accepted} | held
+    sets = _stub_row(monkeypatch, "asserted", revision=9, pending_revision=under_test)
+    _ledger(monkeypatch, {7: (10, 10), 9: (10, 0)})
+    at = {"org": "o", "namespace": "ns", "memory_key": KEY}
+    # A withdrawal proposes the accepted graph's topology, with no count of its own.
+    proposed = {"nodes": [{"id": n["id"], "text": n.get("text", "")} for n in accepted["nodes"]]}
+    call = (
+        handle_procedure_evolve(ProcedureEvolveInput(gate_mode="margin", **at))
+        if write == "revert"
+        else handle_procedure_revise(
+            ProcedureReviseInput(graph=proposed | {"edges": accepted["edges"]}, **at)
+        )
+    )
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(call)
+    assert refused.value.extra == {"reason": "procedure_unreadable", "fields": ["pending_revision"]}
+    assert sets == []
+
+
+def test_a_refusal_names_each_field_and_each_record_at_fault_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row that holds several fields and records in another shape is refused once, with
+    the fields first and then the records, each named once."""
+    held = {"revision": "three", "runs": 7, "pending_revision": SAID, "revisions": [SAID, 7]}
+    run, sets = _a_write(monkeypatch, "revise", held)
+    with pytest.raises(ValidationError) as refused:
+        run()
+    fields = ["revision", "pending_revision", "revisions", "runs"]
+    assert refused.value.extra == {"reason": "procedure_unreadable", "fields": fields}
+    assert [str(refused.value).count(f"`{name}`") for name in fields] == [1, 1, 1, 1]
+    assert sets == []
+
+
+def test_an_evolve_refuses_a_watermark_that_is_no_timestamp_before_it_reads_the_ledger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger read of an evolve binds the row's `ledger_folded_through` as a
+    timestamp. Fails when the evolve sends that read for a watermark that is none: the
+    statement fails with an internal error."""
+    sets = _stub_row(monkeypatch, "asserted", ledger_folded_through=SAID)
+    bound: list[str] = []
+
+    async def _unfolded(**read: Any) -> list[dict[str, Any]]:
+        bound.append(read["since"])
+        return []
+
+    monkeypatch.setattr(procedure_ledger, "unfolded", _unfolded)
+    asked = ProcedureEvolveInput(org="o", namespace="ns", memory_key=KEY)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(handle_procedure_evolve(asked))
+    assert refused.value.extra["fields"] == ["ledger_folded_through"]
+    assert bound == [] and sets == []
+
+
+@_WRITES_OVER
+def test_a_write_over_a_row_whose_watermark_is_the_empty_string_stores_its_version(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """A `ledger_folded_through` that is the empty string holds no watermark, as null
+    holds none: it binds as the epoch and every run's timestamp compares after it, so no
+    write over the row is refused."""
+    run, sets = _a_write(monkeypatch, write, {"ledger_folded_through": ""})
+    run()
+    assert len(sets) == 1
+
+
+def test_an_evolve_folds_every_run_of_a_row_whose_watermark_is_the_empty_string(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An evolve of such a row reads the ledger from its start, folds the run it finds
+    and stores the run's timestamp as the watermark, which the write then reads as one."""
+    sets = _stub_row(monkeypatch, "asserted", ledger_folded_through="")
+    bound: list[str] = []
+
+    async def _unfolded(**read: Any) -> list[dict[str, Any]]:
+        bound.append(read["since"])
+        return [{"path": ["t"], "ok": True, "note": "", "agent": "coder", "ts": _FOLDED_THROUGH}]
+
+    monkeypatch.setattr(procedure_ledger, "unfolded", _unfolded)
+    asked = ProcedureEvolveInput(org="o", namespace="ns", memory_key=KEY)
+    out = asyncio.run(handle_procedure_evolve(asked))
+    (written,) = sets
+    assert (bound, out.folded_runs) == ([""], 1)
+    assert written.value["ledger_folded_through"] == _FOLDED_THROUGH
+
+
+@_WRITES_OVER
+def test_a_write_over_a_row_that_holds_each_record_as_loom_writes_it_stores_its_version(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """A row that holds every bookkeeping record in Loom's shape refuses no write: an
+    evolve leaves the revision under test undecided or reverts it, a revise opens a
+    revision over a row with none under test or withdraws the one under test, and a fork
+    copies the row."""
+    held = {"revision": 9} | _AS_WRITTEN
+    if write == "revise":
+        del held["pending_revision"]
+    run, sets = _a_write(monkeypatch, write, held)
+    out = run()
+    (written,) = sets
+    stored = written.value
+    if write == "evolve":
+        assert out.gate == "undecided" and stored["pending_revision"]["prior_revision"] == 7
+    if write == "revise":
+        # The accepted graph served again as revision 9, so its earlier number is kept.
+        assert out.outcome == "opened" and (out.revision, out.prior_revision) == (10, 9)
+        assert stored["pending_revision"]["same_graph_revisions"] == [7]
+    if write == "fork":
+        assert out.forked_from["revision"] == 9 and stored["runs"] == []
+    if write == "revert":
+        assert out.gate == "revert" and stored["rejected"][-1]["revision"] == 9
+    if write == "withdrawal":
+        assert out.outcome == "withdrawn" and stored["revisions"][-1]["outcome"] == "withdrawn"
+    if write in ("revert", "withdrawal"):
+        assert stored["revision"] == 10 and "pending_revision" not in stored
+        assert stored["baseline_revision"] == {"serving": 10, "revisions": [7, 5, 3]}
+        assert stored["steps"] == ["start", SAID]
+
+
+@_RECORDS
+def test_a_read_serves_a_row_that_holds_a_record_in_another_shape(
+    monkeypatch: pytest.MonkeyPatch, record: str, held: Any
+) -> None:
+    """No read converts a bookkeeping record: `procedure.match`, `procedure.list` and
+    `procedure.locate` answer the row as any other, and a match serves no rejected
+    revision of a `rejected` that is no list of objects."""
+    _stub_rows(monkeypatch, "asserted", **{record: held})
+    _listed(monkeypatch, "asserted")
+    asked = ProcedureMatchInput(org="o", namespace="ns", situation="x")
+    (match,) = asyncio.run(handle_procedure_match(asked)).matches
+    assert (match.name, match.revision, match.steps) == ("ship", 1, [SAID, "done"])
+    assert match.rejected_revisions == []
+    listed = asyncio.run(handle_procedure_list(ProcedureListInput(org="o", namespace="ns")))
+    assert [row.memory_key for row in listed.procedures] == [KEY]
+    _stub_row(monkeypatch, "asserted", **{record: held})
+    out = _locate(at="run_tests")
+    assert out.matched and out.active["id"] == "t"
+
+
+def _a_run(
+    monkeypatch: pytest.MonkeyPatch, **held: Any
+) -> tuple[Callable[[], Any], list[int], list[str]]:
+    """The call of `procedure.record_run` over a row that holds `held` beside its
+    procedure, the revision of each run the ledger inserts, and the watermark of each
+    count it is asked for after."""
+    _stub_row(monkeypatch, "asserted", **held)
+    inserted: list[int] = []
+    counted: list[str] = []
+
+    async def _record(**run: Any) -> None:
+        inserted.append(run["revision"])
+
+    async def _count(**read: Any) -> tuple[int, int]:
+        counted.append(read["since"])
+        return 1, 1
+
+    monkeypatch.setattr(procedure_ledger, "record", _record)
+    monkeypatch.setattr(procedure_ledger, "count_since", _count)
+    asked = ProcedureRecordRunInput(org="o", namespace="ns", memory_key=KEY)
+    return (lambda: asyncio.run(handle_procedure_record_run(asked))), inserted, counted
+
+
+@pytest.mark.parametrize(
+    "held",
+    [held for record, held, _ in _HELD if record == "ledger_folded_through"],
+    ids=[name for record, _, name in _HELD if record == "ledger_folded_through"],
+)
+def test_a_run_of_a_row_whose_watermark_is_no_timestamp_is_refused_before_it_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, held: Any
+) -> None:
+    """`procedure.record_run` inserts its run and then counts the runs after the row's
+    `ledger_folded_through`, which the count binds as a timestamp. Fails when the call
+    inserts for a watermark that is none: the count then fails, and the same call sent
+    again records the run a second time."""
+    run, inserted, counted = _a_run(monkeypatch, ledger_folded_through=held)
+    with pytest.raises(ValidationError) as refused:
+        run()
+    assert refused.value.status_code == 422
+    assert refused.value.extra == {
+        "reason": "procedure_unreadable",
+        "fields": ["ledger_folded_through"],
+    }
+    assert SAID not in str(refused.value)
+    assert inserted == [] and counted == []
+
+
+@pytest.mark.parametrize(
+    ("held", "since"),
+    [(_FOLDED_THROUGH, _FOLDED_THROUGH), (None, ""), ("", "")],
+    ids=["timestamp", "null", "empty"],
+)
+def test_a_run_is_counted_from_the_watermark_its_row_holds(
+    monkeypatch: pytest.MonkeyPatch, held: Any, since: str
+) -> None:
+    """A run of a row whose `ledger_folded_through` is a timestamp as the ledger prints
+    one, null or the empty string is inserted once and counted from that watermark, the
+    last two from the ledger's start."""
+    run, inserted, counted = _a_run(monkeypatch, ledger_folded_through=held)
+    assert run().run_stats == {"total": 9, "ok": 5, "unfolded": 1}
+    assert (inserted, counted) == ([1], [since])
+
+
+@pytest.mark.parametrize(
+    ("record", "held"),
+    [(record, held) for record, held, _ in _HELD if record != "ledger_folded_through"],
+    ids=[f"{record}_{name}" for record, _, name in _HELD if record != "ledger_folded_through"],
+)
+def test_a_run_is_recorded_over_a_row_that_holds_another_record_in_another_shape(
+    monkeypatch: pytest.MonkeyPatch, record: str, held: Any
+) -> None:
+    """`procedure.record_run` reads no other bookkeeping record, so it refuses for none:
+    the run is inserted once and counted."""
+    run, inserted, counted = _a_run(monkeypatch, **{record: held})
+    assert run().run_stats["unfolded"] == 1
+    assert (inserted, counted) == ([1], [""])
