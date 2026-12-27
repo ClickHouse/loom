@@ -73,10 +73,10 @@ async def namespaces_from(
     """The first `limit` (org, namespace) pairs holding a key link or a row link, in
     order, from (`org`, `namespace`) on. An erasure removes key links by key name and
     can leave a namespace with row links alone. Each table is read from the bound, which
-    the primary key takes only spelled as `org > x OR (...)`, not as a tuple, with
-    `LIMIT 1 BY`: a namespace holds many links, and a plain `LIMIT` would name one. So
-    each read goes on to the end of its table, and a sweep runs one per `limit`
-    namespaces."""
+    the primary key takes only spelled as `org > x OR (...)`, not as a tuple. The read
+    keeps `LIMIT 1 BY`, since a namespace holds many links and a plain `LIMIT` would
+    name one, so every listing, one at the start of each pass and one per `limit`
+    namespaces, reads each table on to its end."""
     tables = "\n            UNION DISTINCT\n            ".join(
         f"""(SELECT org, namespace FROM {table}
             WHERE org > {{org:String}} OR (org = {{org:String}} AND namespace >= {{ns:String}})

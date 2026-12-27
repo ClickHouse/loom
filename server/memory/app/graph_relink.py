@@ -424,8 +424,8 @@ async def _rows_page(
     """A page of the carried or declared leg: the rows of at most `page` ids the next
     links of the link table name, as many as a key leg's slice reads, or in a namespace
     read from a time, the rows of the sort keys of the next `page` versions written
-    since; with the facts each links only at a value it does not hold now. A place of the
-    other kind starts the leg again."""
+    since; with the facts each links only at a value it does not hold now. A place of
+    the other kind starts the leg again."""
     scope = {"org": at.org, "namespace": at.namespace}
     since = _since(at, progress)
     if since is None:

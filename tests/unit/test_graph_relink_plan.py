@@ -1256,7 +1256,8 @@ async def test_a_page_of_key_links_names_each_key_once_and_reads_on_after_a_full
 ) -> None:
     # Fails when the copies of a key a merge has not collapsed land in the page twice, or
     # when the leg ends at a page whose keys are fewer than its size although its read
-    # filled it: the keys after it would wait for the next sweep.
+    # filled it: a later sweep reads only the key links seen since, so the keys after it
+    # would wait for the next full sweep.
     from server.memory.store import graph_relink as store
 
     keys = [("a", "b", "k1"), ("a", "b", "k2"), ("a", "c", "k1")]
