@@ -480,11 +480,18 @@ def _setup(body: list[str], index: int) -> list[str]:
     return [code for line in body[1:index] if (code := line.partition("//")[0].strip())]
 
 
-def _stores_error(header: str, call: re.Match[str], prior: list[str]) -> bool:
+def _stores_error(header: str, call: re.Match[str], prior: list[str], later: list[str]) -> bool:
     """Keep the receiver and the forwarded input bound across the setup."""
     receiver = re.match(r"func \((\w+) \*\w+\)", header)
     arg = call[0].partition("(")[2][:-1].removesuffix("...")
     if not receiver or not arg.isidentifier() or not re.fullmatch(rf"{receiver[1]}\.\w+", call[1]):
+        return False
+    # _assigns allows another call with a discarded second result. Its first
+    # result must not overwrite the receiver field that held this error.
+    if any(
+        line.startswith(f"{call[1]},") and _ASSIGN.fullmatch(line.partition("//")[0].strip())
+        for line in later
+    ):
         return False
     if prior and prior[0] == f"if {call[1]} == nil {{":
         prior = prior[1:]
@@ -555,7 +562,7 @@ def _subjects(
             value = code.partition(",")[0]
             prior = _setup(caller, i)
             inputs = _inputs(caller[0], row.name, doc, m, " ".join(prior))
-            stores = bool(inputs) and _stores_error(caller[0], m, prior)
+            stores = bool(inputs) and _stores_error(caller[0], m, prior, caller[i + 1 : -1])
         elif (
             value
             and value.isidentifier()

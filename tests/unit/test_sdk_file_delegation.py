@@ -195,6 +195,30 @@ def test_a_reported_failure_must_reach_the_receivers_state(store):
 
 
 @pytest.mark.parametrize(
+    ("later", "preserved"),
+    [
+        ("a.err, _ = checkBackup(manifest)", False),
+        ("a.err,   _ = backup.Check(manifest) // retry", False),
+        ("_, a.err = retry(manifest)", False),
+        ("a.err, a.files = replace(manifest)", False),
+        ("other.err, _ = checkBackup(manifest)", True),
+        ("a.errBackup, _ = record(a.err)", True),
+        ("if a.err != nil { return }", True),
+    ],
+)
+def test_a_later_tuple_write_must_preserve_the_reported_error(later, preserved):
+    caller = _CALLER.replace("validate(manifest)", f"validate(manifest)\n    {later}")
+    catalog, sources = _catalog(caller)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA) == (
+            tuple(sources) if preserved else ()
+        )
+
+
+@pytest.mark.parametrize(
     "operation",
     [
         "codec.Decode(nil)",
