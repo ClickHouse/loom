@@ -16,6 +16,7 @@ from server.code.domain.extract.edges_treesitter import (
 from server.code.domain.extract.go_implementors import (
     candidate_method_keys,
     go_clauses_of,
+    scope_factory_embeds,
     struct_embeds,
     type_alias_target,
 )
@@ -193,13 +194,18 @@ func New() *Unrelated { return nil }
 
 
 @pytest.mark.parametrize("declaration", ["type Sheet struct{Good}", "type Sheet = Good"])
-@pytest.mark.parametrize("attach", ["none", "local", "imported", "call", "other_import", "mixed"])
+@pytest.mark.parametrize(
+    "attach",
+    ["none", "local", "imported", "call", "other_import", "mixed", "touch", "return_value"],
+)
 @pytest.mark.parametrize("foreign_first", [False, True])
 def test_factory_result_can_use_only_its_packages_embeds_and_aliases(
     declaration, attach, foreign_first
 ) -> None:
     prefix = (
-        b'import "example.com/print/other"\n' if attach in ("imported", "call", "mixed") else b""
+        b'import "example.com/print/other"\n'
+        if attach in ("imported", "call", "mixed", "touch", "return_value")
+        else b""
     )
     if attach == "other_import":
         prefix = b'import "fmt"\n'
@@ -242,6 +248,16 @@ type Remote struct{}
 func (Remote) Flush() int { return 2 }
 func New() Sheet { return Sheet{} }
 """
+    if attach in ("touch", "return_value"):
+        files["printer.go"] += b"func Attach(x *Sheet) int { return x.Flush() }\n"
+        files["printer.go"] += (
+            b"func Load() { other.Touch() }\n"
+            if attach == "touch"
+            else b"func Load() { other.Touch().Clean() }\n"
+        )
+        files["other/page.go"] += (
+            b"type Pad struct{}\nfunc (Pad) Clean() {}\nfunc Touch() Pad {return Pad{}}\n"
+        )
     if not foreign_first:
         files = dict(reversed(list(files.items())))
     parsed, table, index = _module(files)
@@ -260,6 +276,9 @@ func New() Sheet { return Sheet{} }
         },
     }
     returns = {"other.New": "Sheet"} if attach in ("call", "mixed") else None
+    if attach == "return_value":
+        returns = {"other.Touch": "Pad"}
+    scope_factory_embeds(pf, returns or {}, ctx)
     edges, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
     if attach == "mixed":
         assert GoReceiverTyper(pf, returns).type_of(4, "p.Page()") == ""
@@ -268,7 +287,7 @@ func New() Sheet { return Sheet{} }
             (9, "other.other::Remote::Flush", 0.9),
         }
         return
-    if attach == "other_import":
+    if attach in ("other_import", "touch", "return_value"):
         assert {
             (e.line, e.to_qualified_name, e.confidence)
             for e in edges
