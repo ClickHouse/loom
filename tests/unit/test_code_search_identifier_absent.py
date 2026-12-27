@@ -327,11 +327,33 @@ def test_a_definition_question_honors_search_options(options: dict[str, Any]) ->
     assert not repo.symbol_names and result.route != "symbol_exact"
 
 
+@pytest.mark.parametrize("kind", ["type", "interface", "class", "struct", "enum"])
+def test_only_a_callable_can_answer_a_call_spelling(kind: str) -> None:
+    for token, exact in [("factory.readFrame()", False), ("factory.readFrame", True)]:
+        repo = _QuestionRepo(kind)
+        result = _search(repo, f"Which file declares {token}?", bodies="none")
+        assert (result.route == "symbol_exact") is exact
+
+
 def test_a_suffix_from_the_wrong_scope_does_not_end_a_question() -> None:
     repo = _QuestionRepo("local_function")
     result = _search(repo, "Where is socket.readFrame implemented?", bodies="none")
     assert repo.symbol_names == ["socket.readFrame"]
     assert "probe" not in repo.calls and result.route.startswith("hybrid")
+
+
+def test_a_quoted_method_is_not_a_scope() -> None:
+    class Literal(_QuestionRepo):
+        async def symbols_by_name(self, *args, **kwargs):
+            rows = await super().symbols_by_name(*args, **kwargs)
+            rows[0].update(
+                name="factory::readFrame", qualified_name="lib::Thing::factory::readFrame"
+            )
+            return rows
+
+    repo = Literal("function")
+    result = _search(repo, "Which file declares factory.readFrame?", bodies="none")
+    assert result.route.startswith("hybrid")
 
 
 def test_symbol_miss_with_a_mentioning_file_runs_the_hybrid_legs() -> None:

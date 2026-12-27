@@ -48,6 +48,7 @@ def is_package_reference(token: str) -> bool:
 class SymbolProbe(NamedTuple):
     name: str
     intent: Literal["package", "declaration", "implementation"]
+    call: bool = False
 
 
 _MEMBER = r"[a-z_]\w*(?:(?:::|\.)[a-z_]\w*)+(?:\(\))?"
@@ -75,7 +76,9 @@ def symbol_probe(query: str, *, questions: bool) -> SymbolProbe | None:
         return None
     request = (token[:start] + token[end:]).lower()
     return SymbolProbe(
-        member.removesuffix("()"), "implementation" if "implement" in request else "declaration"
+        member.removesuffix("()"),
+        "implementation" if "implement" in request else "declaration",
+        member.endswith("()"),
     )
 
 

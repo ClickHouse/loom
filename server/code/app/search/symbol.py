@@ -166,18 +166,16 @@ def _answers_question(probe: SymbolProbe, rows: list[dict[str, Any]]) -> bool:
         return False
     # A method signature alone can come from a contract. Local functions
     # are indexed only from a named declaration with a body.
+    kind = str(row["kind"])
+    parts = name.rsplit("::", 2)
+    key = "::".join(parts[-2:]) if kind == "local_function" else parts[-1]
+    if row["name"] != key:
+        return False
     if probe.intent == "implementation":
-        return str(row["kind"]) == "local_function"
-    return row["kind"] in {
-        "class",
-        "struct",
-        "interface",
-        "enum",
-        "type",
-        "function",
-        "method",
-        "local_function",
-    }
+        return kind == "local_function"
+    if kind in {"function", "method", "local_function"}:
+        return True
+    return not probe.call and kind in {"class", "struct", "interface", "enum", "type"}
 
 
 async def _exact_rows(

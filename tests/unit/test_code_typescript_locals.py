@@ -169,6 +169,7 @@ async def test_only_an_explicit_owner_finds_a_lexical_definition(
         INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, name, kind, path)
         VALUES
             ('o', 'n', 'treesitter', 'src.lib::factory::readFrame', 'local', 'factory::readFrame', 'local_function', 'src/lib.ts'),
+            ('o', 'n', 'treesitter', 'lib::Thing::factory::readFrame', 'literal', 'factory::readFrame', 'function', 'lib.ts'),
             ('o', 'n', 'treesitter', 'api::readFrame', 'public', 'readFrame', 'function', 'api.ts')
         """,
     )
