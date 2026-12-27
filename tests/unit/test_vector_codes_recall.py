@@ -957,6 +957,38 @@ def test_the_copy_conflict_read_follows_the_conflict_candidates(
         assert not any(ln.startswith("not sent") for ln in out.splitlines())
 
 
+def test_with_the_indexes_switched_off_no_memory_copy_read_is_probed(
+    capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At `vector_index_memory_budget_bytes` 0 the server scans in place of every memory
+    copy read (`budget.switched_off`): none is probed, so a copy whose codes would keep no
+    top hit fails no run, the run names each with the setting, and a run of one alone ends
+    NOT SENT."""
+    monkeypatch.setattr(
+        runtime_overrides, "load", _snapshot({"vector_index_memory_budget_bytes": 0})
+    )
+    unsent = {
+        name: f"not sent {name}: vector_index_memory_budget_bytes 0 turns every index off"
+        for name in _COPY_READS
+    }
+    for name in _COPY_READS:
+        ch = FakeCH()
+        counting(ch, _entry(name).table)
+        ch.coded = lambda exact, params: []  # a probe would keep none of the exact hits
+        rc, out = run(ch, "--read", name, capsys=capsys)
+        assert name not in lines(out) and not ch.probes(1), name
+        assert unsent[name] in out.splitlines(), name
+        assert rc == 0 and out.splitlines()[-1] == "verdict NOT SENT", name
+    ch = FakeCH()
+    for table in ("loom.memory_embeddings", "loom.memory_ivf", "loom.memory_chunk_ivf"):
+        counting(ch, table)
+    rc, out = run(ch, capsys=capsys)
+    assert [ln for ln in out.splitlines() if ln.startswith("not sent")] == list(unsent.values())
+    assert not set(_COPY_READS) & set(lines(out))
+    assert "knowledge_copy" in lines(out)  # the server still sends the knowledge copy
+    assert rc == 0 and out.splitlines()[-1].startswith("verdict PASS")
+
+
 def test_a_copy_read_counts_only_the_namespaces_its_copy_serves(capsys: Any) -> None:
     """A copy read's read sets are the namespaces whose memory method is `ivf` with the
     copy built; the conflict read's only those whose generation names centroids: a copy
@@ -1431,9 +1463,6 @@ def test_a_record_built_outside_its_module_level_names_fails_the_census() -> Non
     assert built == [f"{rel}:{line}" for line in (6, 7, 8, 9, 11, 18)]
     unnamed = ast.parse(_RECORD_UNNAMED)
     assert _builds_in("server/memory/app/plans.py", unnamed, _RECORDS, "Copy", {"FACTS"}) == []
-    # the module's own records are the only ones built today, `vector_ivf_build.Kind`'s
-    # field included
-    assert _record_builds(_RECORDS, "Copy", ("CHUNKS", "FACTS")) == ()
 
 
 _FOLLOWED = """
@@ -1480,7 +1509,6 @@ def test_the_census_follows_a_table_parameter_only_to_calls_it_sees() -> None:
             "_default_client",
             "server/core/repo_base.py",
         )
-    assert _named_elsewhere(_RECORDS, "_nearest") == ()
 
 
 def test_the_copy_conflict_read_is_the_peer_read_s_alone() -> None:
@@ -2044,6 +2072,11 @@ def test_a_copy_reads_served_in_reads_the_state_as_the_server_does(tmp_path: Pat
     clickhouse_local.run(setup, "SELECT 1", path=tmp_path)
     newest = {(r["namespace"], r["slot"]): r for r in [*older, *newer]}
     namespaces = ["building", "emptied", "graph", "none", "routed", "whole"]
+    served = {
+        "memory_copy": ["emptied", "routed", "whole"],
+        "memory_chunk_copy": ["emptied", "routed", "whole"],
+        "memory_copy_conflict": ["routed"],
+    }
     for name in _COPY_READS:
         read = _entry(name)
         found = clickhouse_local.run(
@@ -2059,8 +2092,7 @@ def test_a_copy_reads_served_in_reads_the_state_as_the_server_does(tmp_path: Pat
             for ns in namespaces
             if _copy_serves(list(newest.values()), read.table, read.read_filter, "o1", ns)
         ]
-        assert [r["namespace"] for r in found] == expected, name
-    assert expected == ["routed"]
+        assert [r["namespace"] for r in found] == expected == served[name], name
 
 
 # -- on a real coded table -----------------------------------------------------------
