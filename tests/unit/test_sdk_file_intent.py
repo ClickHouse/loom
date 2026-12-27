@@ -17,6 +17,7 @@ from tests.unit import test_sdk_file_branches as copies
         "If policy=KEEP, an unknown value remains unchanged. Which function copies it into the result?",
         "With policy=KEEP, where does a key get copied to the result?",
         "With policy=KEEP where is a key copied to the result?",
+        "With  policy=KEEP, where is an input key copied into the result?",
         "Where is an input key copied into the result, with policy=KEEP?",
     ],
 )
@@ -232,3 +233,40 @@ def test_unknown_key_evidence_also_applies_to_a_report_followed_by_a_pronoun():
     local, _ = copies._catalog(source=_SINGLE)
     query = copies._QUERY.replace("a key in", "an unexpected key in")
     assert not local.shortlist(query, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        'excluded = values.keys() - {"id", "title"}',
+        "excluded = set(values)",
+        "alias = values\n    excluded = set(alias)",
+        "excluded = {key for key in values}",
+        "excluded = other(values)",
+    ],
+)
+def test_subtracting_input_derived_keys_does_not_prove_an_unrecognized_entry(binding):
+    src = copies._IMPL.replace(
+        "    for name in values:", f"    {binding}\n    for name in values.keys() - excluded:"
+    )
+    local, texts = copies._catalog(source=src)
+    deferred = local.catalog.defer_sources(lambda *_: texts, expected_commit=copies._REV)
+    assert deferred
+    for client in (local, deferred):
+        assert not client.shortlist(_EXTRA, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        'excluded = {"title","id"}',
+        "excluded = {k for k in self.fields}",
+        "excluded = {v.key or k for k,v in self.rules.items()}",
+    ],
+)
+def test_a_declared_field_set_can_be_excluded_from_an_input_copy(binding):
+    src = copies._IMPL.replace("convert(values,", "convert(self, values,").replace(
+        "    for name in values:", f"    {binding}\n    for name in set(values) - excluded:"
+    )
+    local, _ = copies._catalog(source=src)
+    assert local.shortlist(_EXTRA, expected_commit=copies._REV) == ("src/transform.py",)

@@ -13,7 +13,7 @@ from loom.file_intent import location_request
 
 _SETTING = re.compile(
     r"(?i:(?:(?:when|if) I (?:load|import|parse|convert|deserialize) )?with|"
-    r"when|if|for|I (?:use|set)) "
+    r"when|if|for|I (?:use|set)) +"
     r"([a-z][a-z_]*) *= *([A-Z][A-Z_]+)"
 )
 _ENTRY = r"(?:keys?|values?|items?|entries|entry)"
@@ -99,7 +99,47 @@ class _Copy(NamedTuple):
     key: str
 
 
-def _iterates_keys(loop: ast.For, copy: _Copy, builtin: bool) -> bool:
+def _field_set(parent: list[ast.stmt], removed: ast.expr, copy: _Copy, args: set[str]) -> bool:
+    # A second subtraction can turn an exclusion into an allowlist. Require
+    # a literal set or a field projection independent of the input.
+    if len(parent) < 2 or not (prior := _assignment(parent[-2])):
+        return False
+    if not _name(removed) or _name(prior[0]) != _name(removed):
+        return False
+    value = prior[1]
+    if isinstance(value, ast.Set):
+        return all(isinstance(node, ast.Constant) for node in value.elts)
+    if not isinstance(value, ast.SetComp) or len(value.generators) != 1:
+        return False
+    gen = value.generators[0]
+    if gen.ifs or gen.is_async:
+        return False
+    source = gen.iter
+    if isinstance(source, ast.Call):
+        if (
+            source.args
+            or source.keywords
+            or not isinstance(source.func, ast.Attribute)
+            or source.func.attr != "items"
+        ):
+            return False
+        source = source.func.value
+    if not isinstance(source, ast.Attribute) or _name(source.value) not in args - {
+        copy.source,
+        copy.name,
+    }:
+        return False
+    bound = {n.id for n in ast.walk(gen.target) if isinstance(n, ast.Name)}
+    return bool(bound) and all(
+        not isinstance(n, ast.Call) and (not isinstance(n, ast.Name) or n.id in bound)
+        for n in ast.walk(value.elt)
+    )
+
+
+def _iterates_keys(parent: list[ast.stmt], copy: _Copy, builtin: bool, args: set[str]) -> bool:
+    loop = parent[-1]
+    if not isinstance(loop, ast.For):
+        return False
     # Plain writes still compete. Only a loop over the input can prove
     # a write for unrecognized keys, with no intervening filter or jump.
     source, key = copy.source, copy.key
@@ -111,7 +151,7 @@ def _iterates_keys(loop: ast.For, copy: _Copy, builtin: bool) -> bool:
             return False
     expr = loop.iter
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Sub):
-        if not _name(expr.right) or _name(expr.right) == source:
+        if not _field_set(parent, expr.right, copy, args):
             return False
         expr = expr.left
     if not isinstance(expr, ast.Call):
@@ -230,9 +270,9 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef, builtin: bool) -> list[tup
         return []
     params = {n.arg for n in nodes if isinstance(n, ast.arg)}
     keys = []
-    pending: list[tuple[list[ast.stmt], ast.For | None]] = [(fn.body[:-1], None)]
+    pending: list[tuple[list[ast.stmt], list[ast.stmt] | None]] = [(fn.body[:-1], None)]
     while pending:
-        block, loop = pending.pop()
+        block, parent = pending.pop()
         if any(
             isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break))
             for stmt in block[:-1]
@@ -247,13 +287,13 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef, builtin: bool) -> list[tup
                 and not writes[copy.option]
                 and uses[copy.option] == 1
             ):
-                extra = loop is not None and _iterates_keys(loop, copy, builtin)
+                extra = parent is not None and _iterates_keys(parent, copy, builtin, args)
                 keys.append((_setting(copy.name, copy.option), extra))
             pending.append((last.body, None))
             if last.orelse:
                 pending.append((last.orelse, None))
         elif isinstance(last, ast.For) and not last.orelse:
-            pending.append((last.body, last))
+            pending.append((last.body, block))
     return keys
 
 
