@@ -748,8 +748,8 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
 def _mode_check(src: KnowledgeSource, card: CardContract) -> KnowledgeSourceCheck:
     """The last line of a github check: the mode the source reads at as its kind's proven
     words, its terms and its `card`'s contract allow (`modes.mode`): the terms an admin set
-    on the card and the rung an admin chose, as the card shows them; an add, whose card is
-    written after it answers, passes an empty one."""
+    on the card and the rung an admin chose, as the card shows them; an add, which sets no
+    contract field, passes an empty one."""
     standing = contract_view.standing(src, {}, card)
     rung = min((m.computed for _, _, m in standing.data_sets), key=modes.rung_key)
     if rung.name == "index":

@@ -766,31 +766,45 @@ row's and a conflict row's `source_class` sit beside the entry's rows (`record_c
 insert, which refuses rows of different columns, and a build that predates the column reads
 the rows alone and sends them without it, which reads as copied. Such a build's restamp
 copies ClickHouse's row whole, its class in it, which a decode keeps when no class sits
-beside the row.
+beside the row. A record's label columns sit beside its rows the same way, one object for
+the entry (`label`), stored only when it is not the defaults: the head a write supersedes
+or a retirement closes carries its writer's memory row's label, the new record its own
+writer's row's with the write's removals, a head `loom reconcile` sends again its writer's
+row's (at the head's own version when the projection holds that version with another
+label, so the row sent last replaces it under `FINAL`), and a version the first boot's
+copy or `loom reconcile` closes the label of the ClickHouse row it closes. A decode gives
+every record row the four label columns and every field row the two, the row's own first
+(a restamp copies them with ClickHouse's row), then the entry's, then the defaults, so the
+rows of a batch share their columns whichever build enqueued each job; a build that
+predates the entry sends the rows without them.
 
 A record write commits under the key's record lock: it draws its version under the lock,
-reads the head it replaces (its writer's, for a requirement, hypothesis or experiment) with
-its field rows, folds onto them and replaces the head, so concurrent writes of one head
-leave one and close every other version in ClickHouse (`pg_records.write`). A head holds no
-label column, so the write reads it with the label of its writer's memory row at the key,
-as a read judges it: it folds onto a head the request is not served as onto none, records
-no conflict row over a head whose writer's row carries a label, and keeps no value of such
-a head in another writer's record, which reads judge by that writer's row. A value the
-record's columns cannot hold, a time outside 1970 to 2106 or a memory id that is no UUID, is
-refused at the wire in both modes, so no commit owes ClickHouse a row it would refuse. A
-user's or a namespace's erasure takes the record locks of each page of heads before it
-deletes them, so a write that read one of them commits first and the jobs step after it
-fences the write's job, which carries that head as the version it superseded. A write's job
-is held by the writer from the commit that inserts it (`jobs.enqueue_held`): running under
-its first claim, which the writer's send runs under before the write answers, so the next
-`memory.record.query` sees it. Once its send returns, the writer deletes the job
-(`jobs.finish_held`): no other run held it, so nothing of it can still land, and a redaction
-after it has no run to wait out. A send that fails releases the job for the publish loop;
-`memory.record.write` then answers 503 `PUBLICATION_PENDING` with `committed` and the
-`record_id`, while a decision or kind op, whose reads serve the head, goes on to its edges,
-supersedes and status as after a send. A writer that stops leaves the job to the loop once
-its lease ends. The head deletes are the journal paths `record.write`, `record.retire` and
-`record.supersede` ([governance journal](../reference/governance-journal.md)).
+reads the head it replaces (its writer's, for a requirement, hypothesis or experiment)
+with its field rows, folds onto them and replaces the head, so concurrent writes of one
+head leave one and close every other version in ClickHouse (`pg_records.write`). A head
+holds no label column, so the write reads it with the label of its writer's memory row at
+the key, as a read judges it: it folds onto a head the request is not served as onto none,
+records no conflict row over a head whose writer's row carries a label, keeps no value of
+such a head in another writer's record, which reads judge by that writer's row, and
+publishes the head's closed version with that label. It reads its own writer's memory row
+at the key in the same transaction, and publishes the record and its field rows with that
+row's label, whichever op writes the record, and writes no conflict row when that row
+carries one. A value the record's columns cannot hold, a time outside 1970 to 2106 or a
+memory id that is no UUID, is refused at the wire in both modes, so no commit owes
+ClickHouse a row it would refuse. A user's or a namespace's erasure takes the record locks
+of each page of heads before it deletes them, so a write that read one of them commits
+first and the jobs step after it fences the write's job, which carries that head as the
+version it superseded. A write's job is held by the writer from the commit that inserts it
+(`jobs.enqueue_held`): running under its first claim, which the writer's send runs under
+before the write answers, so the next `memory.record.query` sees it. Once its send
+returns, the writer deletes the job (`jobs.finish_held`): no other run held it, so nothing
+of it can still land, and a redaction after it has no run to wait out. A send that fails
+releases the job for the publish loop; `memory.record.write` then answers 503
+`PUBLICATION_PENDING` with `committed` and the `record_id`, while a decision or kind op,
+whose reads serve the head, goes on to its edges, supersedes and status as after a send. A
+writer that stops leaves the job to the loop once its lease ends. The head deletes are the
+journal paths `record.write`, `record.retire` and `record.supersede`
+([governance journal](../reference/governance-journal.md)).
 
 Every closing of a keyed record goes through its head. The record of a deleted requirement,
 hypothesis, experiment or decision row retires in the delivery's transaction: one statement
@@ -2225,6 +2239,7 @@ What that costs this family:
 | `memory_exposure_breadth_hourly` | AMT `(org, namespace, actor, agent, hour)`, by `toYYYYMM(hour)`, TTL                                  | stays  | Derived                                  | no content                                                             | —    | hourly `uniq` rollup of exposures; named in `server/memory/app/exposure_ledger.py`                                                                                                                                                                                                                                                                                                                                            |
 | `read_receipts`                  | MT `(org, namespace, kind, item_key, ts)`, by `toYYYYMM(ts)`                                          | stays  | Log                                      | census, `read_receipts.delete`, user scope too                         | —    | which revision of an item a read's answer carried (version and hash, no content), the reader, person, audience, source and leg, and the consumer the read named; kept `retention_read_receipts_days`; named in `server/memory/store/read_receipts.py`, `server/insights/domain/audit_chain.py`                                                                                                                                |
 | `read_receipts_private`          | MT `(org, namespace, ts, item_key)`, by `toYYYYMM(ts)`                                                | stays  | Log                                      | census, `read_receipts.delete`, user scope too                         | —    | the receipts of answers that read a mirror, ran as private work or carried a reserved name: the columns of `read_receipts`, no content hash; kept `retention_read_receipts_days`; named in `server/memory/store/read_receipts.py`, `server/insights/domain/audit_chain.py`                                                                                                                                                    |
+| `citation_credits`               | MT `(org, namespace, kind, item_key, ts)`, by `toYYYYMM(ts)`                                          | stays  | Log                                      | census, `citation_credits.delete`, user scope too                      | —    | which item a checked citation credited against its run (identifiers, no content), kept as receipts are, `retention_read_receipts_days`; named in `server/knowledge/store/citation_credits.py`, `server/erasure/store/steps_ledgers.py`                                                                                                                                                                                        |
 | `answer_feedback`                | RMT(version) `(org, namespace, run_id, kind, labeler)`, by `toYYYYMM(answered_at)`, TTL               | stays  | Log                                      | census, `answer_feedback.delete`, user scope too                       | —    | an assistant answer's record (text hash, namespaces read, verified citations, audience, asker) and its labels with notes, kept `answer_feedback_retention_days`; named in `server/assistant/store/feedback.py`, `server/erasure/store/steps_ledgers.py`                                                                                                                                                                       |
 | `decision_strata`                | RMT(version) `(org, namespace, task_id, row_kind, item_id, labeller)`, by `toYYYYMM(expires_at)`, TTL | stays  | Log                                      | census, `decision_strata.delete`, user scope too                       | —    | a deployment decision stratum's task (its rule), its last report, its sampled items, and each labeller's claims, labels and adjudications, keyed by `labeller` and copying their item's address and revision, by reference, kept 180 days from the draw, removed by a privacy removal of an item's address in `item_namespace`; named in `server/knowledge/store/decision_strata.py`, `server/erasure/store/steps_ledgers.py` |
 | `memory_usage_events`            | MT `(org, namespace, memory_id, ts)`, by `toYYYYMM(ts)`                                               | stays  | Log                                      | census, `memory_usage_events.delete`, user `memory_usage_events.scrub` | —    | usage events per memory, an agent's label with its run id and principal, kept by one global retention (`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS`); wave 4 puts the pair digest on each `acted` event; named in `server/memory/store/usage.py`, `server/memory/store/usage_credit.py`                                                                                                                                          |

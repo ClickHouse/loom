@@ -45,6 +45,13 @@ _NOT_PROPOSAL_SQL: Final = (
 PersonForm = Literal["address", "email"]
 
 
+def not_proposal_sql(where: str) -> str:
+    """The condition on `loom.decision_sources` that keeps an edge naming no proposal as
+    its version (`_NOT_PROPOSAL_SQL`), `where` the namespaces' condition on a bare
+    `namespace` column. Reads the statement's `org`."""
+    return _NOT_PROPOSAL_SQL.format(where=where)
+
+
 @dataclass(frozen=True, slots=True)
 class DecisionFilter:
     """What a decision read keeps, each part ANDed with the others and with the read's own
@@ -100,7 +107,7 @@ def edge_rows_sql(origin: str, params: dict[str, Any], *, where: str) -> str:
         where,
         EXTRACTOR_ROWS_SQL,
         _ORIGIN_STATES_SQL,
-        _NOT_PROPOSAL_SQL.format(where=where),
+        not_proposal_sql(where),
     ]
     if origin and origin != RECORDED:
         parts.append("origin = {df_origin:String}")
@@ -176,6 +183,7 @@ __all__ = [
     "edge_rows_sql",
     "filter_of",
     "filter_sql",
+    "not_proposal_sql",
     "origin_sql",
     "passes",
     "people_origin_sql",

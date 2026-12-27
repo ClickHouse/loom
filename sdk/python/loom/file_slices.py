@@ -13,7 +13,17 @@ if TYPE_CHECKING:
 _ACTION = re.compile(
     r"\b(?:(?:strip|drop|remove|trim)s? (?:the |an? )?([a-z]+)"
     r"|([a-z]+) (?:stripped|dropped|removed|trimmed))"
-    r"(?: from (?:the |an? )?([a-z]+))? before (?:matching|testing) (?:the |an? )?([a-z]+)[?.]?$"
+    r"(?: from (?:the |an? )?([a-z]+))? before (?:matching|testing|checking) "
+    r"(?:the |an? )?([a-z]+)[?.]?$"
+)
+_OMISSION = r"(?:omits|lacks)"
+_ABSENT = re.compile(
+    r"(?i:if|when) (?:my|our|the|an?) ([a-z]+) (pattern|template|reference|regexp?|expression) "
+    rf"{_OMISSION} (?:the |an? )?([a-z]+)"
+)
+_PRESENT = re.compile(
+    r"(?:my|our|the|an?) ([a-z]+) (?:with|that (?:includes|contains|has)) "
+    r"(?:one|(?:the |an? )?([a-z]+)) (?:still )?matches"
 )
 
 
@@ -24,6 +34,23 @@ def slice_request(query: str) -> tuple[str, str, str] | None:
     part, value = action[1] or action[2], action[4]
     prefix = query[: action.start()]
     report, _, question = prefix.rpartition(". ")
+    condition, _, result = report.partition(", ")
+    if re.match(rf"(?:if|when) .*\b{_OMISSION}\b", condition, re.I):
+        missing, present = _ABSENT.fullmatch(condition), _PRESENT.fullmatch(result)
+        if (
+            not missing
+            or not present
+            or missing[1] != value
+            or missing[3] != part
+            or present[1] not in (value, "input", "request", "string", "text", "value")
+            or present[1] in (missing[2], part)
+            or (present[2] and present[2] != part)
+            or re.search(r"\bit\b", question, re.I)
+        ):
+            return None
+        # Only the missing part can supply "one". Both subjects still need source evidence.
+        report = f"{value} {missing[2]} {part} {present[1]} matches"
+        prefix = report + ". " + question
     if (
         part in (value, "prefix")
         or (action[3] and action[3] != value)

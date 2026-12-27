@@ -234,7 +234,7 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     events = [(r.event_type, r.subject) for r in page]
     readable = await readable_sources(org, events, op="audit.list")
     listed = await listed_namespaces(org, events)
-    return [
+    rows = [
         AuditListRow(
             **{
                 **r.model_dump(),
@@ -245,6 +245,13 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
         )
         for r in page
     ]
+    # `row_hash` covers the stored subject, so a row whose subject leaves a name, a count
+    # or an error's text out answers none. The labels alone (`audit_label.without_labels`)
+    # name what the row's reader holds, and a row answered without them keeps its hash.
+    for stored, row in zip(page, rows, strict=True):
+        if row.subject != audit_label.without_labels(stored.subject):
+            row.row_hash = ""
+    return rows
 
 
 async def org_wide_pages(

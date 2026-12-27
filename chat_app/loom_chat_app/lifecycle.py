@@ -432,7 +432,7 @@ class Runner:
             group = self.cfg.audience.map.get(turn.conversation)
             if group and facts.kind == "private":
                 member = await self.membership.check(
-                    ref, group, request_id=turn.request_id, fresh=fresh
+                    ref, group, request_id=turn.request_id, private_now=fresh
                 )
                 if member.reason == "platform_failed":
                     # Nothing of the members was kept, so a read of them would ask again.

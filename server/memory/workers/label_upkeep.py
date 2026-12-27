@@ -151,12 +151,12 @@ async def backlog_pass() -> tuple[int | None, bool]:
     keeps failing shows in the worker's failures, and it ends the sweep, which publishes
     nothing, as it would read as a smaller backlog: the next pass starts a new sweep that
     reads the org again. The orgs to count are read once more when their read fails, and a
-    second failure is a failed leg too (`_review_orgs`). A shut cell gate counts nothing,
-    and one that shuts during the sweep holds it where it is. Returns the items it
+    second failure is a failed leg too (`_read_orgs_twice`). A shut cell gate counts
+    nothing, and one that shuts during the sweep holds it where it is. Returns the items it
     published (None when it published none), and whether orgs were left for the next
     pass."""
     set_query_tag("label_upkeep.backlog")
-    read = await _review_orgs()
+    read = await _read_orgs_twice()
     if read is None:
         return None, False
     refused, orgs = read
@@ -202,17 +202,14 @@ async def _read_orgs() -> tuple[list[str], list[str]] | None:
     return refused, sorted(await declassify.review_orgs(refused=refused))
 
 
-async def _review_orgs() -> tuple[list[str], list[str]] | None:
+async def _read_orgs_twice() -> tuple[list[str], list[str]] | None:
     """`_read_orgs`, read once more when the first read fails, as a transient failure
     clears; None, noted as a failed leg of the pass, when neither read answers."""
-    try:
-        return await _read_orgs()
-    except Exception as e:  # noqa: BLE001 — read once more below
-        failed: Exception = e
-    try:
-        return await _read_orgs()
-    except Exception as e:  # noqa: BLE001 — the recount stands; the gauges wait for the next pass
-        failed = e
+    for _ in range(2):
+        try:
+            return await _read_orgs()
+        except Exception as e:  # noqa: BLE001 — the recount stands; the gauges wait
+            failed = e
     log.warning("labelled backlog: the orgs could not be read: %s", error_summary(failed))
     pass_context.note_failure(failed, "labelled backlog")
     return None

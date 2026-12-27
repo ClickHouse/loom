@@ -4,7 +4,8 @@ row copies the answer's hash, namespaces read, retention and partition, and keep
 judge fingerprint in force. The call is filed under the answer's home namespace only once
 the caller's check there passed, and that namespace's rules are asked before the label is
 stored; an admitted caller whose check there cannot be verified is refused 503. A person's
-`wrong` files review drafts on the cited items, and a person's label other than `correct`
+`wrong` files review drafts on the cited items, a person's `correct` or `partly_correct`
+credits the cited items the person reads now, and a person's label other than `correct`
 with a note waits as an answer report. CH-free (`tests/unit/ch_fake.py`); the role checks
 run as `authz.row_in_scope` over a stand-in `row_reach`."""
 
@@ -36,6 +37,8 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.principals import EVERYONE
+from server.knowledge.domain.citation_credits import CreditItem
+from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
 from server.operations import toolsets
 from server.operations.base import Role
@@ -100,6 +103,11 @@ class World:
         self.checked: list[str] = []
         # Each draft filing: the run, its targets and the labeler.
         self.drafted: list[tuple[str, list[CitedItem], str]] = []
+        # The namespaces checked for a credit, which hide nothing; the items a read now
+        # finds; each credit call as (basis, items, run, bound user).
+        self.credit_checked: list[str] = []
+        self.live: set[tuple[str, str]] = {("memory", "refunds/window")}
+        self.credits: list[tuple[str, list[CreditItem], str, str]] = []
 
         async def fleet_at(ch: Any, migration: int) -> bool:
             assert migration == feedback_store.ANSWER_FEEDBACK_MIGRATION
@@ -109,6 +117,30 @@ class World:
             assert (org, role) == (ORG, Role.VIEWER)
             self.checked.append(namespace)
             return None if namespace in self.unverified else namespace in self.readable
+
+        in_scope = authz.row_in_scope
+
+        async def row_in_scope(
+            org: str,
+            namespace: str,
+            role: Role = Role.VIEWER,
+            *,
+            hides_answer: bool = True,
+            **kw: Any,
+        ) -> bool:
+            if hides_answer:
+                return await in_scope(org, namespace, role, **kw)
+            # A credit's check, which hides nothing.
+            assert (org, role) == (ORG, Role.VIEWER)
+            self.credit_checked.append(namespace)
+            return namespace in self.readable
+
+        async def live_items(org: str, namespace: str, items: Any) -> set[tuple[str, str]]:
+            return {(i.kind, i.item_key) for i in items} & self.live
+
+        def record(basis: str, items: Any, *, org: str, run_id: str, bound_user: str) -> int:
+            self.credits.append((basis, list(items), run_id, bound_user))
+            return 0
 
         async def principals(auth: Any, org: str) -> list[str]:
             if isinstance(self.held, Exception):
@@ -127,10 +159,13 @@ class World:
 
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
         monkeypatch.setattr(authz, "row_reach", row_reach)
+        monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
         monkeypatch.setattr(sharing, "principals", principals)
         monkeypatch.setattr(feedback, "folded_person", folded)
         monkeypatch.setattr(feedback.reports, "file_answer_drafts", file_answer_drafts)
         monkeypatch.setattr(feedback.answer_judge, "fingerprint_in_force", lambda: JUDGE)
+        monkeypatch.setattr(feedback.citation_credits, "live_items", live_items)
+        monkeypatch.setattr(feedback.citation_credits, "record", record)
 
     def answers(self, *rows: dict[str, Any]) -> World:
         self.ch.on("FROM loom.answer_feedback", list(rows))
@@ -477,6 +512,119 @@ async def test_a_wrong_files_one_draft_per_verified_cited_version(world: World) 
     assert [(t.kind, t.item_key, t.version, t.doc_id) for t in targets] == [
         ("document", "kb://acme/refunds.md", 4, "d-1")
     ]
+
+
+CITED = [
+    ("memory", READ, "refunds/window", 3, -1, 1, ""),
+    ("document", HOME, "kb://acme/refunds.md", 4, 2, 1, "d-7"),
+]
+WINDOW = CreditItem("memory", READ, "refunds/window", 3)
+
+
+@pytest.mark.parametrize("label", ["correct", "partly_correct"])
+async def test_a_persons_correct_credits_the_cited_items_they_read_now(
+    world: World, label: str
+) -> None:
+    """Against the answer's run, bound to the folded person; a document no read finds now
+    is not credited."""
+    world.answers(_answer_row(citations=CITED))
+    await world.submit(_auth("Bo@example.com"), label=label)
+    assert world.credit_checked == [READ, HOME]
+    assert world.credits == [("person_label", [WINDOW], RUN, "bo@example.com")]
+
+
+async def test_a_wrong_or_an_automations_label_credits_nothing(world: World) -> None:
+    world.answers(_answer_row(citations=CITED))
+    await world.submit(_auth("bo@example.com"), label="wrong")
+    bot = _auth("sa:triage", is_service_account=True, namespaces=(HOME, READ))
+    await world.submit(bot, label="correct")
+    assert len(world.labels()) == 2
+    assert (world.credit_checked, world.credits) == ([], [])
+
+
+async def test_the_asker_credits_nothing_in_a_namespace_they_no_longer_read(
+    world: World,
+) -> None:
+    """The asker labels with only the home namespace's check, which files the call; the
+    credit checks each namespace."""
+    world.answers(_answer_row(citations=CITED))
+    world.readable = {HOME}
+    world.live.add(("document", "kb://acme/refunds.md"))
+    await world.submit(_auth(ASKER), label="correct")
+    assert (world.checked, world.credit_checked) == ([HOME], [READ, HOME])
+    assert world.credits == [
+        (
+            "person_label",
+            [CreditItem("document", HOME, "kb://acme/refunds.md", 4, chunk_idx=2)],
+            RUN,
+            ASKER,
+        )
+    ]
+
+
+async def test_a_credit_that_fails_leaves_the_label_stored(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed: list[tuple[str, str]] = []
+
+    async def unreadable(*_: Any) -> set[tuple[str, str]]:
+        raise RuntimeError("the store")
+
+    monkeypatch.setattr(feedback.citation_credits, "live_items", unreadable)
+    monkeypatch.setattr(
+        feedback.citation_credits,
+        "record_failure",
+        lambda basis, error: failed.append((basis, type(error).__name__)),
+    )
+    world.answers(_answer_row(citations=CITED))
+    out = await world.submit(_auth("bo@example.com"), label="correct")
+    assert out.label == "correct" and len(world.labels()) == 1
+    assert (failed, world.credits) == ([("person_label", "RuntimeError")], [])
+
+
+@pytest.mark.parametrize("raises", [False, True])
+async def test_a_credit_read_that_could_not_verify_a_grant_leaves_the_label_unmarked(
+    world: World, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    """A read beneath the credit's (the label scope of a document read) that hides a row
+    because a grant could not be read, or notes a partial read (unread copy stamps),
+    marks nothing: the credit does not decide the label, whose own checks passed."""
+
+    async def unverified(org: str, namespace: str, items: Any) -> set[tuple[str, str]]:
+        fail_closed.note_answered_unverified()
+        degradations.partial("knowledge", "copy_stamps_unread")
+        if raises:
+            raise RuntimeError("the store")
+        return set()
+
+    monkeypatch.setattr(feedback.citation_credits, "live_items", unverified)
+    monkeypatch.setattr(feedback.citation_credits, "record_failure", lambda *_: None)
+    world.answers(_answer_row(citations=CITED))
+    degradations.begin()
+    await world.submit(_auth("bo@example.com"), label="correct")
+    assert len(world.labels()) == 1
+    assert not fail_closed.answered_unverified()
+    assert degradations.current() == []
+
+
+async def test_a_label_request_marked_before_its_credit_stays_marked(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The credit restores the mark as the label's checks left it, never clears it."""
+
+    async def label_credits(org: str, record: Any) -> list[CreditItem]:
+        assert fail_closed.answered_unverified()
+        return []
+
+    monkeypatch.setattr(feedback, "label_credits", label_credits)
+    world.answers(_answer_row(citations=CITED))
+    request_work.begin()
+    fail_closed.note_answered_unverified()
+    with _as(_auth("bo@example.com")):
+        await feedback.handle_assistant_feedback_submit(
+            AssistantFeedbackSubmitInput(org=ORG, run_id=RUN, label="correct")
+        )
+    assert fail_closed.answered_unverified()
 
 
 # How each run is out of the caller's reach: its answer row, if any, what the caller

@@ -5633,7 +5633,8 @@ deployment's operator creates and installs:
   `repositories` (how many answer), `private_repositories` (none private, `Attested`,
   or `attention` naming each private one no attestation covers), `issues` (how many the
   sample's first page listed) and `mode`, the mode the source reads at as its kind's
-  proven words and its terms allow, `index` for a read-only installation. Each line is
+  proven words and its terms allow and, on a check, the terms and rung its card holds,
+  `index` for a read-only installation. Each line is
   `passed`, `refused` or `attention` with a short detail that names no key, token,
   title or issue text. A refusal carries the lines it reached in its `detail.checks`.
   One a step refuses ends at the refused line: `permissions` for `permission_refused`
@@ -6034,9 +6035,9 @@ deployment's operator creates and installs:
   and the copy is served as stored. A read costs the lookup, and the comment query when
   the text is read; the installation's token is minted at most once every 30 minutes for
   each org and credential in a process, concurrent reads that find none joining one
-  mint, and kept only in its memory, and a refused credential drops the token it
-  refused, so the next read mints the token again and checks the permissions again.
-  Nothing is written. A build with no `github` reader answers `no_binding`.
+  mint, and kept only in its memory. A refused credential drops the token it refused,
+  so the next read mints the token again and checks the permissions again. Nothing is
+  written. A build with no `github` reader answers `no_binding`.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An

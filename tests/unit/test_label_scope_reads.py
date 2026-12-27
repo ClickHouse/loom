@@ -325,6 +325,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:live_writer_record",
             "server.memory.store.records:supersede_active_record",
             "server.memory.store.records:tombstone_kind_records",
+            "server.memory.store.records_copy:heads_of_keys",
             "server.memory.store.redaction:_key_history",
             "server.memory.store.redaction:profile_keys_built_from",
             "server.memory.store.refusals:_delete_old_vector",
@@ -944,6 +945,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             # (`item_links_read.lineage_holders`)
             "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
+            "server.knowledge.store.item_links:relabel_record",
         ),
         _WRITE,
     ),
@@ -981,11 +983,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
     "server.memory.store.pg_records:write": (
-        "a Postgres record write's read, under the key's record lock, of the head it replaces "
-        "with its writer's label fields: it folds onto the head only when `admits` passes "
-        "(`records._served_head`), restates over another writer's labelled head "
-        "(`records._foreign_label`), and quotes it in no conflict row when the row carries a "
-        "label"
+        "a Postgres record write's reads, under the key's record lock, of the head it replaces "
+        "with its writer's label fields and of its own writer's row at the key: it folds onto "
+        "the head only when `admits` passes (`records._served_head`), restates over another "
+        "writer's labelled head (`records._foreign_label`), quotes it in no conflict row when "
+        "either row carries a label, and publishes the head's closed version with the head's "
+        "label and the record with its own writer's"
     ),
     "server.memory.store.records:key_heads": (
         "a finding's keyed head read: its record write decides on every row, and the links "
@@ -1599,18 +1602,27 @@ async def sampled(ch, copy: Copy, org):
 
 async def untyped(ch, copy, org):
     return await ch.query_all(copy.count, {"org": org})
+
+
+async def nested(ch, copy: Copy, org):
+    async def nested_read():
+        return await ch.query_all(copy.count, {"org": org})
+
+    return await nested_read()
 """
 
 
 def test_the_check_reads_a_field_of_a_typed_parameter_as_every_instance_gives_it() -> None:
     """Fails when a read of a statement held in a field of a module-level instance, through
     a parameter annotated with its class, is not seen as a read of what each instance's
-    field reads, so a read with no condition would pass."""
+    field reads, so a read with no condition would pass. A closure reads the field of its
+    enclosing function's parameter as that function would."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIELD_FIXTURE)
     index = label_reads.analyse([module])
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
     assert {name: fn.tables for name, fn in reads.items()} == {
         "counted": {"memory_embeddings"},
         "sampled": {"memory_chunks"},
+        "nested_read": {"memory_embeddings"},
     }
     assert not any(fn.guarded for fn in reads.values())
