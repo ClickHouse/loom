@@ -538,7 +538,8 @@ class Served:
     `admitted`: each shadow the request's label scopes let in, with the sets they admit
     there; the reply names their targets. `capped`: each of them whose statements judged
     its sets in SQL, with the entries the request holds, which every set served there is
-    made of. `items`: each mirrored document served (`note_served_item`)."""
+    made of. `items`: each mirrored document served (`note_served_item`). `item_sets`: the
+    item set of each task or run line whose text is served (`note_served_item_set`)."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
@@ -549,6 +550,7 @@ class Served:
     admitted: dict[str, set[int]] = field(default_factory=dict)
     capped: dict[str, set[str]] = field(default_factory=dict)
     items: set[ItemRef] = field(default_factory=set)
+    item_sets: set[int] = field(default_factory=set)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -611,6 +613,15 @@ def note_served_item(mirror: str, source_uri: str) -> None:
     served = _served.get()
     if served is not None and mirror and source_uri:
         served.items.add(ItemRef(mirror, source_uri))
+
+
+def note_served_item_set(set_id: int) -> None:
+    """Note the item set of a task or run line whose text the running content read serves;
+    nothing outside `collect_served` or for 0. The record reads its items with the reply's
+    other item sets (`run_reads.items_of`)."""
+    served = _served.get()
+    if served is not None and set_id:
+        served.item_sets.add(set_id)
 
 
 def note_admitted(

@@ -97,9 +97,10 @@ def omission(chars: int, *, ui: UiConfig, home: str, run_id: str) -> ir.Block:
     characters were left out, and with `dashboard_url` a link to the answer's run."""
     said = inventory.text("omitted", {"chars": f"{chars:,}"})
     if not ui.dashboard_url:
-        return ir.Paragraph((ir.Text(said),))
+        return ir.Section(ir.OMITTED_BLOCK, (ir.Paragraph((ir.Text(said),)),))
     run = f"{ui.dashboard_url}/runs?{urlencode({'namespace': home, 'run': run_id})}"
-    return ir.Paragraph((ir.Text(said + " "), ir.Link(inventory.text("omitted_link", {}), run)))
+    link = ir.Link(inventory.text("omitted_link", {}), run)
+    return ir.Section(ir.OMITTED_BLOCK, (ir.Paragraph((ir.Text(said + " "), link)),))
 
 
 def answer_parts(

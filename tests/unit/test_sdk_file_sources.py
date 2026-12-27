@@ -6,6 +6,7 @@ from dataclasses import FrozenInstanceError
 from typing import Any
 
 import pytest
+from loom import file_sources
 from loom.file_catalog import FileCatalog, from_files
 
 _COMMIT = "a" * 40
@@ -79,6 +80,105 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
     assert "currency" not in repr(local) and "jobs.py" not in repr(local)
     with pytest.raises(FrozenInstanceError):
         local.catalog = catalog
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "process_order",
+        "Where is process_order defined?",
+        "Where is a test for process_order?",
+        "Where does checkout use a cache and why?",
+        "Where does process_order compare with application_config?",
+        "Is it?",
+        "currency recorded",
+        "x" * 257,
+        "",
+    ],
+)
+def test_declarations_and_unsupported_questions_skip_source_reads(query: str) -> None:
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == catalog.shortlist(
+        query, expected_commit=_COMMIT
+    )
+
+
+def test_a_deferred_source_read_needs_every_path_and_the_same_revision() -> None:
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(_CHARGE, expected_commit="b" * 40)
+    assert not _catalog(_SOURCES, size_bytes=None).source_paths_for(
+        _CHARGE, expected_commit=_COMMIT
+    )
+    assert not catalog.source_paths_for("process_order", expected_commit=_COMMIT)
+    paths = catalog.source_paths_for(f" {_CHARGE} ", expected_commit=_COMMIT)
+    assert paths == catalog.source_paths == tuple(_SOURCES)
+    local = catalog.with_sources({p: _SOURCES[p] for p in paths}, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert local.shortlist(_RETRY, expected_commit=_COMMIT) == ("src/worker.py",)
+
+
+def test_repeated_identifiers_share_hashes_only_within_one_build(monkeypatch):
+    sources = {
+        "src/one.py": "def load(): return invoiceReceiptTotal + invoiceReceiptTotal",
+        "src/two.py": "def save(): return invoiceReceiptTotal",
+    }
+    catalog = _catalog(sources)
+    digest = file_sources._digest
+    hashed = []
+
+    def count(word):
+        hashed.append(word)
+        return digest(word)
+
+    monkeypatch.setattr(file_sources, "_digest", count)
+    for build in (1, 2):
+        local = catalog.with_sources(sources, expected_commit=_COMMIT)
+        assert local is not None
+        assert hashed.count("receipt") == hashed.count("@invoiceReceiptTotal") == build
+        first, second = local._documents
+        for doc, count_in_file in ((first, 2), (second, 1)):
+            starts = doc.positions[digest("@invoiceReceiptTotal")]
+            assert len(starts) == count_in_file
+            assert doc.positions[digest("receipt")] == tuple(i + 1 for i in starts)
+
+
+def test_bounded_reuse_keeps_the_same_documents_as_streaming(monkeypatch):
+    text = "if 0 A _Aa_Bb İD2 floor_Total ABC123 floorTotal floor_total " * 4
+    text += "Ab" * 100 + " " + " ".join(f"user{i}" for i in range(2200))
+    sources = {"src/mixed.py": f"def load():\n    # {text}\n    return floor_Total"}
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    monkeypatch.setattr(file_sources, "_MEMO_WORDS", 0)
+    streamed = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert streamed == local
+    assert tuple(streamed._documents[0].positions.items()) == tuple(
+        local._documents[0].positions.items()
+    )
+
+
+def test_long_identifiers_still_stop_at_the_term_budget(monkeypatch):
+    word = "Ab" * 10000
+    sources = {"src/long.py": f"def load(): return {word}"}
+    catalog = _catalog(sources)
+    terms = file_sources._terms
+    read = 0
+
+    def observed(text):
+        nonlocal read
+        for term in terms(text):
+            if text == word:
+                read += 1
+            yield term
+
+    monkeypatch.setattr(file_sources, "_terms", observed)
+    monkeypatch.setattr(file_sources, "_FILE_TERMS", 8)
+    assert catalog.with_sources(sources, expected_commit=_COMMIT) is None
+    assert 0 < read <= 9
 
 
 def test_published_html_does_not_disable_source_selection():
@@ -696,6 +796,27 @@ _QUEUE = {
 }
 
 
+def test_source_planning_checks_that_the_live_pair_can_fit() -> None:
+    only = _catalog({_PAIR[0]: _QUEUE[_PAIR[0]]})
+    assert not only.source_paths_for(_TWO_STEPS, expected_commit=_COMMIT)
+    assert only.source_paths_for(_CHARGE, expected_commit=_COMMIT) == (_PAIR[0],)
+    catalog = _catalog(_QUEUE)
+    assert catalog.source_paths_for("Find two files. " + _TWO_STEPS, expected_commit=_COMMIT)
+    assert not catalog.source_paths_for("Find three files. " + _TWO_STEPS, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _TWO_STEPS.replace("the notification queue resume delivery", "it run"),
+        _TWO_STEPS.replace("the notification queue resume delivery", "checkout record the invoice"),
+        "Where does write_invoice retry?",
+    ],
+)
+def test_source_planning_stops_when_the_question_cannot_supply_the_terms(query: str) -> None:
+    assert not _catalog(_QUEUE).source_paths_for(query, expected_commit=_COMMIT)
+
+
 def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
     return {
         "as_of": {"status": "fresh", "commit": _COMMIT},
@@ -717,6 +838,204 @@ def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
             for path in paths
         ],
     }
+
+
+def test_deferred_reader_checks_the_commit_before_loading_any_source() -> None:
+    from unittest.mock import Mock
+
+    catalog = _catalog(_SOURCES)
+    read = Mock(return_value=_SOURCES)
+    assert catalog.defer_sources(read, expected_commit="b" * 40) is None
+    assert _catalog(_SOURCES, size_bytes=None).defer_sources(read, expected_commit=_COMMIT) is None
+    local = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_CHARGE, expected_commit="b" * 40)
+    assert not local.shortlist("Where is a test for process_order?", expected_commit=_COMMIT)
+    assert local.shortlist("process_order", expected_commit=_COMMIT) == (_PAIR[0],)
+    read.assert_not_called()
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == (_PAIR[0],)
+    assert local.shortlist(_RETRY, expected_commit=_COMMIT) == (_PAIR[1],)
+    assert not local.shortlist(_CHARGE, expected_commit="b" * 40)
+    read.assert_called_once_with(_COMMIT, tuple(_SOURCES))
+
+
+async def test_deferred_reader_reuses_the_only_live_preview_and_the_whole_checkout() -> None:
+    from threading import get_ident
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+    from loom.file_selection import preview_request
+
+    loop_thread = get_ident()
+    reads = []
+
+    def read(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        assert get_ident() != loop_thread
+        reads.append((commit, paths))
+        return _QUEUE
+
+    local = _catalog(_QUEUE).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_TWO_STEPS, expected_commit=_COMMIT)
+    assert not reads
+    agent = Mock(org="org")
+    client = CodeClient(agent)
+    for pair in (_PAIR, _PAIR[::-1]):
+        preview = _preview(pair + ("src/empty.py",))
+        agent.transport.post = AsyncMock(return_value=preview)
+        result = await client.file_selection(_TWO_STEPS, namespace="code-a", sources=local)
+        assert result.preview is preview and result.shortlist == pair
+        agent.transport.post.assert_awaited_once_with(
+            "/v1/code.search",
+            {"org": "org", "namespace": "code-a", **preview_request(_TWO_STEPS)},
+        )
+    assert reads == [(_COMMIT, tuple(_QUEUE))]
+
+
+@pytest.mark.parametrize("denied", [False, True])
+async def test_overlapping_pair_lookups_share_a_failed_read_then_retry(denied, monkeypatch):
+    import asyncio
+    from contextvars import ContextVar
+    from threading import Event
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    loop = asyncio.get_running_loop()
+    submitted = Mock(wraps=loop.run_in_executor)
+    monkeypatch.setattr(loop, "run_in_executor", submitted)
+    started, release = asyncio.Event(), Event()
+    marker = ContextVar("marker", default="")
+    reads = []
+
+    def read(commit, paths):
+        reads.append(marker.get())
+        if len(reads) == 1:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(timeout=10)
+            if denied:
+                raise PermissionError("denied")
+            return {}
+        return _QUEUE
+
+    local = _catalog(_QUEUE).defer_sources(read, expected_commit=_COMMIT)
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=_preview())
+    client = CodeClient(agent)
+
+    async def lookup():
+        result = await client.file_selection(_TWO_STEPS, namespace="code-a", sources=local)
+        return result.shortlist
+
+    marker.set("first")
+    tasks = [asyncio.create_task(lookup()) for _ in range(4)]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=10)
+        assert agent.transport.post.await_count == 4
+        if not denied:
+            # Cancel the first caller too. The fourth still needs the original read.
+            for task in tasks[:3]:
+                task.cancel()
+            await asyncio.gather(*tasks[:3], return_exceptions=True)
+    finally:
+        release.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert reads == ["first"]
+    assert submitted.call_count == 1
+    if denied:
+        assert all(isinstance(error, PermissionError) for error in results)
+    else:
+        assert all(task.cancelled() for task in tasks[:3])
+        assert results[3] == ()
+    marker.set("next")
+    assert await lookup() == _PAIR
+    assert await lookup() == _PAIR
+    assert reads == ["first", "next"]
+
+
+async def test_exhausted_reader_reports_the_error_without_stranding_a_waiter() -> None:
+    import asyncio
+    from unittest.mock import Mock
+
+    read = Mock(side_effect=[StopIteration(), StopIteration(), _QUEUE])
+    local = _catalog(_QUEUE).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    with pytest.raises(StopIteration):
+        local.shortlist(_CHARGE, expected_commit=_COMMIT)
+    with pytest.raises(RuntimeError) as failure:
+        await asyncio.wait_for(
+            local._preview_pair(_TWO_STEPS, "org", "code-a", _preview()), timeout=2
+        )
+    assert isinstance(failure.value.__cause__, StopIteration)
+    assert await local._preview_pair(_TWO_STEPS, "org", "code-a", _preview()) == _PAIR
+
+
+async def test_deferred_pair_still_requires_a_complete_read_and_source_agreement() -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    rival = _QUEUE | {"src/other.py": _QUEUE[_PAIR[1]]}
+    read = Mock(side_effect=[_QUEUE, PermissionError("denied"), rival])
+    local = _catalog(rival).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=_preview())
+    client = CodeClient(agent)
+
+    async def lookup() -> tuple[str, ...]:
+        result = await client.file_selection(_TWO_STEPS, namespace="code-a", sources=local)
+        return result.shortlist
+
+    assert not await lookup()  # One file is missing.
+    with pytest.raises(PermissionError, match="denied"):
+        await lookup()
+    assert not await lookup()  # The other file ties for second place.
+    assert read.call_count == agent.transport.post.await_count == 3
+
+
+@pytest.mark.parametrize("reason", ["via", "owner", "stale", "commit", "org", "scope", "outside"])
+async def test_rejected_live_pair_never_reads_the_checkout(reason: str) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    query = _TWO_STEPS
+    sources = dict(_QUEUE)
+    preview = _preview()
+    namespace = "code-a"
+    agent = Mock(org="org")
+    if reason == "via":
+        preview["results"][1]["via"] = "lexical"
+    elif reason == "owner":
+        sources["src/other.py"] = "def Checkout(): pass\n"
+        query = query.replace("checkout", "Checkout")
+    elif reason == "stale":
+        preview["as_of"]["page_fallback"] = True
+    elif reason == "commit":
+        preview["as_of"]["commit"] = "c" * 40
+        for row in preview["results"]:
+            row["next"] = "code.read expected_commit=" + "c" * 40
+    elif reason == "org":
+        agent.org = "other"
+    elif reason == "scope":
+        namespace = "code-b"
+        for row in preview["results"]:
+            row["namespace"] = namespace
+    else:
+        preview = _preview(tuple(_QUEUE))
+        del sources["src/empty.py"]
+    catalog = _catalog(sources)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT)
+    read = Mock(return_value=sources)
+    local = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(query, namespace=namespace, sources=local)
+    assert not result.shortlist and result.preview is preview
+    agent.transport.post.assert_awaited_once()
+    read.assert_not_called()
 
 
 async def _select(
@@ -773,6 +1092,24 @@ async def _select(
     "question",
     [
         _TWO_STEPS,
+        "Follow the invoice currency from checkout through the pending notification queue.",
+        "Show where checkout records the invoice currency and where the notification queue resumes delivery.",
+    ],
+)
+async def test_deferred_source_preserves_a_pair_confirmed_only_after_live_search(
+    question: str,
+) -> None:
+    catalog = _catalog(_QUEUE)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(question, expected_commit=_COMMIT) == tuple(_QUEUE)
+    assert not catalog.source_paths_for(question, expected_commit="b" * 40)
+    assert await _select(_preview(), question) == _PAIR
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _TWO_STEPS,
         "Show where checkout records the invoice currency and where the notification queue resumes delivery.",
         "Trace a checkout from recording the invoice currency to resuming notification delivery.",
         "Follow the invoice currency from checkout through the pending notification queue.",
@@ -787,6 +1124,7 @@ async def test_live_preview_and_source_ranking_agree_on_two_files(question: str)
 @pytest.mark.parametrize(
     "question",
     [
+        "Find three files. " + _TWO_STEPS,
         "Where does checkout record the invoice currency?",
         "Show where checkout records the invoice currency and where the queue resumes delivery.",
         _TWO_STEPS + " Where is the shipping label?",

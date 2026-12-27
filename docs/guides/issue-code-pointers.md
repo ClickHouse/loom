@@ -157,7 +157,8 @@ lists the answer's places to edit:
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
 - A test, or a file of a test data directory, is a place when the request asks for tests
-  or the prompt names its file.
+  or the prompt names its file. This includes type tests such as `merge.test-d.ts`
+  and `merge.spec-d.mts`, and property tests such as `merge.test-prop.ts`.
 - A document is a place when the request asks for documentation or the prompt names
   its file. This includes `.html` and `.htm` files under `_site/`, `_build/html/` and
   `_build/dirhtml/`. HTML templates elsewhere and scripts in those directories remain
@@ -230,6 +231,9 @@ What the plugins do and the SDKs do not:
   answer can carry one sentence that states the cause (`pick_cause`), and a plugin
   prints it as the last line of the block, under a label that calls it unchecked:
   `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
+  Set `LOOM_PROMPT_PACK_CAUSE=off` to keep the ranking and omit the sentence.
+  The hook asks the server to skip the second model call. Servers that ignore
+  `omit_pick_cause` can still make that call.
   An SDK's answer has no
   pick and so no sentence: its block ends with its last pointer.
 - **Count a first pick outside the definitions as a place.** The first result of an

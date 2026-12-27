@@ -260,7 +260,8 @@ def test_each_row_part_is_a_chart_receipt_named_by_its_digest() -> None:
     assert (branches.lower_bound, branches.rows_cut) == (False, False)
     assert (status.columns, status.rows) == (("branch", "failed"), (("release-candidate", 13),))
     # A chart names a part by the digest its marker starts with.
-    assert receipts.find_receipt(found, BRANCHES[6:-1]) is branches
+    held = {receipts.bare(r.digest): r for r in found}
+    assert receipts.find_receipt(held, BRANCHES[6:-1]) is branches
     # A part that answered in part is a lower bound.
     call = composite_call()
     for part in call["parts"]:

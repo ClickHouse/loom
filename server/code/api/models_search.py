@@ -128,6 +128,8 @@ class CodeSearchInput(
             "and omit it to start a new search."
         ),
     )
+    # A re-search clears the cursor but still serves the page at its verified offset.
+    _page_offset: int = PrivateAttr(default=0)
     # The caller's seen-set: unit ids not to serve again. Dropped from the
     # fused list before diversification on a computed search; skipped while
     # walking the pool on a continuation page.
@@ -147,6 +149,9 @@ class CodeSearchInput(
     # With builtin:pick, allow a clear location question to use matching source
     # definitions in one file before calling the pick model. Off by default.
     allow_source_pick: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # With builtin:pick, request the ranking and confidence without the separate
+    # call that explains the cause. Off by default.
+    omit_pick_cause: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Vocabulary bridge: one LLM hop proposes codebase identifiers for the
     # lexical leg (natural-language wording often misses the implementing
     # subsystem's vocabulary). Opt-in — adds ~500ms + one mini call.

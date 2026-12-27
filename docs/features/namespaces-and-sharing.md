@@ -1464,7 +1464,9 @@ The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
 recorded from a meeting, a chat, an email thread or an issue thread that wait for a person
-to confirm them ([below](#conversation-decisions-in-the-worklist)), the `learning` kind the
+to confirm them ([below](#conversation-decisions-in-the-worklist)), the
+`decision_owner_inactive` kind the open decisions whose owner's account was deactivated or
+removed ([below](#decisions-whose-owner-left-in-the-worklist)), the `learning` kind the
 candidates a seeder proposed that wait for an admin's review
 ([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
@@ -1516,12 +1518,13 @@ name something a replaced or set-aside decision was about
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
-decisions of meetings and threads, proposals, link suggestions, change requests, duplicates,
-learnings, drafted answers, skill drafts, document drafts, suite drafts, extractor audits,
-channels waiting for their notice, channels a propose item offered, questions, corrections,
-labelled outputs, then memories that name something of a replaced decision, so what is
-served wrong comes first, then what waits unserved, then what may only need a look. The
-conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
+decisions of meetings and threads, decisions whose owner left, proposals, link suggestions,
+change requests, duplicates, learnings, drafted answers, skill drafts, document drafts,
+suite drafts, extractor audits, channels waiting for their notice, channels a propose item
+offered, questions, corrections, labelled outputs, then memories that name something of a
+replaced decision, so what is served wrong comes first, then what waits unserved, then what
+may only need a look.
+The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
 `open_conflicts` is null. A kind carries
@@ -1542,7 +1545,7 @@ dashboard, the Ask AI panel's starter "What waits for a decision here?" shows th
 as its [Worklist card](dashboard.md#ask-ai).
 
 `kinds` chooses which kinds are listed: omitted, the rows of every kind; an empty list,
-none; otherwise the kinds it names (at most 20 names). Without `count_only`, every kind
+none; otherwise the kinds it names (at most 64 names). Without `count_only`, every kind
 is counted either way, so `kinds: []` answers the totals alone. A name the server does
 not know is skipped and returned in `unknown_kinds`. `count_only: true` counts only the
 kinds `kinds` names and lists none, as a badge asks: the answer leaves out every other
@@ -1693,6 +1696,37 @@ confirms a decision, corrects it or marks it wrong (`settle_op: decision.review`
 `settle_role: writer`), and a person who took part in the conversation confirms it with
 read access. While a replica runs a build that reads no review record, the kind is in
 `not_listed` with `cause: unavailable` and `OVERLOADED`, as the op answers.
+
+#### Decisions whose owner left in the worklist
+
+The `decision_owner_inactive` kind lists the open decisions whose owner's account the
+identity provider deactivated or removed over SCIM: one entry per person and namespace,
+whatever the decisions' dates and whether a person confirmed them. A decision is open
+while it is served (not superseded, rejected, deleted, expired or past its stated
+validity) and has no recorded outcome. An owner is matched by the person keys of its owner tags, never by a name. Each
+entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
+decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
+`ref` that decision's key, writer agent and id, which `loom review show` reads, and in
+`label` the owner's name as its record quotes it. Besides `entity_suggestion`, no other
+kind's entry carries `open_count`. The kind's `total` counts the entries, one per person,
+and `capped` says that the directory held more deactivated people than one read takes
+(10,000). Only a linked owner counts: an owner stored as a name alone carries no person
+key ([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
+
+The kind is listed to a writer of the namespace, the role that settles it, so a reader
+below it is not shown who left, and it counts only the decisions the caller's labels let
+it read. A writer reviews each decision with `decision.review` (`settle_role: writer`).
+A decision stops counting once its own row names another owner, as when the writer that
+recorded it records it again with its new owner as the same agent, user and session, or
+once it is superseded, rejected, deleted, expired or past its stated validity, or has a
+known outcome; a decision
+of the same key another writer records is a row of its own and leaves it counted. When
+the directory cannot be read the kind is in `not_listed` with `cause: unavailable`. After
+each `decision_cascade` pass, the gauge `loom.decision.owners_inactive` counts the open
+decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
+in every org of the namespace directory, and
+[`LoomDecisionOwnersInactive`](../operations/alerts.md#loomdecisionownersinactive) fires
+when it stays above 0 for an hour ([decision lineage](../architecture/decision-lineage.md#owners-who-left)).
 
 #### Disputed definitions in the worklist
 

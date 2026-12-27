@@ -23,19 +23,25 @@ QUOTED_KINDS: Final = frozenset({"doc", "memory", "live"})
 # A marker never spans lines: its parts are apart by spaces or tabs alone, and no part holds
 # a line break or a square bracket, so none of them runs into the start of another marker.
 _GAP = r"[ \t]*"
+# A `|` that opens no quote. A document's source or section never runs on past one that
+# does, so a doc marker whose quote does not parse (one holding a double quote, or one
+# past QUOTE_PARSE_CHARS) is no citation, never one of a source or section the answer did
+# not read. A memory key holds no blank, so it stops inside such a quote's words, and a
+# live digest holds only hex.
+_BAR = rf'\|(?!{_GAP}")'
 # Every repeat in a bracket marker but a gap is bounded, and a source or section ends on a
 # character no gap takes, so a run of unterminated markers or of blanks is cheap to reject.
 _QUOTE = rf'(?:{_GAP}\|{_GAP}"(?P<quote>[^"\[\]\n]{{1,{QUOTE_PARSE_CHARS}}})")?'
 # The blanks after `§` are taken whole: a section that may start with them would retry
 # its bounded scan from each of them.
-_SECTION = rf"(?:{_GAP}§[ \t]*+(?P<section>[^\[\]\n]{{0,511}}?[^\[\]\s]))?"
+_SECTION = rf"(?:{_GAP}§[ \t]*+(?P<section>(?:[^\[\]\n|]|{_BAR}){{0,511}}?[^\[\]\s]))?"
 # A key may hold `@` (an email): it runs to the last `@v<version>` before the quote or `]`.
 _MEMORY = re.compile(
     r"\[memory:(?P<key>[^\[\]\s]{1,1024})@v(?P<version>\d{1,20})" + _QUOTE + _GAP + r"\]"
 )
 # An optional `, revision <n>` note follows the section; any other comma is the section's.
 _DOC = re.compile(
-    r"\[doc:(?P<uri>[^\[\]§\n]{0,2047}?[^\[\]§\s])"
+    rf"\[doc:(?P<uri>(?:[^\[\]§\n|]|{_BAR}){{0,2047}}?[^\[\]§\s])"
     + _SECTION
     + rf"(?:{_GAP},{_GAP}revision[ \t]+(?P<revision>\d{{1,20}}))?"
     + _QUOTE

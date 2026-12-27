@@ -86,11 +86,14 @@ def _keyed(name: str, found: Sequence[Participant]) -> PersonRef:
     return PersonRef(name[:NAME_CHARS], one.person_keys if one is not None else ())
 
 
-async def served_addresses(org: str, people: Sequence[People]) -> list[PeopleAddresses]:
+async def served_addresses(
+    org: str, people: Sequence[People], *, timeout_s: float | None = None
+) -> list[PeopleAddresses]:
     """Each of `people`'s person addresses for the caller, in order: one lookup of every
-    keyed person of the page, in chunks of IDENTITIES_MAX, and none when no person holds
-    keys. A lookup that fails serves no address and notes `decision_people: person_unread`:
-    the addresses are optional, and the decisions are served without them."""
+    keyed person of the page, in chunks of IDENTITIES_MAX, within `timeout_s` (None: no
+    bound), and none when no person holds keys. A lookup that fails or runs past its bound
+    serves no address and notes `decision_people: person_unread`: the addresses are
+    optional, and the decisions are served without them."""
     keyed = list(
         dict.fromkeys(
             ref.keys
@@ -101,11 +104,8 @@ async def served_addresses(org: str, people: Sequence[People]) -> list[PeopleAdd
     )
     if not keyed:
         return [PeopleAddresses()] * len(people)
-    found: dict[tuple[str, ...], str | None] = {}
     try:
-        for chunk in batched(keyed, IDENTITIES_MAX):
-            got = await person_identity.addresses(org, [PersonIdentity(k) for k in chunk])
-            found.update(zip(chunk, got, strict=True))
+        found = await asyncio.wait_for(_addresses_of(org, keyed), timeout_s)
     except Exception as e:  # noqa: BLE001 — a person lookup must not fail a decision read
         degradations.partial("decision_people", "person_unread", e)
         return [PeopleAddresses()] * len(people)
@@ -114,3 +114,14 @@ async def served_addresses(org: str, people: Sequence[People]) -> list[PeopleAdd
         return found.get(ref.keys) if ref is not None and ref.keys else None
 
     return [PeopleAddresses(address(p.decision_maker), address(p.owner)) for p in people]
+
+
+async def _addresses_of(
+    org: str, keyed: Sequence[tuple[str, ...]]
+) -> dict[tuple[str, ...], str | None]:
+    """Each person's address for the caller by their keys, IDENTITIES_MAX at a time."""
+    found: dict[tuple[str, ...], str | None] = {}
+    for chunk in batched(keyed, IDENTITIES_MAX):
+        got = await person_identity.addresses(org, [PersonIdentity(k) for k in chunk])
+        found.update(zip(chunk, got, strict=True))
+    return found

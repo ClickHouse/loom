@@ -94,7 +94,7 @@ from server.memory.app.ask.reader_render import (
     reader_block,
     reader_instructions,
 )
-from server.memory.app.decision_trust import PEOPLE_WIRE, TrustFields
+from server.memory.app.decision_trust import TrustFields
 from server.memory.app.loom_search.answer_first import (
     HELD_BACK,
     TURNS_BESIDE_A_LEAD,
@@ -680,8 +680,6 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
-    # A `fields` projection that keeps no people field reads none.
-    asked._hit_people = not plan.input.fields or not PEOPLE_WIRE.isdisjoint(plan.input.fields)
     asked._private_notes = asked._names_replaced = asked._follow_replaced = True
     asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked

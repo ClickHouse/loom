@@ -314,8 +314,9 @@ async def _move_row(
     states it, with its people tags and its said time, over the row read, unless the row
     states it already: a row a person deleted stays deleted. The row keeps the class it is
     read by, its pin and the names the new text keeps of those the text `before` (the
-    version current before) wrote, as `decision.rewrite_decision` keeps them. Whether it
-    wrote."""
+    version current before) or the row's own text wrote, as `decision.rewrite_decision`
+    keeps them: a row an earlier settle's failed write left stating a retired version
+    still loses that version's names. Whether it wrote."""
     from server.memory.app.decision import set_decision_row
     from server.memory.app.provenance import carried_pin
     from server.memory.app.write import served_sha256
@@ -343,7 +344,9 @@ async def _move_row(
         if_match_sha256=served_sha256(row),
         carried_pin=await carried_pin(row),
         entities=svc.kept_names(
-            row.entities, svc.label_fields(dict(before)), svc.label_fields(dict(payload))
+            row.entities,
+            [*svc.label_fields(dict(before)), row.value],
+            svc.label_fields(dict(payload)),
         ),
     )
     return True

@@ -1533,13 +1533,17 @@ A head is readable when the caller reaches its namespace and the address is not 
 withheld from reads (`link_targets.readable`) and its label scope admits the row
 (`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
-copy is never read. A row is kept only when its owner is live and readable and its other
-end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A decision address resolves to
-no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
-shows the namespace a reader reads an item in, a mirrored copy's registration rather than
-its mirror, and never a copy's suffix, and the kind of source that wrote it, read once for
-the seed and the nodes an answer serves.
+copy is never read. A mirrored copy the caller did not name is readable, as the other end
+of a link or as the item that asserts a link or an alias, only where search and listing
+also show it to the caller (`ReadPlan.discoverable`,
+[who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
+is found by its address, by the read check alone. A row is kept only when its owner is
+live and readable and its other end resolved, and only then is it joined into a link and
+counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
+decision address resolves to no head and its owner has none, so a lineage row is dropped
+and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
+copy's registration rather than its mirror, and never a copy's suffix, and the kind of
+source that wrote it, read once for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -3041,6 +3045,8 @@ build writes is erased by this one.
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.
+- A mirrored copy its caller did not name is an owner or an end of a served link only
+  where search and listing show it to the reader.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
 - Every link read takes its authority from `authority_terms`, in the statement.

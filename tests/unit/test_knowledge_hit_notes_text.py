@@ -21,6 +21,9 @@ def _knowledge_hit(**over: Any) -> dict[str, Any]:
         "source_uri": "doc://auth.md",
         "content": "Tokens are checked by validateToken.",
         "namespace": "docs",
+        # The class its guidance is drawn for: a hit that names none is read as copied,
+        # and its line is fenced.
+        "source_class": "asserted",
         "code_state": "changed",
         "stale_anchors": [{"key": "p1", "state": "changed"}],
         "stale_note": NOTE,

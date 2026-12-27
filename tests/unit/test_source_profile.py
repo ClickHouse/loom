@@ -858,15 +858,19 @@ def _mirror(
         row = by_uri[uri]
         return row.model_dump() | {"version": row.version + (uri in ahead)}
 
-    async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
+    async def check(candidates: list[dict[str, str]], *, live: bool = True) -> list[Admitted]:
         return [
             Admitted(c["namespace"], c, document(c["source_uri"]))
             for c in candidates
             if c["source_uri"] in admitted
         ]
 
+    async def confirm(items: list[Admitted]) -> list[Admitted]:
+        return items
+
     plan = SimpleNamespace(
         check=check,
+        confirm=confirm,
         failed=False,
         unread=False,
         current=lambda _item: True,

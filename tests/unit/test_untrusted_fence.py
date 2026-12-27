@@ -870,7 +870,8 @@ async def test_a_decision_read_takes_the_class_of_a_writer_row_it_does_not_serve
 ) -> None:
     """A record whose writer's row the label scope or the read scope leaves out serves no
     id of that row, and still its class, so a copied decision's text is fenced; one whose
-    writer's row is gone names none."""
+    writer's row is gone names the class its own record stores, `imported` for a record
+    that stores none."""
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.app import decision, kind_records
 
@@ -899,7 +900,7 @@ async def test_a_decision_read_takes_the_class_of_a_writer_row_it_does_not_serve
         "hidden": ("external", False),
         "elsewhere": ("external", False),
         "shown": ("external", True),
-        "gone": ("", False),
+        "gone": ("imported", False),
     }
 
 
@@ -909,7 +910,9 @@ async def test_a_decision_version_names_the_class_of_its_writer_s_copied_row(
 ) -> None:
     """A version a question's answer reads (`decision_versions`) takes the class of its
     writer's live row at its key when that row was copied, whatever the caller's scopes;
-    a version whose writer's row was written in Loom, or is gone, names none."""
+    a version whose writer's row was written in Loom names none, and one whose writer's
+    row is gone names the class its own record stores, `imported` for one that stores
+    none."""
     from datetime import datetime
 
     from server.memory.app import decision
@@ -932,7 +935,11 @@ async def test_a_decision_version_names_the_class_of_its_writer_s_copied_row(
     monkeypatch.setattr(decision, "decision_record_versions", versions)
     monkeypatch.setattr(decision, "memory_rows_by_identity_keys", rows)
     out = await decision.decision_versions("o", "n", [("k", r) for r in writers])
-    assert {r: v.source_class for r, v in out.items()} == {"r1": "external", "r2": "", "r3": ""}
+    assert {r: v.source_class for r, v in out.items()} == {
+        "r1": "external",
+        "r2": "",
+        "r3": "imported",
+    }
 
 
 @pytest.mark.asyncio
@@ -961,6 +968,85 @@ async def test_a_decision_version_names_imported_for_a_writer_s_row_that_names_n
     monkeypatch.setattr(decision, "memory_rows_by_identity_keys", rows)
     out = await decision.decision_versions("o", "n", [("k", "r1")])
     assert out["r1"].source_class == "imported"
+
+
+class _RecordRowsCH:
+    """A client whose every read answers `rows`, as a decision record statement does."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.rows]
+
+
+_RECORD_ID = "00000000-0000-4000-8000-000000000001"
+# A decision record no writer's row stands behind, as its read returns it.
+_UNWRITTEN_RECORD: Final[dict[str, Any]] = {
+    "memory_key": "gone",
+    "rid": _RECORD_ID,
+    "record_json": json.dumps({"scenario": "Deploy", "outcome": "Ship"}),
+    "valid_at": None,
+    "created_at": datetime(2026, 6, 1),
+    "identity_agent": "a",
+    "user_id": "ana",
+    "session_id": "-",
+    "proposed": 0,
+}
+# The class a record stores, the class its decision names and whether its text is fenced.
+_RECORD_CLASSES: Final = [
+    ("imported", "imported", True),
+    ("", "imported", True),
+    ("mirrored", "imported", True),
+    ("external", "external", True),
+    ("asserted", "", False),
+]
+
+
+async def _no_writer_rows(idents: Any) -> dict[Any, Any]:
+    return {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("untrusting")
+@pytest.mark.parametrize(("stored", "named", "fenced"), _RECORD_CLASSES)
+async def test_a_decision_with_no_writer_row_names_the_class_its_record_stores(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str, fenced: bool
+) -> None:
+    """A decision record whose writer's row is absent is read by the class the record
+    itself stores: the copied class of a copied record, `imported` for a record that
+    stores none or one Loom does not know, none for one written in Loom. The transport
+    then fences the text of a copied one. Fails when such a decision names no class."""
+    from server.memory.app import decision, kind_records
+
+    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", _no_writer_rows)
+    ch = _RecordRowsCH([_UNWRITTEN_RECORD | {"source_class": stored}])
+    recs = await decision._decision_records(ch, "o", "n", ["gone"])
+    (row,) = (await decision._decision_rows("o", "n", recs, {})).values()
+    assert (row.source_class, row.memory_id) == (named, "")
+    (got,) = fence_untrusted({"decisions": [row.model_dump(mode="json")]}, NONCE)[0]["decisions"]
+    assert got["scenario"] == (_fenced("scenario", "Deploy") if fenced else "Deploy")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "named", "fenced"), _RECORD_CLASSES)
+async def test_a_decision_version_with_no_writer_row_names_the_class_its_record_stores(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str, fenced: bool
+) -> None:
+    """A version a question's answer reads, whose writer's row is absent, is read by the
+    class its own record stores, as a decision row is, so the transport fences a copied
+    version's outcome. Fails when such a version names no class."""
+    from server.memory.app import decision
+    from server.memory.store import records
+
+    monkeypatch.setattr(decision, "memory_rows_by_identity_keys", _no_writer_rows)
+    ch = _RecordRowsCH([_UNWRITTEN_RECORD | {"source_class": stored}])
+    monkeypatch.setattr(records, "_default_client", lambda: ch)
+    out = await decision.decision_versions("o", "n", [("gone", _RECORD_ID)])
+    assert out[_RECORD_ID].source_class == named
+    served = {"decisions": [out[_RECORD_ID].model_dump(mode="json")]}
+    (got,) = fence_untrusted(served, NONCE)[0]["decisions"]
+    assert got["outcome"] == (_fenced("outcome", "Ship") if fenced else "Ship")
 
 
 def test_what_a_mined_decision_quotes_of_its_document_is_fenced_on_any_class() -> None:
@@ -4445,6 +4531,18 @@ def test_a_list_projected_to_a_decision_s_people_keeps_their_basis_and_fences_th
     (got,) = fenced["entries"]
     assert (got["owner"], got["decision_maker"]) == (_fenced("owner", "Bo Chen"), "Ada Park")
     assert count == 1
+
+
+def test_a_projection_keeps_the_basis_the_fence_reads_for_each_decision_person() -> None:
+    """Fails when the basis a projection keeps beside a decision's maker or owner
+    (`read_projection.PERSON_BASES`) is not the one the fence reads for them
+    (`prompt_fence.PEOPLE_BASIS_FIELDS`): a projected name a source gave would reach a
+    model unfenced."""
+    from server.operations import read_projection
+
+    kept = dict(read_projection.PERSON_BASES)
+    assert kept == {name: prompt_fence.PEOPLE_BASIS_FIELDS[name] for name in kept}
+    assert set(kept) == {"decision_maker", "owner"}
 
 
 def test_a_table_s_constants_are_fenced_when_a_row_they_stand_in_is_untrusted() -> None:

@@ -234,7 +234,8 @@ class DecisionRecordOutput(AudienceEcho):
     ignored_args: list[str] = Field(default_factory=list)
     # Reads that failed and what they left out, as "<plane>: <effect>" notes:
     # `decision_evidence: unread` when the evidence could not be read or checked, so no
-    # field was stored as `stated`.
+    # field was stored as `stated`; `decision_people: person_unread` when a person could
+    # not be looked up, so it was stored as a name alone or served with no address.
     degraded: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
     next: str = ""
@@ -245,7 +246,9 @@ class DecisionRow(DecisionTrustOut):
     # The namespace the decision is recorded in.
     namespace: str = ""
     # `imported` or `external` for a decision copied from outside Loom, `imported` too for
-    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
+    # one whose row, or with no row its record, stores no class Loom knows, whose text MCP
+    # fences as data; '' otherwise, and on a row read for `decision.pr_block`
+    # (`decisions_at_keys`), which is not served.
     source_class: str = ""
     # The live row's id, content hash and version: feed memory.get_by_id without another
     # read. '' and 0 when the row was not read.

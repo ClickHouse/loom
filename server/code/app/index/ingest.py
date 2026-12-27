@@ -20,6 +20,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.code.app.index import declaration_digest
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.denylist import GENERATED_REFUSAL, Denylist, default_denylist
 from server.code.app.index.describe import _describe_new_chunks
@@ -341,6 +342,7 @@ async def ingest_file(
                 commit_sha=commit_sha,
                 chunk_count=len(chunks),
                 error=stats.error,
+                retained_symbols=run_symbol and stats.symbols_new < len(pf.symbols),
             )
         ],
     )
@@ -539,13 +541,15 @@ async def _chunk_stage(
     reference fixture or an embed-excluded path). True when it wrote a row."""
     unembedded = is_reference or embed_excluded
 
-    # The reconcile compares ids, spans and doc rows, so it reads only those; the full
-    # rows — vector included, a mirrored version must carry every column — are fetched
-    # afterwards for just the chunks it rewrites.
+    # Reconcile ids, spans, doc rows and symbol tags before fetching full
+    # rows with vectors for the chunks that need a new version.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
     diff = diff_chunks(
         existing,
-        [(c.chunk_id(ns), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
+        [
+            (c.chunk_id(ns), c.start_line, c.end_line, c.kind, c.doc_lines, c.symbol_ids)
+            for c in chunks
+        ],
         commit_sha,
     )
     to_insert = [chunks[i] for i in diff.new]
@@ -843,11 +847,13 @@ def _file_row(
     commit_sha: str,
     chunk_count: int,
     error: str,
+    retained_symbols: bool = False,
 ) -> dict[str, Any]:
     """The `code_files` row — `index_error` is what `code.index_errors`,
     and `code.coverage.files_errored` read.
     `pf` is None for a file that was never parsed (size cap)."""
     text = source.decode("utf-8", "replace")
+    blob = blob_sha(source)
     return build_row(
         "code_files",
         org=org,
@@ -856,7 +862,10 @@ def _file_row(
         lang=pf.lang if pf else language(path),
         module=module_of(path),
         content_hash=hashlib.sha256(source).hexdigest(),
-        blob_sha=blob_sha(source),
+        declaration_digest=declaration_digest.parsed(pf, commit_sha, blob)
+        if pf and retained_symbols and not error
+        else "",
+        blob_sha=blob,
         size_bytes=len(source),
         loc=text.count("\n") + 1,
         chunk_count=chunk_count,
