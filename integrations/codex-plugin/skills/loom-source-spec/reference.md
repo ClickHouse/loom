@@ -26,7 +26,8 @@ A matcher is `{"is_error": <bool>, "text_prefix": "<the start of the answer's on
 - An HTTP request: `method` (`GET`, `HEAD` or `POST`), `path` (a list of
   segments, each fixed text or a placeholder), `query`, `headers` and, for a
   `POST`, `body` with `"read_post": true`; a GraphQL query adds
-  `"graphql": true`. No header names a credential.
+  `"graphql": true`. `result` is `json` or `text`, by default `text` for a
+  `text` call and `json` otherwise. No header names a credential.
 - In `fetch` and `list` the request is the `http` member beside the other keys;
   in a follow-up or a level, `call` is the tool or the request itself.
 - A placeholder is an object alone where a value goes: `{"$value": "document_id"}`
@@ -69,7 +70,8 @@ result names no path and may carry `text_frame` and `title_regex`.
 - A cursor: `{"$value": "cursor"}` in the call and `next_cursor_path`.
 - `pagination`: `{"style": "cursor" | "offset" | "page_number" | "link_header" | "next_url", "page_size": 100}`;
   `offset` and `page_number` name their placeholder, `next_url` adds
-  `next_url_path`.
+  `next_url_path`. A listing or a level that calls a tool pages by `cursor`,
+  `offset` or `page_number` only.
 - `"changed_since": true` needs `{"$value": "since"}` and `modified_path`.
 - `levels`: up to two, each listing the items of the `parent` the level above
   listed.

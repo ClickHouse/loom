@@ -6,7 +6,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, get_args, runtime_checkable
 
 from .budget import Observation
 from .field_profile import FieldCounts
@@ -54,8 +54,7 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
         "denied",
         "not_found",
         "profile_refused",
-        "access_missing",
-        "acl_stale",
+        *get_args(Withheld),
         "object_outside",
     }
 )

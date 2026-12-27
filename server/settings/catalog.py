@@ -3104,10 +3104,11 @@ class ContextSettings(BaseModel):
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
     # Seconds an (org, namespace, agent) mentor read serves before the agent is read again.
-    # A read under a plain label scope is made once for the deployment and stored, and the
-    # old one serves meanwhile, up to twice that age; one under another scope is cached per
-    # process. The profile as each token is told it for one audience is kept at most the TTL
-    # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call
+    # A read is made once for the deployment and stored per label scope, and the old one
+    # serves meanwhile, up to twice that age; one whose scope did not resolve, or in an org
+    # past `label_removals_max`, is each process's own and kept as briefly as a failed read.
+    # The profile as each token is told it for one audience is kept at most the TTL (a
+    # failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call
     # hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace

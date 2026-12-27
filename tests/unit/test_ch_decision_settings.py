@@ -264,11 +264,13 @@ from server.memory.app import (
     decision_lineage_write,
     decision_people_read,
     decision_purge,
+    decision_sample,
     decision_versions_read,
     declassify,
     derived_erasure,
     entity_person_erasure,
     labels,
+    link_ends,
     person_identity,
     run_reads,
     speaker_decisions,
@@ -278,14 +280,17 @@ from server.memory.domain.lineage import LineageEdge
 from server.memory.store import (
     Identity,
     MemoryRow,
+    WriterKey,
     decision_sources,
     entity_records,
+    hidden_keys,
     history,
     label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
     label_sets,
     review_gate,
+    withheld_writer_keys,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
@@ -2058,6 +2063,24 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
 
 
+async def _decision_sample_rows(client: _SettingsRecorder) -> None:
+    """Whether a decision sample lists a precision item, or releases a claim on it: the
+    read of the sampled rows by id, which locates their keys and reads those keys' heads."""
+    read = client.query_all
+    located = {"agent": "loom-decisions", "user_id": "-", "session_id": "-", "memory_key": "k"}
+
+    async def rows(sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
+        await read(sql, params, **kwargs)
+        return [located] if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql else []
+
+    mid = "00000000-0000-0000-0000-000000000001"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", rows)
+        served = await decision_sample.served_decisions("acme", "policies", [("decision:k", mid)])
+    assert served == set()
+    assert len(client.sent) == 2, client.sent
+
+
 async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     """The reads that decide which rows a provider's terms purge with a decision and how:
     the edges into its key, a derived decision's own terms marks, the edges a wait between
@@ -2387,6 +2410,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
+    "decision sample rows": _decision_sample_rows,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
@@ -3143,6 +3167,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
+    # The stored versions a namespace restore matches its payload rows to.
+    "restored versions": lambda c: history.find_history_targets(
+        "acme",
+        [("00000000-0000-0000-0000-000000000001", 7, 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]
     "live source count": lambda c: live_sources.count_namespace("acme", "team", ch=c),  # type: ignore[arg-type]
     # The hosts the outbound host check lists for an org's live calls.
@@ -3624,6 +3654,23 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],
         ch=c,  # type: ignore[arg-type]
+    ),
+    # The rows an evidence export's links and chunks name decide which it leaves out, and
+    # the digests of the sessions a served link names which links are left out.
+    "hidden keys of exported evidence": lambda c: hidden_keys(
+        "acme",
+        "team",
+        ["k1", "k2"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "withheld parents of exported chunks": lambda c: withheld_writer_keys(
+        "acme",
+        "team",
+        [WriterKey("a", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "session digests named by served links": lambda c: _through(
+        link_ends, link_ends.withheld_digests("acme", "team", ["summary:s1"]), c
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",

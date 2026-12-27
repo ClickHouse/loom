@@ -211,6 +211,43 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
     ]
 
 
+# What starts a `derived_from` reference to a document, which may name a per-item item.
+_DOCUMENT_REF: Final = "knowledge:"
+
+
+def without_items(subject: str) -> str:
+    """A stored subject without the documents its write cited: each `knowledge:` reference
+    of a `derived_from` list, at its top level and under each entry of its `labels`, any of
+    which may name a per-item item. A subject that names none is returned as stored, byte
+    for byte."""
+    if _DOCUMENT_REF not in subject:
+        return subject
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        return subject
+    if not isinstance(parsed, dict) or not _drop_documents(parsed):
+        return subject
+    return json.dumps(parsed, sort_keys=True, default=str)
+
+
+def _drop_documents(fields: dict[str, Any]) -> bool:
+    """Take the document references out of `fields` in place; whether any was there."""
+    changed = False
+    cited = fields.get("derived_from")
+    if isinstance(cited, list):
+        kept = [r for r in cited if not (isinstance(r, str) and r.startswith(_DOCUMENT_REF))]
+        if len(kept) != len(cited):
+            fields["derived_from"] = kept
+            changed = True
+    entries = fields.get("labels")
+    if isinstance(entries, dict):
+        for entry in entries.values():
+            if isinstance(entry, dict):
+                changed = _drop_documents(entry) or changed
+    return changed
+
+
 def without_labels(subject: str) -> str:
     """A stored subject as a reader is served it: without `FIELD`, which names the shadow a
     row is stored in and the namespaces of its label. A subject without the field is

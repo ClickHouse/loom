@@ -241,8 +241,41 @@ def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     return bool(left and right - left)
 
 
-def _incidental_file(query: str, stem: str) -> bool:
+_DESCRIBED = re.compile(
+    r"\s*(?:please\s+)?(?:find|locate|identify|show(?:\s+me)?|where\s+is)\s+"
+    r"(?:(?:the|an?)\s+)?([a-z-]+(?:\s+[a-z-]+)*?)\s+(?:that|which)\b",
+    re.I,
+)
+_WALK = re.compile(
+    r"(?:find|locate|identify|where is|which) (?:the |a )?"
+    r"((?:recursive|depth[ -]first) (?:walk|traversal|search)) (?:that |which )?"
+    r"(?:tracks|carries|passes|maintains|keeps track of) (?:the )?([a-z]+) ([a-z]+)"
+    r"(?: (?:to|in|for|when|even for) (?:a |the )?(?:nested )?([a-z]+) "
+    r"(?:is )?used as (?:a |the )?([a-z]+))?[.?]?",
+    re.ASCII | re.I,
+)
+
+
+def _mentions_stem(text: str, stem: str) -> bool:
+    key = _root(stem)
+    return any(
+        _root(word) == key or (len(stem) >= 4 and word.startswith(stem.lower()))
+        for word in re.findall("[a-z]{3,}", text.lower())
+    )
+
+
+def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = frozenset()) -> bool:
     """A name only in the target of a later action may identify the wrong file."""
+    # In "find the batch exporter that writes to the ledger", a file named
+    # ledger needs some declaration evidence for the exporter itself.
+    if description := _DESCRIBED.match(query) or _WALK.fullmatch(query):
+        subject = _parts(description[1])
+        if (
+            len(subject) >= 2
+            and subject.isdisjoint(names)
+            and not _mentions_stem(description[1], stem)
+        ):
+            return True
     first, *later = re.split(r"\b(?:and|or|then)\b", query, flags=re.I)
     if not later:
         return False
@@ -253,11 +286,7 @@ def _incidental_file(query: str, stem: str) -> bool:
         subjects.append(
             re.split(r"\b(?:in|into|to|for|from|on|with)\b", part, maxsplit=1, flags=re.I)[0]
         )
-    key = _root(stem)
-    return not any(
-        _root(word) == key or (len(stem) >= 4 and word.startswith(stem.lower()))
-        for word in re.findall("[a-z]{3,}", " ".join(subjects).lower())
-    )
+    return not _mentions_stem(" ".join(subjects), stem)
 
 
 def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
@@ -271,7 +300,7 @@ def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
         len(stem) >= 4 and any(word.startswith(stem.lower()) for word in words)
     ):
         return ()
-    if _incidental_file(query, stem):
+    if _incidental_file(query, stem, _parts(candidates[first].rsplit(".", 1)[-1])):
         return ()
     root = set(PurePosixPath(first).parent.parts)
     for other in candidates:

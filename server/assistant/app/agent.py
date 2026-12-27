@@ -596,7 +596,6 @@ async def _send_checked(
     the op refused: its record is kept and shown to the model. When the batch ends the
     answer, the calls that ended first are kept all the same, so a failed answer's row
     names what they read; the call that failed and those cancelled are not."""
-    state.calls_used = tools.calls_used
     for refused in checked:
         if isinstance(refused, CallRecord) and refused.outcome == "recoverable":
             metrics.record_assistant_recoverable(refused.code)
@@ -605,6 +604,8 @@ async def _send_checked(
         if prepared:
             await _dispatch_all(tools, state, prepared)
     finally:
+        # Read after the sends: a live request refused as it is sent counts as one call.
+        state.calls_used = tools.calls_used
         records = [
             c if isinstance(c, CallRecord) else c.record
             for c in checked

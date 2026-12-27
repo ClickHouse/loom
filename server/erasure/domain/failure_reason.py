@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 
 from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
-from server.core.audit_label import without_labels
+from server.core.audit_label import without_items, without_labels
 from server.core.errors import stored_caller_text
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.identity.domain.label_settings_audit import scoped_label_subject
@@ -91,10 +91,13 @@ def caller_audit_subject(
     *,
     readable_sources: frozenset[str] = frozenset(),
     listed_namespaces: frozenset[str] = frozenset(),
+    withhold_items: bool = False,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: without the labels of the rows it names (`audit_label.without_labels`;
-    each reader serves only the rows whose labels the caller's scope admits), an erasure's
+    each reader serves only the rows whose labels the caller's scope admits), with
+    `withhold_items` without the documents a write cited (`audit_label.without_items`),
+    for a subject that leaves the server in a file no per-item check reads, an erasure's
     failure reason cut by `shown_reason`, a copy's subject by who reads its source, a
     label settings change's by which namespaces of its default label the caller reads, a
     repository group edit's and a trunk access change's by which of the namespaces it
@@ -115,6 +118,8 @@ def caller_audit_subject(
     only the namespaces in `listed_namespaces` and counts the others
     (`scoped_audit_subject`). Each default withholds."""
     subject = without_labels(subject)
+    if withhold_items:
+        subject = without_items(subject)
     if event_type in NAMING_OPS:
         return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:

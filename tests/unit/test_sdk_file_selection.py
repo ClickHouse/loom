@@ -1062,6 +1062,9 @@ async def test_one_owner_does_not_settle_two_location_questions(query: str) -> N
     ("query", "expected"),
     [
         ("What normalizes a record and stores it in the current ledger?", ()),
+        ("Find the reconciliation process that checks each ledger for duplicates.", ()),
+        ("Locate the high-priority dispatch which sends records to a ledger.", ()),
+        ("Find the ledger formatter that accepts a payment.", ("pkg/ledger.py",)),
         ("What normalizes a record and updates the ledger?", ("pkg/ledger.py",)),
         ("How does a ledger record values and link them to the ledger?", ("pkg/ledger.py",)),
     ],
@@ -1082,6 +1085,13 @@ async def test_only_the_destination_matches_a_filename(
 
 
 @pytest.mark.parametrize(
+    "query",
+    [
+        "Decode a frame and save it in the ledger",
+        "Find the frame decoder that saves its output in the ledger.",
+    ],
+)
+@pytest.mark.parametrize(
     ("name", "opening", "expected"),
     [
         ("Ledger", "class Ledger:", ()),
@@ -1090,15 +1100,13 @@ async def test_only_the_destination_matches_a_filename(
     ],
 )
 async def test_a_declaration_must_add_evidence_to_an_incidental_module(
-    name: str, opening: str, expected: tuple[str, ...]
+    query: str, name: str, opening: str, expected: tuple[str, ...]
 ) -> None:
     preview = _python_preview(
         ("pkg/ledger.py", f"pkg.ledger::{name}", opening),
         ("pkg/storage.py", "pkg.storage::flush", "def flush(stream):"),
     )
-    result = await CodeClient(_agent(preview)).file_selection(
-        "Decode a frame and save it in the ledger", namespace="code-lib"
-    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == expected
     assert result.preview is preview
 
