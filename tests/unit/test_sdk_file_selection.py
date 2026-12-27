@@ -1624,3 +1624,21 @@ async def test_an_unsplit_class_name_can_match_adjacent_words(leaf, query, ok):
     )
     result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == ((second,) if ok else ())
+
+
+@pytest.mark.parametrize(
+    "path,leaf,signature,query",
+    [
+        ("lock", "Lockfile", "class Lockfile:", "lock file"),
+        ("frames", "frameparser", "def frameparser(data):", "frame parsers"),
+        ("web", "Websocket", "class Websocket:", "web sockets"),
+    ],
+)
+async def test_the_module_may_repeat_the_first_word_of_a_joined_name(path, leaf, signature, query):
+    target = f"pkg/{path}.py"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        (target, f"pkg.{path}::{leaf}", signature),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == (target,)

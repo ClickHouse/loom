@@ -681,16 +681,16 @@ def _dependencies(
 
 def _independent_name(query: str, row: Mapping[str, Any], leaf: str, terms: set[str]) -> bool:
     """A lower-ranked declaration needs more than its module name in prose."""
+    # A two-word topic may spell one identifier with no camel-case break.
+    if joined := re.fullmatch(r"([A-Za-z]+)[\s-]+([A-Za-z]+)[?.!]?", query.strip()):
+        if leaf.strip("_").lower() == (joined[1] + joined[2]).lower().removesuffix("s"):
+            return True
     stem = _root(PurePosixPath(row["path"]).stem.strip("_"))
     member = terms & _parts(leaf)
     if stem in terms:
         return bool(member - {stem}) or bool(re.search(rf"\b{re.escape(leaf)}\b", query))
     if row["kind"] not in ("class", "class_skeleton"):
         return True
-    # A two-word topic may spell one identifier with no camel-case break.
-    if joined := re.fullmatch(r"([A-Za-z]+)[\s-]+([A-Za-z]+)[?.!]?", query.strip()):
-        if leaf.strip("_").lower() == (joined[1] + joined[2]).lower().removesuffix("s"):
-            return True
     # A class header has no action to corroborate a loose match. Check
     # consecutive words in the query as well as in the type name.
     name = _spelling(leaf, all_words=True)
