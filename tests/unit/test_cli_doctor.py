@@ -1677,6 +1677,72 @@ def test_unread_notices_are_a_warning_naming_why(
     )
 
 
+def _readiness(*states: str) -> Any:
+    from server.knowledge.app import mirror_readiness as mr
+
+    results = tuple(
+        mr.Result(name, mr.State(state), f"{name} holds")
+        for name, state in zip(mr.REQUIRED, states, strict=False)
+    )
+    overall = next(
+        (s for s in (mr.State.UNKNOWN, mr.State.RED) if any(r.state is s for r in results)),
+        mr.State.GREEN,
+    )
+    return mr.Readiness(overall, results)
+
+
+@pytest.mark.parametrize(
+    ("switch", "states", "grade", "starts"),
+    [
+        (True, ("green",) * 5, "PASS", "green: every prerequisite holds; "),
+        (False, ("green", "green", "green", "green", "red"), "PASS", "red: fleet_mark not green"),
+        (True, ("green", "red", "green", "green", "unknown"), "WARN", "unknown: sinks_checked"),
+    ],
+)
+def test_mirror_readiness_names_what_is_not_green_and_the_switch(
+    capped_count: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    switch: bool,
+    states: tuple[str, ...],
+    grade: str,
+    starts: str,
+) -> None:
+    """A WARN only while the switch is on and readiness is not green; the detail is the
+    line Deployment settings shows, ending in the switch's restart step while it is off."""
+    from server.cli import doctor
+    from server.knowledge.app import mirror_readiness
+    from server.settings import settings
+
+    async def state() -> Any:
+        return _readiness(*states)
+
+    monkeypatch.setattr(mirror_readiness, "state", state)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", switch)
+    name, got, detail = doctor._doctor_mirror_readiness_check()
+    assert (name, got) == ("mirror_readiness", getattr(doctor, grade))
+    assert detail.startswith(starts)
+    if not switch:
+        assert detail.endswith(mirror_readiness.RESTART_LINE)
+        assert mirror_readiness.ROLLING_WINDOW in detail
+
+
+def test_unread_mirror_readiness_is_a_warning_naming_why(
+    capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import doctor
+    from server.knowledge.app import mirror_readiness
+
+    async def state() -> Any:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(mirror_readiness, "state", state)
+    assert doctor._doctor_mirror_readiness_check() == (
+        "mirror_readiness",
+        doctor.WARN,
+        "not checked: ConnectionRefusedError: refused",
+    )
+
+
 # ----------------------------------------------------------------------
 # httpx stubs
 # ----------------------------------------------------------------------

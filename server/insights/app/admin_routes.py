@@ -59,6 +59,8 @@ from server.insights.app.admin_models import (
     EventsTailOutput,
     FleetCostInput,
     FleetCostOutput,
+    MirrorPrerequisite,
+    MirrorReadiness,
     NamespaceAdoptInput,
     PromptsEvaluateInput,
     PromptsEvaluateOutput,
@@ -1148,11 +1150,13 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
     the value came from (override, dashboard, env, env_file, settings_file,
     inferred, default) and whether it is live; the oldest ClickHouse replica's
-    version against Loom's floor; and the notices that hold while a value is in force."""
+    version against Loom's floor; the notices that hold while a value is in force; and
+    mirror readiness, in the words `loom doctor` prints."""
     from server.core import settings_overrides
     from server.core.ch import get_client
     from server.core.schema import preflight
     from server.insights.app import setting_notices
+    from server.knowledge.app import mirror_readiness
 
     rows = settings_overrides.rows(prefix=input.prefix, changed=input.changed)
     set_query_tag("admin.settings_list")
@@ -1169,10 +1173,20 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
         admitted=None if version is None else preflight.admitted(version),
     )
     notices = await setting_notices.standing_within(settings.readiness_check_timeout_s)
+    readiness = await mirror_readiness.state()
     return SettingsListOutput(
         settings=[SettingRow(**r) for r in rows],
         clickhouse=clickhouse,
         notices=[SettingWarning(**n) for n in notices],
+        mirror_readiness=MirrorReadiness(
+            state=readiness.state,
+            switch=mirror_readiness.asked(),
+            prerequisites=[
+                MirrorPrerequisite(name=p.name, state=p.state, means=p.means)
+                for p in readiness.prerequisites
+            ],
+            summary=mirror_readiness.describe(readiness),
+        ),
     )
 
 

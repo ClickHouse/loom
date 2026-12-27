@@ -168,6 +168,7 @@ from server.knowledge.app import (
     item_links_write,
     legal_holds,
     media_sources,
+    mirror_readiness,
     mirrors,
     private_sync,
     screening,
@@ -891,7 +892,10 @@ async def run_sync(
     (`disabled_released`). A file whose extractor service is held waits for it while the
     turns go on, and the pass keeps its interval, which by default outlasts a service's
     longest hold (`failures.HOLD_MAX_S`). A pass over every source publishes their
-    freshness from the states it read (`source_freshness.publish`)."""
+    freshness from the states it read (`source_freshness.publish`). The pass first
+    refreshes the mirror readiness answer under its period (`mirror_readiness.serving`),
+    which its turns' own synchronous checks read."""
+    await mirror_readiness.serving()
     result = PassResult()
     run = Pass(
         budget=_budget(),

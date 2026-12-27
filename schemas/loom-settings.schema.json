@@ -4942,7 +4942,7 @@
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set."
+          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set. Mirrored sources serve while it is on and mirror readiness is green (`loom doctor`)."
         },
         "knowledge_mode_advice_cache_repeat_share": {
           "default": 0.3,

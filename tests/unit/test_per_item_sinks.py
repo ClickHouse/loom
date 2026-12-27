@@ -1,0 +1,108 @@
+"""The stores a content read's request writes keep nothing of a request that served a
+per-item item: each store `per_item_sinks` names consults the mirror mark before it writes,
+and each op that stores a session's turns is session content."""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import inspect
+import textwrap
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.code.app import answers_cache, answers_entry
+from server.core import request_work
+from server.llm.cache import CachedLLMClient
+from server.llm.client import LLMResult
+from server.operations import per_item_sinks
+from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.model_cache_fake import CacheTables, settle
+
+# The names whose read in a store's function is its check of the mark: the request's mark,
+# or an assistant answer's or ticket's `mirrored`, which the mark set.
+_MARK_READS = {"mirror_marked", "mirrored"}
+
+
+def _function(where: str) -> Any:
+    module, _, path = where.partition(":")
+    target: Any = importlib.import_module(module)
+    for part in path.split("."):
+        target = getattr(target, part)
+    return target
+
+
+def _reads_the_mark(fn: Any) -> bool:
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in _MARK_READS:
+            return True
+        if isinstance(node, ast.Name) and node.id in _MARK_READS:
+            return True
+    return False
+
+
+@pytest.mark.parametrize(
+    "store",
+    [*per_item_sinks.SINKS, *per_item_sinks.SESSIONS],
+    ids=lambda s: s.name,
+)
+def test_each_store_consults_the_mirror_mark(store: per_item_sinks.Store) -> None:
+    fn = _function(store.where)
+    assert callable(fn), store.where
+    assert _reads_the_mark(fn), f"{store.where} writes without consulting the mirror mark"
+
+
+@pytest.mark.parametrize("op", sorted(per_item_sinks.SESSION_OPS))
+def test_each_session_store_op_is_session_content(op: str) -> None:
+    assert OPERATIONS_BY_NAME[op].session_content
+
+
+class _Inner:
+    provider, model = "fake", "m"
+
+    async def complete(self, system: str, user: str, max_tokens: int = 1024, **kw: Any) -> Any:
+        return LLMResult(text="answer", tokens_in=1, tokens_out=1, provider="fake", model="m")
+
+
+async def test_a_marked_request_keeps_no_model_completion() -> None:
+    fake = CacheTables()
+    with request_work.bind(request_work.RequestWork()):
+        request_work.mark_mirrored()
+        await CachedLLMClient(_Inner(), org="acme", ch=fake).complete("s", "a prompt")
+    await settle()
+    assert fake.rows == {}
+    await CachedLLMClient(_Inner(), org="acme", ch=fake).complete("s", "a prompt")
+    await settle()
+    assert len(fake.rows) == 1
+
+
+async def test_a_marked_request_keeps_no_code_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.observability import degradations
+    from server.settings import settings
+
+    stored: list[Any] = []
+
+    async def store(ctx: Any, row: Any) -> None:
+        stored.append(row)
+
+    async def not_gone(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(answers_cache, "_store_then_check", store)
+    monkeypatch.setattr(answers_cache, "_answer_may_be_gone", not_gone)
+    monkeypatch.setattr(answers_cache, "_entry_row", lambda ctx, **kw: kw)
+    monkeypatch.setattr(settings, "code_ask_negative_cache_ttl_s", 600)
+    result = answers_entry.AskResult(source="abstained", abstain=True, abstain_reason="no_evidence")
+    ctx = SimpleNamespace(index_head="h" * 40)
+
+    degradations.begin()
+    with request_work.bind(request_work.RequestWork()):
+        request_work.mark_mirrored()
+        await answers_cache._remember(ctx, result, None)
+    assert stored == []
+    with request_work.bind(request_work.RequestWork()):
+        await answers_cache._remember(ctx, result, None)
+    assert stored == [{"kind": "negative", "abstain_reason": "no_evidence"}]

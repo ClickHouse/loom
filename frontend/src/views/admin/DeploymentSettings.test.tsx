@@ -1,6 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClickHouseFloor, SettingChange, SettingRow, SettingsList, SettingWarning } from "../../api";
+import type {
+  ClickHouseFloor,
+  MirrorReadiness,
+  SettingChange,
+  SettingRow,
+  SettingsList,
+  SettingWarning,
+} from "../../api";
 import { useStore } from "../../lib/state";
 
 const api = vi.hoisted(() => ({
@@ -125,6 +132,32 @@ describe("DeploymentSettings", () => {
     render(<DeploymentSettings />);
     expect(await screen.findByText("version unread · floor 26.8.66.20")).toBeTruthy();
     expect(screen.queryByText("Admitted")).toBeNull();
+  });
+
+  it("shows mirror readiness with each prerequisite and the line doctor prints", async () => {
+    const readiness: MirrorReadiness = {
+      state: "red",
+      switch: false,
+      prerequisites: [
+        { name: "census_complete", state: "green", means: "every reader is counted" },
+        { name: "fleet_mark", state: "red", means: "every replica runs this release" },
+      ],
+      summary: "red: fleet_mark not green; per-item paths stay off",
+    };
+    api.adminSettingsList.mockResolvedValue({ ...listAnswer(ROWS), mirror_readiness: readiness });
+    render(<DeploymentSettings />);
+    const line = await screen.findByRole("region", { name: "Mirror readiness" });
+    expect(line).toHaveTextContent("knowledge_mirrored_sources_enabled");
+    expect(line).toHaveTextContent("census_complete");
+    expect(line).toHaveTextContent("fleet_mark");
+    expect(line).toHaveTextContent("every replica runs this release");
+    expect(line).toHaveTextContent("red: fleet_mark not green; per-item paths stay off");
+  });
+
+  it("shows no mirror readiness line for a server that does not report it", async () => {
+    render(<DeploymentSettings />);
+    expect(await screen.findByText("26.9.1.1 · floor 26.8.66.20")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Mirror readiness" })).toBeNull();
   });
 
   it("shows no ClickHouse line for a server that does not report it", async () => {

@@ -4736,7 +4736,9 @@ settings:
   # knowledge_source_self_service_enabled: true
 
   # Require protected automatic session capture and persist deployment privacy state.
-  # Off does not lift protection while the deployment latch remains set. [restart]
+  # Off does not lift protection while the deployment latch remains set. Mirrored
+  # sources serve while it is on and mirror readiness is green (`loom doctor`).
+  # [restart]
   # knowledge_mirrored_sources_enabled: false
 
   # Let an admin of a restricted namespace add a slack source that reads private

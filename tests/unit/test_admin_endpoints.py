@@ -1038,6 +1038,42 @@ def test_the_settings_list_reports_clickhouse_against_the_floor(
     assert response.status_code == 200 and response.json()["clickhouse"] == unread
 
 
+def test_the_settings_list_reports_mirror_readiness_as_doctor_does(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list leaves out mirror readiness, a prerequisite's state, or the
+    line `loom doctor` prints for it."""
+    from server.core.schema import preflight
+    from server.knowledge.app import mirror_readiness as mr
+
+    async def oldest(ch: Any) -> str:
+        return "26.9.18.11"
+
+    readiness = mr.Readiness(
+        mr.State.RED,
+        (
+            mr.Result("census_complete", mr.State.GREEN, "every op is counted"),
+            mr.Result("fleet_mark", mr.State.RED, "every replica runs this release"),
+        ),
+    )
+
+    async def state() -> mr.Readiness:
+        return readiness
+
+    monkeypatch.setattr(preflight, "oldest_replica_version", oldest)
+    monkeypatch.setattr(mr, "state", state)
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["mirror_readiness"] == {
+        "state": "red",
+        "switch": mr.asked(),
+        "prerequisites": [
+            {"name": "census_complete", "state": "green", "means": "every op is counted"},
+            {"name": "fleet_mark", "state": "red", "means": "every replica runs this release"},
+        ],
+        "summary": mr.describe(readiness),
+    }
+
+
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:
     body = {"namespace": "ns-x", "op_class": "memory", "capacity": 3, "rate": 1}
     assert client.post("/v1/admin/ratelimit.set", json=body).status_code == 200

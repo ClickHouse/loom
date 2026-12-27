@@ -430,6 +430,21 @@ async def require_session_protection(ch: Any) -> None:
     await latch_at_boot(ch)
 
 
+async def log_mirror_readiness() -> None:
+    """Log mirror readiness and each prerequisite that is not green, once. Startup decides
+    nothing: readiness is evaluated where the switch is read (`mirror_readiness.serving`),
+    as the fleet mark turns true only once the last replica of a roll starts."""
+    from server.knowledge.app import mirror_readiness
+
+    readiness = await mirror_readiness.state()
+    held = readiness.state is mirror_readiness.State.GREEN or not mirror_readiness.asked()
+    logging.getLogger(__name__).log(
+        logging.INFO if held else logging.WARNING,
+        "mirror readiness %s",
+        mirror_readiness.describe(readiness),
+    )
+
+
 async def reassert_session_protection(ch: Any) -> None:
     """Persist an on switch again on each beat. A live mirror is not read here: the boot
     set its latch, and a mirror made since set it at its creation."""

@@ -30,6 +30,7 @@ from server.core import governance_journal, leases, pg, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import require_sealable, seal, unseal
+from server.knowledge.app import mirror_readiness
 from server.knowledge.domain.connected_accounts import (
     CREDENTIAL_PURPOSE,
     EMAIL_PURPOSE,
@@ -850,7 +851,7 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not settings.auth_actually_required()
-        or not settings.knowledge_mirrored_sources_enabled
+        or not await mirror_readiness.serving()
         or not source.owner_subject
         or not source.active
         or not source_matches(
@@ -920,7 +921,7 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
         or source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not source.active
-        or not settings.knowledge_mirrored_sources_enabled
+        or not await mirror_readiness.serving()
         or not source_matches(
             account,
             org=org,

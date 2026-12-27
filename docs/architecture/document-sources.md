@@ -3984,6 +3984,51 @@ document under a mirror's name, which the restore did not take back with the reg
 process with its switch on sets it again at its boot
 ([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
+### Mirror readiness
+
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` asks for per-item paths; a replica serves them
+only while mirror readiness is green as well (`server/knowledge/app/mirror_readiness.py`).
+The paths are every one that reads, adds or assigns a source whose copies live in a
+namespace's mirror: a mirrored or member-access add, update and assignment
+(`sources.mirror_refusal`), a live or connected mirror read, a crawl and a worker's
+protected source, the source sync's mirrored turns, `access.explain`, and the
+`mirrored_sources` answer of `ops.capabilities`. Readiness is green while every
+prerequisite holds:
+
+| Prerequisite        | Holds while                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `census_complete`   | every op that answers content has a per-item census class                                                                        |
+| `sinks_checked`     | every cache, receipt and record a content read writes checks its request's mirror mark (`per_item_sinks.SINKS`)                  |
+| `sessions_checked`  | every session store keeps per-item content to the session's reader (`per_item_sinks.SESSIONS`)                                   |
+| `write_attribution` | every live replica records per-item reads and attributes the writes drawn from them (`labels.per_item_ready`)                    |
+| `fleet_mark`        | every live replica runs the per-item migration (`label_scope.PER_ITEM_MIGRATION`), so no replica of the release before it serves |
+
+A prerequisite that does not hold reads `red`. One whose check raises, cannot read the
+fleet or runs past `readiness_check_timeout_s` reads `unknown`, and `unknown` wins over
+`red`; either serves nothing. Readiness is evaluated where the switch is read, not only at
+startup, because the fleet mark turns true only once the last replica of a roll starts:
+each replica keeps its answer 15 seconds, the transports refresh it once per call and the
+sync once per pass, so every replica turns green within that of the fleet mark, with no
+restart. Startup logs the state, `loom doctor` prints it (`mirror_readiness`) and
+Deployment settings shows it beside the switch, each prerequisite with its state, in the
+same words. The switch is read at startup: a `settings.set` of it while readiness is not
+green is refused 409 `mirror_readiness_red`, naming the prerequisites that are not green
+and the step, which is to set `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` once readiness is
+green and restart.
+
+What a request that served a per-item item stores after its reads consults its mirror mark
+(`request_work.mirror_marked`), and the transports answer a marked MCP call alone, so no
+later call of its batch writes after it: the model response cache and the code answer
+cache keep nothing of it, it records no search miss, and its read receipts go to the
+private table. An assistant answer that read a mirror is private to its session, keeps no
+proven query and is never recorded. The turns of a session arrive in later calls, each
+session content, which a client stops sending once it saw `mirrored: true`
+([the session rule](#the-session-rule)); a later write drawn from per-item reads, a run's
+outputs or an export, takes them through its label ([labels](labels.md)).
+`tests/unit/test_per_item_sinks.py` reads each store's function and fails on one that does
+not consult the mark. [The session rule](#the-session-rule) reads the switch itself, so
+session protection follows the operator's setting while readiness is not green.
+
 ### The permission list
 
 Each mirrored document carries its permission list in an `access_json` column of its row
@@ -7043,6 +7088,11 @@ statements and census keys against these, and its tests pin each one:
   same way. Mirrored sources stay off
   (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`) until the operator has rolled out the
   plugins, CLI, SDKs and hooks that honour the flag.
+- **Mirror readiness.** N serves per-item paths only once readiness is green, which needs
+  every live replica past the per-item migration; N-1 serves mirrored sources by the
+  switch alone, so during a roll with the switch on they are served from N-1's replicas
+  and not from N's until the fleet mark ([mirror readiness](#mirror-readiness), rule 925
+  of [rolling upgrades](rolling-upgrades.md)).
 - **N-1 cannot operate on a source it must not.** N-1 reads `kind`, unseals
   `credential_enc` and reads `config_json`, and knows none of the new columns. A source
   stored with `kind` empty is one N-1 cannot use: its `check`, `rotate` and sync turn
@@ -7177,6 +7227,10 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
   `namespace.validate`), refuses a client that does not declare `mirrored: true` in
   every org: an SDK app that has not opted in, and a third-party MCP client, which
   cannot.
+- With `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on, mirrored sources stay off until
+  [mirror readiness](#mirror-readiness) is green, and a `settings.set` of the setting
+  while it is not is refused 409 `mirror_readiness_red` in place of the refusal of a
+  setting read at startup.
 - `recording` sources lose the `meet` provider.
 - The gate of `add`, `update`, `check`, `sync_now` and `remove` takes `writer`, with
   `admin` checked by the handler for shared and crawl sources; `rotate` is refused for a
@@ -7192,7 +7246,7 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once                                                                                                                     |
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                                                                                                                         |
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                                                                                                                       |
-| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                                                                                                                      |
+| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added once [mirror readiness](#mirror-readiness) is green; set once every Loom client and hook honours `mirrored: true`                                                                  |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own                                                                                                                     |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                                                                                                                      |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound                                                                                                       |

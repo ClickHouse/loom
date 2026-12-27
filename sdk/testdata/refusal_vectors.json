@@ -1079,6 +1079,31 @@
       }
     },
     {
+      "name": "mirror_readiness_red",
+      "kind": "http",
+      "status": 409,
+      "body": {
+        "detail": {
+          "code": "PRECONDITION_FAILED",
+          "message": "refused: mirror_readiness_red",
+          "reason": "mirror_readiness_red",
+          "setting": "x",
+          "red": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Once mirror readiness is green, set LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and restart."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "mirror_readiness_red",
+        "code": "PRECONDITION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
       "name": "bot_flags_pending",
       "kind": "http",
       "status": 503,
