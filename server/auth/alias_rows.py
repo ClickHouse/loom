@@ -305,6 +305,21 @@ async def stored_addresses(
     return {row.address for row in await _stored(org, addresses, persons, ch)}
 
 
+async def verified_pairs(
+    org: str, persons: Collection[str], addresses: Collection[str], ch: Any
+) -> list[tuple[str, str]]:
+    """The (person, address) pairs of the `verified` alias rows of `org` whose person is one
+    of `persons` or whose address is one of `addresses` (both lower-cased), whoever the
+    person is: a person's own aliases, and the alias another person proved at an address,
+    for `admitted` to judge. One statement on the head of the memory authority, on `ch`
+    under ClickHouse-only, read past every committed write (`_stored`), none for no
+    person and no address; raises when it cannot be read."""
+    if not persons and not addresses:
+        return []
+    rows = await _stored(org, addresses, persons, ch)
+    return sorted((row.person, row.address) for row in rows if row.state == VERIFIED)
+
+
 async def _held_in_clickhouse(
     ch: Any, org: str, addresses: list[str], persons: list[str]
 ) -> list[dict[str, Any]]:

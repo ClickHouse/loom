@@ -16,6 +16,7 @@ import pytest
 
 from server.auth import alias_rows, pg_alias_rows
 from server.core import grant_cache, mode_steps, pg
+from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.erasure.app import saga_steps
 from server.erasure.store import mutations, steps_pg, steps_principals
 from server.knowledge.store import person_addresses
@@ -334,26 +335,54 @@ _USER_SPELLINGS = [
 ]
 
 
+def _stored_accounts(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The account rows a directory read answers. A read of one subject's ties answers the
+    rows whose handle or email is the subject, in any letter case: the active ones where
+    the statement keeps active accounts, the verified ones where it keeps verified emails.
+    A read of the holders answers the rows whose handle is one of its names or whose
+    verified email is one of its addresses, in any state."""
+    if "sub" in params:
+        sub = params["sub"].lower()
+        active_only = "AND ifNull(active, true) = true" in sql
+        verified_only = f"AND {VERIFIED_EMAIL_SQL}" in sql
+        return [
+            {"owner_email": row["owner_email"], "contact_email": row["contact_email"]}
+            for row in _DIRECTORY
+            if sub in (row["owner_email"].lower(), row["contact_email"].lower())
+            and (row["active"] or not active_only)
+            and (row["verified"] or not verified_only)
+        ]
+    names, addresses = set(params["names"]), set(params["addresses"])
+    return [
+        row
+        for row in _DIRECTORY
+        if row["owner_email"].lower() in names
+        or (row["verified"] and row["contact_email"].lower() in addresses)
+    ]
+
+
 def _stored_aliases(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """The alias rows the read of a person's aliases answers: those not removed whose
-    person the statement names."""
-    persons = {name for value in params.values() if isinstance(value, list) for name in value}
+    """The alias rows a read answers: those whose person or whose address the statement
+    names, in every state unless the statement leaves the removed ones out."""
+    persons, addresses = set(params.get("persons", ())), set(params.get("addresses", ()))
+    kept_out = {alias_rows.REMOVED} if "state != 'removed'" in sql else set()
     return [
         {"org": "acme", "person": person, "address": address, "origin": alias_rows.ADMIN}
         | {"state": state, "entered_by": "op", "proved_at": None, "version": 1}
         for person, address, state in _ALIASES
-        if state != alias_rows.REMOVED and person in persons
+        if state not in kept_out and (person in persons or address in addresses)
     ]
 
 
 @pytest.fixture
 def directory(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     """The ClickHouse-only directory: the accounts of `_DIRECTORY` and the alias rows of
-    `_ALIASES`, read by the saga's client."""
-    ch = RecordingCH().on("FROM loom.namespaces", _DIRECTORY)
+    `_ALIASES`, read by the saga's client and by the server's."""
+    ch = RecordingCH().on("FROM loom.namespaces", _stored_accounts)
     ch.on("FROM loom.person_aliases", _stored_aliases)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(saga_steps, "_default_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     return ch
 
 
@@ -372,27 +401,53 @@ async def test_an_entry_is_matched_by_the_spellings_that_name_the_user_alone(
         "lee@typed.example.com",
     ]
     assert await saga_steps.naming_spellings("acme", "Lee", _USER_SPELLINGS) == named
-    accounts, own, admitted = directory.calls
-    # The holders of every spelling in one read; the aliases of the user's account alone.
+    tie, accounts, aliases, admitted = directory.calls
+    # The account's ties in any state, then the holders of every spelling in one read.
+    assert tie.params["sub"] == "Lee" and "ifNull(active, true) = true" not in tie.sql
     assert accounts.params["names"] == accounts.params["addresses"] == _USER_SPELLINGS
-    assert "FROM loom.person_aliases" in own.sql and own.params["persons"] == ["lee"]
+    # The aliases of the user's account, and those at the addresses that account stores.
+    assert "FROM loom.person_aliases" in aliases.sql and aliases.params["persons"] == ["lee"]
+    assert aliases.params["addresses"] == ["lee@example.com", "lee@typed.example.com"]
     assert "FROM loom.namespaces" in admitted.sql
     # Named by the verified email of the account, the list is the same.
     assert await saga_steps.naming_spellings("acme", "lee@example.com", _USER_SPELLINGS) == named
 
 
-async def test_the_entry_list_holds_the_alias_of_a_deactivated_account(
-    directory: RecordingCH,
+@pytest.mark.parametrize("holder", ["pat", "sam"])
+async def test_an_address_another_person_proved_as_an_alias_names_that_person(
+    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch, holder: str
 ) -> None:
-    """Fails when the entry list of a user whose account is deactivated lacks the handle,
-    the verified email or a verified alias address no other account holds: the state of
-    an account decides what it admits to, not which entries name it."""
-    assert await saga_steps.naming_spellings("acme", "sam", ["sam", "sam@example.com"]) == [
-        "sam",
-        "sam@example.com",
-        "sam@old.example.com",
+    """Fails when the entry list of a user erasure holds an email the user's account
+    stores unverified that another person holds as a verified alias, whatever the state
+    of that person's account: the address names the person who proved it."""
+    proved = (holder, "lee@typed.example.com", alias_rows.VERIFIED)
+    monkeypatch.setitem(globals(), "_ALIASES", [*_ALIASES, proved])
+    assert await saga_steps.naming_spellings("acme", "lee", _USER_SPELLINGS) == [
+        "lee",
+        "lee@example.com",
+        "lee@old.example.com",
     ]
-    assert directory.calls[1].params["persons"] == ["sam"]
+
+
+@pytest.mark.parametrize("user_id", ["sam", "sam@example.com"])
+async def test_the_entry_list_holds_the_alias_of_a_deactivated_account(
+    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch, user_id: str
+) -> None:
+    """Fails when the ledger step of a user whose account is deactivated, named by its
+    handle or by its verified email, binds an entry list without the handle, the verified
+    email or a verified alias address no other account holds: the state of an account
+    decides what it admits to, not which entries name it. The directory ties nothing to
+    a deactivated account, so the user's spellings are the user id alone."""
+    scrubbed: list[tuple[Any, ...]] = []
+
+    async def scrub(*args: Any) -> int:
+        scrubbed.append(args)
+        return 1
+
+    monkeypatch.setattr(saga_steps.memory_steps, "scrub_events_by_user", scrub)
+    assert await saga_steps._step_scrub_events_by_user("acme", user_id) == 1
+    named = ["sam", "sam@example.com", "sam@old.example.com"]
+    assert scrubbed == [("acme", user_id, [user_id], named)]
 
 
 async def test_a_user_id_two_accounts_hold_names_no_account(directory: RecordingCH) -> None:
@@ -402,13 +457,13 @@ async def test_a_user_id_two_accounts_hold_names_no_account(directory: Recording
     assert await saga_steps.naming_spellings("acme", "team@example.com", spellings) == [
         "team@example.com"
     ]
-    # No account is the user's, so no alias is read.
-    assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True]
+    # No account is the user's, so no alias is read: the ties, then the holders.
+    assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True]
 
 
 async def test_a_user_id_no_account_holds_is_matched_alone(directory: RecordingCH) -> None:
     assert await saga_steps.naming_spellings("acme", "ray", ["ray"]) == ["ray"]
-    assert len(directory.calls) == 1
+    assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True]
 
 
 async def test_the_holders_of_each_name_are_the_accounts_the_claim_check_counts(
@@ -426,6 +481,24 @@ async def test_the_holders_of_each_name_are_the_accounts_the_claim_check_counts(
     assert len(directory.calls) == 1
 
 
+async def test_the_verified_pairs_are_those_of_the_persons_and_at_the_addresses(
+    directory: RecordingCH,
+) -> None:
+    """The verified aliases of a person and those at an address, whoever holds them, in one
+    read; an alias not proved or removed is no pair, and no name is no read."""
+    assert await alias_rows.verified_pairs(
+        "acme", ["lee"], ["lee@gone.example.com", "sam@old.example.com"], directory
+    ) == [
+        ("lee", "lee@held.example.com"),
+        ("lee", "lee@old.example.com"),
+        ("sam", "sam@old.example.com"),
+    ]
+    assert await alias_rows.verified_pairs("acme", [], [], directory) == []
+    (read,) = directory.calls
+    assert read.params["persons"] == ["lee"]
+    assert read.params["addresses"] == ["lee@gone.example.com", "sam@old.example.com"]
+
+
 @pytest.mark.parametrize("unread", ["FROM loom.namespaces", "FROM loom.person_aliases"])
 async def test_the_ledger_step_raises_when_the_directory_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch, unread: str
@@ -437,7 +510,7 @@ async def test_the_ledger_step_raises_when_the_directory_cannot_be_read(
         raise RuntimeError("the directory cannot be read")
 
     ch = RecordingCH().on(unread, refuse)
-    ch.on("FROM loom.namespaces", _DIRECTORY).on("FROM loom.person_aliases", _stored_aliases)
+    ch.on("FROM loom.namespaces", _stored_accounts).on("FROM loom.person_aliases", _stored_aliases)
     scrubbed: list[tuple[Any, ...]] = []
 
     async def spellings(org: str, user_id: str) -> list[str]:

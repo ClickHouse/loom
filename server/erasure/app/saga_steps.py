@@ -26,7 +26,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from server.auth import alias_rows, namespace_labels, namespace_rows
+from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
@@ -270,31 +270,37 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
 
 async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> list[str]:
     """The spellings that name the user and nobody else, lower-cased: what an entry another
-    caller typed is matched by. The user id; each of `spellings` (`folded_spellings`) that
-    no account of the org holds, or that only the user's account holds, as its login
-    handle or its verified email (`alias_rows.holders_of`): the handle, and an address
-    the directory ties to the user alone; and each address the user holds as a verified
-    alias the directory admits as theirs (`alias_rows.admitted`). The user's account is
-    the one account that holds the user id, in any state: a deactivated account keys its
-    handle, its verified email and its aliases too. A spelling another account holds, or
-    two accounts do, is left out: it names that account, or nobody alone. The alias rows
-    are still stored when the ledger step asks, which runs ahead of the steps that delete
-    them (`USER_STEPS`). Decision reads, uncached and past another replica's write; a
-    failed read raises: the step fails closed and the saga retries it."""
+    caller typed is matched by. The user id alone, unless exactly one account of the org
+    holds it as its login handle or its verified email (`alias_rows.holders_of`): that
+    account is the user's, in any state. Then also each of `spellings`
+    (`folded_spellings`), and the handle and each verified email of a deactivated account,
+    to which the directory ties nothing (`aliases.verified_tie`), that no other account
+    holds: the handle, and an address the directory ties to the user alone. Of the
+    verified aliases (`alias_rows.verified_pairs`) that key their person in any state of
+    the person's account (`alias_rows.admitted`), the user's own add their address, and
+    another person's takes its address out: an email the user's account stores unverified
+    names the person who proved it. A spelling another account holds, or two accounts do,
+    is left out: it names that account, or nobody alone. The alias rows are still stored
+    when the ledger step asks, which runs ahead of the steps that delete them
+    (`USER_STEPS`). Decision reads, uncached and past another replica's write; a failed
+    read raises: the step fails closed and the saga retries it."""
     uid = user_id.lower()
     ch = _default_client()
-    holders = await alias_rows.holders_of(org, spellings, ch)
-    held = holders.get(uid, set())
-    mine = held if len(held) == 1 else set()
-    names = {uid} | {s for s in spellings if holders.get(s, set()) <= mine}
+    tied, _ = await aliases.verified_tie(
+        org, user_id, ch=ch, with_aliases=False, include_inactive=True
+    )
+    candidates = sorted({uid, *spellings, *(s.lower() for s in tied)})
+    holders = await alias_rows.holders_of(org, candidates, ch)
+    mine = holders.get(uid, set())
+    if len(mine) != 1:
+        return [uid]
+    names = {s for s in candidates if holders.get(s, set()) <= mine}
     with own_write_reads(), decision_reads():
-        verified = [
-            (alias.person, alias.address)
-            for alias in await alias_rows.own(org, mine, ch=ch)
-            if alias.state == alias_rows.VERIFIED
-        ]
+        verified = await alias_rows.verified_pairs(org, mine, names - {uid}, ch)
         admitted = await alias_rows.admitted(org, verified, ch, include_inactive=True)
-    return sorted(names | {address for _, address in admitted})
+    own = {address for person, address in admitted if person in mine}
+    others = {address for person, address in admitted if person not in mine}
+    return sorted((names - others) | own | {uid})
 
 
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
