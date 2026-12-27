@@ -23641,7 +23641,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_context_pack_copied.py` check N's side; the mixed-version gate does
      not check this rule.
 
-960. **A document index is placed in one of four graph tables within a part budget**
+962. **A document index is placed in one of four graph tables within a part budget**
      (`479_chunk_vector_tables.sql`: `loom.chunk_vectors_2`, `_3` and `_4`, each with the
      columns, keys and index of `loom.chunk_vectors`; `IndexSpec.tables_migration`; the
      `graph/documents` slot of `chunk_vector_state`; the live settings
