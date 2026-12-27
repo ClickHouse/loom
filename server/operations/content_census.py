@@ -677,6 +677,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_org_ontology:OrgPlanRow.reach_lines": "server_text",
     "server.identity.api.models_org_ontology:Reach.lines": "server_text",
     "server.identity.api.models_org_ontology:ShadowedSpelling.spelling": "config",
+    "server.identity.api.models_org_ontology:_OrgPlanEcho.first_types": "server_text",
     "server.identity.api.models_org_retention:OrgRetentionOutput.updated_by": "id",
     "server.identity.api.models_org_scim:OrgScimIssueOutput.token": "not_content:a bearer token, answered once",
     "server.identity.api.models_org_sso:OrgSsoConnection.admin_group": "config",

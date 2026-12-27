@@ -83,7 +83,7 @@ Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org
 | `expect` | `list[ExpectRow]` | Send as apply's expect to apply exactly what this plan previewed. |
 | `scope_mismatch` | `str \| None` | Set when the file names another scope: "This file was exported from acme/billing." |
 | `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
-| `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
+| `first_types` | `str \| None` | Always null: an org plan's reach says where a type is a namespace's first (first_type_in). |
 | `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
 | `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
 | `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
@@ -463,11 +463,11 @@ Preview what applying a loom-ontology/1 file to the org's vocabulary would chang
 | `expect` | `list[ExpectRow]` | Send as apply's expect to apply exactly what this plan previewed. |
 | `scope_mismatch` | `str \| None` | Set when the file names another scope: "This file was exported from acme/billing." |
 | `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
-| `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
+| `first_types` | `str \| None` | Always null: an org plan's reach says where a type is a namespace's first (first_type_in). |
 | `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
 | `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
 | `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
-| `reach` | `Reach \| None` | Where the plan reaches, over every row. |
+| `reach` | `Reach \| None` | Where the plan reaches, over every row; null when no row changes a term. |
 
 ## `org.register_ontology`
 

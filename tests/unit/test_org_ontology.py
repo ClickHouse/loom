@@ -563,11 +563,6 @@ def test_the_org_register_reference_says_it_refuses_a_namespace_field(field: str
     assert row.split(" | ")[-1].startswith("Refused (422 org_field_not_allowed)")
 
 
-# Fields an org op's reference still words for a namespace: an org plan's and apply's
-# first_types is always null.
-_NAMESPACE_WORDED = {"first_types"}
-
-
 @pytest.mark.parametrize("name", ORG_OPS)
 def test_no_org_field_meaning_speaks_of_the_namespace(name: str) -> None:
     """Fails when the org reference describes a field as acting on the namespace, as the
@@ -579,8 +574,7 @@ def test_no_org_field_meaning_speaks_of_the_namespace(name: str) -> None:
         *docs_reference._field_rows(op.input_model, True),
         *docs_reference._field_rows(op.output_model, False),
     ]
-    worded = [r for r in rows if re.search(r"\bthe namespace(?!s)\b", r, re.IGNORECASE)]
-    assert [r for r in worded if r.split("`")[1] not in _NAMESPACE_WORDED] == []
+    assert [r for r in rows if re.search(r"\bthe namespace(?!s)\b", r, re.IGNORECASE)] == []
 
 
 @pytest.mark.parametrize("name", ORG_OPS)
@@ -613,6 +607,18 @@ def test_the_org_list_says_which_namespace_fields_never_carry_data() -> None:
     for field in ("type_counts", "org_layer", "org_changes", "org_changes_total"):
         assert said[field].startswith("Always"), field
     assert "this namespace" not in said["delivery"] and "origin" not in said["delivery"]
+
+
+@pytest.mark.parametrize("model", [models.OrgPlanOntologyOutput, models.OrgApplyOntologyOutput])
+def test_the_org_plan_and_apply_say_when_their_fields_carry_no_data(model: type) -> None:
+    """Fails when the org plan's or apply's reference describes first_types, null at the org
+    scope, as if it carried data there, or leaves out that reach is null when no row
+    changes a term (`org_ontology._plan_reach`)."""
+    from scripts.codegen.docs_reference import _class_comments
+
+    said = _class_comments(model)
+    assert said["first_types"].startswith("Always null")
+    assert said["reach"].endswith("null when no row changes a term.")
 
 
 def _served(kind: str, name: str, **fields: Any) -> _OntologyEntry:

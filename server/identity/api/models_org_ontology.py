@@ -306,13 +306,21 @@ class OrgPlanRow(PlanRow):
     reach_lines: list[str] = Field(default_factory=list)
 
 
-class OrgPlanOntologyOutput(_OrgLayerEcho, NamespacePlanOntologyOutput):
+# A base of the org plan's and apply's outputs: the apply subclasses the namespace apply,
+# not the org plan, so the field both word for the org layer lives here once.
+class _OrgPlanEcho(_OrgLayerEcho):
+    # Always null: an org plan's reach says where a type is a namespace's first
+    # (first_type_in).
+    first_types: str | None = None
+
+
+class OrgPlanOntologyOutput(_OrgPlanEcho, NamespacePlanOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
-    # Where the plan reaches, over every row.
+    # Where the plan reaches, over every row; null when no row changes a term.
     reach: Reach | None = None
 
 
-class OrgApplyOntologyOutput(_OrgLayerEcho, NamespaceApplyOntologyOutput):
+class OrgApplyOntologyOutput(_OrgPlanEcho, NamespaceApplyOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
     # Where the apply reaches, over every row, read before it wrote; null when no row
     # changes a term.
