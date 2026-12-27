@@ -219,6 +219,29 @@ def test_every_missing_finding_answers_one_404(world: World, case: str) -> None:
     assert len(world.taken) == taken, "a finding not there for the caller takes no lease"
 
 
+def test_a_repeat_confirmation_moves_the_records_removal_entries_onto_the_finding(
+    world: World,
+) -> None:
+    """Fails when a confirmation that asserts nothing new leaves the finding's rows with the
+    removal entries they were written under. The record's changed since (under Postgres a
+    record takes those of its writer's memory row, which changes apart from it), and a row
+    that keeps a dropped entry is hidden from a reader the record now admits. The person's
+    row and the agent's link take the record's entries, each keeping its writer, and the
+    repeat still answers `written: false`."""
+    owner = stored(world, removals=("ops#1:everyone",))
+    assert confirm(owner).written is True
+    for r in world.active((NS, SCHEMA, "k1")):
+        r["reach_removed"] = []
+
+    assert confirm(owner).written is False
+
+    rows = world.links.newest_links().values()
+    assert sorted((r["asserter"], r["actor"], r["reach_removed"]) for r in rows) == [
+        ("agent:process:bot", "process:bot", []),
+        ("person:human:ana@example.com", PERSON, []),
+    ]
+
+
 def test_a_namespace_the_label_scope_may_narrow_confirms_a_record_it_admits(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

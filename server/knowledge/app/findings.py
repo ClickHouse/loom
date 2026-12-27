@@ -14,19 +14,18 @@ with the record's own text.
 Every record read here is the namespace's own active version of the key
 (`memory_records.target_records`). The links read and the confirmation read it under the
 request's label scope, so a record the scope hides reads as missing to both; a record
-write decides on it whatever its writer may read. Each link carries the removal entries
-of the version it was asserted from.
+write decides on it whatever its writer may read. A record write and a confirmation
+leave every row of the finding with the removal entries of the version they read.
 """
 
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 import re
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from server.auth import machines
@@ -266,7 +265,8 @@ async def _owner_lease(org: str, owner: str, *, busy: str) -> AsyncIterator[None
 
 async def _head(org: str, ref: FindingRef, *, for_write: bool = False) -> RecordHead | None:
     """The finding's record: the namespace's own active version of the key, when the
-    request's label scope admits it, or whatever the request may see with `for_write`."""
+    request's label scope admits it; with `for_write`, the namespace's own version
+    whatever the request's label scope hides."""
     heads = await memory_records.target_records(org, [ref.key], for_write=for_write)
     return heads.get(ref.key)
 
@@ -276,9 +276,10 @@ async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
     that record is the version of the key the namespace itself holds, whatever the
     writer's label scope admits: the link as the class of agent assertions, carrying the
     record's removal entries, then the retraction of each person's confirmation of another
-    link or of another user's record. The link asserted; None, asserting nothing, when
-    that version is another (a later write of the key, which links it under its own
-    writer) or none (an erasure or a status change since the store). 503
+    link or of another user's record, and each other row of the finding that carries
+    other entries written again with the record's. The link asserted; None, asserting
+    nothing, when that version is another (a later write of the key, which links it under
+    its own writer) or none (an erasure or a status change since the store). 503
     `finding_unlinked` when the link store refuses the link (a relation retired since
     `prepare`, the item's cap), and 503 `finding_busy` while the other writer holds the
     lease; raises as `assert_links` does."""
@@ -296,22 +297,27 @@ async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
                     return None
                 # The link carries the record's removal entries: a reader the record is
                 # hidden from is not served its link either.
-                item = dataclasses.replace(f.item, reach_removed=head.reach_removed)
+                item = replace(f.item, reach_removed=head.reach_removed)
                 counts = await links_write.assert_links(
                     item, [f.assertion], asserters=AGENT_ASSERTERS, writer=f.writer
                 )
                 owned = await links_store.live_owned(org, item.namespace, [item.owner_uri])
+                live = owned.get(item.owner_uri, {})
                 # A confirmation carries the user of the record it confirmed, and a user
                 # erasure finds it by that user: a record of another user does not keep it.
                 stale = [
                     k
-                    for k, r in owned.get(item.owner_uri, {}).items()
+                    for k, r in live.items()
                     if not r.removed
                     and r.asserter.startswith("person:")
                     and (r.user_id != f.writer.user_id or not same_triple(r, f.assertion))
                 ]
-                if stale:
-                    await links_write.assert_exact(item, (), retract=stale, writer=f.writer)
+                # An equal assertion writes nothing: a row it left, the agent's link or a
+                # kept confirmation, takes this record's removal entries here.
+                if stale or any(links_write.other_label(r, item) for r in live.values()):
+                    await links_write.assert_exact(
+                        item, (), retract=stale, writer=f.writer, relabel=True
+                    )
     if dropped(counts) is not None:
         raise _unlinked()
     metrics.record_finding("written", f.assertion.relation)
@@ -407,11 +413,13 @@ async def handle_knowledge_links_confirm(
     decided assertion of a finding's link, carrying the record's identity tuple and
     removal entries, so the erasure of the record's user removes it too, a write of the
     key by another user retracts it (`record_written`), and a reader the record is hidden
-    from is not served it. A finding outside the namespace, whose record the caller's
-    label scope hides, or with no active schema or record, answers 404 as a missing one,
-    before the finding's lease and again under it; the record is read under the lease, so
-    a rewrite that moved the link answers 409 `finding_changed`; a link the link store
-    refuses (a relation retired meanwhile) answers 422 with its reason."""
+    from is not served it; each other row of the finding that carries other entries,
+    a repeat's own included, is written again with the record's. A finding outside the
+    namespace, whose record the caller's label scope hides, or with no active schema or
+    record, answers 404 as a missing one, before the finding's lease and again under it;
+    the record is read under the lease, so a rewrite that moved the link answers 409
+    `finding_changed`; a link the link store refuses (a relation retired meanwhile)
+    answers 422 with its reason."""
     with query_tag("knowledge.links.confirm"):
         document_rules.require_person("link_confirm")
         org, ns = input.org, input.namespace
@@ -456,7 +464,7 @@ async def handle_knowledge_links_confirm(
                     user_id=head.user_id or "-",
                     session_id=head.session_id or "-",
                 )
-                counts = await links_write.assert_exact(item, [a], writer=writer)
+                counts = await links_write.assert_exact(item, [a], writer=writer, relabel=True)
                 if (reason := dropped(counts)) is not None:
                     raise _relation_refused(ref, link, reason)
                 owned = await links_store.live_owned(org, ns, [input.finding])

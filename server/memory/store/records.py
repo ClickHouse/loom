@@ -705,10 +705,10 @@ async def scoped_record_rows(
     id (`rid`), writer, JSON, the class it stores (`source_class`, '' for a record an older
     build wrote) and its removal entries (`reach_removed`). A key whose record carries an
     entry the request does not hold, or that only the namespace's derived shadow holds, is
-    absent, as one with no active record; `for_write` reads the namespaces' own records
-    whatever the request may see. Under Postgres the namespaces' heads, judged as the
-    record write judges the head it folds onto (`pg_records.scoped_heads`). The keys go in
-    parts of `ch_params.chunks`, each one keyed read."""
+    absent, as one with no active record. With `for_write`, the namespaces' own records
+    whatever the request's label scope hides. Under Postgres the namespaces' heads, judged
+    as the record write judges the head it folds onto (`pg_records.scoped_heads`). The
+    keys go in parts of `ch_params.chunks`, each one keyed read."""
     wanted = sorted(set(refs))
     if not wanted:
         return []

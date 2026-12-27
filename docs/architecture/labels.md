@@ -1455,7 +1455,8 @@ carry its head's label:
   facet values again, and a board listing writes again a member link whose owner's label
   columns changed. A finding's links, which a typed record owns, copy the removals of the
   record version the namespace itself holds with `label_set_id = 0`, the agent's link and
-  a person's confirmation alike ([links](links.md#resolution-and-visibility)). A link
+  a person's confirmation alike: a record write and a confirmation write again each row of
+  the finding that carries others ([links](links.md#resolution-and-visibility)). A link
   target check (`link_target_checks`) carries the removals of its one link row with
   `label_set_id = 0`, and in `holder_removed` those of the rows that hold its target,
   which decide per reader whether the link resolves and never hide the row

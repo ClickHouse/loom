@@ -173,8 +173,8 @@ async def target_records(
     that the namespace itself holds and the request's label scope admits, with its writer,
     from whichever store holds record heads (`record_store.scoped_record_rows`). A key
     with none is absent, and so is one whose record the scope hides or that only the
-    namespace's derived shadow holds; `for_write` reads the namespaces' own records
-    whatever the request may see."""
+    namespace's derived shadow holds. With `for_write`, the namespaces' own records
+    whatever the request's label scope hides."""
     return {
         (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
             r["namespace"],

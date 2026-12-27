@@ -58,13 +58,21 @@ def write(inp: Any = None) -> Any:
     return asyncio.run(records.write_record(inp if inp is not None else record()))
 
 
-def confirm(world: World, owner: str, item: str, person: str = "ana@example.com") -> None:
-    """A person's confirmation of `owner`'s link from `item`, as the confirm op stores it."""
+def confirm(
+    world: World,
+    owner: str,
+    item: str,
+    person: str = "ana@example.com",
+    removals: tuple[str, ...] = (),
+) -> None:
+    """A person's confirmation of `owner`'s link from `item`, as the confirm op stores it
+    from a record that carries `removals`."""
     a = LinkAssertion(
         "suspected_cause", item, owner, Basis.DECIDED, Authority.STRONG, person_asserter(person)
     )
     writer = Writer(actor=f"human:{person}", source_class="asserted", user_id="bo@example.com")
-    asyncio.run(item_links_write.assert_exact(ItemRef(ORG, NS, owner, 0), [a], writer=writer))
+    ref = ItemRef(ORG, NS, owner, 0, reach_removed=removals)
+    asyncio.run(item_links_write.assert_exact(ref, [a], writer=writer))
 
 
 def nothing_written(world: World) -> bool:
@@ -457,3 +465,44 @@ def test_a_record_hidden_from_its_writer_still_retracts_another_user_s_confirmat
     ]
     (lead,) = (r for r in rows if not r["removed"])
     assert lead["reach_removed"] == list(removals)
+
+
+@pytest.mark.parametrize(
+    "after", [("ops#1:everyone", "hr#2:everyone"), ()], ids=["added", "dropped"]
+)
+def test_a_rewrite_with_other_removal_entries_moves_them_onto_every_row_it_keeps(
+    world: World, after: tuple[str, ...]
+) -> None:
+    """Fails when the same writer's rewrite naming the same item leaves the finding's rows
+    with the earlier record's removal entries: an equal assertion writes no row, so a
+    dropped entry would keep the link hidden from a reader the record now admits. The
+    agent's link and the confirmation the rewrite keeps take the new record's entries,
+    each keeping its writer."""
+    before = ("ops#1:everyone",)
+    first = asyncio.run(records.write_record(record(key="k1"), removals=before))
+    owner = world.owner(first.memory_key)
+    confirm(world, owner, ISSUE_2, removals=before)
+
+    rewrite = record(key="k1", summary="Still the retry loop.")
+    asyncio.run(records.write_record(rewrite, removals=after))
+
+    rows = world.links.newest_links().values()
+    assert sorted(
+        (r["asserter"], r["actor"], bool(r["removed"]), r["reach_removed"]) for r in rows
+    ) == [
+        ("agent:process:bot", AGENT, False, list(after)),
+        ("person:ana@example.com", "human:ana@example.com", False, list(after)),
+    ]
+
+
+def test_a_rewrite_with_the_same_removal_entries_writes_no_link_row(world: World) -> None:
+    """Rows already under the record's entries are not written again."""
+    removals = ("ops#1:everyone",)
+    first = asyncio.run(records.write_record(record(key="k1"), removals=removals))
+    confirm(world, world.owner(first.memory_key), ISSUE_2, removals=removals)
+    calls = len(world.links.calls)
+
+    rewrite = record(key="k1", summary="Still the retry loop.")
+    asyncio.run(records.write_record(rewrite, removals=removals))
+
+    assert len(world.links.calls) == calls

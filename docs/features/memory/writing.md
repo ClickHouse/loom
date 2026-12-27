@@ -2197,8 +2197,9 @@ reads as missing, and its links are dropped. When the records cannot be read, th
 read answers without the findings' links and names `knowledge: finding_records_unread` in
 `degraded`.
 
-A finding's link carries the removals of the record it was written from, so a reader the
-record is hidden from is not served the link either.
+A finding's links carry the removals of the record version the last write or
+confirmation read, the agent's link and each confirmation alike, so a reader the record
+is hidden from is not served them either.
 
 A person who administers the namespace confirms the link they read. In the dashboard, the
 document view's **Links** section lists the finding with **Show leads** on, as

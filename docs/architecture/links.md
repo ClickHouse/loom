@@ -665,7 +665,10 @@ strong links first, and counts the rest as capped.
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
 one person's assertion is written or retracted beside another person's of the same
-class. Each assertion passes the registry as above; the per-item cap does not apply. An
+class. Each assertion passes the registry as above; the per-item cap does not apply.
+With `relabel` it also writes again each other row of the owner, tombstones too, that
+carries other label columns than the item's, at a new version with the item's and its
+writer and payload kept. An
 agent's finding, a record of a schema that declares `link`
 ([findings as links](../features/memory/writing.md#findings-as-links)), is owned by its
 record's address, `record:<namespace>/<schema>/<key>`. A record write asserts the agent's
@@ -1603,9 +1606,12 @@ still moves the agent's link and retracts the stale confirmations, which a reade
 holds its entries would otherwise resolve against it. A confirmation reads the same
 version under the person's label scope, before the finding's lease and again under it,
 answers a hidden or missing one with the one 404 body of a missing finding, and copies its
-removals onto the person's link. A link row whose payload did not change keeps the
-removals of the version that last changed it, so the record read above decides: a link is
-served only while its record resolves for the reader.
+removals onto the person's link. An equal assertion writes no row, so both then write
+again every other row of the finding that carries other removals, with that version's,
+at a new version and with its writer and payload kept (`assert_exact` with `relabel`): a
+rewrite by the same user leaves no row with the removals of the version that last
+changed its payload. A link is served only while both its row and its record pass the
+reader's label scope.
 
 A decision's address, and a version's, resolves the same way to the extractor's mined
 decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of
