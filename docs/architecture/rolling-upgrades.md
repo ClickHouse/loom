@@ -22767,39 +22767,68 @@ in ClickHouse as before.
      the row holds it. It fails the read with an internal error for a value it cannot
      convert, and `procedure.match` for a count past the range of a float; one such row
      fails the whole `procedure.match` call that hits it. N reads a `graph` that holds a
-     node's run count or an edge's weight no 64-bit integer holds, or one that is no
-     finite number, as a graph its model refuses: no `graph` on a match, where N-1
-     serves it. `procedure.add` and `procedure.revise` refuse a caller's graph that
-     holds such a number on N with 422 `VALIDATION_FAILED`, as the check of a correction
-     plan's `procedure` item does when the plan is checked and when it is accepted; N-1
-     stores it, and N reads the `graph` of the row N-1 stored as one its model refuses.
-     A run N folds leaves a node's count at 9223372036854775807 where N-1 adds past it,
-     which stores such a graph. `procedure.locate` of a row whose `graph` the model
-     refuses matches no node and lists no entry on N; N-1 fails with an internal error,
-     or walks the row's steps for a `graph` that is neither an object nor null. For an
-     `at` that names no node N lists at most 256 entry ids in `entry_nodes` and
-     `rendered`, the most a graph a write through Loom accepts holds, where N-1 lists
-     every one a stored graph has. `procedure.record_run` records its run against
-     revision 1 on N for a `revision` N reads as 1, where N-1 records the number it
-     converts or fails. `procedure.evolve`, `procedure.revise` and `procedure.fork` of a
-     row that holds `revision`, `steps`, `tags`, `metadata` or `graph` in another shape
-     are refused by N with 422 `VALIDATION_FAILED`, `reason` `procedure_unreadable` and
-     the `fields` at fault, and write nothing; N-1 writes a version that stores what it
-     converted, or fails with an internal error. A client of either build reads the
-     refusal as any other 422. A fork N writes into another namespace than its source's
-     stores `imported`, or `external` for a source read as `external`; a fork inside one
-     namespace stores what rule 905 says on both builds. N-1 stores a fork across
-     namespaces as it stores one inside a namespace, so a copy it wrote of an `asserted`
-     or `derived` source is read by that class on both builds until a write stores
-     another, and N repairs no such row. Over MCP N fences the `agent` and `src` of each
-     of `failure_notes` beside its `note` on `procedure.locate` of a copied or unclassed
-     procedure, where N-1 fences the `note` alone; each process fences its own answers.
-     For a row that holds those fields in the shape Loom writes, the two builds answer
-     every read alike but for those two note fields. N-1 reads a version N wrote as it
-     reads any other row, so a rollback needs no step.
+     node's run count or an edge's weight that is no finite number from
+     -9223372036854775807 to 9223372036854775807 as a graph its model refuses: no
+     `graph` on a match, where N-1 serves it. A weight is compared as the float it is,
+     so 9223372036854775808 is outside that range and the largest float below it is
+     inside; a count of -9223372036854775808 is outside it. `procedure.add` and
+     `procedure.revise` refuse a caller's graph that holds such a number on N with 422
+     `VALIDATION_FAILED`, as the check of a correction plan's `procedure` item does when
+     the plan is checked and when it is accepted; N-1 stores it, and N reads the `graph`
+     of the row N-1 stored as one its model refuses. A run N folds leaves a node's
+     count, the procedure's run counts and an agent's at 9223372036854775807 where N-1
+     adds past it, which stores such a graph or a run count N reads as 0. A run N folds
+     into a graph of 1,024 edges adds no edge for a transition the graph lacks, and
+     still counts on its nodes and on the edges it has; N-1 adds the edge. A revision N
+     opens, withdraws or reverts on a row at revision 4294967295 keeps that number; N-1
+     stores 4294967296, which N reads as 1 and writes no version over.
+     `procedure.locate` of a row whose `graph` the model refuses matches no node and
+     lists no entry on N; N-1 fails with an internal error, or walks the row's steps for
+     a `graph` that is neither an object nor null. For a `graph` whose only fault is a
+     count or a weight outside that range, N-1's model accepts it and N-1 serves its
+     nodes and transitions. For an `at` that names no node N lists at most 256 entry ids
+     in `entry_nodes` and `rendered`, the most a graph a write through Loom accepts
+     holds, where N-1 lists every one a stored graph has. N lists at most 1,024
+     transitions over all the layers of `hops`, the layer that reaches that number cut
+     there, and at most 256 ids in `dominant_next`, which bounds `exits` and `rendered`
+     with them; N-1 lists every transition and every id of a stored graph that holds
+     more. `procedure.record_run` records its run against revision 1 on N for a
+     `revision` N reads as 1, where N-1 records the number it converts or fails.
+     `procedure.evolve`, `procedure.revise` and `procedure.fork` of a row that holds
+     `revision`, `steps`, `tags`, `metadata` or `graph` in another shape are refused by
+     N with 422 `VALIDATION_FAILED`, `reason` `procedure_unreadable` and the `fields` at
+     fault, and write nothing; N-1 writes a version that stores what it converted, or
+     fails with an internal error. The check of a correction plan's `procedure` item
+     refuses such a row the same way on N, with the item's name in `item`; N-1 admits
+     the plan or fails with an internal error. A plan N-1 admitted is not published by
+     an accept on N: its item is recorded `refused` with that reason, or `stale` where N
+     reads the row's `graph` as one its model refuses, whose digest N reads as an empty
+     graph's. The check on N judges a row whose `steps` or `tags` are null as
+     `procedure.revise` writes over it, where N-1 fails with an internal error for null
+     `tags`. A read of a plan serves the `existing` of a `procedure` item on N by the
+     defaults above, with no `graph` and the digest of an empty one for a `graph` N
+     reads as one its model refuses; N-1 serves the `revision` and `steps` it converts
+     and the `graph` as the row holds it, or fails the read with an internal error. A
+     client of either build reads the refusal as any other 422. A fork N writes into
+     another namespace than its source's stores `imported`, or `external` for a source
+     read as `external`; a fork inside one namespace stores what rule 905 says on both
+     builds. N's answer names the class its write declares, and the class of its
+     source's row where the write declares none; N-1's names the class of its source's
+     row. So over MCP N fences the `name` and `steps` it answers for a fork into another
+     namespace of a source read as `asserted`, `extracted`, `observed` or `derived`,
+     where N-1 serves them as written. N-1 stores a fork across namespaces as it stores
+     one inside a namespace, so a copy it wrote of an `asserted` or `derived` source is
+     read by that class on both builds until a write stores another, and N repairs no
+     such row. Over MCP N fences the `agent` and `src` of each of `failure_notes` beside
+     its `note` on `procedure.locate` of a copied or unclassed procedure, where N-1
+     fences the `note` alone; each process fences its own answers. For a row that holds
+     those fields in the shape Loom writes, with a graph of at most 256 nodes and 1,024
+     edges, the two builds answer every read alike but for those two note fields. N-1
+     reads a version N wrote as it reads any other row, so a rollback needs no step.
      `tests/unit/test_procedure_stored_shape.py`, `tests/unit/test_procedure_graph.py`,
-     `tests/unit/test_procedure_fork.py` and `tests/unit/test_untrusted_fence.py` check
-     N's side; the mixed-version gate does not check this rule.
+     `tests/unit/test_procedure_fork.py`, `tests/unit/test_correction_plan.py` and
+     `tests/unit/test_untrusted_fence.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

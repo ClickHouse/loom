@@ -212,13 +212,16 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
 
 def serving_digest(head: MemoryGetOutput | None) -> str | None:
     """The digest of the graph the procedure `head` serves; None when `head` is None
-    or is no procedure."""
+    or is no procedure. A row that holds no graph, or one no read serves
+    (`procedure._stored_graph`), is digested as an empty graph."""
+    from server.memory.app.procedure import _stored_graph
+
     value = None if head is None else head.value
     if head is None or head.memory_type != rules.PROCEDURE_TYPE:
         return None
     if not isinstance(value, dict) or "steps" not in value:
         return None
-    return graph_digest(ProcedureGraph.model_validate(value.get("graph") or {}))
+    return graph_digest(_stored_graph(value) or ProcedureGraph())
 
 
 def _bad_graph(item: str, why: object) -> ValidationError:
@@ -258,14 +261,23 @@ async def _procedure_target(
 ) -> tuple[dict[str, Any], Any]:
     """Check 1 of a `procedure` item. (the target as the plan stores it, the procedure's
     row), read with sequential consistency under the caller's token. A key that holds no
-    procedure and one the caller cannot read are one answer. The procedure serves the
-    graph of the item's digest; the proposed graph is valid, is another graph, and is no
-    topology the procedure's evaluation rejected."""
+    procedure and one the caller cannot read are one answer. A row that holds a field in
+    another shape than Loom writes is refused as `procedure.revise`, which the accept
+    calls, refuses it (`procedure.refuse_unreadable`), with the item's name. The
+    procedure serves the graph of the item's digest; the proposed graph is valid, is
+    another graph, and is no topology the procedure's evaluation rejected."""
+    from server.memory.app.procedure import refuse_unreadable
+
     name, target = item["item"], item["target"]
     found = await exact_row(row, target)
     serving = serving_digest(found)
     if found is None or serving is None:
         raise _gone(name, "target_not_found", "no procedure you can read has this key")
+    try:
+        refuse_unreadable(found.value)  # type: ignore[arg-type]
+    except ValidationError as e:
+        e.extra["item"] = name
+        raise
     if serving != target["graph_digest"]:
         # The caller read the procedure: the digest of what it serves tells them nothing new.
         moved = _gone(name, "target_changed", "the procedure serves another graph; read it again")
@@ -541,10 +553,13 @@ def _revision_write(
     """The write a revision of the procedure `row` to the item's graph makes, as a dry
     run: the procedure's value with the proposed graph and the steps the revision
     serves, under the row's hash, so the blacklist and the sensitivity gate judge the
-    graph's texts."""
+    graph's texts. The row's steps and tags are read as the revision reads them
+    (`procedure._strings`): a null holds none."""
+    from server.memory.app.procedure import _strings
+
     graph = proposed_graph(item)
     held: dict[str, Any] = dict(row.value)  # type: ignore[arg-type]
-    steps = live_steps(reset_evidence(graph)) or held["steps"]
+    steps = live_steps(reset_evidence(graph)) or _strings(held.get("steps"))
     value = {**held, "graph": graph.model_dump(), "steps": steps}
     return MemorySetInput(
         org=correction["org"],
@@ -555,7 +570,7 @@ def _revision_write(
         memory_key=item["target"]["memory_key"],
         memory_type=rules.PROCEDURE_TYPE,
         value=value,
-        tags=["procedure", *list(held.get("tags", []))],
+        tags=["procedure", *_strings(held.get("tags"))],
         if_match_sha256=row.content_sha256,
         dry_run=True,
     )
@@ -689,12 +704,16 @@ async def _existing(
     (`rules.holds_target`), as the accept's recheck judges it: a later version that
     holds the same content has not. A target that holds this plan's own write has not
     moved (`own_write`). What the row holds names the class the row is read by
-    (`fenced_class`), so the transport fences a copied row's value, graph and steps."""
+    (`fenced_class`), so the transport fences a copied row's value, graph and steps. A
+    procedure's `revision`, `steps` and `graph` are read as a procedure read serves them
+    (`procedure._revision`, `_strings`, `_stored_graph`): one the row holds in another
+    shape than Loom writes by its default, which for a graph no read serves is none."""
     from server.memory.app.handlers import (
         handle_memory_get_by_id,
         readable_by_id,
         readable_version,
     )
+    from server.memory.app.procedure import _revision, _stored_graph, _strings
 
     org, namespace, target = row["org"], row["namespace"], item["target"]
     mine = partial(own_write, row["correction_id"], item)
@@ -704,8 +723,9 @@ async def _existing(
         if found is None or serving is None:
             return None, None
         held: dict[str, Any] = dict(found.value)  # type: ignore[arg-type]
-        served = {"graph": held.get("graph") or {}, "revision": int(held.get("revision") or 1)}
-        served |= {"digest": serving, "steps": list(held["steps"])}
+        graph = held.get("graph") if _stored_graph(held) is not None else None
+        served = {"graph": graph or {}, "revision": _revision(held)}
+        served |= {"digest": serving, "steps": _strings(held.get("steps"))}
         served["source_class"] = fenced_class(str(found.source_class or ""))
         return served, serving != target["graph_digest"] and not mine(found)
     if item["action"] == "add":

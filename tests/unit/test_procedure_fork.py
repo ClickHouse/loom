@@ -2,7 +2,8 @@
 memory.cross_promote is, evidence reset on the copy, lineage kept, and refused out of a
 namespace with a default label. A copy into another namespace than its source's stores a
 copy's class (`imported`, or `external` for a source read by it), and one inside a
-namespace the class its source's row is read by where a request may declare it."""
+namespace the class its source's row is read by where a request may declare it. The
+answer names the class the copy stores where the fork declares one."""
 
 from __future__ import annotations
 
@@ -203,52 +204,72 @@ def test_fork_refuses_to_overwrite_an_existing_target(monkeypatch: pytest.Monkey
         )
 
 
-@pytest.mark.parametrize(
-    ("stored", "named"),
+# Each class a source's row stores, and the class a fork of it answers: of a copy into
+# another namespace than its source's, and of one inside its namespace.
+_ANSWERED = pytest.mark.parametrize(
+    ("stored", "across", "inside"),
     [
-        ("", "imported"),
-        ("mirrored", "imported"),
-        ("external", "external"),
-        ("asserted", "asserted"),
+        ("", "imported", "imported"),
+        ("mirrored", "imported", "imported"),
+        ("imported", "imported", "imported"),
+        ("external", "external", "external"),
+        ("derived", "imported", "derived"),
+        ("asserted", "imported", "asserted"),
+        ("extracted", "imported", "extracted"),
+        ("observed", "imported", "observed"),
     ],
-    ids=["unclassed", "unknown", "external", "asserted"],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "derived",
+        "asserted",
+        "extracted",
+        "observed",
+    ],
 )
-def test_a_fork_names_the_class_its_source_row_is_read_by(
-    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+
+
+@_ANSWERED
+def test_a_fork_names_the_class_its_copy_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, stored: str, across: str, inside: str
 ) -> None:
-    """The name and steps a fork answers are its source's: the answer names the class
-    the source row is read by, `imported` for one that stores none or a class Loom does
-    not know, so over MCP the name and steps copied from a copied procedure are fenced
-    and the lineage, which names the source and the caller's reason, is left as it is."""
+    """The name and steps a fork answers are the copy's, so the answer names the class
+    the copy's row stores where the fork declares one: a copy's class across namespaces,
+    whatever its source's, and inside one namespace the class the source row is read by
+    where a request may declare it. Over MCP they are then fenced as every later read of
+    the copy fences them. A fork that declares none names the class its source's row is
+    read by, and nothing is fenced. The lineage, which names the source and the caller's
+    reason, is left as it is. Fails when a fork of a source written in Loom into another
+    namespace names the source's class, and serves bare the text a read of the copy
+    fences."""
     from server.memory.api.models_procedure import ProcedureForkInput
     from server.memory.app.procedure_evolve import handle_procedure_fork
     from server.memory.domain.prompt_fence import fence_untrusted
     from server.transport.lean_results import mcp_op_result
 
     _wire(monkeypatch, auth=_auth(namespaces=("team", "library")), stored=stored)
-    out = asyncio.run(
-        handle_procedure_fork(
-            ProcedureForkInput(
-                org="o",
-                namespace="team",
-                from_namespace="library",
-                memory_key="procedure_ship_it",
-                reason="adopt the platform release flow",
-            )
-        )
-    )
-    sent = mcp_op_result("procedure.fork", out.model_dump(mode="json"), {}, None)
-    fenced, count = fence_untrusted(sent, "0a1b2c3d")
-    assert fenced["source_class"] == named
-    if named == "asserted":
-        assert count == 0 and fenced is sent
-        return
-    assert fenced["steps"] == [
-        f"<<data steps 0a1b2c3d>>\n{step}\n<</data 0a1b2c3d>>" for step in ("build", "test", "ship")
-    ]
-    assert fenced["name"] == "<<data name 0a1b2c3d>>\nship_it\n<</data 0a1b2c3d>>"
-    assert fenced["forked_from"] == sent["forked_from"]
-    assert fenced["memory_key"] == "procedure_ship_it"
+    source = {"from_namespace": "library", "memory_key": "procedure_ship_it"}
+    source["reason"] = "adopt the platform release flow"
+    for target, named in (
+        ({"namespace": "team"}, across),
+        ({"namespace": "library", "new_name": "ship it again"}, inside),
+    ):
+        out = asyncio.run(handle_procedure_fork(ProcedureForkInput(org="o", **source, **target)))
+        sent = mcp_op_result("procedure.fork", out.model_dump(mode="json"), {}, None)
+        fenced, count = fence_untrusted(sent, "0a1b2c3d")
+        assert fenced["source_class"] == named
+        if named not in ("imported", "external"):
+            assert count == 0 and fenced is sent
+            continue
+        assert fenced["steps"] == [
+            f"<<data steps 0a1b2c3d>>\n{step}\n<</data 0a1b2c3d>>"
+            for step in ("build", "test", "ship")
+        ]
+        assert fenced["name"] == f"<<data name 0a1b2c3d>>\n{out.name}\n<</data 0a1b2c3d>>"
+        assert fenced["forked_from"] == sent["forked_from"]
+        assert fenced["memory_key"] == out.memory_key
 
 
 @pytest.mark.parametrize(
@@ -260,8 +281,9 @@ def test_a_fork_names_the_class_its_source_row_is_read_by(
         ("", "imported", "imported"),
         ("asserted", "imported", None),
         ("extracted", "imported", None),
+        ("observed", "imported", None),
     ],
-    ids=["imported", "external", "derived", "unclassed", "asserted", "extracted"],
+    ids=["imported", "external", "derived", "unclassed", "asserted", "extracted", "observed"],
 )
 def test_a_fork_writes_its_copy_under_a_copy_s_class_across_namespaces(
     monkeypatch: pytest.MonkeyPatch, stored: str, across: str, inside: str | None
@@ -274,19 +296,22 @@ def test_a_fork_writes_its_copy_under_a_copy_s_class_across_namespaces(
     for a source that stores none), and none for any other source, whose copy stores the
     class of the write itself: `asserted` unless its trace implies another. Each declared
     class is one `memory.set` stores as declared (`provenance.source_class_for`, which
-    refuses a class a request may not declare)."""
+    refuses a class a request may not declare), and the class the fork answers; a fork
+    that declares none answers the class its source's row is read by."""
     from server.memory.api.models_procedure import ProcedureForkInput
     from server.memory.app.procedure_evolve import handle_procedure_fork
     from server.memory.domain.provenance import source_class_for
 
     rec = _wire(monkeypatch, auth=_auth(namespaces=("team", "library")), stored=stored)
     source = {"from_org": "o", "from_namespace": "library", "memory_key": "procedure_ship_it"}
-    for target in (
-        {"org": "o", "namespace": "team"},
-        {"org": "acme", "namespace": "library"},
-        {"org": "o", "namespace": "library", "new_name": "ship it again"},
-    ):
-        asyncio.run(handle_procedure_fork(ProcedureForkInput(**source, **target)))
+    answered = [
+        asyncio.run(handle_procedure_fork(ProcedureForkInput(**source, **target))).source_class
+        for target in (
+            {"org": "o", "namespace": "team"},
+            {"org": "acme", "namespace": "library"},
+            {"org": "o", "namespace": "library", "new_name": "ship it again"},
+        )
+    ]
     assert [write.source_class for write in rec["sets"]] == [across, across, inside]
     stored_as = [
         source_class_for(
@@ -295,6 +320,7 @@ def test_a_fork_writes_its_copy_under_a_copy_s_class_across_namespaces(
         for write in rec["sets"]
     ]
     assert stored_as == [across, across, inside or "asserted"]
+    assert answered == [across, across, inside or stored]
     assert [(write.org, write.namespace) for write in rec["sets"]] == [
         ("o", "team"),
         ("acme", "library"),

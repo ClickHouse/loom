@@ -452,10 +452,11 @@ class ProcedureForkOutput(AudienceEcho):
     # Lineage: source org, namespace, key, revision, digest, template flag, run stats,
     # who forked it, why, and when.
     forked_from: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
-    # Provenance class of the source's memory row, which the name and steps were copied
-    # from: asserted | extracted | observed | derived | imported | external, and `imported`
-    # for a row that stores none or one this build does not know. The prompt fence reads
-    # the text beside a copied class as copied.
+    # Provenance class of the name and steps: `imported`, or `external` for a source read
+    # as `external`, for a copy into another namespace than its source's; inside one
+    # namespace the class of the source's memory row. A source row that stores no class,
+    # or one this build does not know, is read as `imported`. The prompt fence reads the
+    # text beside a copied class as copied.
     source_class: str = ""
 
 
@@ -494,12 +495,14 @@ class ProcedureLocateOutput(AudienceEcho):
     matched: bool
     # The node the agent is at; `None` when not matched.
     active: Annotated[dict[str, Any] | None, CONTENT] = None
-    # hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted).
+    # hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted); at most
+    # 1024 transitions in all, the first of a stored graph that holds more.
     hops: Annotated[list[list[dict[str, Any]]], CONTENT] = Field(default_factory=list)
     # When not matched: node ids with no incoming edge, where the procedure starts; at
     # most 256, the first of a stored graph that holds more.
     entry_nodes: list[str] = Field(default_factory=list)
-    # Next node ids along the proven path from the active node.
+    # Next node ids along the proven path from the active node; at most 256, the first
+    # of a stored graph that holds more.
     dominant_next: list[str] = Field(default_factory=list)
     # Trajectory window: visits per node in this run, whether the active node
     # is being revisited, and the untaken exits from it.

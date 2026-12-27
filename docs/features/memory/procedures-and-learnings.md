@@ -68,7 +68,7 @@ Field lists: [operations reference](../../reference/operations.md#procedure).
 - Edge kinds: `dep`, `dataflow`, `branch`, `converge`.
 - `procedure.add` and `procedure.revise` reject duplicate node ids, edges to unknown
   nodes, self-loops, cycles with no exit, and a node's run count or an edge's weight
-  that no 64-bit integer holds or that is no finite number.
+  that is no finite number from -9223372036854775807 to 9223372036854775807.
 - Caps: 256 nodes, 1,024 edges, 512 characters per edge attribute.
 - A procedure registered with `steps` only gets a linear graph with ids `n1`, `n2`, ….
 
@@ -134,7 +134,10 @@ condition, guidance, pitfalls and how often earlier runs took it and succeeded, 
 prompt-ready `rendered` text. With `recent_path` it marks visited transitions, sets
 `looping` with the untaken `exits` on a revisit, and attaches other runs'
 `failure_notes`. When `at` matches nothing, `matched=false` and `entry_nodes` say where
-to start: at most 256 ids, the first of a stored graph that holds more.
+to start: at most 256 ids, the first of a stored graph that holds more. The transitions
+ahead are at most 1,024 over all hops and the proven path (`dominant_next`) at most 256
+ids, cut the same way: the caps of a graph a write accepts, so a graph written through
+Loom is listed whole.
 
 ### Learning from runs
 
@@ -144,8 +147,10 @@ a run (with an empty path) for any procedure key in `memories_used`; an agent th
 `record_run` itself should leave the key out of `memories_used`
 ([runs](../runs.md)).
 
-`procedure.evolve` folds runs newer than the `ledger_folded_through` watermark. Once
-`min_runs` (default 3) are in, it:
+`procedure.evolve` folds runs newer than the `ledger_folded_through` watermark. A fold
+adds an edge for a transition a run took that the graph lacks, until the graph holds
+1,024 edges: past that the run still counts on its nodes and on the edges the graph has.
+Once `min_runs` (default 3) are in, it:
 
 - follows the edges with the most successful traversals as the proven path;
 - flags step and action nodes no run used as dead ends (reversible);
@@ -195,15 +200,19 @@ its default and the rest of the row as it is:
 - `metadata` that is no object reads as empty;
 - a run count (`total`, `ok`) that is no integer from 0 to 9223372036854775807 reads as 0;
 - a `graph` its model refuses, or one that holds a node's run count or an edge's weight
-  no 64-bit integer holds or that is no finite number, is not served on a match, and
-  `procedure.locate` matches no node of it and lists no entry.
+  that is no finite number from -9223372036854775807 to 9223372036854775807, is not
+  served on a match, and `procedure.locate` matches no node of it and lists no entry.
 
-`procedure.evolve`, `procedure.revise` and `procedure.fork` would store those defaults
-over what the row holds, so each is refused with 422 `VALIDATION_FAILED`, reason
-`procedure_unreadable`, names the `fields` at fault (`revision`, `steps`, `tags`,
-`metadata`, `graph`) and writes nothing. A run count read as 0 refuses no write.
-`procedure.add` in the row's namespace, with a name whose key is the row's `memory_key`,
-writes the row again in Loom's shape.
+`procedure.evolve`, `procedure.revise` and `procedure.fork` over such a row are refused,
+whichever of the five fields it is (`revision`, `steps`, `tags`, `metadata`, `graph`), so
+no version is written over a row the reads serve by a default: each answers 422
+`VALIDATION_FAILED`, reason `procedure_unreadable`, names the `fields` at fault and
+writes nothing. The check of a correction plan's `procedure` item refuses such a row the
+same way ([corrections](../../architecture/corrections.md#checks-at-submission)). A run
+count read as 0 refuses no write. The row's writer writes it again in Loom's shape: with
+`procedure.add` when a name makes its key (`procedure_<slug of name>`), and with
+`memory.set` of the value otherwise. A row copied from outside Loom is written again by
+the import that copied it: `procedure.add` would store it as the caller's own text.
 
 ### Whose procedures a pack carries
 
@@ -344,7 +353,9 @@ candidate does. Field lists:
 - **A fork into another namespace is read as copied text.** Its row stores `imported`, or
   `external` for a source read as `external`, whatever class the source's row stores; a
   fork inside one namespace keeps a `derived`, `imported` or `external` class its source
-  is read by ([provenance](../provenance.md#copied-text-reaching-a-model)).
+  is read by. The fork's answer names the class its row stores in each of those cases, so
+  over MCP its `name` and `steps` are fenced as a later read of the copy fences them
+  ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - **A labelled namespace forks no procedure out.** With sign-in on, `procedure.fork` from a
   namespace with a [default label](../../architecture/labels.md#default-label) into another
   namespace is refused with 422 `VALIDATION_FAILED`, reason `source_labelled`: the fork

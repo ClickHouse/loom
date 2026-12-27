@@ -1128,3 +1128,119 @@ def test_a_rejected_topology_is_refused_and_names_its_revision_only_as_an_intege
         "item": "steps",
         **named,
     }
+
+
+def _procedure_row(**held: Any) -> SimpleNamespace:
+    """The row of `procedure_refund` a point read finds, written in Loom: a procedure
+    that serves `Ask` then `Refund` at revision 3 and holds `held` over that."""
+    value = {"graph": _graph("Ask", "Refund"), "steps": ["Ask", "Refund"], "revision": 3}
+    head = SimpleNamespace(found=True, agent="cli", user_id="-", session_id="-", sensitivity="")
+    head.memory_type, head.value, head.source_class = rules.PROCEDURE_TYPE, value | held, "asserted"
+    head.content_sha256 = SHA
+    return head
+
+
+# A graph whose model takes it and that holds a count past the bound of a graph's counts.
+_COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
+
+
+@pytest.mark.parametrize(
+    ("field", "held"),
+    [
+        ("revision", "three"),
+        ("steps", "Ask, then refund"),
+        ("tags", 7),
+        ("metadata", ["owner"]),
+        ("graph", "Ask, then refund"),
+        ("graph", _COUNT_PAST),
+    ],
+    ids=["revision", "steps", "tags", "metadata", "graph_refused", "graph_count_past_the_bound"],
+)
+def test_a_plan_over_a_procedure_held_in_another_shape_is_refused_when_it_is_checked(
+    monkeypatch: pytest.MonkeyPatch, field: str, held: Any
+) -> None:
+    """Fails when the check of a `procedure` item admits a plan over a row that holds
+    `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom writes,
+    which its accept then refuses, or fails on the row's graph with an internal error or
+    as a moved target. The check answers the 422 `procedure.revise` answers for the row,
+    with the fields at fault and the item's name."""
+    item = _procedure("steps", value=_graph("Ask", "Refund", "Log"))
+    item["target"]["graph_digest"] = plans.serving_digest(_procedure_row())
+
+    async def served(_: Any) -> SimpleNamespace:
+        return _procedure_row(**{field: held})
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", served)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(plans._target({"org": "o", "namespace": "ns"}, item))
+    assert refused.value.status_code == 422
+    assert refused.value.to_detail() == {
+        "code": "VALIDATION_FAILED",
+        "message": f"the stored procedure cannot be read: it holds `{field}` in another "
+        "shape than Loom writes",
+        "reason": "procedure_unreadable",
+        "fields": [field],
+        "item": "steps",
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "held", "default"),
+    [
+        ("revision", "three", 1),
+        ("steps", "Ask, then refund", []),
+        ("steps", [7, "Refund"], ["Refund"]),
+        ("graph", "Ask, then refund", {}),
+        ("graph", _COUNT_PAST, {}),
+    ],
+    ids=[
+        "revision",
+        "steps_string",
+        "steps_hold_a_number",
+        "graph_refused",
+        "graph_count_past_the_bound",
+    ],
+)
+def test_a_plan_read_serves_a_procedure_field_held_in_another_shape_by_its_default(
+    monkeypatch: pytest.MonkeyPatch, field: str, held: Any, default: Any
+) -> None:
+    """Fails when the read of a plan over a procedure whose row holds a field in another
+    shape than Loom writes fails with an internal error, or serves what it converted of
+    the field. `existing` reads the row as a procedure read does: revision 1, the strings
+    of a list of steps, and no graph, with the digest of an empty one, for a graph no read
+    serves; the rest of the row is served as it is, in the shape its wire model takes."""
+    from server.memory.domain.procedure_graph import ProcedureGraph, graph_digest
+
+    stored_item = _stored(_procedure("steps"))
+    head = _procedure_row(**{field: held})
+
+    async def get(_: Any) -> SimpleNamespace:
+        return head
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    current, changed = asyncio.run(plans._existing(row, stored_item))
+    assert current is not None and changed is True
+    written = {"graph": _graph("Ask", "Refund"), "steps": ["Ask", "Refund"], "revision": 3}
+    assert {name: current[name] for name in written} == written | {field: default}
+    readable = plans.serving_digest(_procedure_row())
+    assert current["digest"] == (graph_digest(ProcedureGraph()) if field == "graph" else readable)
+    assert CorrectionPlanExisting.model_validate(current).revision == current["revision"]
+
+
+def test_the_dry_run_of_a_revision_reads_the_row_s_steps_and_tags_as_the_revision_does() -> None:
+    """A procedure whose row holds null `tags` or `steps`, which refuses no write, is
+    judged with what `procedure.revise` writes over it: no tag beside `procedure`, and
+    the row's steps as none where the proposed graph has none. Fails when the dry run
+    fails on such a row with an internal error or judges a null in place of the steps."""
+    correction = {"org": "o", "namespace": "ns"}
+    head = _procedure_row(tags=None, steps=None)
+    item = _stored(_procedure("steps"))
+    write = plans._revision_write(correction, item, head)
+    assert (write.tags, write.dry_run) == (["procedure"], True)
+    assert write.value["steps"] == ["Check", "Refund"]
+    unnamed = _stored(_procedure("steps", value=_graph("", "")))
+    assert plans._revision_write(correction, unnamed, head).value["steps"] == []
+    kept = _procedure_row(tags=["refunds"])
+    write = plans._revision_write(correction, unnamed, kept)
+    assert (write.tags, write.value["steps"]) == (["procedure", "refunds"], ["Ask", "Refund"])

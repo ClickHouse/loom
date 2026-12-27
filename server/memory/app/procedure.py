@@ -45,7 +45,6 @@ from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import (
     COUNT_MAX,
-    MAX_NODES,
     GraphValidationError,
     ProcedureGraph,
     check_counts,
@@ -118,11 +117,18 @@ def _write_back_class(read_as: str) -> str | None:
 _REVISION_MAX = 2**32 - 1
 
 
-def _integer(held: Any, least: int, most: int, default: int) -> int:
-    """`held` where it is an integer from `least` to `most`, and `default` for anything
+def next_revision(revision: int) -> int:
+    """The revision a write stores after `revision`: the next number, and `revision`
+    itself at the largest the run ledger stores (`_REVISION_MAX`), so a revision a write
+    stores is one every read serves as the row holds it (`_revision`)."""
+    return min(_REVISION_MAX, revision + 1)
+
+
+def _integer(held: Any, least: int, most: int) -> int:
+    """`held` where it is an integer from `least` to `most`, and `least` for anything
     else. A boolean is no integer."""
     whole = isinstance(held, int) and not isinstance(held, bool)
-    return held if whole and least <= held <= most else default
+    return held if whole and least <= held <= most else least
 
 
 def _strings(held: Any) -> list[str]:
@@ -140,13 +146,13 @@ def _run_counts(stats: Any) -> dict[str, int]:
     it: an answer serves no other key a row holds there, and a count that is no integer
     from 0 to the largest a 64-bit integer holds (`COUNT_MAX`) as 0."""
     held = stats if isinstance(stats, dict) else {}
-    return {k: _integer(held.get(k), 0, COUNT_MAX, 0) for k in ("total", "ok")}
+    return {k: _integer(held.get(k), 0, COUNT_MAX) for k in ("total", "ok")}
 
 
 def _revision(value: dict[str, Any]) -> int:
     """The revision a procedure's `value` serves under: the integer it holds, from 1 to
     the largest the run ledger stores (`_REVISION_MAX`), and 1 for anything else."""
-    return _integer(value.get("revision"), 1, _REVISION_MAX, 1)
+    return _integer(value.get("revision"), 1, _REVISION_MAX)
 
 
 def _status_of(value: dict[str, Any], run_stats: dict[str, int]) -> ProcedureStatus:
@@ -248,12 +254,13 @@ def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
         return None
 
 
-def _unread_fields(value: dict[str, Any]) -> list[str]:
+def _unread_fields(value: dict[str, Any], walked: ProcedureGraph | None) -> list[str]:
     """The fields of a procedure's `value` a read serves by a default, because the row
     holds them in another shape than Loom writes: each of `revision`, `steps`, `tags` and
     `metadata` the row holds (null holds nothing) that its reader does not return as the
-    row holds it, and, where no graph can be walked (`_walked_graph`), the `graph` the row
-    holds or the `steps` of a row that holds none. Each field is named once."""
+    row holds it, and, where no graph can be walked (`walked`, as `_walked_graph` reads
+    the value, is none), the `graph` the row holds or the `steps` of a row that holds
+    none. Each field is named once."""
     reads: dict[str, Any] = {
         "revision": _revision(value),
         "steps": _strings(value.get("steps")),
@@ -266,7 +273,7 @@ def _unread_fields(value: dict[str, Any]) -> list[str]:
         if value.get(name) is not None and (type(value[name]), value[name]) != (type(read), read)
     ]
     unwalked = "graph" if value.get("graph") is not None else "steps"
-    if _walked_graph(value) is None and unwalked not in fields:
+    if walked is None and unwalked not in fields:
         fields.append(unwalked)
     return fields
 
@@ -274,24 +281,27 @@ def _unread_fields(value: dict[str, Any]) -> list[str]:
 def _unreadable(fields: list[str]) -> ValidationError:
     """The 422 `procedure_unreadable` of a write over a procedure whose row holds
     `fields` in another shape than Loom writes. It names the fields and repeats none of
-    the row's text. The step it names writes the row's key, which `procedure.add` makes
-    from the name it is sent and not from the name the row holds."""
+    the row's text. It names no next step, since none holds for every such row: a key no
+    name makes (`_procedure_memory_key`) is not one `procedure.add` writes, and a copied
+    row written again by `procedure.add` is stored as the caller's own text."""
     listed = ", ".join(f"`{name}`" for name in fields)
     return ValidationError(
-        f"the stored procedure cannot be read: it holds {listed} in another shape than "
-        "Loom writes; procedure.add in its namespace with a name whose key is this "
-        "`memory_key` writes it again",
+        f"the stored procedure cannot be read: it holds {listed} in another shape than Loom writes",
         reason="procedure_unreadable",
         fields=fields,
     )
 
 
-def refuse_unreadable(value: dict[str, Any]) -> None:
+def refuse_unreadable(value: dict[str, Any]) -> ProcedureGraph:
     """Refuse a write over a procedure's `value` that a read serves by a default
-    (`_unread_fields`): the version it writes would store the default over what the row
-    holds."""
-    if fields := _unread_fields(value):
+    (`_unread_fields`), whichever of the five fields it is, so no version is written over
+    a row the reads serve by a default. Answers the graph the write walks
+    (`_walked_graph`)."""
+    walked = _walked_graph(value)
+    fields = _unread_fields(value, walked)
+    if walked is None or fields:
         raise _unreadable(fields)
+    return walked
 
 
 def readable_graph(value: dict[str, Any]) -> ProcedureGraph:
@@ -877,10 +887,6 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
     graph = _walked_graph(value) or ProcedureGraph()
     at = input.at or (input.recent_path[-1] if input.recent_path else "")
     ctx = localize(graph, at, hops=input.hops, recent_path=list(input.recent_path))
-    # A stored graph can hold more nodes than a write through Loom accepts (`MAX_NODES`):
-    # an unmatched `at` is answered that many entry ids at most, here and in `rendered`,
-    # so the entry ids of a graph Loom accepted are never cut.
-    ctx = ctx.model_copy(update={"entry_nodes": ctx.entry_nodes[:MAX_NODES]})
     name = str(value.get("name", ""))
 
     notes: list[dict[str, Any]] = []

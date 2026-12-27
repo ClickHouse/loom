@@ -308,12 +308,17 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    whose key holds a row under that identity is 409 `key_holds_row`. A `revise` whose
    value is what the row holds is 422 `no_change`. A `procedure` item reads the
    procedure with sequential consistency. A key that holds no procedure, or one the
-   author cannot read, is 409 `target_not_found`. A procedure that serves a graph of
-   another digest is 409 `target_changed` with `current_digest`. The proposed graph is
-   held to the rules of `procedure.revise`: a graph they refuse is 422 with their text,
-   the graph the procedure serves is 422 `no_change`, and a topology the procedure's
-   evaluation rejected is 422 `rejected_topology`, naming the `revision` that rejected it
-   where the row holds that as an integer.
+   author cannot read, is 409 `target_not_found`. A procedure whose row holds
+   `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom writes
+   is 422 `procedure_unreadable` with the `fields` at fault, as `procedure.revise`
+   refuses it at the accept
+   ([procedures](../features/memory/procedures-and-learnings.md#a-stored-procedure-in-another-shape)).
+   A procedure that serves a graph of another digest is 409 `target_changed` with
+   `current_digest`. The proposed graph is held to the rules of `procedure.revise`: a
+   graph they refuse is 422 with their text, the graph the procedure serves is 422
+   `no_change`, and a topology the procedure's evaluation rejected is 422
+   `rejected_topology`, naming the `revision` that rejected it where the row holds that
+   as an integer.
    An accept never forces a rejected topology. A value that reads as a credential, a card or identity number or a stated PIN, and a
    `revise` of a row whose sensitivity is `high`, are 422 `sensitive_text`: a plan's
    value is served on each read of the correction with no audit of a sensitive read.
@@ -400,6 +405,7 @@ computed under the reader's token on each read and never stored.
 | `proposed_steps`                  | `procedure`: the steps a revision to the proposed graph serves, in order; empty for any other item                                                |
 | `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
 |                                   | `procedure`: the `graph` the procedure serves now, its `revision`, its `digest` and its `steps`                                                   |
+|                                   | `procedure`: a `revision`, `steps` or `graph` the row holds in another shape than Loom writes is served by its default, as a procedure read does  |
 | `target_changed`                  | `revise`: whether the row holds other content, or is no longer served; `add`: whether the key now holds a row; `null` when the row cannot be read |
 |                                   | `revise`: also `true` for a row of another type, of another `memory_id` at the key, or of `high` sensitivity                                      |
 |                                   | `revise`: `false` for a later version that holds the same content ([a row stored again](#a-row-stored-again))                                     |

@@ -28,11 +28,14 @@ from server.memory.app.procedure import (
     _run_counts,
     _strings,
     _write_back_class,
+    next_revision,
     readable_graph,
     refuse_unreadable,
     rejected_revisions,
 )
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
+from server.memory.domain.procedure_graph import COUNT_MAX
+from server.memory.domain.provenance import strictest_of
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 
 if TYPE_CHECKING:
@@ -168,7 +171,7 @@ def _apply_gate(
             r["gate"] = {"before": before.model_dump(), "after": after.model_dump()}
     # A new revision number so runs after the revert are not attributed to
     # either judged side.
-    _restore_accepted(value, current, pend, revisions, cur_rev + 1)
+    _restore_accepted(value, current, pend, revisions, next_revision(cur_rev))
     return verdict
 
 
@@ -322,7 +325,8 @@ MAX_AGENTS_TRACKED = 32
 
 
 def _fold_agent_stats(value: dict[str, Any], agents_ok: list[tuple[str, bool]]) -> None:
-    """Per-agent {total, ok} on the row, bounded. A procedure proven by one
+    """Per-agent {total, ok} on the row, bounded, each count up to `COUNT_MAX`
+    so that it stays one the reads serve. A procedure proven by one
     agent may fail for another (procedures over-specialise to the agent that
     learned them); match and locate report this for the caller."""
     by_agent = value.get("run_stats_by_agent")
@@ -335,7 +339,10 @@ def _fold_agent_stats(value: dict[str, Any], agents_ok: list[tuple[str, bool]]) 
         if a not in by_agent and len(by_agent) >= MAX_AGENTS_TRACKED:
             continue
         cur = _run_counts(by_agent.get(a))
-        by_agent[a] = {"total": cur["total"] + 1, "ok": cur["ok"] + (1 if ok else 0)}
+        by_agent[a] = {
+            "total": min(COUNT_MAX, cur["total"] + 1),
+            "ok": min(COUNT_MAX, cur["ok"] + (1 if ok else 0)),
+        }
     value["run_stats_by_agent"] = by_agent
 
 
@@ -650,11 +657,12 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         if graph_digest(current) == digest:
             raise ValidationError("proposed graph is identical to the current topology")
         cur_rev = _revision(value)
+        new_rev = next_revision(cur_rev)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
         if withdrawing is not None:
             _withdraw(value, current, withdrawing, revisions, cur_rev, input)
             out.update(
-                revision=cur_rev + 1,
+                revision=new_rev,
                 prior_revision=int(withdrawing["prior_revision"]),
                 steps=list(value["steps"]),
                 outcome="withdrawn",
@@ -678,7 +686,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         }
         revisions.append(
             {
-                "revision": cur_rev + 1,
+                "revision": new_rev,
                 "digest": digest,
                 "reason": input.reason,
                 "by": input.agent,
@@ -690,8 +698,8 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         value["graph"] = new_graph.model_dump()
         value["steps"] = live_steps(new_graph) or _strings(value.get("steps"))
         value["template"] = False  # must re-prove itself
-        value["revision"] = cur_rev + 1
-        out["revision"] = cur_rev + 1
+        value["revision"] = new_rev
+        out["revision"] = new_rev
         out["prior_revision"] = int(baseline["prior_revision"])
         out["steps"] = list(value["steps"])
         return value
@@ -733,7 +741,7 @@ def _withdraw(
         if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
             r["outcome"] = "withdrawn"
             r["withdrawn"] = {"reason": input.reason, "by": input.agent, "ts": _now_iso()}
-    _restore_accepted(value, current, pend, revisions, cur_rev + 1)
+    _restore_accepted(value, current, pend, revisions, next_revision(cur_rev))
 
 
 def _fresh_baseline(value: dict[str, Any], graph: dict[str, Any], cur_rev: int) -> dict[str, Any]:
@@ -802,9 +810,12 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     per-agent record and the `authored` status will then say. Lineage is kept
     in `forked_from`. The copy declares a copy's class across namespaces and, inside
     one, the class its source's row is read by where a request may declare it
-    (`_fork_class`). A source that holds a field in another shape than Loom writes is
-    refused (`refuse_unreadable`), and so is one with a default label
-    (`namespace_labels.refuse_labelled_source`): the copy would carry no label."""
+    (`_fork_class`); the answer names the class it declares, which every later read of
+    the copy names, and the class its source's row is read by where it declares none. A
+    source that holds a field in another shape than Loom writes is refused
+    (`refuse_unreadable`, which answers the graph the copy is made of), and so is one
+    with a default label (`namespace_labels.refuse_labelled_source`): the copy would
+    carry no label."""
     from server.auth import namespace_labels
     from server.memory.app.write import handle_memory_set
     from server.memory.domain.procedure_graph import graph_digest, reset_evidence
@@ -824,7 +835,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         input.memory_key,
     )
     source = read.value
-    refuse_unreadable(source)
+    src_graph = refuse_unreadable(source)
     name = (input.new_name or str(source.get("name") or "")).strip()
     if not name:
         raise ValidationError("source procedure has no name; pass new_name")
@@ -847,7 +858,6 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
             f"procedure {target_key!r} already exists in {input.namespace}; pass new_name"
         )
 
-    src_graph = readable_graph(source)
     graph = reset_evidence(src_graph)
     tags = [t for t in _strings(source.get("tags")) if t not in ("template", "mined", "forked")]
     forked_from = {
@@ -875,6 +885,8 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         "revision": 1,
         "forked_from": forked_from,
     }
+    crosses = (from_org, input.from_namespace) != (input.org, input.namespace)
+    declared = _fork_class(read.source_class, crosses)
     result = await handle_memory_set(
         MemorySetInput(
             org=input.org,
@@ -886,9 +898,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
             value=value,
             memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *value["tags"]],
-            source_class=_fork_class(
-                read.source_class, (from_org, input.from_namespace) != (input.org, input.namespace)
-            ),
+            source_class=declared,
         )
     )
     return ProcedureForkOutput(
@@ -897,5 +907,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         name=name,
         steps=list(value["steps"]),
         forked_from=forked_from,
-        source_class=read.source_class,
+        source_class=(
+            read.source_class if declared is None else strictest_of(read.source_class, declared)
+        ),
     )

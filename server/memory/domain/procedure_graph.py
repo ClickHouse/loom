@@ -213,14 +213,17 @@ def normalize_graph(raw: dict[str, object] | ProcedureGraph | None) -> Procedure
 
 def check_counts(graph: ProcedureGraph) -> None:
     """Refuse a graph that holds a number no answer serves: a node's run count or an
-    edge's weight that no 64-bit integer holds (`COUNT_MAX`, either side of 0) or that is
-    no finite number. A write refuses such a graph of a caller's as a read refuses a
+    edge's weight that is no finite number from -9223372036854775807 to
+    9223372036854775807 (`COUNT_MAX` either side of 0). A count of -2**63 is refused. A
+    weight is compared as the float it is, so 2.0**63 is refused and the largest float
+    below it is accepted. A write refuses such a graph of a caller's as a read refuses a
     stored one, so a graph a caller sends is one the reads serve."""
     counts: list[float] = [c for n in graph.nodes for c in (n.stats.runs, n.stats.ok, n.stats.fail)]
     counts += [w for e in graph.edges for w in (e.weight, e.ok_weight, e.fail_weight)]
     if not all(abs(c) <= COUNT_MAX for c in counts):
         raise GraphValidationError(
-            "a node's run count or an edge's weight is no finite number a 64-bit integer holds"
+            "a node's run count or an edge's weight is no finite number from "
+            f"-{COUNT_MAX} to {COUNT_MAX}"
         )
 
 
@@ -300,8 +303,10 @@ def merge_run(
       the traversal total, and `ok_weight` / `fail_weight` split it by the
       run's outcome so ranking can prefer transitions that were on successful
       runs (an edge that doesn't yet exist is created as a `dep` edge — the
-      agent demonstrated a transition the authored graph didn't have).
-    - Aggregate run_stats advance; the bounded trace log keeps the last N.
+      agent demonstrated a transition the authored graph didn't have). A graph
+      that holds `MAX_EDGES` edges gains none: the run counts on the edges it has.
+    - Aggregate run_stats advance, up to `COUNT_MAX` as a node's counts do; the
+      bounded trace log keeps the last N.
 
     Node ids on the path that don't exist in the graph are ignored (an agent
     may report a transient step loom doesn't model). Pure: returns new objects.
@@ -322,6 +327,8 @@ def merge_run(
             continue
         edge = edges.get((a, b))
         if edge is None:
+            if len(edges) >= MAX_EDGES:
+                continue
             edge = GraphEdge(src=a, dst=b, kind="dep", weight=0.0)
             edges[(a, b)] = edge
         edge.weight += 1.0
@@ -334,7 +341,9 @@ def merge_run(
         nodes=[nodes[n.id] for n in graph.nodes],
         edges=list(edges.values()),
     )
-    new_stats = RunStats(total=stats.total + 1, ok=stats.ok + (1 if trace.ok else 0))
+    new_stats = RunStats(
+        total=min(COUNT_MAX, stats.total + 1), ok=min(COUNT_MAX, stats.ok + int(trace.ok))
+    )
     new_runs = [*runs, trace][-MAX_RUNS_KEPT:]
     return new_graph, new_stats, new_runs
 
@@ -374,7 +383,14 @@ def localize(
     `recent_path` is the agent's trajectory window for this run (node ids or
     tool names). It marks transitions whose destination was already visited,
     counts revisits, and flags `looping` when the active node itself has been
-    visited before, listing the untaken `exits` from it."""
+    visited before, listing the untaken `exits` from it.
+
+    A stored graph can hold more nodes and edges than a write accepts, so the
+    context lists what a graph a write accepts can hold and no more: `MAX_NODES`
+    entry ids, `MAX_NODES` ids of the proven path, and `MAX_EDGES` transitions
+    over all the layers, the layer that reaches the bound cut there. That bounds
+    the `exits` and the rendered text with them, and cuts nothing of a graph a
+    write accepted."""
     hops = max(1, min(int(hops), 4))
     nodes = {n.id: n for n in graph.nodes}
     active = find_node(graph, at or "")
@@ -393,7 +409,7 @@ def localize(
             if e.dst in indeg:
                 indeg[e.dst] += 1
         entry = [i for i, d in indeg.items() if d == 0 and not nodes[i].dead_end]
-        return LocalContext(matched=False, entry_nodes=entry, revisits=revisits)
+        return LocalContext(matched=False, entry_nodes=entry[:MAX_NODES], revisits=revisits)
 
     spine = _greedy_from(graph, active.id)
     # The active node is in the window at least once when the caller passed
@@ -411,13 +427,14 @@ def localize(
     layers: list[list[LocalTransition]] = []
     frontier = [active.id]
     seen = {active.id}
+    room = MAX_EDGES
     for _ in range(hops):
         layer: list[LocalTransition] = []
         nxt: list[str] = []
         for src in frontier:
             for e in sorted(out_edges.get(src, []), key=lambda e: (-e.ok_weight, -e.weight, e.dst)):
                 dst = nodes.get(e.dst)
-                if dst is None or dst.dead_end:
+                if dst is None or dst.dead_end or len(layer) == room:
                     continue
                 layer.append(
                     LocalTransition(
@@ -443,8 +460,9 @@ def localize(
         if not layer:
             break
         layers.append(layer)
+        room -= len(layer)
         frontier = nxt
-        if not frontier:
+        if not frontier or not room:
             break
     exits: list[str] = []
     if looping and layers:
@@ -456,7 +474,7 @@ def localize(
         matched=True,
         active=active,
         hops=layers,
-        dominant_next=spine[1:],
+        dominant_next=spine[1 : MAX_NODES + 1],
         revisits=revisits,
         looping=looping,
         exits=exits,

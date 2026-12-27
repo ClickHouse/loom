@@ -6,13 +6,16 @@ anything that is no list, no metadata, and no graph on a match or an empty one o
 locate. `procedure.record_run` records its run against revision 1. A write over the row
 (`procedure.evolve`, `procedure.revise`, `procedure.fork` of it) answers 422 with
 `reason` `procedure_unreadable` and the `fields` at fault, each named once, and writes
-nothing: it would store the default over what the row holds. A graph that holds a count
-no 64-bit integer holds, or a weight that is no finite number, is read as one the graph's
+nothing, whichever of the five fields it is: no version is written over a row the reads
+serve by a default. A graph that holds a node's run count or an edge's weight that is no
+finite number from -9223372036854775807 to 9223372036854775807 is read as one the graph's
 model refuses, and `procedure.add` and `procedure.revise` refuse one a caller sends. A
 run count that is no integer from 0 to the largest a 64-bit integer holds is read as 0 on
-every op, and a write goes on. A never-run row stays a candidate where its `tags` name
-`mined` in a string or an object. An unmatched `procedure.locate` lists no more entry ids
-than a graph Loom accepts holds nodes."""
+every op, and a write goes on. A count or a revision a write stores is one the reads
+serve: a fold keeps a count at the largest, and a revision opened, withdrawn or reverted
+keeps the largest number. A never-run row stays a candidate where its `tags` name `mined`
+in a string or an object. `procedure.locate` lists no more entry ids than a graph Loom
+accepts holds nodes, and no more transitions than it holds edges."""
 
 from __future__ import annotations
 
@@ -46,7 +49,7 @@ from server.memory.app.procedure_evolve import (
     handle_procedure_fork,
     handle_procedure_revise,
 )
-from server.memory.domain.procedure_graph import MAX_NODES
+from server.memory.domain.procedure_graph import COUNT_MAX, MAX_EDGES, MAX_NODES
 from tests.unit.test_procedure_fork import _auth, _wire
 from tests.unit.test_procedure_reads_name_their_class import (
     _REVISED,
@@ -58,8 +61,10 @@ from tests.unit.test_procedure_reads_name_their_class import (
     _stub_rows,
 )
 
-# A count no 64-bit integer holds, which no float holds either.
+# A count past the bound of a graph's counts, which no float holds either.
 _PAST = 10**400
+# The largest revision the run ledger's column stores, and so the largest a read serves.
+_LAST_REVISION = 2**32 - 1
 # A transition whose weight is no finite number, as a stored `1e999` is read.
 _NOT_FINITE = {"src": "t", "dst": "t", "weight": float("inf")}
 # Each field a row can hold in another shape than Loom writes: the field, what the row
@@ -242,6 +247,22 @@ def test_an_unmatched_locate_lists_no_more_entry_ids_than_a_graph_loom_accepts_h
     assert out.rendered.count("[") == MAX_NODES and "[e0], [e1]" in out.rendered
 
 
+def test_a_locate_lists_no_more_transitions_than_a_graph_loom_accepts_holds_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored graph of more edges than a write through Loom accepts, all of them out of
+    the node the agent is at, which it visits again: `hops` holds the first `MAX_EDGES`
+    transitions, and `exits` and the `rendered` text no more."""
+    fan = MAX_EDGES + 9
+    nodes = [{"id": "hub"}, *({"id": f"n{i}"} for i in range(fan))]
+    edges = [{"src": "hub", "dst": f"n{i}"} for i in range(fan)]
+    _stub_row(monkeypatch, "imported", graph={"nodes": nodes, "edges": edges})
+    out = _locate(at="hub", recent_path=["hub", "hub"])
+    assert out.matched and [len(layer) for layer in out.hops] == [MAX_EDGES]
+    assert out.looping and len(out.exits) == MAX_EDGES
+    assert out.rendered.count("\n- [") == MAX_EDGES
+
+
 @pytest.mark.parametrize(
     ("held", "recorded"),
     [("three", 1), (2**32, 1), (True, 1), (0, 1), (7, 7)],
@@ -306,6 +327,8 @@ def test_a_write_over_a_row_that_holds_a_field_in_another_shape_is_refused(
     assert refused.value.extra == {"reason": "procedure_unreadable", "fields": [field]}
     said = str(refused.value)
     assert "cannot be read" in said and f"`{field}`" in said and SAID not in said
+    # No step holds for every such row, so the refusal names none.
+    assert said.endswith("in another shape than Loom writes")
     assert sets == []
 
 
@@ -338,9 +361,9 @@ def test_a_write_refuses_a_caller_s_graph_that_no_read_would_serve(
     monkeypatch: pytest.MonkeyPatch, write: str, held: dict[str, Any]
 ) -> None:
     """`procedure.add` and `procedure.revise` answer 422 for a graph of the caller's
-    that holds a count no 64-bit integer holds or a weight that is no finite number, as
-    a read refuses a stored one, and write nothing: the graph a write stores of a
-    caller's is one the reads serve."""
+    that holds a count past the bound or a weight that is no finite number, as a read
+    refuses a stored one, and write nothing: the graph a write stores of a caller's is
+    one the reads serve."""
     node = {"id": "s", **{k: v for k, v in held.items() if k == "stats"}}
     edge = {"src": "s", "dst": "d", **{k: v for k, v in held.items() if k != "stats"}}
     graph = {"nodes": [node, {"id": "d"}], "edges": [edge]}
@@ -356,7 +379,7 @@ def test_a_write_refuses_a_caller_s_graph_that_no_read_would_serve(
     with pytest.raises(ValidationError, match="invalid procedure graph") as refused:
         asyncio.run(call)
     assert refused.value.status_code == 422
-    assert "no finite number a 64-bit integer holds" in str(refused.value)
+    assert f"no finite number from -{COUNT_MAX} to {COUNT_MAX}" in str(refused.value)
     assert sets == []
 
 
@@ -374,3 +397,73 @@ def test_a_write_reads_a_run_count_no_64_bit_integer_holds_as_0_and_goes_on(
         assert out.run_stats == _NO_RUNS
     if write == "fork":
         assert out.forked_from["run_stats"] == _NO_RUNS == written.value["forked_from"]["run_stats"]
+
+
+def test_an_evolve_keeps_the_run_counts_it_stores_at_the_largest_the_reads_serve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row whose run counts, the reporting agent's among them, are the largest the
+    reads serve keeps them over one more run: the version an evolve stores holds counts
+    every read serves. Fails when the fold adds past the bound, which stores counts the
+    reads serve as 0."""
+    most = {"total": COUNT_MAX, "ok": COUNT_MAX}
+    sets = _stub_row(monkeypatch, "asserted", run_stats=most, run_stats_by_agent={"coder": most})
+
+    async def _one_run(**_k: Any) -> list[dict[str, Any]]:
+        run = {"path": ["s", "t", "d"], "ok": True, "note": "", "agent": "coder"}
+        return [run | {"ts": "2026-05-17 12:00:00.000"}]
+
+    monkeypatch.setattr(procedure_ledger, "unfolded", _one_run)
+    asked = ProcedureEvolveInput(org="o", namespace="ns", memory_key=KEY)
+    out = asyncio.run(handle_procedure_evolve(asked))
+    (written,) = sets
+    assert out.folded_runs == 1
+    assert out.run_stats == most == written.value["run_stats"]
+    assert written.value["run_stats_by_agent"] == {"coder": most}
+
+
+# The accepted graph a revision under test is judged against, as the row keeps it.
+_UNDER_TEST = {"prior_revision": 7, "graph": _REVISED, "steps": ["start"]}
+
+
+@pytest.mark.parametrize("outcome", ["opened", "withdrawn"])
+def test_a_revise_stores_no_revision_past_the_largest_the_reads_serve(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """A row at the largest revision the run ledger stores keeps that number over a
+    revision opened and over one withdrawn: the version stores a revision every read
+    serves as the row holds it. Fails when the write stores the next number, which a
+    read serves as 1 and every later write refuses."""
+    held: dict[str, Any] = {"revision": _LAST_REVISION}
+    if outcome == "withdrawn":
+        held["pending_revision"] = _UNDER_TEST
+    sets = _stub_row(monkeypatch, "asserted", **held)
+    asked = ProcedureReviseInput(org="o", namespace="ns", memory_key=KEY, graph=_REVISED)
+    out = asyncio.run(handle_procedure_revise(asked))
+    (written,) = sets
+    assert out.outcome == outcome
+    assert out.revision == _LAST_REVISION == written.value["revision"]
+
+
+def test_a_revert_stores_no_revision_past_the_largest_the_reads_serve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An evolve whose gate reverts the revision under test serves the accepted graph
+    under the same number where the row is at the largest revision the ledger stores."""
+    held = {"revision": _LAST_REVISION, "pending_revision": _UNDER_TEST}
+    sets = _stub_row(monkeypatch, "asserted", **held)
+    _no_unfolded_runs(monkeypatch)
+
+    async def _by_revision(**_k: Any) -> dict[int, tuple[int, int]]:
+        return {7: (10, 10), _LAST_REVISION: (10, 0)}
+
+    async def _no_costs(**_k: Any) -> dict[int, dict[str, float]]:
+        return {}
+
+    monkeypatch.setattr(procedure_ledger, "stats_by_revision", _by_revision)
+    monkeypatch.setattr(procedure_ledger, "cost_by_revision", _no_costs)
+    asked = ProcedureEvolveInput(org="o", namespace="ns", memory_key=KEY, gate_mode="margin")
+    out = asyncio.run(handle_procedure_evolve(asked))
+    (written,) = sets
+    assert out.gate == "revert"
+    assert out.revision == _LAST_REVISION == written.value["revision"]
