@@ -2519,9 +2519,11 @@ question with the names and body openings of up to 40 ranked units. A competing
 file within one word of the leading score keeps the model call. Separate reports,
 constrained searches and questions with signs of a failure also keep that call.
 
-A source pick puts its two supporting definitions first and records
-their count in `retrieval_work.source_picks`. It carries no model confidence or
-cause. Page size does not set the number chosen. For this option the memo and
+A source pick puts its two supporting definitions first in the unit ranking
+for a single namespace. It skips files the prompt hook hides and carries no
+model confidence or cause. `retrieval_work.source_picks` counts the definitions
+chosen before pagination. A later page, a file preview or a combined search can
+show different units. For this option the memo and
 cursor distinguish the exact query text, since a line break can introduce a
 second request.
 

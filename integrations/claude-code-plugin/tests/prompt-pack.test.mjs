@@ -1155,6 +1155,10 @@ test("only automatic single-line searches let the server pick from matching sour
   const res = { results: all, retrieval_risk: "low", retrieval_work: { source_picks: 2 } };
   const send = (answer) => pointerBlock(body, answer, query).pointers;
   assert.deepEqual(send(res), [first, second]);
+  for (const path of ["release/package_upload.py", "src/test-data/client.py"]) {
+    const hidden = [{ ...first, path }, { ...second, path }, third];
+    assert.deepEqual(send({ ...res, results: hidden }), [third]);
+  }
   assert.deepEqual(send({ ...res, retrieval_risk: "medium" }), []);
   assert.deepEqual(send({ ...res, pick_confidence: "low" }), []);
   assert.deepEqual(send({ ...res, pick_confidence: "high" }), all);

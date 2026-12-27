@@ -971,7 +971,14 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   const n = res?.retrieval_work?.source_picks;
   if (!word && body?.allow_source_pick === true && n === 2) {
     const head = res.results?.slice(0, n);
-    if (head?.length && head.every((unit) => unit.path === head[0].path)) res = { ...res, results: head };
+    // Keep the rest of the page if the hook hides both definitions.
+    if (
+      head?.length &&
+      head.every((unit) => unit.path === head[0].path) &&
+      head.some((unit) => isPlace(unit, { tests: false, docs: false }, prompt, false))
+    ) {
+      res = { ...res, results: head };
+    }
   }
   const pointers =
     accept(res, minConfidence, picked) && word !== "low"

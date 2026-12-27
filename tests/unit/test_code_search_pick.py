@@ -119,6 +119,41 @@ def test_one_source_match_and_its_other_chunks_still_need_the_model() -> None:
         assert "source_picks" not in result.retrieval_work
 
 
+@pytest.mark.parametrize(
+    "path",
+    (
+        "src/test-data/upload.py",
+        "src/test_data/upload.py",
+        "tests/test_upload.py",
+        "src/spec/upload.py",
+        "src/upload-test.js",
+        "src/upload.spec.ts",
+        "src/UploadTests.java",
+        "release/package_upload.py",
+        "extern/upload.py",
+        "lib/external/dependency/upload.cc",
+        "src/migrations/001_upload.py",
+        "setup.py",
+        "noxfile.py",
+        "fabfile.py",
+        "pyproject.toml",
+        "docs/readme",
+    ),
+)
+def test_source_pick_keeps_the_model_for_places_the_prompt_hook_hides(path: str) -> None:
+    rows = tuple(
+        {**row, "path": path} if row["path"] == "src/a.py" else row for row in ChunkRepo.rows
+    )
+    model = _picks(3, confidence="medium")
+    with patch.object(ChunkRepo, "rows", rows):
+        result = _search(
+            model, _LOCATE, top_k=3, rerank_endpoint="builtin:pick", allow_source_pick=True
+        )
+    assert len(model.calls) == 1
+    assert "source_picks" not in result.retrieval_work
+    assert result.pick_confidence == "medium"
+
+
 def test_source_pick_keeps_the_servers_disabled_pick_order() -> None:
     plain = _search(_picks(), _LOCATE, top_k=3, rerank_endpoint="")
     model = _picks(3)

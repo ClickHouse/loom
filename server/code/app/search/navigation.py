@@ -30,6 +30,16 @@ _COMMON = _QUERY_STOPWORDS | frozenset(
     "method function through only show type implementation ask find same "
     "but any them other classes given".split()
 )
+# A preview can surface files the prompt hook hides. Keep its test and
+# non-source exclusions here so both definitions can reach the caller.
+_HIDDEN_PATH = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
+    r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
+    r"|(?:^|/)(?:(?i:readme)|migrations/\d[^/]*\.py"
+    r"|external/[^/]+/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$"
+    r"|^(?:(?:extern|release)/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)",
+    re.ASCII,
+)
 _HEAD = 40  # not a setting: bound the text inspected before deciding on the model call
 _BODY_CHARS = 2200  # not a setting: bound matching even on a large definition
 
@@ -59,7 +69,10 @@ def source_picks(query: str, ranked: list[CodeUnit]) -> list[CodeUnit]:
     name. Subtract log(rank) so a weak match deep in the pool needs more
     evidence. Require a margin of one word over every competing file.
     """
-    if not ranked or not _location(query) or not preview_source_path(ranked[0].path):
+    if not ranked or not _location(query):
+        return []
+    path = ranked[0].path
+    if not path or not preview_source_path(path) or _HIDDEN_PATH.search(path):
         return []
     terms = frozenset(w for w in code_tokens(query) if len(w) >= 3 and w not in _COMMON)
     if len(terms) < 4:
