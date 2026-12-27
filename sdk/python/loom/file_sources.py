@@ -37,6 +37,7 @@ from loom.file_selection import (
     repository_path,
 )
 from loom.file_topics import Topic
+from loom.file_validators import Validation, validation_paths, validator_checks
 from loom.pointers import (
     _DEFINITION_SOURCE,
     _LANE_SOURCE,
@@ -353,7 +354,11 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
         return True
-    return _can_use_single(query, paths, catalog) or delegated_error(catalog, query) is not None
+    return (
+        _can_use_single(query, paths, catalog)
+        or delegated_error(catalog, query) is not None
+        or bool(validation_paths(catalog, query))
+    )
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
@@ -543,6 +548,8 @@ def source_catalog(
     weights = {w: log((count + 1) / (n + 0.5)) for w, n in frequency.items()}
     unique = frozenset(w for w, n in frequency.items() if n == 1)
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
+    python_files = verified if python_only else {}
+    validators, trees = validator_checks(catalog, python_files)
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),
@@ -553,11 +560,12 @@ def source_catalog(
         _errors=MappingProxyType(errors),
         _interfaces=MappingProxyType(interfaces),
         _orders=MappingProxyType(orders),
-        _copies=MappingProxyType(returned_copies(verified if python_only else {}, names)),
+        _copies=MappingProxyType(returned_copies(python_files, names, trees)),
         _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
         _limits=_limit_terms(catalog, verified),
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
+        _validators=MappingProxyType(validators),
     )
 
 
@@ -748,6 +756,7 @@ class SourceCatalog:
     _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
+    _validators: Mapping[Link, Validation] = field(repr=False)
     _bounds: Mapping[bytes, str] = field(repr=False)
     _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
 
@@ -1027,7 +1036,7 @@ class SourceCatalog:
         return paths
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Use the original catalog first, then check the local source evidence."""
+        """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
         query = query.strip()
@@ -1062,6 +1071,8 @@ class SourceCatalog:
                 self._orders[site].intersection(_terms(operand)) for operand in operands
             ):
                 return _locations(query, (site.path,))
+        if self._validators:
+            return validation_paths(self.catalog, query, self._validators)
         return ()
 
     def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:
