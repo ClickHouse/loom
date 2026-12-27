@@ -1966,13 +1966,13 @@ search's plan: a links scope is the addressed namespace and the fan-out, where a
 plan binds the namespaces searched. The terms carry those plans, and every search run
 that takes the terms continues them before its first read (`ReadPlan.follow`, from
 `knowledge_search._reading` and `parked_reads.written_since`). Where one of them failed
-or could not be read, a link that a mirrored copy asserts or ends at counts for neither
-filter, and the search's plan, when it reads mirrors, is failed as a failed candidate
-read fails it: it serves and counts no mirrored copy, names no count of what the per-item
-scope leaves out and adds no entry to `degraded`, and the facet counts' leg reads
-`sources_unread`, as under any failed plan. The asks of the search's plan wait what the
-filters' plans left of `knowledge_live_search_timeout_s`: its waited time starts at the
-sum of theirs.
+or could not be read, it admits no mirrored copy from then on, so a link counts for
+neither filter where a copy that asserts it or that it ends at is checked after that, and
+the search's plan, when it reads mirrors, is failed as a failed candidate read fails it:
+it serves and counts no mirrored copy, names no count of what the per-item scope leaves
+out and adds no entry to `degraded`, and the facet counts' leg reads `sources_unread`, as
+under any failed plan. The asks of the search's plan wait what the filters' plans left of
+`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
 
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters

@@ -1090,11 +1090,15 @@ async def test_a_listing_reads_as_unknown_where_the_plan_of_its_link_filter_fail
 ) -> None:
     """A listing whose namespace wrote nothing since its first page, under link filters
     whose plan failed, and a mirror pass that would answer one copy: the listing reads
-    as unknown, which `degraded` names."""
+    as unknown, which `degraded` names, and its plan is failed before its first read,
+    that of the namespace's own documents."""
     from server.knowledge.app.link_filters import LinkFilterTerms
+
+    failed_at_read: list[bool] = []
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+            failed_at_read.append(read.failed)
             return []
 
     async def where(query: Any, ch: Any) -> tuple[list[str], dict[str, Any]]:
@@ -1112,6 +1116,7 @@ async def test_a_listing_reads_as_unknown_where_the_plan_of_its_link_filter_fail
     with degradations.scoped() as notes:
         assert await parked_reads.written_since(request, read, LISTED) is None
     assert notes == ["search.query: set_changed_unread (mirror_unread)"]
+    assert failed_at_read == [True]
 
 
 def test_the_mirror_pass_reads_only_copies_written_after_the_listing() -> None:
