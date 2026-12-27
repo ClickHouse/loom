@@ -538,10 +538,10 @@ class GraphStatsMixin(CodeRepoBase):
     ) -> int:
         """Copy the namespace's precomputed risk rows computed after `since` and before
         `before`, `computed_at` set to `at` and every other column as stored: the weekly
-        leg's write for rows whose inputs have not moved. Each copy's version is one above its row's, so a row a
-        build writes meanwhile, on the clock, still wins. Returns the rows written. The
-        window is filtered in the inner query: a REPLACE alias would shadow
-        `computed_at` in its own WHERE."""
+        leg's write for rows whose inputs have not moved. Each copy's version is one above
+        its row's, so a row a build writes meanwhile, on the clock, still wins. Returns the
+        rows written. The window is filtered in the inner query: a REPLACE alias would
+        shadow `computed_at` in its own WHERE."""
         with _fenced():
             return await self._ch.execute(
                 """
