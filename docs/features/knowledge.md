@@ -1713,7 +1713,7 @@ assigned source. Every other caller gets none of the three keys:
   the list older than the source's lag and sent nothing of the document (`acl_stale` in
   its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists,
-  took no files or composed no issue threads.
+  took no files or composed no issue or email threads.
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both
 `access_missing` and `access_stale`: once that list passes the bound, the copy is
@@ -1924,8 +1924,8 @@ the setting at 1 holds nothing.
 
 | Field               | Meaning                                                                                                                       |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `sync.absent_held`  | The number of copies the last full listing no longer named and Loom did not retire.                                           |
-| `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
+| `sync.absent_held`  | The number of documents the last full listing no longer named and Loom did not retire.                                        |
+| `sync.copies`       | The number of documents the source held when that count was taken, an email thread once; 0 when nothing is held.              |
 | `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
 
 Every full turn whose listing completes, names at least one document and whose worker
@@ -2552,7 +2552,7 @@ Changing the option leaves stored quotes in place until the source rewrites the 
 A sync that skips an unchanged item makes no page requests. If the source sends a new
 revision with the same text and tags, a single upload can keep the existing chunks and
 quotes. A batch rewrites the item and fetches its links under the current option,
-except an issue thread, which it keeps as a single upload does.
+except an issue or email thread, which it keeps as a single upload does.
 With the option off, or its link gone, the rewritten item has no quote from that link.
 In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
 under the same heading. Only the imported item carries `synced_from`.
@@ -3619,7 +3619,9 @@ hit and `knowledge.get` show it, so nobody types an upstream id. `--id` repeats;
 takes the addresses in `add`, and `remove` for the ones to let back in, 1 to 100 over
 both. `excluded` is the size of the list after the call (0 for a mirrored source, whose
 list is withheld as `list` withholds it) and `retired` the addresses of the copies this
-call retired. An address in `add` that is neither a live copy of this
+call retired. An email thread written in parts is one document: the address of any of
+its parts lists the thread at its first part's address and retires every part. An
+address in `add` that is neither a live copy of this
 source nor on its list already is refused with 422 (`detail.reason` `not_a_copy`),
 which names it, and nothing is written.
 
@@ -3833,6 +3835,20 @@ The same rule decides what an entry names of a Slack source's channels, which te
 the copies as the copies themselves do: a channel only some readers may read shows only
 to them, by name alone to an admin it does not admit, and to nobody else
 ([channels per viewer](#channels-per-viewer)).
+
+A mirrored source's `disclosure` control says who may publish a memory drawn from its
+items to readers the items' lists do not admit
+([disclosure](../architecture/labels.md#disclosure)): `declassify_role`, the default, lets
+a person who holds the declassify role on the collection and is on every item's list
+publish it from the dashboard after a preview, and `off` lets nobody. A namespace admin
+sets it with `knowledge.source.update` and `disclosure`, sent with no other change, over
+HTTP only, and in the dashboard from the source's Access section; a namespace source,
+whose items carry no list, refuses it 422. Turning it off is journalled as a restrictive
+change before it is stored, and a refused record refuses the change. Turning it back on is
+journalled as a widening one after, and a refused record leaves it on and is named in
+`degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does
+not read it.
+`knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`.
 
 ### Org-wide and link-shared copies in search
 
@@ -8304,6 +8320,73 @@ Two requests are refused with 422, each message naming what to send:
 | ------------------------ | ---------------------------- | --------------------------------------- |
 | `GLOSSARY_NEEDS_LEXICAL` | `search_mode` is `semantic`. | `search_mode: "hybrid"` or `"lexical"`. |
 | `GLOSSARY_ORDER_RECENT`  | `order` is `recent`.         | `order: "relevance"`, or no `glossary`. |
+
+### Citation prior
+
+`citation_prior`, from 0 to 1, reorders the hits a search serves by how many distinct
+callers cited each hit's document within the read receipts' retention: in a
+`knowledge.citations.check` that answered `found`, in an assistant answer whose quote was
+found, or in a person's `correct` or `partly_correct` label
+([citation credits](../architecture/read-receipts.md#citation-credits)).
+The default, 0, reads no credit and serves the order exactly as without the field.
+`search.query` takes the same field for its knowledge section
+([unified search](./unified-search.md#citation-prior)).
+
+```bash
+loom call knowledge.search query="how long are read receipts kept" citation_prior:=0.5
+```
+
+**What it counts.** Credits of the hit's document (its namespace and `source_uri`) in the
+caller's org, written within `retention_read_receipts_days`. A person's own credential
+counts once, whatever user its rows name; a service account counts once per user its
+credential vouches for, and once for all the users it only named, so one token that names
+many users counts once. One citer who checks a document many times counts once.
+A credit in a namespace the hit is not in, or in another org, moves nothing.
+
+**Only the served hits.** The prior runs after every step that drops a hit (the filters,
+the similarity floor, the page cut, the glossary), so it adds no hit and drops none, and a
+document no search serves is never counted. Each hit is weighed by its place in its run
+(the consecutive hits of one block the served order keeps whole, with no hit that keeps
+its place between them, below), as fusion weighs a rank, `1 / (k + place)` with fusion's
+`k` (`search_fusion_rrf_k`, 60 by default), multiplied by `1 + citation_prior × c / c_max`,
+where `c` is its citers and `c_max` the most citers of a hit being reordered. The place
+follows the served order whatever ordered it, a reranker included; consecutive hits of
+equal score (the reranker's when it scored them) share one place, and the hits a reranker
+ordered without a score share none. A hit with no citer keeps its weight, so a cited hit
+passes it only when the factor lifts it above: at `citation_prior: 0.1`, the most cited
+hit at place 10 of its run passes the six above it. Between equal weights the more cited
+hit comes first, then the served order.
+
+**Hits that keep their place.** A glossary passage, a noise section, a hit an open mark
+ranked lower, and a hit a live document replaces stay at their slots, and no hit moves
+across them: the others reorder only within the runs between them, so a hit close to the
+query stays above a noise section, and the hits a mark moved a hit below stay above it.
+The hits that hold the request's literal and the hits that do not never trade places, and
+under `machine_authored: demote` (the default, and always on `search.query`) a passage
+bots or agents wrote stays below the others, however often it was cited.
+
+**What the answer says.** A cited hit the prior weighed gains `citation_prior` at the end
+of `matched_by` ([match kinds](../reference/read-envelope.md#evidence-fields)); no answer
+carries a credit or a count. When the credits cannot be read, the served order stands and
+`degraded` names `citation_prior: order_kept (<error type>)`. The read is bounded by the
+time the search has left: on `knowledge.search`, what is left of the op's latency budget
+less 0.05 s, and never under 0.1 s; on `search.query`, what is left of the search's
+deadline. Past the bound the order stands too, noted
+`citation_prior: order_kept (TimeoutError)`. The field is not in the MCP tool listing; a
+call that sends it is served, and a build that does not know it names it in
+`ignored_args`, on which the SDKs raise their not-applied error.
+
+Two requests are refused with 422:
+
+| Code                    | The request                                              |
+| ----------------------- | -------------------------------------------------------- |
+| `VALIDATION_FAILED`     | `order` is `recent`: the prior reorders by relevance.    |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` is set: the prior reads today's citations. |
+
+The default stays 0 until a document sweep shows the prior raises hit@10 with a paired
+lower bound above 0, on every question and on the questions whose gold document a run that
+did not ask them cited too
+([the citation prior's default](../benchmarks/methodology.md#the-citation-priors-default)).
 
 ## Reading a document
 

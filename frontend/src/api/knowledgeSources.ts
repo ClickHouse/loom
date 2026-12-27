@@ -145,6 +145,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  pages the links of the source's items are quoted from, each limit (null takes the
    *  deployment's) and the key patterns; `{hosts: []}` turns it off. */
   unfurl?: KnowledgeSourceUnfurlChange;
+  /** A namespace admin's disclosure setting, sent with no other change: whether a holder
+   *  of the declassify role may publish rows drawn from the source's items. */
+  disclosure?: SourceDisclosure;
 }
 
 export interface KnowledgeSourceUnfurlChange {
@@ -154,6 +157,10 @@ export interface KnowledgeSourceUnfurlChange {
   max_chars?: number | null;
   key_patterns?: string[];
 }
+
+/** Who may publish rows drawn from a source's items past their lists: a holder of the
+ *  collection's declassify role, or nobody. */
+export type SourceDisclosure = "declassify_role" | "off";
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
  *  deployment default. */

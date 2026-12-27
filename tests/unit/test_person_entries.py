@@ -13,7 +13,13 @@ import pytest
 from server.auth import aliases, authz, context, namespace_labels, reach
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthorizationClaims
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
+from server.auth.namespace_labels import (
+    ItemSetsRead,
+    NamespaceLabelFacts,
+    ShadowSet,
+    ShadowSets,
+    _OrgState,
+)
 from server.core import label_scope
 from server.core.label_scope import AdmitContext, LabelScope
 from server.settings import settings
@@ -271,9 +277,11 @@ async def test_a_kept_set_read_on_the_readers_own_rows_alone_names_its_kept_entr
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
         return {s: ShadowSets((kept_set,)) if s == "c~derived" else ShadowSets() for s in shadows}
 
-    async def per_item_sets(org: str, entered: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    async def per_item_sets(
+        org: str, entered: Any, *, with_items: bool
+    ) -> tuple[dict[str, Any], dict[str, Any], ItemSetsRead]:
         own = frozenset(s.label_set_id for s in entered.get("c~derived", ()))
-        return {}, {"c~derived": own} if own else {}
+        return {}, {"c~derived": own} if own else {}, ItemSetsRead()
 
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "_per_item_sets", per_item_sets)

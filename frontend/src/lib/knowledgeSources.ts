@@ -92,12 +92,12 @@ export interface KnowledgeSourceSync {
   /** The share of written documents the notifications' syncs wrote, 0 to 1; null until one
    *  wrote any and for anyone but a namespace admin, absent from an older server. */
   hint_share?: number | null;
-  /** Only on an assigned source: how many copies its last full listing no longer named
-   *  and did not retire, because they were more than the share one turn may retire; 0
-   *  when none is held. Absent from an older server. */
+  /** Only on an assigned source: how many documents its last full listing no longer
+   *  named and did not retire, because they were more than the share one turn may retire;
+   *  0 when none is held. Absent from an older server. */
   absent_held?: number;
-  /** With `absent_held` above 0: the copies the source held when that listing was
-   *  measured; 0 otherwise. Absent from an older server. */
+  /** With `absent_held` above 0: the documents the source held when that listing was
+   *  measured, an email thread once; 0 otherwise. Absent from an older server. */
   copies?: number;
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
@@ -906,6 +906,8 @@ export interface KnowledgeSource {
    *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
    *  absent otherwise. */
   exclude_authors?: string[] | null;
+  /** Who may publish rows drawn from the source's items; absent from an older server. */
+  disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -3129,7 +3131,7 @@ export const RETIREMENT_HELD = "Retirement held";
  *  (`sync.profile_changed`). */
 export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
 
-/** What an assigned source's row says while a retirement is held: how many copies its
+/** What an assigned source's row says while a retirement is held: how many documents its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
 export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "copies">): string {
@@ -5876,6 +5878,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   tier: "the environment tier",
   tier_override_reason: "the tier override reason",
   unfurl: "the unfurl setting",
+  disclosure: "the disclosure setting",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`

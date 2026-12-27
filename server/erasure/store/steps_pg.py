@@ -94,7 +94,15 @@ import contextvars
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, NamedTuple
@@ -122,9 +130,10 @@ from server.core.ch_params import chunks, none_of
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.label_scope import WRITER_IDENTITY_PATTERN
-from server.core.principals import personal_name
+from server.core.principals import UNMAPPED, USER, personal_name
 from server.core.set_ids import pg_int64
 from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
+from server.erasure.domain.person_hash import hash_prefix
 from server.erasure.domain.person_keys import person_keys
 from server.erasure.domain.scopes import (
     ERASED,
@@ -135,6 +144,7 @@ from server.erasure.domain.scopes import (
     WRITER,
     parse_session_scope,
 )
+from server.erasure.domain.speaker_match import run_read_is_persons
 from server.erasure.store import memory_names, pg_spellings
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import (
@@ -143,6 +153,7 @@ from server.erasure.store.predicates import (
     ERASED_SAVED,
     ERASED_SAVED_EMBEDDINGS,
     RESOLVER_ERASED,
+    RUN_ROW_KINDS,
     label_actors,
     pg_names_user,
     resolver_pattern,
@@ -1858,6 +1869,211 @@ async def delete_pg_run_read_items_by_session(org: str, namespace: str, session_
     if pg.unstorable((org, namespace, session_id)):
         return 0
     return await _erase_session_pages(org, _DELETE_RUN_READ_ITEMS, namespace, session_id)
+
+
+# A person erasure's runs' reads and their item entries (`speaker.pg_reads`), as
+# `predicates.SPEAKER_RUN_READ_SQL` takes them in ClickHouse: in the namespaces $2, a row
+# that names no namespace read by the one its request named as its own
+# (`predicates.RUN_READ_NS_IN`), whose `subjects` hold one of $3, the person's spellings
+# and each as the person's end-user principal `user:<s>` names them (lower-cased, as
+# `subjects` is stamped; the GIN index serves it). A page at a time, after the row $4 by
+# `ctid`, at most $5. Which of them name no Loom user id in a role of the person read for
+# is judged in Python (`speaker_match.run_read_is_persons`): several role columns sort
+# under "C", whose `lower()` folds ASCII letters alone, where the spellings were folded by
+# `str.lower()`.
+_PG_SPEAKER_SCOPE = (
+    "(namespace = ANY($2::text[])"
+    f" OR (kind IN ({', '.join(repr(k) for k in RUN_ROW_KINDS)})"
+    " AND session_namespace = ANY($2::text[])))"
+)
+_PG_SPEAKER_ROLES = {
+    _RUN_READS: "user_id, actor, audience",
+    _RUN_READ_ITEMS: "user_id, actor, audience, reader_person, delegator",
+}
+# Their census keys, which the speaker census counts (`count_pg_speaker_reads`) and whose
+# residue reopens the step (`census._pg_census`).
+PG_SPEAKER_STEP = "speaker.pg_reads"
+PG_SPEAKER_CENSUS: dict[str, str] = {f"pg:{t}": PG_SPEAKER_STEP for t in _PG_SPEAKER_ROLES}
+
+
+def _speaker_page(table: str, *, lock: bool, when: str = "") -> str:
+    """A page of `table`'s candidates: each row's `ctid` and roles, in `ctid` order; with
+    `lock`, each locked, so the page's delete finds it where it was read; `when` a further
+    term on `first_read_at` ($6)."""
+    return (
+        f"SELECT ctid::text AS at, {_PG_SPEAKER_ROLES[table]} FROM {table}"
+        f" WHERE org = $1 AND subjects && $3::text[] AND {_PG_SPEAKER_SCOPE}"
+        f" AND ctid > $4::text::tid{when} ORDER BY ctid LIMIT $5" + (" FOR UPDATE" if lock else "")
+    )
+
+
+# The values a person erasure reads the person's spellings from (`speaker_pg_values`), as
+# `steps_ledgers._SPEAKER_CANDIDATES` hashes them: after a `user:` and an `unmapped:`
+# prefix, the identifier hashes as `person_hash` does to an address hash in $5, or behind
+# `unmapped:` to a chat member id hash in $6. A value beyond printable ASCII comes back
+# for the caller to fold. No term narrows it to the person's rows, so it reads the
+# namespaces' rows whole: one statement, in one snapshot, on a dedicated long session with
+# no statement timeout, as the ClickHouse twin runs under the DDL deadline.
+_PG_SPEAKER_VALUES = f"""
+SELECT v FROM (
+    SELECT v, starts_with(named, '{UNMAPPED}') AS unmapped,
+           CASE WHEN starts_with(named, '{UNMAPPED}')
+                THEN substr(named, {len(UNMAPPED) + 1}) ELSE named END AS ident
+    FROM (
+        SELECT v, CASE WHEN starts_with(lower(v), '{USER}')
+                       THEN lower(substr(v, {len(USER) + 1})) ELSE lower(v) END AS named
+        FROM (
+            SELECT DISTINCT v FROM (
+                SELECT unnest(subjects) AS v FROM {_RUN_READS}
+                WHERE org = $1 AND {_PG_SPEAKER_SCOPE}
+                UNION ALL
+                SELECT unnest(subjects) AS v FROM {_RUN_READ_ITEMS}
+                WHERE org = $1 AND {_PG_SPEAKER_SCOPE}
+            ) AS read
+            WHERE strpos(v, '{UNMAPPED}') > 0 OR strpos(v, '@') > 0
+        ) AS distinct_values
+    ) AS named_values
+) AS idents
+WHERE v !~ '^[!-~]+$'
+   OR encode(sha256(convert_to($3 || ident, 'UTF8')), 'hex') = ANY($5::text[])
+   OR (unmapped AND encode(sha256(convert_to($4 || ident, 'UTF8')), 'hex') = ANY($6::text[]))
+"""
+
+
+async def speaker_pg_values(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    emails: Collection[str],
+    slack_ids: Collection[str],
+) -> list[str]:
+    """The distinct unmapped ids and addresses the runs' reads and their item entries of
+    `namespaces` name a person by in `subjects` that may be the person's, whose address
+    hashes are `emails` and chat member id hashes `slack_ids`, as
+    `steps_ledgers.speaker_values` reads them in ClickHouse: one statement
+    (`_PG_SPEAKER_VALUES`) on a dedicated long session, the saga's own within a saga, since
+    it reads the namespaces' rows whole and the pool's statement timeout would cut it off.
+    No namespace Postgres can store, or no hash: no session and no statement."""
+    names = sorted(set(_storable(namespaces)))
+    if pg.unstorable(org) or not names or not (emails or slack_ids):
+        return []
+    async with pg.dedicated(session_class="long") as conn:
+        rows = await conn.fetch(
+            _PG_SPEAKER_VALUES,
+            org,
+            names,
+            hash_prefix(org, "email"),
+            hash_prefix(org, "slack_id"),
+            sorted(emails),
+            sorted(slack_ids),
+        )
+    return sorted({str(r["v"]) for r in rows if r["v"]})
+
+
+_DELETE_SPEAKER_ROWS = """
+WITH gone AS (
+    DELETE FROM {table} WHERE org = $1 AND ctid = ANY($2::text[]::tid[]) RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+# Where a page starts: before every row.
+_FIRST_ROW = "(0,0)"
+
+
+def _speaker_args(
+    org: str, namespaces: Sequence[str], spellings: Sequence[str]
+) -> tuple[list[Any], frozenset[str]]:
+    """$1 to $3 of a `_speaker_page`, and the spellings its rows are judged under
+    (`run_read_is_persons`); ([], none) when nothing Postgres can store is left. $3 holds
+    each spelling and the person's end-user principal (`user:<s>`), which a row of the
+    person's end-user token holds in `subjects`."""
+    names = sorted(set(_storable(namespaces)))
+    sp = frozenset(s.lower() for s in spellings if not pg.unstorable(s))
+    if not (names and sp) or pg.unstorable(org):
+        return [], frozenset()
+    return [org, names, sorted({*sp, *(USER + s for s in sp)})], sp
+
+
+async def delete_pg_speaker_reads(
+    org: str, namespaces: Sequence[str], spellings: Sequence[str]
+) -> int:
+    """The person's rows of each table of `PG_SPEAKER_CENSUS` under `spellings` in
+    `namespaces`, a page of at most `pg_erasure_page_rows` candidates a transaction, each
+    judged by `run_read_is_persons` and deleted in that transaction. Every page runs on one
+    dedicated long session with no statement timeout, as `_erase_in_pages` does: no plan
+    returns rows in `ctid` order, so each page reads and sorts every candidate past its
+    cursor. The GIN on `subjects` narrows those to the person's own rows, which bound a
+    page's cost, but a person served heavily holds enough to outlast the pool's statement
+    timeout. Marks nothing: the step marks itself after its watermark moves
+    (`speaker_saga._mark_pg_step`), and a rerun after a crash between finds nothing left to
+    delete. Nothing to bind: no session and no statement."""
+    args, spelled = _speaker_args(org, namespaces, spellings)
+    if not args:
+        return 0
+    limit, removed = settings.pg_erasure_page_rows, 0
+    async with pg.dedicated(session_class="long") as conn:
+        for table in _PG_SPEAKER_ROLES:
+            page = _speaker_page(table, lock=True)
+            delete, after = _DELETE_SPEAKER_ROWS.format(table=table), _FIRST_ROW
+            while True:
+                async with conn.transaction():
+                    rows = await conn.fetch(page, *args, after, limit)
+                    gone = [r["at"] for r in rows if run_read_is_persons(r, spelled)]
+                    if gone:
+                        removed += int(await conn.fetchval(delete, org, gone))
+                if len(rows) < limit:
+                    break
+                after = rows[-1]["at"]
+    return removed
+
+
+async def _count_speaker_rows(
+    org: str, namespaces: Sequence[str], spellings: Sequence[str], when: str, at: datetime
+) -> dict[str, int]:
+    """The person's rows of each table of `PG_SPEAKER_CENSUS` whose `first_read_at`
+    passes `when` against `at` ($6), per census key, judged as the step judges them, in
+    the step's pages on one dedicated long session with no statement timeout, for the
+    reason the step's are. Nothing to bind: no session."""
+    args, spelled = _speaker_args(org, namespaces, spellings)
+    if not args:
+        return {}
+    limit = settings.pg_erasure_page_rows
+    out: dict[str, int] = {}
+    async with pg.dedicated(session_class="long") as conn:
+        for table in _PG_SPEAKER_ROLES:
+            page = _speaker_page(table, lock=False, when=f" AND {when}")
+            after, n = _FIRST_ROW, 0
+            while True:
+                rows = await conn.fetch(page, *args, after, limit, at)
+                n += sum(1 for r in rows if run_read_is_persons(r, spelled))
+                if len(rows) < limit:
+                    break
+                after = rows[-1]["at"]
+            if n:
+                out[f"pg:{table}"] = n
+    return out
+
+
+async def count_pg_speaker_reads(
+    org: str, namespaces: Sequence[str], spellings: Sequence[str], recorded_at: datetime
+) -> dict[str, int]:
+    """The rows `delete_pg_speaker_reads` takes that are still there, per census key
+    (`PG_SPEAKER_CENSUS`), first read up to the second `recorded_at` (naive UTC), as the
+    ClickHouse census bounds them: a person still being served adds rows after the step."""
+    bound = as_aware_utc(recorded_at).replace(microsecond=0) + timedelta(seconds=1)
+    return await _count_speaker_rows(org, namespaces, spellings, "first_read_at < $6", bound)
+
+
+async def pg_speaker_reads_after(
+    org: str, namespaces: Sequence[str], spellings: Sequence[str], after: datetime
+) -> int:
+    """The rows `delete_pg_speaker_reads` would take that were first read at or after
+    `after`, a repeated read included: what its step, run again on a promoted node, would
+    delete that was written after the erasure completed (`replay.later_writes`)."""
+    found = await _count_speaker_rows(
+        org, namespaces, spellings, "first_read_at >= $6", as_aware_utc(after)
+    )
+    return sum(found.values())
 
 
 async def delete_pg_working_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -5263,6 +5479,15 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "hold it, its placement state and generation; no content."
     ),
     "loom.content_orgs": "an org's name and the numeric id its content shard rows lead with.",
+    "loom.content_source_keys": (
+        "wrapped key material: the keys of a content namespace's sources, which its shard "
+        "rows are sealed under, stored wrapped under the org's wrap key; no content; an "
+        "address whose keys were deleted keeps its last row keyless as its count."
+    ),
+    "loom.content_speaker_keys": (
+        "wrapped key material: the org's speaker key, which keys the HMACs of the speaker "
+        "keys on its content shards, stored wrapped under the org's wrap key; no content."
+    ),
     "loom.content_shards": (
         "a content shard's kind, warehouse, database, state and target size, and for a "
         "dedicated shard its one org's name; no content."

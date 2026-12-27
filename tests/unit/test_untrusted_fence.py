@@ -662,37 +662,36 @@ def test_a_person_with_no_basis_is_fenced_on_a_decision_record_alone(read: str) 
     """A record read names each record's schema: a decision's maker and owner served with
     no basis, as a record written before decisions stored one serves them, are fenced, and
     the owner of a record of another schema that holds a `scenario` too, which its writer
-    chose, is not. A record whose row names no schema, empty or left out (MCP serves a row
-    without its empty values), is read as a decision's when it holds a `scenario`, as
-    before rows named one."""
+    chose, is not, nor the owner of a mapping that record holds beside a `scenario`. A
+    record whose row names no schema, empty or left out (MCP serves a row without its
+    empty values), is read as a decision's when it holds a `scenario`, as before rows named
+    one, beside a row of another schema in the same answer: a row's schema reaches its own
+    record and what that record holds, never the rows beside it."""
     from server.memory.api import models_records as m
 
     model = m.MemoryRecordQueryOutput if read.endswith("query") else m.MemoryRecordHistoryOutput
     said = {"category": "release", "scenario": "Release day", "outcome": "Ship on Monday"}
     decision = said | {"decision_maker": _MINED_MAKER, "owner": "Bo Chen"}
-    risk = m.MemoryRecordRow(
-        record_id="r1", schema_name="risk", record={"scenario": "The vendor folds", "owner": "Ada"}
-    )
+    fallback = {"scenario": "A second vendor ships", "owner": "Bo Chen"}
+    risk = {"scenario": "The vendor folds", "owner": "Ada", "fallback": fallback}
     answer = model(
         rows=[
             m.MemoryRecordRow(record_id="r2", schema_name="decision", record=decision),
             m.MemoryRecordRow(record_id="r3", schema_name="", record=decision),
+            m.MemoryRecordRow(record_id="r1", schema_name="risk", record=risk),
         ]
     )
     served = answer.model_dump(mode="json")
     served["rows"].append({"record_id": "r4", "record": decision})
-    other = model(rows=[risk]).model_dump(mode="json")
 
     fenced, count = fence_untrusted(served, NONCE)
 
     people = ("decision_maker", "owner")
     held = decision | {k: _fenced(k, decision[k]) for k in people}
-    assert [row["record"] for row in fenced["rows"]] == [held] * 3
-    assert [row.get("schema_name") for row in fenced["rows"]] == ["decision", "", None]
+    assert [row["record"] for row in fenced["rows"]] == [held, held, risk, held]
+    assert [row.get("schema_name") for row in fenced["rows"]] == ["decision", "", "risk", None]
     assert count == 3 * len(people)
-    assert other["rows"][0]["schema_name"] == "risk"
-    assert fence_untrusted(other, NONCE) == (other, 0)
-    assert not lean_results.tool_text(model, other).startswith(UNTRUSTED_NOTE)
+    assert lean_results.tool_text(model, served).startswith(UNTRUSTED_NOTE)
 
 
 def test_a_person_a_source_gives_is_fenced_on_a_record_of_any_schema() -> None:

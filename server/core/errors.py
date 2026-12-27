@@ -589,10 +589,10 @@ AUDIENCE_PERSON_ENTRY_TEXT: Final = (
 
 
 class AudiencePersonEntryError(ValidationError):
-    """422 VALIDATION_FAILED, reason `audience_person_entry`: a share of a kept row whose
-    label also carries a person entry from an audience read (`user:<P>` or
-    `user:<P>/<bot>`, other than its kept entry). It names no item, and nothing was
-    stored."""
+    """422 VALIDATION_FAILED, reason `audience_person_entry`: a share of a kept row, or a
+    disclosure of a row or a write, whose label also carries a person entry from an
+    audience read (`user:<P>` or `user:<P>/<bot>`, other than a kept entry). It names no
+    item, and nothing was stored."""
 
     def __init__(self) -> None:
         super().__init__(AUDIENCE_PERSON_ENTRY_TEXT, reason="audience_person_entry")
@@ -631,6 +631,49 @@ class AudienceRequiredError(AudienceRequestError):
     `GET /v1/knowledge.download`, that names none by its field, its `X-Loom-Audience`
     header or its token (`reason` `audience_required`, `field` `audience`): send the
     audience. Counted in `loom.auth.refusals` too. The code stays `VALIDATION_FAILED`."""
+
+
+# A disclosure's refusals: `AuthInsufficientError(..., reason="disclosure_not_allowed")` with
+# the session, rights or writer text, `ValidationError(..., field="disclosure.target")` with a
+# target text. None names an item; `{target}` is the namespace the row is published to.
+DISCLOSURE_SESSION_TEXT: Final = (
+    "Disclosure to {target} is accepted only from a person's dashboard session: open the "
+    "dashboard and make this change there, where it is previewed before you confirm it."
+)
+DISCLOSURE_RIGHTS_TEXT: Final = (
+    "Publishing this to {target} needs the declassify role on each item's collection, a place "
+    "on every item's list and sources that allow disclosure."
+)
+DISCLOSURE_WRITER_TEXT: Final = "Publishing this to {target} needs writer on {target}."
+DISCLOSURE_TARGET_TEXT: Final = (
+    "This is published where it is written, in {target}: send that namespace as the "
+    "disclosure target."
+)
+DISCLOSURE_NO_TARGET_TEXT: Final = (
+    "This memory is kept in your personal collection, which is not a place to publish to: it "
+    "has no target of its own to be disclosed to."
+)
+DISCLOSURE_NOTHING_TEXT: Final = (
+    "This draws on no restricted item, so there is nothing to publish: save it without disclosure."
+)
+DISCLOSURE_INCOMPLETE_TEXT: Final = (
+    "The confirm names {n} fewer items than the preview did. Preview again and confirm with "
+    "every item it names."
+)
+
+
+class DisclosureIncompleteError(ValidationError):
+    """422 VALIDATION_FAILED, reason `disclosure_incomplete`: a disclosure's confirm names
+    fewer items than the server fills from the row or the write (`omitted` counts them).
+    The caller previewed every item and is admitted to each, so the count reveals nothing;
+    nothing was stored."""
+
+    def __init__(self, omitted: int) -> None:
+        super().__init__(
+            DISCLOSURE_INCOMPLETE_TEXT.format(n=omitted),
+            reason="disclosure_incomplete",
+            omitted=omitted,
+        )
 
 
 class SelfLinkError(ValidationError):
@@ -1126,6 +1169,11 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     the row's person without write access on its target, and with `reason:
     personal_collection` for a row kept in a personal collection; it names no item and
     stores nothing.
+    A disclosure (`memory.set` or `memory.update_by_id` with `disclosure`) answers it with
+    `reason: disclosure_not_allowed` off a person's own dashboard session, without the
+    declassify role on each item's collection, a place on every item's list or sources that
+    allow disclosure, and without writer on the target; the message names the target and
+    no item.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1507,6 +1555,13 @@ class PreconditionFailedError(LoomServerError):
     hash.
     `governance.declassify` answers it with `reason: "preview_changed"` when the selection
     changed since the dry run: run the dry run again and confirm its new `preview_sha256`.
+    A disclosure's confirm answers it with `reason: "preview_changed"` when the target's
+    readers, the items or the row changed since its preview, or it names an item the
+    preview did not: preview again and confirm the new `preview_sha256`; nothing is stored.
+    A disclosure answers it with `reason: "already_stated"` when a kept row's copy, or a
+    `memory.set` confirm's new write, merged into a row of the target that states the value
+    already (`memory_key` names that row when the caller reads it): nothing was stored or
+    recorded.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -2395,9 +2450,12 @@ class OverloadedError(LoomServerError):
     nothing was written); a `knowledge.source.add` whose profile declares
     `unresolvable_schemes`, or a `.update` that changes them to a non-empty list, while a
     live replica lacks the link target checks table (the same reason and retry; nothing
-    was written); a `namespace.register` or `collection.settings_set` changing a label
-    setting while a live replica runs a build that does not apply default labels (the same
-    reason, retry and text; nothing was written); a
+    was written); a disclosure's preview or confirm, and a `knowledge.source.update` of a
+    source's `disclosure`, while a live replica runs a build that does not keep a row's
+    items on each write or does not read the option (the same reason, retry and text;
+    nothing was written); a `namespace.register` or `collection.settings_set` changing a
+    label setting while a live replica runs a build that does not apply default labels (the
+    same reason, retry and text; nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
@@ -2438,11 +2496,11 @@ class OverloadedError(LoomServerError):
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
     preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`), a `knowledge.source.worker.put` of an issue thread's record and
-    a `knowledge.source.worker.put_batch` entry of one, which answers `failed` with this
-    code, a `content.screen_terms.set` while a live replica lacks the outbound screen's
-    terms table, and a `learnings.review` promote of a proposed live operation, which a
-    later build approves; a live source's add, rotate or remove while another change of
+    (`delegation.revoke`), a `knowledge.source.worker.put` of an issue or an email thread's
+    record and a `knowledge.source.worker.put_batch` entry of one, which answers `failed`
+    with this code, a `content.screen_terms.set` while a live replica lacks the outbound
+    screen's terms table, and a `learnings.review` promote of a proposed live operation,
+    which a later build approves; a live source's add, rotate or remove while another change of
     the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,

@@ -632,6 +632,7 @@ def test_a_place_is_listed_only_for_a_record_the_read_of_its_file_prints(
 
     row = {
         "memory_id": "id-fix",
+        "namespace": home,
         "memory_key": "fix",
         "memory_type": "semantic",
         "value": '"`load` dropped the last row."',

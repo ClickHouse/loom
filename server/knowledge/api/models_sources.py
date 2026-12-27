@@ -375,6 +375,11 @@ _SECRET_ALLOW_PATTERNS = (
     "How many allow patterns the source keeps: identifiers that look like credentials and "
     "are kept as written. The patterns themselves are not answered."
 )
+_DISCLOSURE = (
+    "Whether a row drawn from the source's items may be published to readers an item's "
+    "list leaves out: declassify_role (by a person who holds the declassify role on the "
+    "collection and is on every item's list) or off."
+)
 # A source read's counts of an assigned source's access lists, answered only to a namespace
 # admin and dropped when None, and what each says.
 ACCESS_COUNT_FIELDS = ("access_missing", "access_stale", "withheld_n1")
@@ -1822,16 +1827,16 @@ class KnowledgeSourceSync(BaseModel):
     )
     absent_held: int = Field(
         default=0,
-        description="Only for a source assigned to a worker subject: how many copies its "
-        "last full listing no longer named and did not retire, because they were more than "
-        "the share one sync pass may retire. They stay searchable until "
+        description="Only for a source assigned to a worker subject: how many documents "
+        "its last full listing no longer named and did not retire, because they were more "
+        "than the share one sync pass may retire. They stay searchable until "
         "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
         "listing names them again. 0 when none is held.",
     )
     copies: int = Field(
         default=0,
-        description="With `absent_held` above 0: the copies the source held when that "
-        "listing was measured. 0 otherwise.",
+        description="With `absent_held` above 0: the documents the source held when that "
+        "listing was measured, an email thread once whatever its parts. 0 otherwise.",
     )
     silent: bool = Field(
         default=False,
@@ -3115,6 +3120,7 @@ class KnowledgeSourceEntry(BaseModel):
     bot_threads: KnowledgeSourceBotThreads | None = Field(
         default=None, description=_BOT_THREADS_VIEW
     )
+    disclosure: str = Field(default="declassify_role", description=_DISCLOSURE)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     missing_scopes: list[KnowledgeSourceMissingScope] = Field(
@@ -4063,6 +4069,13 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "external text. Replaces the stored option whole; hosts [] turns it off; null leaves "
         "it as stored. Applies to each item the next time it changes.",
     )
+    disclosure: Literal["declassify_role", "off"] | None = Field(
+        None,
+        description="Namespace admins only, on a mirrored source, sent with no other change: "
+        "whether a person who holds the declassify role on this collection and is on an "
+        "item's list may publish a row drawn from the source's items to readers the list "
+        "leaves out (declassify_role), or nobody may (off); null leaves it as stored.",
+    )
 
 
 # Why a user target the source already maps admits nothing: Loom knows it as a person
@@ -4684,6 +4697,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     bot_threads: KnowledgeSourceBotThreads | None = Field(
         default=None, description=_BOT_THREADS_VIEW
     )
+    disclosure: str = Field(default="declassify_role", description=_DISCLOSURE)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     missing_scopes: list[KnowledgeSourceMissingScope] = Field(

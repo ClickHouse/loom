@@ -2364,10 +2364,14 @@ class CHClient:
             async with stream:
                 yield stream
         finally:
+            # Every count is dropped before the first await: a cancelled close leaves none.
             for gen in held:
                 self._inflight[gen] = self._inflight.get(gen, 1) - 1
-                await self._retire_if_done(gen)
-            self._stream_slots.release()
+            try:
+                for gen in held:
+                    await self._retire_if_done(gen)
+            finally:
+                self._stream_slots.release()
 
     async def execute(
         self,

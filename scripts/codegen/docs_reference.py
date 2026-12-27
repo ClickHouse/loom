@@ -18,10 +18,13 @@ table it carries. A region's name picks its renderer:
 - `schema`: the tables, views and materialized views in `schemas/schema.sql`
 - `status_ops`, `status_switches`: each op group's stable and experimental ops (op
   `maturity`), and every boolean setting in `server/settings/catalog.py` that loads false
+- `admin_routes`: the operator routes under `/v1/admin/`, from their routers
 - `journalled_removals`: every delete path on a content table and its class, from
   `server.core.governance_journal.REMOVAL_PATHS`
 - `journalled_fields`: every governed field of a governance table and setting, its rule and
   where its record is filed, from `server.core.governance_fields`
+- `widening_redo`: how each kind of widening change is made again after a restore that
+  did not re-apply it, from `server.core.governance_fields.REDO`
 - `mcp_footprint`: the size of the `tools` array each MCP connection lists, from the
   listing `server.transport.mcp_tools` builds for it
 - `deprecations`: the wire fields an op is retiring or changing at a contract, from
