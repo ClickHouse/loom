@@ -69,8 +69,10 @@ class World:
         # them, and the coded copy does.
         self.expired = 0
         self.written_7d = 0
-        # The rows the memory namespace's graph would hold: a value and a key row a head.
+        # The rows the memory namespace's graph would hold: a value and a key row a head;
+        # and those its chunk graph would hold.
         self.memory_rows = 0
+        self.memory_chunk_rows = 0
         # The memory scopes a dry run priced the graph of (`graph_rows`), in order, each
         # with whether the chunk graph's rows were priced too.
         self.priced: list[tuple[str, bool]] = []
@@ -309,6 +311,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         w.priced.append((scope, chunks))
         return w.memory_rows
 
+    async def chunk_graph_rows(org: str, namespace: str) -> int:
+        return w.memory_chunk_rows
+
     async def class_graph_rows(cls: str, org: str, namespace: str) -> int:
         return w.class_rows.get(cls, 0)
 
@@ -346,9 +351,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def classes_present(org: str, ns: str, **_: Any) -> Any:
         return methods.Present(await _value(w.present), await _value(w.shadowed))
 
-    async def shadow_classes(org: str, ns: str, **_: Any) -> Any:
+    async def shadow_classes(org: str, ns: str, cls: str, **_: Any) -> Any:
         assert ns == NS
-        return await _value(w.shadowed)
+        return await _value(w.shadowed) & {cls}
 
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return w.admin
@@ -391,6 +396,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(repo, "written_7d", written_7d)
     monkeypatch.setattr(repo, "fallback_searches", lambda *a, **k: _value(w.searches))
     monkeypatch.setattr(memory_build, "graph_rows", graph_rows)
+    monkeypatch.setattr(memory_build, "chunk_graph_rows", chunk_graph_rows)
     monkeypatch.setattr(class_index_build, "graph_rows", class_graph_rows)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: _value(w.parts))
     monkeypatch.setattr(repo, "staged_rows", lambda *a, **k: _value(w.staged))

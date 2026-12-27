@@ -14,12 +14,13 @@ one, after its kind and class, which hold none.
 `method_for` reads every value a newer build may store and serves what this build can:
 
 - a method this build does not serve for the class (`SERVED`: `ivf` is served for
-  documents and memory) reads as the class's scan method and names
-  `method_not_served`; any other string reads as the scan and names `unknown_method`;
+  documents and memory) reads as the scope's scan method (`scope_scan`, the class's
+  but for a derived shadow) and names `method_not_served`; any other string reads as
+  the scan and names `unknown_method`;
 - a stored `brute_force`, the word `knowledge.vector_search_set` writes for a scan,
-  reads as the class's scan method;
-- a stored `default` is a cleared override: the class default, with no fallback to the
-  namespace-wide row;
+  reads as the scope's scan method;
+- a stored `default` is a cleared override: the scope's default (`scope_default`, the
+  class default but for a derived shadow), with no fallback to the namespace-wide row;
 - a row the upgrade wrote (`state.SlotValues.by_upgrade`) reads as any other but for its
   source, `upgrade`: a namespace from before the staging build that keeps its scan
   (`server/knowledge/app/vector_index_upgrade.py`);
@@ -151,6 +152,7 @@ from server.core.vectors.index.classes import (
     CLASS_TABLES,
     DERIVED_SCOPE,
     MEMORY_SCOPES,
+    SHADOWED_CLASSES,
     SHADOWED_TABLES,
     VECTOR_CLASSES,
     WHOLE_COPY_CLASSES,
@@ -911,11 +913,13 @@ def _present_sql(tables: Iterable[tuple[VectorClass, str, bool]]) -> str:
 
 _SHADOWED: Final = tuple((cls, table, True) for cls, table in SHADOWED_TABLES)
 # Every class's base tables in the namespace and, in its derived shadow, the base tables a
-# shadow's rows are written to; those of the shadow alone, for a status of one class.
+# shadow's rows are written to; for a status of one class, the shadow's tables of it alone.
 PRESENT: Final = _present_sql(
     [*((cls, t.base, False) for cls in VECTOR_CLASSES for t in CLASS_TABLES[cls]), *_SHADOWED]
 )
-SHADOW_PRESENT: Final = _present_sql(_SHADOWED)
+SHADOW_PRESENT: Final[Mapping[VectorClass, str]] = MappingProxyType(
+    {cls: _present_sql(t for t in _SHADOWED if t[0] == cls) for cls in SHADOWED_CLASSES}
+)
 
 
 @dataclass(frozen=True)
@@ -936,11 +940,12 @@ async def classes_present(org: str, ns: str, *, ch: _CHClient | None = None) -> 
 
 
 async def shadow_classes(
-    org: str, ns: str, *, ch: _CHClient | None = None
+    org: str, ns: str, cls: VectorClass, *, ch: _CHClient | None = None
 ) -> frozenset[VectorClass]:
-    """`Present.shadowed` alone. Raises when unread."""
+    """`Present.shadowed` of `cls`, one of `SHADOWED_CLASSES`, read from the shadow's
+    tables of that class alone. Raises when unread."""
     params = {"org": org, "shadow": shadow_of(ns)}
-    rows = await (ch or _default_client()).query_all(SHADOW_PRESENT, params=params)
+    rows = await (ch or _default_client()).query_all(SHADOW_PRESENT[cls], params=params)
     return _classes(rows, shadow=True)
 
 

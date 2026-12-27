@@ -5,8 +5,9 @@ The methods are `exact` (a full-precision scan), `codes_first` (a scan of the
 compressed codes, rescored at full precision), `hnsw` (a graph index: candidates from a
 graph, ranked exactly; approximate, faster on a large scope, loaded in ClickHouse
 memory) and `ivf` (the compressed codes grouped into clusters, of which a search reads
-the nearest). A set also takes `brute_force`, the class's scan method, and `default`,
-which clears the scope's override so it follows the class default.
+the nearest). A set also takes `brute_force`, the scope's scan method, and `default`,
+which clears the scope's override so it follows the scope's default: the class default,
+or a derived shadow's scan.
 
 The classes are `documents`, `memory`, `code`, `conversations`, `entities`, `tracker`
 and `other`. Each has a default method, a platform setting, and each scope of it an
@@ -81,9 +82,9 @@ class VectorSearchSetInput(BaseModel):
     # sources, which take no method. The derived shadow of documents or conversations
     # takes exact or codes_first.
     scope: str = Field("", max_length=512)
-    # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
-    # to clear the scope's override, so it follows the class default. Null leaves the
-    # method as it is.
+    # exact, codes_first, hnsw or ivf; brute_force for the scope's scan method; default
+    # to clear the scope's override, so it follows the scope's default (the class
+    # default; a derived shadow's scan). Null leaves the method as it is.
     method: RequestedMethod | None = None
     # What a documents scope reads while its graph cannot serve a search: copy, its coded
     # copy (through its clusters once they are verified), or exact, a full-precision

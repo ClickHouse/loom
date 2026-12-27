@@ -120,7 +120,8 @@ class _Rows:
 
 async def test_one_statement_reads_the_namespace_and_its_shadow() -> None:
     """The status's existence read takes each shadowed table in the shadow beside every
-    class's tables in the namespace, and tells the two apart by the row's tag."""
+    class's tables in the namespace, and tells the two apart by the row's tag; a status of
+    one class reads the shadow's tables of that class alone."""
     rows = [
         {"c": "code", "shadow": 0},
         {"c": "memory", "shadow": 0},
@@ -137,11 +138,15 @@ async def test_one_statement_reads_the_namespace_and_its_shadow() -> None:
     [(statement, params)] = ch.asked
     assert params == {"org": "acme", "ns": NS, "shadow": SHADOW}
     assert statement.count("namespace = {shadow:String}") == len(SHADOWED_TABLES)
-    shadowed = await methods.shadow_classes("acme", NS, ch=ch)  # type: ignore[arg-type]
-    assert shadowed == {"memory", "conversations"}
-    statement, params = ch.asked[-1]
+    ch = _Rows([{"c": "memory", "shadow": 1}])
+    shadowed = await methods.shadow_classes("acme", NS, "memory", ch=ch)  # type: ignore[arg-type]
+    assert shadowed == {"memory"}
+    [(statement, params)] = ch.asked
     assert params == {"org": "acme", "shadow": SHADOW}
     assert "{ns:String}" not in statement
+    # The shadow's tables of the class alone.
+    read = [table for _, table in SHADOWED_TABLES if f"FROM {table} " in statement]
+    assert read == [table for cls, table in SHADOWED_TABLES if cls == "memory"]
 
 
 @pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
@@ -303,6 +308,7 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
     an admin reads its rows and the methods it refuses."""
     world.shadowed = frozenset({"memory", "conversations"})
     world.memory_rows = 30
+    world.memory_chunk_rows = 5
     world.class_rows["conversations"] = 12
 
     answer = await _status()
@@ -312,7 +318,9 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
     conversations = _scopes(answer, "conversations")
     assert list(conversations) == ["", DERIVED_SCOPE]
     assert DERIVED_SCOPE not in _scopes(answer, "documents")
-    assert memory.scopes[-1].rows == 60  # its private and shared scopes, each priced
+    # Its private and shared scopes' memories and its chunks, each counted once.
+    assert memory.scopes[-1].rows == 65
+    assert world.priced == [("private", False), ("shared", False)]
     assert memory.scopes[-1].reason == rules.REASON_MEMORY_SCAN
     assert conversations[DERIVED_SCOPE].rows == 12
     for derived in (memory.scopes[-1], conversations[DERIVED_SCOPE]):

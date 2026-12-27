@@ -261,15 +261,15 @@ copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A cla
 its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
 the `(org, namespace)` key prefix) or a `method` or `build` row of it; the whole-namespace
 scope comes first, and memory lists `private`, `shared` and `chunks`, in that order, then
-`derived` where the namespace's shadow holds memory rows. No class holds a request trace, a table whose rows record only that a
-call ran, such as the latency readings on `events`: how long a call took lists no scope
-(`tests/unit/test_vector_classes.py`). While the existence read fails, every class lists
-its scopes. A call that names a class in `vector_class` answers that class alone, with its
-scopes whatever the namespace holds. Beside the classes it answers `can_change_defaults`
-(the caller is a platform admin) and, for a namespace admin, `org_budget`: the loaded
-bytes of the org's graphs over its share of the memory budget (`memory_share`, null with
-the budget at `0`). An `ivf` router is not counted there, nor in the budget a change is
-weighed against.
+`derived` where the namespace's shadow holds memory rows. No class holds a request trace,
+a table whose rows record only that a call ran, such as the latency readings on `events`:
+how long a call took lists no scope (`tests/unit/test_vector_classes.py`). While the
+existence read fails, every class lists its scopes. A call that names a class in
+`vector_class` answers that class alone, with its scopes whatever the namespace holds.
+Beside the classes it answers `can_change_defaults` (the caller is a platform admin) and,
+for a namespace admin, `org_budget`: the loaded bytes of the org's graphs over its share
+of the memory budget (`memory_share`, null with the budget at `0`). An `ivf` router is
+not counted there, nor in the budget a change is weighed against.
 
 A scope answers `configured` (its method, or the class default) and `source` (`default`,
 `override` or `upgrade`), `serving` (what a search reads now) and `phase` (`ready`,
@@ -307,11 +307,11 @@ that holds a `method` row of the class's scope `derived`, lists that scope: memo
 the others after the whole namespace in the order of their scope ids. The existence read
 takes the shadow's tables on the shadow's key prefix in the same statement as the
 namespace's, each branch tagged with the namespace it read (`methods.classes_present`);
-a call that names one class reads the shadow's alone (`methods.shadow_classes`). The
-scope reads its own method ([derived shadows](#derived-shadows)), memory's with reason
-`memory_scan`, and for an admin the shadow's vectors of the class as `rows` and
-`refused` naming `hnsw` and `ivf`. A viewer reads it without its rows or refusals, and no
-answer names the shadow itself.
+a call that names one class reads the shadow's tables of that class alone
+(`methods.shadow_classes`). The scope reads its own method
+([derived shadows](#derived-shadows)), memory's with reason `memory_scan`, and for an
+admin the shadow's vectors of the class as `rows` and `refused` naming `hnsw` and `ivf`.
+A viewer reads it without its rows or refusals, and no answer names the shadow itself.
 
 ## Setting a method
 

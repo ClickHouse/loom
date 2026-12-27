@@ -620,7 +620,8 @@ async def _scans(
     return [hit for page in pages for hit in page]
 
 
-# The scans one read plan sends, one per scan method (`Plan.by_method`).
+# The scans one read plan sends, one per scan method (`Plan.by_method`), and those of
+# its readable shadows, one per scan method their own methods name (`_shadow_parts`).
 _SCAN_METHODS = len(get_args(Scan))
 
 
@@ -629,18 +630,18 @@ async def _cut_slots(q: HybridSearchQuery) -> int:
     before its plan: the graph reads of the cut namespaces read through an index
     (`vector_index_read.page_reads`), more when label removals narrow them, beside one
     scan for each scan method, whose ranking of complete copies reads its keys in as many
-    statements at once as a page's keyed read (`_held`) beside the scan of their readable
-    shadows, and the scan of the readable shadows of those read through an index, which is
-    one: the read plans no copy and reads no clusters, so every namespace it routes falls
-    to the class's scan. Its plan's counts, before them, send fewer. The label scope is
-    the one the plan reads, loaded once for the request."""
+    statements at once as a page's keyed read (`_held`) beside the scans of their
+    readable shadows, and the scans of the readable shadows of those read through an
+    index. The shadows are read by their own methods, one statement per precision
+    (`_shadow_parts`). Its plan's counts, before them, send fewer. The label scope is the
+    one the plan reads, loaded once for the request."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
     cut = dataclasses.replace(q, namespaces=q.audience_withheld, audience_withheld=())
     removals = (await label_scope.scope(q.org, cut.namespaces)).narrows
-    scans = _SCAN_METHODS * (source_candidates.keyed_reads(int(q.top_k)) + 1)
-    return vector_index_read.page_reads(cut, removals=removals) + scans + 1
+    scans = _SCAN_METHODS * (source_candidates.keyed_reads(int(q.top_k)) + _SCAN_METHODS)
+    return vector_index_read.page_reads(cut, removals=removals) + scans + _SCAN_METHODS
 
 
 async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
@@ -680,10 +681,11 @@ async def _cut_scan(
     shadows_only: bool = False,
 ) -> list[ChunkHit]:
     """The scan of `_cut_nearest`: the `q.top_k` chunks of `q.namespaces` nearest the
-    query under `cut_where`, at full precision alone when `exact`, ranked from their coded
-    copies as `_scan` ranks them, their readable shadows scanned beside, their keys and
-    distances alone. `shadows_only`: the namespaces' readable shadows alone, whose chunks
-    keep their own vectors."""
+    query under `cut_where`, ranked from their coded copies as `_scan` ranks them, at full
+    precision alone when `exact`, their readable shadows scanned beside by their own
+    methods (`_shadow_parts`), their keys and distances alone. `shadows_only`: the
+    namespaces' readable shadows alone, whose chunks keep their own vectors, at full
+    precision alone when `exact`."""
     where, params = await cut_where(q, shadows_only=shadows_only)
     if not shadows_only:
         copy_scope, keyed = await _copy_where(q, params)
@@ -890,12 +892,14 @@ async def _scan(
     shadows_only: bool = False,
 ) -> list[ChunkHit]:
     """One vector-ranked scan of the chunks of `q.namespaces` and their readable shadows,
-    with optional tag + recency filters. Returns top-K by cosineDistance ascending: codes
-    first where the column's codec applies, at full precision alone when `exact`. An
+    with optional tag + recency filters. Returns top-K by cosineDistance ascending: the
+    copy rows codes first where the column's codec applies, at full precision alone when
+    `exact`, and the readable shadows each by its own method (`_shadow_parts`). An
     answer that reports coverage counts the copies the scan withheld ahead of its last
     hit (`copy_freshness.count_held`), and the rows of the namespaces its audience cut
     (`q.audience_withheld`), which it reads beside its own. `shadows_only`: the
-    namespaces' readable shadows alone (`_shadow_scan`).
+    namespaces' readable shadows alone (`_shadow_scan`), at full precision alone when
+    `exact`.
 
     It ranks the vectors of the namespaces' copy rows, those its audience cut among
     them, and reads the hits' rows at their keys (`_nearest_in_copy`), the copy rows

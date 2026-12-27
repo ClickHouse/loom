@@ -2,16 +2,16 @@
 it: the scopes each class takes, the refusals, the reason sentences every surface
 prints, and what a viewer of the status may see.
 
-A set names one of the four methods, `brute_force` (the class's scan method, named in
-the reply) or `default` (the scope's override cleared, so it reads the class default
-and follows a later change of it), what a documents scope reads while its graph cannot
-serve (`fallback`), or both. A scope is `''` (the whole namespace) for every class but
-memory, or `agent:<agent>` for conversations; memory's are `private` and `shared`, and
-its status lists `chunks` beside them, which follows them and no set writes
-(`READ_ONLY`). Documents, memory and conversations also take `derived`, the namespace's
-derived shadow, whose rows a reader reads by their label set: it takes a scan alone
-(`derived_refusal`), and memory's is its fact statement's, which no set writes
-(`READ_ONLY`).
+A set names one of the four methods, `brute_force` (the scope's scan method, named in
+the reply) or `default` (the scope's override cleared, so it reads the scope's default:
+the class default, whose later change it follows, or a derived shadow's scan), what a
+documents scope reads while its graph cannot serve (`fallback`), or both. A scope is
+`''` (the whole namespace) for every class but memory, or `agent:<agent>` for
+conversations; memory's are `private` and `shared`, and its status lists `chunks` beside
+them, which follows them and no set writes (`READ_ONLY`). Documents, memory and
+conversations also take `derived`, the namespace's derived shadow, whose rows a reader
+reads by their label set: it takes a scan alone (`derived_refusal`), and memory's is its
+fact statement's, which no set writes (`READ_ONLY`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -494,8 +494,8 @@ def agent_graph(scope: str, requested: str) -> str:
 
 
 def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Method:
-    """The method a set asks for: `brute_force` is the class's scan method, `default`
-    the class default."""
+    """The method a set asks for: `brute_force` is the scope's scan method (`scan`),
+    `default` the scope's default (`default`)."""
     if requested == vi.BRUTE_FORCE:
         return scan
     if requested == vi.DEFAULT:
