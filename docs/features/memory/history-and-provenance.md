@@ -44,9 +44,10 @@ A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
 no rule, and the reader asks the user before acting on it. A meeting, chat, email or issue
-decision no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
-nobody reviewed `check_flags_open`; a decision whose document was removed while a person
-kept it reads `source_removed` instead of a source recheck
+decision no person confirmed adds `discussion_unconfirmed` after it, one with a check flag
+nobody reviewed `check_flags_open`, and one whose owner or decision maker no person confirmed
+`people_unconfirmed`, where the read reads the decision's record; a decision whose document
+was removed while a person kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;

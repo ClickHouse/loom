@@ -151,8 +151,8 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`,
     # `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience`
     # and what marks a private note when set. Every answer also keeps `coverage`, and a
-    # labelled row's its `label`. With a time field it also keeps `verdict`, `withheld`
-    # and `since`. An unknown name is a 422. Empty (the default) = every field.
+    # labelled row's answer its `label`. With a time field it also keeps `verdict`,
+    # `withheld` and `since`. An unknown name is a 422. Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
     # points to (its `duplicate_of`, same org and namespace, up to three
