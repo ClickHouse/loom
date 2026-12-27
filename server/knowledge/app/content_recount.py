@@ -414,11 +414,11 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
             pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
     _leave_cursor(order, last)
     result.oldest_mark_s = max((ns.mark.age_s for ns in order if not ns.cleared), default=0)
-    # Behind only when the time ran out in a first walk. A walk through held steps waits
-    # for the next interval, since under steady writes it would hold its steps again, and
-    # so does a first walk that a failed statement stopped.
+    # Behind only when the time ran out in a first walk. A walk through held steps is not
+    # behind, since under steady writes a sooner read would hold its steps again. A failed
+    # namespace or shard stops no other walk, so it does not cancel the behind wait.
     if reads.cut is not None and not reads.cut.retry:
-        pass_context.mark_behind()
+        pass_context.mark_behind(despite_failures=True)
     return result
 
 

@@ -772,12 +772,19 @@ async def test_a_pass_reads_walks_through_held_steps_after_every_first_walk(
     assert _sent(fake, "read") == [(2, 0)]
 
 
-async def test_a_failing_first_walk_does_not_bring_the_next_pass_sooner(
+async def test_a_pass_cut_in_a_first_walk_waits_the_behind_interval_though_a_namespace_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace whose read fails at every pass and ten busy one-step namespaces: the pass
-    that runs out of time in a busy first walk is behind, and the next, whose time runs out
-    in the walks through held steps after the failing walk, is not."""
+    that runs out of time in a busy first walk waits the behind interval, and the next,
+    whose time runs out in the walks through held steps after the failing walk, is not
+    behind and waits the supervisor's retry for a pass with a failed leg."""
+    from server.settings import settings
+    from server.workers import registry, supervisor
+
+    monkeypatch.setattr(settings, "knowledge_content_recount_behind_interval_seconds", 600)
+    monkeypatch.setattr(settings, "worker_partial_retry_s", 3600.0)
+    spec = registry.worker_spec("content_recount")
     busy = [_mark(n) for n in range(3, 13)]
     fake = Recount(monkeypatch, _mark(2), *busy)
     fake.failing.add(2)
@@ -785,11 +792,13 @@ async def test_a_failing_first_walk_does_not_bring_the_next_pass_sooner(
         fake.written[m.ns_id] = [{(7, 0)}]
     _, ctx = await _pass(time_left=13.5)
     assert _sent(fake, "read") == [(n, 0) for n in range(2, 9)]
-    assert ctx.behind
+    assert ctx.behind and ctx.count == 1
+    assert supervisor.next_interval_seconds(spec, ctx, partial=True) == 600
     fake.sent.clear()
     _, ctx = await _pass(ctx.cursor, time_left=13.5)
     assert _sent(fake, "read") == [(n, 0) for n in (9, 10, 11, 12, 2, 3, 4)]
-    assert not ctx.behind
+    assert not ctx.behind and ctx.count == 1
+    assert supervisor.next_interval_seconds(spec, ctx, partial=True, streak=2) == 7200
 
 
 async def test_a_full_cursor_keeps_the_walk_the_pass_ended_in(
