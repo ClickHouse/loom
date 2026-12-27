@@ -3168,6 +3168,16 @@ fn memory_update_by_id() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.update_by_id:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.update_by_id:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["new_version"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.update_by_id:new_version"

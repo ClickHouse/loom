@@ -548,23 +548,54 @@ PER_ITEM_OVER_LABEL_LIMIT_NEXT: Final = (
     "Write it from a run that read fewer restricted items, or from an agent that acts for "
     "a person, which keeps it for that person."
 )
+# The refusal of a share of a kept row whose items are more than one shared row carries
+# (`write_label_max_items`): it names no item and no count, and points to a disclosure.
+PER_ITEM_SHARE_TOO_WIDE_TEXT: Final = (
+    "This row draws on more restricted items than a share may carry, so it was not shared "
+    "and nothing was stored."
+)
+PER_ITEM_SHARE_TOO_WIDE_NEXT: Final = (
+    "Disclose it instead: open the memory in the dashboard and use Publish to the target, "
+    "or Request publication if you cannot publish it."
+)
 _OVER_LIMIT: Final = {
     "kept_limit": (PER_ITEM_OVER_KEPT_LIMIT_TEXT, PER_ITEM_OVER_KEPT_LIMIT_NEXT),
     "label_limit": (PER_ITEM_OVER_LABEL_LIMIT_TEXT, PER_ITEM_OVER_LABEL_LIMIT_NEXT),
+    "share_width": (PER_ITEM_SHARE_TOO_WIDE_TEXT, PER_ITEM_SHARE_TOO_WIDE_NEXT),
 }
 
 
 class PerItemLabelOverLimitError(ValidationError):
     """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
     per-item reads than one row carries, and nothing was stored. `cause` says which bound:
-    `kept_limit` (`kept_label_max_items`), or `label_limit` (`write_label_max_items`) for a
-    write a person must read from a writer with no person; `next_step` says what to do.
-    Every write that takes per-item reads names a key (a memory key, a document's address,
-    a block, a question), whose current version the refusal leaves as it was."""
+    `kept_limit` (`kept_label_max_items`), `label_limit` (`write_label_max_items`) for a
+    write a person must read from a writer with no person, or `share_width` for a share of
+    a kept row past `write_label_max_items`; `next_step` says what to do. Every write that
+    takes per-item reads names a key (a memory key, a document's address, a block, a
+    question), whose current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit", "label_limit"]) -> None:
+    def __init__(self, *, cause: Literal["kept_limit", "label_limit", "share_width"]) -> None:
         text, next_step = _OVER_LIMIT[cause]
         super().__init__(text, reason="per_item_label_over_limit", cause=cause, next_step=next_step)
+
+
+# The refusal of a share of a row that carries a person entry from a read made for one
+# person: no share, disclosure or publication request removes such an entry.
+AUDIENCE_PERSON_ENTRY_TEXT: Final = (
+    "This row also carries a person entry from a read made for one person, which no share, "
+    "disclosure or publication request removes; it stays readable by that person only. "
+    "Nothing was stored."
+)
+
+
+class AudiencePersonEntryError(ValidationError):
+    """422 VALIDATION_FAILED, reason `audience_person_entry`: a share of a kept row whose
+    label also carries a person entry from an audience read (`user:<P>` or
+    `user:<P>/<bot>`, other than its kept entry). It names no item, and nothing was
+    stored."""
+
+    def __init__(self) -> None:
+        super().__init__(AUDIENCE_PERSON_ENTRY_TEXT, reason="audience_person_entry")
 
 
 class LabelTooWideError(ValidationError):
@@ -1089,7 +1120,11 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `knowledge.suites.decision_label` answers it with `reason: person_required` to a
     credential with no person behind it, and with `reason: not_assigned` for an item the
     caller holds no claim on, no longer reads, or holds to do something else with (a
-    label of a set held to adjudicate, or the reverse).
+    label of a set held to adjudicate, or the reverse). `memory.update_by_id` sharing a
+    kept row (`per_item_outcome: labelled`) answers it with `reason: writer_required` to
+    the row's person without write access on its target, and with `reason:
+    personal_collection` for a row kept in a personal collection; it names no item and
+    stores nothing.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -2158,11 +2193,12 @@ class ErasureRunningError(LoomServerError):
     a live source's add, rotate or remove while an erasure of its namespace is, and a
     proposed live operation's approval while an erasure of the person who wrote the kept
     run its golden parameters come from is. `knowledge.suites.decision_label` answers it
-    while an erasure of the namespace, of a sampled item's namespace or of the person who
-    drew the items is unfinished or finished after the request began, when the action
-    would pin an item again or mark it drifted: that row copies the item row the erasure
-    may have taken. A content shard's writer answers it while its namespace's directory
-    row is `dropping` (docs/architecture/content-directory.md)."""
+    before any row an action writes (a claim, a label, an adjudication, a release, or an
+    item pinned again or marked drifted) while an erasure of the namespace or of an item's
+    namespace that row names, or of the person who drew the items when it copies an item
+    row, is unfinished or finished after the request began. A content shard's writer
+    answers it while its namespace's directory row is `dropping`
+    (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409

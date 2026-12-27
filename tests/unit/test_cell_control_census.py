@@ -498,9 +498,10 @@ GENERIC_SQL_EXCLUSIONS = {
     # `retracted` (`DERIVATION_TABLE`, loom.item_derivations), and the tombstones of its
     # items' links under its asserter prefixes, of the aliases they own and of the facets
     # they hold (`LINK_TABLE`, loom.item_links; `ALIAS_TABLE`, loom.address_aliases;
-    # `FACET_TABLE`, loom.document_facets).
+    # `FACET_TABLE`, loom.document_facets). A document relabelled in place writes its
+    # derivation record again under its head's new label columns (`relabel_record`).
     "server/knowledge/store/item_links.py": {
-        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 2,
+        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 3,
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
         ("", "INSERT INTO", "{FACET_TABLE}"): 1,

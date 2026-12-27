@@ -645,6 +645,7 @@ def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> lis
 
 
 def _options(
+    *,
     answer_chars: int | None,
     turn_key: str | None,
     history_budget_chars: int | None,
@@ -771,17 +772,17 @@ class AssistantClient:
         `text` holds only the text written after the last retry."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
         options = _options(
-            answer_chars,
-            turn_key,
-            history_budget_chars,
-            effort,
-            namespaces,
-            audience,
-            live,
-            charts,
-            citation_retry,
-            require_quotes,
-            clarify,
+            answer_chars=answer_chars,
+            turn_key=turn_key,
+            history_budget_chars=history_budget_chars,
+            effort=effort,
+            namespaces=namespaces,
+            audience=audience,
+            live=live,
+            charts=charts,
+            citation_retry=citation_retry,
+            require_quotes=require_quotes,
+            clarify=clarify,
         )
         if options:
             body["loom"] = options
@@ -885,7 +886,11 @@ class AssistantClient:
         """Label one answer by its run id: `correct`, `partly_correct`, `wrong`, `unsure`, or
         `retracted` to withdraw your label. The label is stored under the person the token
         stands for (or acts for), replaces your earlier label on the run, and answers 404 for
-        a run you cannot read."""
+        a run you cannot read. A person's `wrong` also files an open `incorrect` knowledge
+        report, with you as its reporter, on each verified item the answer cited that you
+        read, in that item's namespace. Returns the server's output: `run_id`, `label`,
+        `labeler_kind`, `recorded_at`, `drafts_opened` (the reports filed or found) and
+        `answer_report` (whether the label waits for the namespace's admins)."""
         body: dict[str, Any] = {"org": self._agent.org, "run_id": run_id, "label": label}
         if note:
             body["note"] = note

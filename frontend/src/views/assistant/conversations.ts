@@ -310,10 +310,11 @@ function keptCompletion(raw: unknown): Completion | undefined {
 const storedChart = (c: unknown): Chart | null => (isRecord(c) ? chartOf({ ...c, lower_bound: c.lowerBound }) : null);
 
 /** A stored turn as it is, its completion and its clarification only when each reads as
- *  one, of its steps only those with a label (an older build stored steps with none), and
- *  its charts, their drops and the count not kept only when they are lists and a count. */
+ *  one, of its steps only those with a label (an older build stored steps with none), its
+ *  charts, their drops and the count not kept only when they are lists and a count, and its
+ *  label only when this build knows it, as no thumb could show another. */
 function keptTurn(t: Turn): Turn {
-  const { completion, steps, charts, chartsDropped, chartsNotKept, clarification, ...rest } = t;
+  const { completion, steps, charts, chartsDropped, chartsNotKept, clarification, feedback, ...rest } = t;
   const kept = keptCompletion(completion);
   const asked = clarificationOf(clarification);
   return {
@@ -326,14 +327,8 @@ function keptTurn(t: Turn): Turn {
       ? { chartsNotKept }
       : {}),
     ...(asked ? { clarification: asked } : {}),
+    ...(feedback !== undefined && ANSWER_LABELS.includes(feedback) ? { feedback } : {}),
   };
-}
-
-/** A stored turn without a label this build does not know, which no thumb could show. */
-function knownLabel(t: Turn): Turn {
-  if (t.feedback === undefined || ANSWER_LABELS.includes(t.feedback)) return t;
-  const { feedback: _unknown, ...rest } = t;
-  return rest;
 }
 
 /** The stored conversation `id`, when it is `owner`'s. */
@@ -356,7 +351,7 @@ export function readConversation(
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
         .filter((t) => answering !== "omit" || t.state !== "answering")
-        .map((t) => knownLabel(storedCoverage(storedScope(t)))),
+        .map((t) => storedCoverage(storedScope(t))),
     };
   } catch {
     return null;
