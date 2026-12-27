@@ -381,10 +381,9 @@ legs leave out with its documents. Any other read, such as `knowledge.get`,
 `knowledge.list` or `memory.get`, leaves the collection's content out and answers no
 entry. The entry names the limit whether or not any of the collection's documents or
 memories matched, and counts in `left_out` only what the caller's own access admits:
-each such document once, whether the document or a memory carrying it was left out, and
-each section the profile leaves out once. A failed read of the limits
-serves no per-item content and answers `left_out: null`; a document read notes
-`mirror_unread` in `degraded`.
+each such document once, whether the document, a memory or a profile section carrying it
+was left out. A failed read of the limits serves no per-item content and answers
+`left_out: null`; a document read notes `mirror_unread` in `degraded`.
 
 An administrator of the collection sets them through `collection.settings_set`, from a
 person's credential: an MCP call is refused. A call that sends the stored values changes

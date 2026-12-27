@@ -1473,10 +1473,11 @@ async def _merged_rows(
 ) -> tuple[list[dict[str, Any]], bool, int]:
     """(rows, links skipped, dropped): the rows on `line` of the caller's namespace, plus
     each readable extra namespace (tag filter on the caller's only), merged in
-    constraint-first order, deduplicated by (namespace, memory_key), cut at top_k; whether
-    the code-links read failed, so a row reached only by a link is missing; and how many
-    of the selected rows the head filter dropped (`current_file_rows`). An extra
-    namespace's failed read is dropped; the caller's own raises."""
+    constraint-first order, deduplicated by (namespace, memory_key), a derived shadow's row
+    under its target's name (`_namespace_of`), cut at top_k; whether the code-links read
+    failed, so a row reached only by a link is missing; and how many of the selected rows
+    the head filter dropped (`current_file_rows`). An extra namespace's failed read is
+    dropped; the caller's own raises."""
     extras = await _readable_extras(input)
     linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *extras]))
     try:
@@ -1527,7 +1528,7 @@ async def _merged_rows(
     seen: set[tuple[str, str]] = set()
     merged: list[dict[str, Any]] = []
     for r in sorted(rows, key=_order_key):
-        k = (str(r["namespace"]), str(r["memory_key"]))
+        k = (_namespace_of(r), str(r["memory_key"]))
         if k not in seen:
             seen.add(k)
             merged.append(r)

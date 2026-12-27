@@ -180,9 +180,9 @@ async def test_a_refused_document_counts_once_however_many_rows_and_reads_carry_
     team: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the snapshot counts the rows a limit leaves out by their ids while its
-    audit tail's label scope counts the same document by its copy address: three other
-    writers' rows carrying DOC, beside an audit row labelled with DOC's set, would count
-    four where the caller's access admits one document."""
+    audit tail's label scope counts the same document by its key: three other writers'
+    rows carrying DOC, beside an audit row labelled with DOC's set, would count four where
+    the caller's access admits one document."""
     found = [
         *FOUND,
         *(_found(f"theirs-{n}", actor=OTHER, set_id=ITEM_SET, entries=("ops#5",)) for n in (2, 3)),
@@ -195,7 +195,7 @@ async def test_a_refused_document_counts_once_however_many_rows_and_reads_carry_
             shadows={SHADOW: (PLAIN_SET, KEPT_SET)},
             own_only={SHADOW: frozenset({ITEM_SET})},
             own_actor=ME,
-            left_out=frozenset({per_item_scope.copy_address(DOC.mirror, DOC.source_uri)}),
+            left_out=frozenset({per_item_scope.left_out_key(DOC.mirror, DOC.source_uri)}),
             clamped=frozenset({BULK_LIMIT}),
         )
         namespace_labels._note_taken(scope)

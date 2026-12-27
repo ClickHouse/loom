@@ -9,21 +9,22 @@ run that read `P`, so it is stored for the readers `P`'s list admits.
 
 Each surface that inlines the profile renders it as the connection's `include_per_item`
 asks, and none is marked `mirrored`: with none named, or `own`, x's primer inlines
-`style` and `persona`, counts `glossary` in the left-out line and names `persona` in the
-line after it, whatever `recall_per_item` says; `false` inlines `style` alone and counts
-two; `true` inlines all three and names `persona`, and with `recall_per_item` at `off`
-inlines `persona` but not `glossary`, which the limit lets x read on x's own rows alone, so
-its line says sections may have been left out. l, whom `P`'s list names too, gets no line
-that names a section, and r gets neither section and no count.
+`style` and `persona`, counts `glossary`'s document in the left-out line and names
+`persona` in the line after it, whatever `recall_per_item` says; `false` inlines `style`
+alone and counts `P` once, which both sections it leaves out carry; `true` inlines all
+three and names `persona`, and with `recall_per_item` at `off` inlines `persona` but not
+`glossary`, which the limit lets x read on x's own rows alone, so its line says sections
+may have been left out. l, whom `P`'s list names too, gets no line that names a section,
+and r gets neither section and no count.
 
 `xp` is a token of another sign-in session of x that read nothing, so what its writes
 carry comes from its own reads. A primer that inlined `persona` records an item read of
 `P`, and `xp`'s `memory.set` into `eng` is then kept for x; a primer at `false` records
 none, and the write is stored in `eng`. `profile.render` serves all three and records the
 read the same way. `context.pack` without the field serves neither section that carries
-items and counts both; at `own` it serves `persona` and names it in its `applied`. Once x
-deletes `persona` no primer names it, and a session that never inlined it writes into
-`eng`; shared as labelled, it is still inlined and named. The Claude Code plugin's
+items and counts their one document; at `own` it serves `persona` and names it in its
+`applied`. Once x deletes `persona` no primer names it, and a session that never inlined
+it writes into `eng`; shared as labelled, it is still inlined and named. The Claude Code plugin's
 connection and its start pack serve and name `persona`, and the pack is not marked
 `mirrored`, so the plugin does not flag the session, whose write is kept for x.
 """
@@ -82,10 +83,11 @@ SURFACES: dict[str, tuple[str, dict[str, Any], tuple[Any, ...]]] = {
 }
 # The connection the Claude Code plugin's MCP entry opens, outside code mode.
 PLUGIN_PATH = "/mcp?toolset=coding&schema_profile=plugin"
-# The left-out line by its count; None when the render could not count what it left out.
+# The left-out line by its count of documents; None when the render could not count what
+# it left out.
 LEFT_OUT: dict[int | None, str] = {
-    1: "1 profile section was left out because it carries per-item content",
-    2: "2 profile sections were left out because they carry per-item content",
+    1: "Profile sections that carry 1 per-item document were left out",
+    2: "Profile sections that carry 2 per-item documents were left out",
     None: "Profile sections that carry per-item content may have been left out",
 }
 OWN_LINE = (
@@ -104,14 +106,15 @@ PLUGIN_OWN_LINE = OWN_LINE.replace(
     "its `server_url`, or delete the section, and start a new session;",
 )
 # What the connection URL names and the deployment's `recall_per_item`, and what x's
-# primer shows: the sections it inlines, how many it counts as left out (0 for no line),
-# and whether it names `persona`. At `off` the limit lets x read the sets that carry `P`'s
-# items on x's own rows alone, so `glossary` is never read, and its line counts nothing.
+# primer shows: the sections it inlines, how many documents it counts as left out (0 for
+# no line), and whether it names `persona`. At `off` the limit lets x read the sets that
+# carry `P`'s items on x's own rows alone, so `glossary` is never read, and its line counts
+# nothing.
 ASKED: dict[str, tuple[str, str, set[str], int | None, bool]] = {
     "none": ("", "any", {"style", "persona"}, 1, True),
     "none at off": ("", "off", {"style", "persona"}, 1, True),
     "own": ("&include_per_item=own", "any", {"style", "persona"}, 1, True),
-    "false": ("&include_per_item=false", "any", {"style"}, 2, False),
+    "false": ("&include_per_item=false", "any", {"style"}, 1, False),
     "true": ("&include_per_item=true", "any", {"style", "persona", "glossary"}, 0, True),
     "true at off": ("&include_per_item=true", "off", {"style", "persona"}, None, True),
 }
@@ -287,7 +290,7 @@ async def test_a_primer_at_false_records_no_item_read_and_the_write_is_stored_in
     """Fails when a primer that inlined no section with items records an item read, or
     when the token's next write is kept."""
     text = await _primer(primed, "xp", "initialize", "&include_per_item=false")
-    assert SECTIONS["persona"] not in text and LEFT_OUT[2] in text
+    assert SECTIONS["persona"] not in text and LEFT_OUT[1] in text
     assert await _items_read(primed) == set()
     await _stored_in_eng(primed, "after-false")
 
@@ -304,19 +307,19 @@ async def test_profile_render_serves_every_section_and_records_the_read(
     await _kept_for_x(primed, "after-render")
 
 
-async def test_context_pack_counts_both_sections_and_at_own_serves_and_names_the_kept_one(
+async def test_context_pack_counts_the_sections_document_and_at_own_serves_the_kept_one(
     primed: Writes,
 ) -> None:
     """Fails when the pack without the field serves a section that carries items or counts
-    another number, or when at `own` it serves another section than `persona` or names
-    another."""
+    another number than the one document both carry, or when at `own` it serves another
+    section than `persona` or names another."""
     body = {"namespace": ENG, "agent": AGENT, "only_sections": ["profile"]}
     pack = await primed.w.ok("xp", "context.pack", body)
     text = json.dumps(pack)
     assert SECTIONS["style"] in text
     assert SECTIONS["persona"] not in text and SECTIONS["glossary"] not in text
     entry = _entry(pack)
-    assert entry["left_out"] == 2 and "own_sections" not in entry["served"], entry
+    assert entry["left_out"] == 1 and "own_sections" not in entry["served"], entry
     own = await primed.w.ok("xp", "context.pack", {**body, "include_per_item": "own"})
     text = json.dumps(own)
     assert SECTIONS["persona"] in text and SECTIONS["glossary"] not in text

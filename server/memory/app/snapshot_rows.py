@@ -184,13 +184,14 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     writer actor wrote), or every one, less the others' rows carrying an item of a
     collection whose limit refuses the caller (`per_item_scope.refusing`, named in
     `applied`). What it leaves out is counted by the documents of the caller's label sets,
-    each once, under the address a left-out copy is counted by
-    (`namespace_labels._note_taken`), whichever rows carry it: those a limit refuses, and
-    under a rows mode that leaves rows of them out, every one; a row kept for a person that
-    carries no document counts by its memory id. The label sets of the per-item rows served
-    are noted for the run's record of its reads, which a read that checks rows alone leaves
-    to it. A call with no scope bound (a worker, a test) reads no per-item row, a kept one
-    included, checks no item and counts nothing."""
+    each once, under the key a left-out document is counted by
+    (`per_item_scope.left_out_key`, as `namespace_labels._note_taken` counts it),
+    whichever rows carry it: those a limit refuses, and under a rows mode that leaves rows
+    of them out, every one; a row kept for a person that carries no document counts by its
+    memory id. The label sets of the per-item rows served are noted for the run's record
+    of its reads, which a read that checks rows alone leaves to it. A call with no scope
+    bound (a worker, a test) reads no per-item row, a kept one included, checks no item and
+    counts nothing."""
     scope = per_item_scope.current()
     if scope.rows is Rows.NONE and not scope.counts:
         with label_scope.per_item_ceiling(Rows.NONE):
@@ -214,7 +215,7 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     # A rows mode narrower than `admitted` leaves rows of every set out.
     withheld = scope.rows is not Rows.ADMITTED
     left: set[Hashable] = {
-        per_item_scope.copy_address(i.mirror, i.source_uri)
+        per_item_scope.left_out_key(i.mirror, i.source_uri)
         for s in per_item
         for i in items.get(s, ())
         if withheld or i.mirror in refused

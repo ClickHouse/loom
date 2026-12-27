@@ -978,8 +978,8 @@ class LabelScope:
     instead. `uncounted` says the request's audience cut label sets of a shadow whose rows
     no read counts, so each read that takes the scope reads partial for the audience.
     `left_out` holds the documents, each admitted by the caller's check, of the rows the
-    scope leaves out, by the address a left-out copy is counted by
-    (`per_item_scope.copy_address`): the items of the `own_only` sets that a limit refuses,
+    scope leaves out, by the key a left-out document is counted by
+    (`per_item_scope.left_out_key`): the items of the `own_only` sets that a limit refuses,
     and under `own` (`request_mode`) the items of the `per_item` sets, whose other writers'
     rows it leaves out. `clamped` names the limits that refuse the first. Each read that
     takes the scope counts both (`namespace_labels._note_taken`). The condition reads none

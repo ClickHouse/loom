@@ -10,15 +10,16 @@ items of the sets whose other writers' rows it leaves out; one whose items are `
 admitted no item, so it serves no row that carries one, and one whose rows are `none`
 checks none. The count reaches the answer of a read that counts rows (`memory.list`,
 `context.pack`) or of another read of the request that counts, never of a read that
-counts nothing. `memory.list` by score with its total, the pinned and recent
-sections of the memory stack and `memory.for_file` name `loom.memory`, so they read those
-rows on the rows the request's writer wrote, as the recency order of `memory.list` does;
-the score page and `memory.for_file` under the Postgres authority look each row's head up
-under the namespace it is stored under, a shadow's included; and the listing, bulk, stack,
-score and per-file reads select each row's label columns, so each row they serve is noted
-on the run's record with its label set, and `memory.list` in both orders and
-`memory.bulk_get` answer each row's label. Every render of a request is bounded by the per-item rows the request serves
-(`per_item_scope.rows_served`), which a cached answer keys on."""
+counts nothing. `memory.list` by score with its total, the pinned and recent sections of
+the memory stack and `memory.for_file` name `loom.memory`, so they read those rows on the
+rows the request's writer wrote, as the recency order of `memory.list` does; the score
+page and `memory.for_file` under the Postgres authority look each row's head up under the
+namespace it is stored under, a shadow's included; and the stack's and `memory.for_file`'s
+statements select each row's label columns, so each row they and `memory.list` serve is
+noted on the run's record with its label set. Every render of a request is bounded by the
+per-item rows the request serves (`per_item_scope.rows_served`), which a cached answer
+keys on. The cases over the listing and bulk statements and the labels `memory.list` and
+`memory.bulk_get` answer are regression cover for the label columns those reads select."""
 
 from __future__ import annotations
 
@@ -178,8 +179,8 @@ async def _read(
         return kept, per_item_scope.applied_entry()
 
 
-def _copy(item: ItemRef) -> Hashable:
-    return per_item_scope.copy_address(item.mirror, item.source_uri)
+def _left_out(item: ItemRef) -> Hashable:
+    return per_item_scope.left_out_key(item.mirror, item.source_uri)
 
 
 async def test_a_clamped_request_reads_the_same_entry_whether_a_labelled_row_matched(
@@ -268,7 +269,7 @@ async def test_an_earlier_clients_keyed_read_counts_the_documents_of_the_rows_it
     assert counted == unmatched
     assert counted is not None and (counted.reason, counted.left_out) == ("left_out", 2)
     r = ItemRef(ANY, "https://docs.example.com/r")
-    _, both = await _read(world, rows, scope, listing=False, documents=[_copy(P), _copy(r)])
+    _, both = await _read(world, rows, scope, listing=False, documents=[_left_out(P), _left_out(r)])
     assert both is not None and both.left_out == 3
 
 
@@ -361,7 +362,7 @@ async def test_a_scope_loaded_for_every_row_is_kept_apart_from_the_requests(worl
         own = await namespace_labels.request_scope(ORG, ("c",))
         entry = per_item_scope.applied_entry()
     assert every.per_item == own.per_item and not every.left_out
-    assert own.left_out == {_copy(P), _copy(Q)}
+    assert own.left_out == {_left_out(P), _left_out(Q)}
     assert entry is not None and entry.left_out == 2
 
 
@@ -411,7 +412,7 @@ async def test_memory_list_and_context_pack_count_the_rows_their_scopes_leave_ou
     pack = ContextPackInput(org=ORG, namespace="c", agent="a", query="q")
     alone = await entry(True, CensusClass.RECALL, context_pack.handle_context_pack(pack))
     assert alone is not None and (alone.setting, alone.left_out) == (RECALL_LIMIT, 1)
-    counted.append(_copy(P))
+    counted.append(_left_out(P))
     beside = await entry(True, CensusClass.RECALL, context_pack.handle_context_pack(pack))
     assert beside == alone
 
@@ -550,10 +551,9 @@ async def test_a_bulk_key_read_serves_each_row_with_its_label_columns(clamped: L
 async def test_bulk_get_answers_each_rows_label(
     clamped: LabelScope, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when `memory.bulk_get` answers a labelled row with `label: null`, as it did
-    while its fetch selected none of the label columns: each entry answers its label's
-    namespaces and the removals that lapsed for a reader of their namespace, as
-    `memory.get` answers them."""
+    """Fails when `memory.bulk_get` answers a labelled row with `label: null`: each entry
+    answers its label's namespaces and the removals that lapsed for a reader of their
+    namespace, as `memory.get` answers them."""
     import server.memory.store as memory_repo
     from server.memory.api.models_bulk import MemoryBulkGetInput
     from server.memory.app import labels, query

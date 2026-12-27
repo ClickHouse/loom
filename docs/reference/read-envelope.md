@@ -52,9 +52,9 @@ counting it. Its `reason` is `left_out`, or `clamped` when a collection's limit 
 collection's per-item documents, or the memories another writer derived from them, out,
 with the limit, `recall_per_item` or `bulk_per_item`, in `setting` ([per-item limits of a
 collection](../features/namespaces-and-sharing.md#per-item-limits-of-a-collection)). A
-memory left out because its label carries a per-item document is counted by the
-documents it carries, each once whether the document or a memory carrying it was left
-out; the profile's sections count one each.
+memory left out because its label carries a per-item document, a profile section
+included, is counted by the documents it carries, each once whether the document or a
+memory carrying it was left out.
 
 `cut`:
 

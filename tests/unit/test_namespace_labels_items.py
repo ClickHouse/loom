@@ -249,7 +249,7 @@ async def test_a_set_a_limit_refuses_is_read_on_the_readers_own_rows_alone(world
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
     assert scope.own_only == {SHADOW: frozenset({22})} and scope.own_actor == "process:sa:w"
     assert scope.clamped == {RECALL_LIMIT}
-    assert scope.left_out == {per_item_scope.copy_address(C.mirror, C.source_uri)}
+    assert scope.left_out == {per_item_scope.left_out_key(C.mirror, C.source_uri)}
     assert world.counted == [("admitted", 2), ("refused", 1)]
 
 
@@ -262,7 +262,7 @@ def test_a_read_of_a_set_read_on_the_readers_own_rows_counts_its_refused_items()
         targets=("c",),
         own_only={SHADOW: frozenset({22})},
         own_actor="process:sa:w",
-        left_out=frozenset({per_item_scope.copy_address(C.mirror, C.source_uri)}),
+        left_out=frozenset({per_item_scope.left_out_key(C.mirror, C.source_uri)}),
         clamped=frozenset({RECALL_LIMIT}),
     )
     with per_item_scope.bound(_recall("process:sa:w")):

@@ -1453,7 +1453,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         or _audience_hides_a_person(entries, admit),
         own_only=own_only,
         own_actor=per_item_scope.current().own_actor if per_item or own_only else "",
-        left_out=frozenset(per_item_scope.copy_address(i.mirror, i.source_uri) for i in left_out),
+        left_out=frozenset(per_item_scope.left_out_key(i.mirror, i.source_uri) for i in left_out),
         clamped=frozenset(checked.clamped.values()),
     )
 

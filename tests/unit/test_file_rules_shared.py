@@ -376,6 +376,34 @@ async def test_extra_namespace_rows_merge_constraint_first_with_author_and_age(
 
 
 @pytest.mark.asyncio
+async def test_a_shadow_row_and_a_target_row_of_one_key_print_one_line(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the merge of the caller's and an extra namespace's rows keys a row of the
+    caller's derived shadow apart from the caller's own row of the same key: both would
+    print, where a reader sees one namespace and one key."""
+    from server.auth import authz
+    from server.core.naming import shadow_of
+
+    class _ShadowCH(_NsCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            rows = await super().query_all(sql, params)
+            if _names(dict(params or {})) != ["me"]:
+                return rows
+            derived = _row("shared", "same key, derived", memory_id="id-derived")
+            return [*rows, derived | {"namespace": shadow_of("me")}]
+
+    ch = _ShadowCH({"me": [_row("shared", "same key, mine")], "team": [_row("t", "team")]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(authz, "row_in_scope", _allow({"team"}))
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="me", path="src/a.cpp", extra_namespaces=["team"])
+    )
+    assert sorted(h.memory_key for h in out.hits) == ["shared", "t"]
+    assert sum("same key" in ln for ln in out.rendered.splitlines()) == 1
+
+
+@pytest.mark.asyncio
 async def test_no_team_rules_no_footer(monkeypatch: pytest.MonkeyPatch, fixed_now: None) -> None:
     ch = _NsCH({"jdoe": [_row("mine", "v")]})
     monkeypatch.setattr(mff, "get_client", lambda: ch)

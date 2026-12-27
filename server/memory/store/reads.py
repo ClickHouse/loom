@@ -2367,9 +2367,7 @@ def _hydrate_bulk(rows: list[dict[str, Any]], max_value_chars: int | None) -> li
 # one write can stamp one version on rows of several identities
 # (apply_entities_batch). memory_id names one identity's key, so a pair names
 # one write and `LIMIT 1 BY` only guards an insert that was retried. The namespace
-# names alone (`/*key*/`), as `_BULK_FETCH_WHOLE_SQL` takes them. Each row carries its
-# label columns, which its label view reads and its reader notes on the run's record
-# (`read_receipts.note_row`).
+# names alone (`/*key*/`), as `_BULK_FETCH_WHOLE_SQL` takes them.
 _BULK_FETCH_SQL = """
         SELECT
             memory_id,
@@ -3065,10 +3063,6 @@ async def list_by_namespace(
     Bounded by `limit` (default 200) — not unbounded. Every order ends in
     (memory_key, agent, user_id, session_id), so OFFSET pages neither skip
     nor repeat a row.
-
-    Each row carries its label columns, so a reader that serves it answers its label
-    (`labels.view_of`) and notes its label set on the run's record
-    (`request_work.note_served_row`).
     """
     ch = ch or _default_client()
     # Wildcard `"*"` on any identity-tuple axis drops that axis from WHERE

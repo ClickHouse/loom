@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Container, Mapping
+from collections.abc import Container, Hashable, Mapping, Sequence
 from dataclasses import replace
 from html import escape
 from typing import Any, Final
@@ -339,7 +339,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     check admits (`_checked_scope`), under a scope bound for it that serves every such row
     with no collection limit (its label scope loaded under it too), the scope's rows mode
     and its clamp decide which of them are served (`_left_out`, `_refused_sets`), and those
-    it leaves out are counted one each, by memory id, from the same read (`note_left_out`).
+    it leaves out are counted by the documents their label sets carry (`_left_out_keys`).
     The caller's own served sections that carry per-item entries are noted by label
     (`note_own_sections`), and each served row for the run's record of its reads
     (`request_work.note_served_row`).
@@ -451,7 +451,8 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
         left_out = [r for r in left_out if r["memory_key"] in asked]
     else:
         served.sort(key=lambda r: str(r["memory_key"]))
-    per_item_scope.note_left_out(str(r["memory_id"]) for r in left_out)
+    if left_out and scope.counts:
+        per_item_scope.note_left_out(await _left_out_keys(input.org, left_out))
     per_item_scope.note_own_sections(
         str(r["memory_key"])
         for r in served
@@ -591,8 +592,7 @@ def _left_out(
     sets a limit lets the reader read on their own rows alone."""
     if not _carries_items(row, label):
         return False
-    shadow, set_id = str(row.get("namespace") or ""), int(row.get("label_set_id") or 0)
-    if scope.rows is Rows.ADMITTED and (shadow, set_id) not in refused:
+    if scope.rows is Rows.ADMITTED and _set_of(row) not in refused:
         return False
     return scope.rows is Rows.NONE or not scope.own_actor or row.get("actor") != scope.own_actor
 
@@ -601,8 +601,39 @@ def _carries_items(row: Mapping[str, Any], label: LabelScope) -> bool:
     """Whether `row`'s label set carries items: one of its shadow's `LabelScope.per_item`
     sets. A render's scope is loaded under no collection limit, so it holds no set read on
     the reader's own rows alone (`own_only`)."""
-    shadow, set_id = str(row.get("namespace") or ""), int(row.get("label_set_id") or 0)
+    shadow, set_id = _set_of(row)
     return set_id in label.per_item.get(shadow, ())
+
+
+def _set_of(row: Mapping[str, Any]) -> tuple[str, int]:
+    """The (shadow, label set) of a section."""
+    return str(row.get("namespace") or ""), int(row.get("label_set_id") or 0)
+
+
+async def _left_out_keys(org: str, rows: Sequence[Mapping[str, Any]]) -> set[Hashable]:
+    """What the sections `rows` left out count as: each document their label sets carry,
+    under the key every read counts a left-out document by (`per_item_scope.left_out_key`),
+    so a document counts once whether a section, another memory or its copy that carries
+    it was left out; a section whose set carries no document counts by its memory id. A
+    failed read of the sets' items counts none and names no count (`note_uncounted`)."""
+    try:
+        carried = await labels.items_of_sets(org, {_set_of(r) for r in rows})
+    except Exception as e:  # noqa: BLE001 — an unread count names no count, never fails the render
+        log.warning(
+            "profile.render: documents of left-out sections of org %s uncounted: %s",
+            log_value(org),
+            error_summary(e),
+        )
+        per_item_scope.note_uncounted()
+        return set()
+    keys: set[Hashable] = set()
+    for r in rows:
+        _, items = carried[_set_of(r)]
+        if items:
+            keys.update(per_item_scope.left_out_key(i.mirror, i.source_uri) for i in items)
+        else:
+            keys.add(str(r["memory_id"]))
+    return keys
 
 
 def _section_value(raw: Any) -> str:

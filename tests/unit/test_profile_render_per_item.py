@@ -6,15 +6,15 @@ limit, and the scope's rows mode decides which of them it serves: under `own` a 
 whose label set carries items only when the caller wrote it, under `none` none of them, and
 under a limit that refuses the caller none another writer wrote whose set carries a refused
 document, nor, when the limits cannot be read, one whose set carries any. The sections it
-leaves out are counted one each in the scope's `include_per_item` entry, from the same
-read, which names the caller's own such sections it served, and a failed read of the
-limits names no count. Every served section is noted for the run's record of its reads.
-The profile layer of `memory.stack` and the profile section of `context.pack` run the same
-render. The session primer renders the profile under the scope the connection's
-`?include_per_item=` resolves to, so it inlines a section labelled with another writer's
-per-item content, and the caller's own kept one, as the connection asks, and ends with a
-line counting what it left out and one naming the caller's own inlined sections that
-carry items.
+leaves out are counted in the scope's `include_per_item` entry by the documents their label
+sets carry, each once, as every read counts a memory it leaves out; the entry names the
+caller's own such sections it served, and a failed read of the limits names no count.
+Every served section is noted for the run's record of its reads. The profile layer of
+`memory.stack` and the profile section of `context.pack` run the same render. The session
+primer renders the profile under the scope the connection's `?include_per_item=` resolves
+to, so it inlines a section labelled with another writer's per-item content, and the
+caller's own kept one, as the connection asks, and ends with a line counting what it left
+out and one naming the caller's own inlined sections that carry items.
 """
 
 from __future__ import annotations
@@ -58,8 +58,13 @@ OTHER = "agent:other"
 # caller, on a row another writer labelled; set 9 carries them too, on the caller's own row
 # kept for them.
 PLAIN, LABELLED, KEPT = 7, 8, 9
-# The document each set that carries items holds, copied by the collection `docs`.
+# A document copied by the collection `docs`.
 DOC = ItemRef("acl-" + "a" * 24, "https://docs.example.com/plan")
+
+
+def _doc(set_id: int) -> ItemRef:
+    """The document the label set `set_id` carries: each set its own, in `docs`."""
+    return replace(DOC, source_uri=f"{DOC.source_uri}-{set_id}")
 
 
 def _me() -> str:
@@ -113,7 +118,7 @@ def _store(
         return SCOPE
 
     async def items_of_sets(org: str, wanted: Any) -> dict:
-        return {pair: (1, (DOC,)) for pair in wanted}
+        return {pair: (1, (_doc(pair[1]),)) for pair in wanted}
 
     async def collections(org: str, mirrors: Any) -> dict[str, str]:
         return {m: "docs" for m in mirrors}
@@ -346,7 +351,7 @@ async def test_under_a_limit_another_writers_section_of_a_refused_set_is_left_ou
     counted: tuple[str | None, int],
 ) -> None:
     """The statement reads every writer's section of a refused set, and the render leaves
-    out the others' and counts them one each."""
+    out the others' and counts the documents they carry."""
     client = _store(monkeypatch, lambda *_: list(found), recall)
     out, entry = await _render(RECALL_CLAMPED)
     render = _statement(client)
@@ -402,6 +407,52 @@ async def test_the_label_scope_is_loaded_for_every_row_with_no_limit(
     failed = True
     _out, entry = await _render(_counting(Rows.OWN))
     assert entry is not None and entry.left_out is None
+
+
+def _carrying(found: dict[int, tuple[ItemRef, ...]] | None) -> Any:
+    """A read of the items each label set carries that answers `found`, by set (none for a
+    set it lacks), or that fails when `found` is None."""
+
+    async def items_of_sets(org: str, wanted: Any) -> dict:
+        if found is None:
+            raise RuntimeError("the item sets are unread")
+        return {pair: (1, found.get(pair[1], ())) for pair in wanted}
+
+    return items_of_sets
+
+
+@pytest.mark.parametrize(
+    ("found", "left_out"),
+    [
+        # Both sections carry DOC, and so does a memory the request left out elsewhere.
+        ({LABELLED: (DOC,), KEPT: (DOC,)}, 1),
+        # One carries no document, and counts by its id.
+        ({LABELLED: (DOC,)}, 2),
+        (None, None),
+    ],
+    ids=["one document", "a set with no document", "items unread"],
+)
+async def test_the_sections_left_out_count_by_the_documents_they_carry(
+    found: dict[int, tuple[ItemRef, ...]] | None,
+    left_out: int | None,
+    ch: RecordingCH,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the render counts the sections it leaves out by their ids, where every
+    other read counts a memory it leaves out by the documents it carries: under `none` the
+    two sections that carry DOC, beside a memory of the request left out that carries DOC
+    too, would count three where the caller's access admits one document. A section whose
+    set carries no document counts by its id, and a failed read of the sets' items names no
+    count."""
+    monkeypatch.setattr(labels, "items_of_sets", _carrying(found))
+    with per_item_scope.bound(_counting(Rows.NONE)):
+        per_item_scope.note_rows_left_out(
+            frozenset({per_item_scope.left_out_key(DOC.mirror, DOC.source_uri)})
+        )
+        out = await handle_profile_render(ProfileRenderInput(org=ORG, namespace=NS, agent="bot"))
+        entry = per_item_scope.applied_entry()
+    assert out.labels == ["persona", "style"]
+    assert entry is not None and entry.left_out == left_out
 
 
 async def test_only_the_asked_sections_are_counted(ch: RecordingCH) -> None:
@@ -476,11 +527,11 @@ def _section(key: str) -> str:
 
 
 ONE_LEFT_OUT = (
-    "1 profile section was left out because it carries per-item content; "
-    "`profile.render` (via loom_op) serves it."
+    "Profile sections that carry 1 per-item document were left out; "
+    "`profile.render` (via loom_op) serves them."
 )
 TWO_LEFT_OUT = (
-    "2 profile sections were left out because they carry per-item content; "
+    "Profile sections that carry 2 per-item documents were left out; "
     "`profile.render` (via loom_op) serves them."
 )
 OWN_NOTES = (

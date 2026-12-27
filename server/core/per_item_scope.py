@@ -47,7 +47,7 @@ Under a scope that counts, each read that counts what it leaves out says so
 that it left out, 0 when none, so an answer reads the same whether or not unreadable
 content matched (`applied_entry`), and no number when a count failed or a read that
 counts did not finish (`note_uncounted`, `counting`). A row a label scope leaves out is
-counted by the documents it carries (`note_rows_left_out`, `copy_address`), which reach
+counted by the documents it carries (`note_rows_left_out`, `left_out_key`), which reach
 the answer of a read that counts those rows (`counting_rows`) or of any other read of the
 request that counts. The entry also names the caller's own profile sections that carry
 per-item entries and that the request served (`note_own_sections`): serving one is a
@@ -435,8 +435,8 @@ def counting_rows() -> Iterator[None]:
         _rows_counted.reset(token)
 
 
-def copy_address(mirror: str, source_uri: str) -> tuple[str, str]:
-    """The address a per-item document is counted by among what a request leaves out, its
+def left_out_key(mirror: str, source_uri: str) -> tuple[str, str]:
+    """The key a per-item document is counted by among what a request leaves out, its
     copy's mirror and source URI: the same whether its copy or a row that carries it was
     left out, so each counts once."""
     return (mirror, source_uri)
