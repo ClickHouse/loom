@@ -425,9 +425,9 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `memory_key` | `str` | Echo of the requested key. |
 | `found` | `bool` | True when the key has at least one stored version. |
 | `versions` | `list[_BacklinkVersion]` | The key's versions, newest first, with status and write time. |
-| `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first. |
-| `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation. |
-| `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation. |
+| `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first; one whose text its source rows no longer prove, or one of whose source rows you do not read, is left out. |
+| `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
+| `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation, left out as `links_in` are. |
 | `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
@@ -1244,7 +1244,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links to the rows you read; a chunk of a row you do not read is left out. |
 | `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id; a digest of a row you do not read is left out. |
-| `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read, or a session (`summary:<session>`, a key no row holds) whose latest digest is not proved from rows you read. |
+| `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
 | `has_more` | `bool` | True when more rows exist past this page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
 | `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |

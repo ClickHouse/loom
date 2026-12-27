@@ -689,28 +689,32 @@ the request's, and a write passes the plain filter of the namespace it rewrites
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it. It serves a typed link or a chunk only beside the rows it names,
-with nothing that says it left one out. A link with an end at a key the caller reads no
-row of is left out, and a chunk's links name only the keys the caller reads a row of
-(`reads.hidden_keys`). A chunk is cut from its parent key's row at the chunk's writer
-`(agent, user_id)`, in a session the chunk does not always name, so it is left out when
-the caller reads no row of that key, or does not read one of its writer's rows of it
-(`reads.withheld_writer_keys`). Both reads take every live row of those keys in the
-namespace and its shadow under the plain filter, each tested with `admits`, so a key no
-live row holds (a deleted row's) hides nothing. A link with an end at a session's digest
-key (`summary:<session>`) that no live row holds follows that digest instead: it is left
-out unless the session's latest digest is proved from rows the caller reads, since the
-link names the session and its place in the chain of digests. The `high` guard judges a
-chunk by every row it is linked to before those links are dropped.
+with nothing that says it left one out, and `memory.backlinks` lists a link the same way.
+A link with an end at a key the caller reads no row of is left out, and a chunk's links
+name only the keys the caller reads a row of (`reads.hidden_keys`). A chunk is cut from
+its parent key's row at the chunk's writer `(agent, user_id)`, in a session the chunk does
+not always name, so it is left out when the caller reads no row of that key, or does not
+read one of its writer's rows of it (`reads.withheld_writer_keys`). Both reads take every
+row of those keys in the namespace and its shadow under the plain filter, a deleted one
+included, and judge a key, or a writer's key, by its live rows, else by its newest deleted
+one (`label_scope.judged_rows`), each tested with `admits`. A tombstone carries the label
+of the row it replaced, so a link or a chunk that names a deleted row stays hidden from a
+caller who could not read it, and a key no row holds hides nothing. A link with an end at
+a session's digest key (`summary:<session>`) that no live row holds is also left out
+unless the session's latest digest is proved from rows the caller reads, since the link
+names the session and its place in the chain of digests (`link_ends.unserved_ends`). The
+`high` guard judges a chunk by every row it is linked to before those links are dropped,
+and the audit row of a chunk it would have held back names only the keys it serves.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
-describe: each read that serves one (the export, `memory.digests`, `memory.outline`, the
-search's session leg and a context pack's `runs` section) passes the request's scope to
-`summary_sources.current_summary_sources`, which takes it with no default, so each call
-names a scope or `None`. A count of every live digest would tell of those left out, so
-for a caller whose label scope leaves out rows of the namespace `memory.outline` counts
-the digests that caller reads, to one past its page, in `sessions_total`. For such a
-caller the search's session leg reads a shortlist twice as long, so the digests it leaves
-out do not crowd out readable ones ranked below them.
+describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
+`memory.backlinks`, the search's session leg and a context pack's `runs` section) passes
+the request's scope to `summary_sources.current_summary_sources`, which takes it with no
+default, so each call names a scope or `None`. A count of every live digest would tell of
+those left out, so for a caller whose label scope leaves out rows of the namespace
+`memory.outline` counts the digests that caller reads, to one past its page, in
+`sessions_total`. For such a caller the search's session leg reads a shortlist twice as
+long, so the digests it leaves out do not crowd out readable ones ranked below them.
 
 The other labelled tables follow the same placement:
 

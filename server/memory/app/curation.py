@@ -83,6 +83,7 @@ from server.memory.api.models_temporal import (
 from server.memory.app import decision_history, entity_communities, webhooks
 from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
+from server.memory.app.link_ends import unserved_ends
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
@@ -348,21 +349,28 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     indexed reads, no model call, and the classes of the sharing memories' keys: one read
     of the namespace's version history per form field's worth of keys, which finds a key's
     identities by its `by_key` projection, not a prefix of the table's sort key
-    (`_key_classes`). A decision key adds the resting documents' reads (the reverse link
-    table's prefix, a readability read per namespace, the readable ones' heads and the
+    (`_key_classes`). A digest is listed only while `memory.digests` would serve it
+    (`verified_summary_page`, which reads its source rows), and a link only beside the items
+    at both its ends (`link_ends.unserved_ends`, which reads their rows and the digests of
+    the sessions they name). A decision key adds the resting documents' reads (the reverse
+    link table's prefix, a readability read per namespace, the readable ones' heads and the
     listed ones' titles)."""
     from server.core.ch import get_client as _get_client
+    from server.memory.store.summary_pages import verified_summary_page
 
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
     versions = await key_versions(input.org, input.namespace, input.memory_key, limit=lim, ch=ch)
-    digests = await ch.query_all(
-        "SELECT session_id, toString(coalesce(valid_at, created_at)) AS d "
-        "FROM loom.session_summaries FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
-        "AND has(derived_from, {k:String}) ORDER BY d DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
+    digests = await verified_summary_page(
+        ch,
+        org=input.org,
+        namespace=input.namespace,
+        where="org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
+        "AND has(derived_from, {k:String})",
+        params=base,
+        limit=lim,
+        order="newest",
     )
     # Each link once, at its newest live author row's write.
     links_in = await ch.query_all(
@@ -379,6 +387,16 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         "GROUP BY to_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
         {**base, "lim": lim},
     )
+    # The link table is read by namespace name alone: a link is listed only beside the items
+    # at both its ends, this key and the other.
+    ends = {str(r["memory_key"]) for r in (*links_in, *links_out)}
+    if ends:
+        unserved = await unserved_ends(input.org, input.namespace, {input.memory_key, *ends})
+        if input.memory_key in unserved:
+            links_in, links_out = [], []
+        else:
+            links_in = [r for r in links_in if str(r["memory_key"]) not in unserved]
+            links_out = [r for r in links_out if str(r["memory_key"]) not in unserved]
     # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
     # version of the same key, so only the latest version says whether it is live.
     ev = await ch.query_all(
@@ -428,7 +446,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         ],
         digests=[
             _BacklinkDigest(session_id=str(r.get("session_id") or ""), date=_day(r.get("d")))
-            for r in digests
+            for r in digests[:lim]
         ],
         links_in=[
             _BacklinkEdge(

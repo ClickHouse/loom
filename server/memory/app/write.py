@@ -577,7 +577,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     with traced("ch.query.existing_memory"):
         # The guard sees the latest version under either name; a deleted head comes in the
         # same read, and the write goes above it.
-        heads, holder = await gather_or_cancel(
+        found: list[Any] = await gather_or_cancel(
             _mr.live_heads_of_key(
                 identity,
                 input.memory_key,
@@ -587,6 +587,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
             ),
             _key_holder(input, input.tags, ch),
         )
+    heads, holder = found
     pair = await labels.split_key(identity, [h for h in heads if h.tombstoned_at is None])
     replaced = (
         label_rules.row_label(pair.served) if pair.served is not None else label_rules.UNLABELLED

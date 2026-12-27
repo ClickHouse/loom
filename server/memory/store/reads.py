@@ -2394,28 +2394,35 @@ async def evidence_marks(
     )
 
 
-# The live rows of some keys under the plain filter of a namespace and its derived shadow,
-# one per key and set of the label columns `label_scope.admits` tests: a key answers as many
-# rows as it has label sets, however many users and sessions hold it.
+# The rows of some keys under the plain filter of a namespace and its derived shadow, one per
+# key, set of the label columns `label_scope.admits` tests and state, live or deleted: a key
+# answers as many rows as it has label sets, however many users and sessions hold it. Each
+# carries its newest version (`newest`: an aggregate aliased to its own column is refused)
+# and, when deleted, its newest deletion (`deleted_at`, NULL for the live rows).
 _KEY_LABELS_SQL = """
-        SELECT DISTINCT memory_key, namespace, label_set_id, reach_removed, input_namespaces
+        SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
+               max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND memory_key IN {keys:Array(String)}
-          AND tombstoned_at IS NULL
+        GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
+                 isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
 # The same per writer of a key, for the `(agent, user_id, memory_key)` bound: one row per
-# writer, key and label set, however many sessions hold it, no user answered as '-' (`uid`).
+# writer, key, label set and state, however many sessions hold it, no user answered as '-'
+# (`uid`).
 _WRITER_LABELS_SQL = """
-        SELECT DISTINCT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
-               label_set_id, reach_removed, input_namespaces
+        SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
+               label_set_id, reach_removed, input_namespaces,
+               max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND (agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}
-          AND tombstoned_at IS NULL
+        GROUP BY agent, uid, memory_key, namespace, label_set_id, reach_removed,
+                 input_namespaces, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
 # The label sets read for one slice of keys. More than these raise, since a set left out
@@ -2433,38 +2440,51 @@ class WriterKey(NamedTuple):
 
 
 class HiddenKeys(NamedTuple):
-    """Of some keys, those a live row holds (`live`), and those of them the request reads
-    no live row of (`hidden`)."""
+    """Of some keys, those a live row holds (`live`), and those the request reads none of
+    the rows it judges them by (`hidden`, `_judged`)."""
 
     hidden: set[str]
     live: set[str]
+
+
+class _Judged(NamedTuple):
+    """Whether a live row holds a key, or a writer's key, and whether the request's label
+    scope admits each row the key is judged by (`label_scope.judged_rows`)."""
+
+    live: bool
+    admitted: list[bool]
 
 
 async def hidden_keys(
     org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
 ) -> HiddenKeys:
     """Of `keys`, those a live row of the namespace or of its derived shadow holds, whatever
-    its status (`live`), and those of them whose live rows the request's label scope admits
-    none of (`hidden`). A key no live row holds is not hidden: a typed link or a chunk can
-    name a digest or a deleted row. Reads as `_label_sets`."""
+    its status (`live`), and those the request's label scope admits none of the rows there
+    it judges them by (`hidden`): a key's live rows, else its newest deleted one, so a
+    deleted row stays hidden from a caller who could not read it. A key no row holds is not
+    hidden: a typed link can name a session's digest, or a key never written. Reads as
+    `_judged`."""
     if not keys:
         return HiddenKeys(set(), set())
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
-    sets = await _label_sets(
-        org, namespace, _KEY_LABELS_SQL, params, "keys", ch=ch, step="hidden_keys"
+    judged = await _judged(
+        org, namespace, _KEY_LABELS_SQL, params, "keys", _key, ch=ch, step="hidden_keys"
     )
-    live = {str(r["memory_key"]) for r, _ in sets}
-    return HiddenKeys(live - {str(r["memory_key"]) for r, admitted in sets if admitted}, live)
+    return HiddenKeys(
+        {k for k, j in judged.items() if not any(j.admitted)},
+        {k for k, j in judged.items() if j.live},
+    )
 
 
 async def withheld_writer_keys(
     org: str, namespace: str, writer_keys: Collection[WriterKey], *, ch: _CHClient | None = None
 ) -> set[WriterKey]:
-    """Of `writer_keys`, those with a live row of the namespace or of its derived shadow
-    that the request's label scope leaves out; '' and '-' are both no user, answered as '-'.
-    A writer's rows of a key in several sessions answer together: a chunk names its writer
-    and key, and not always the session of the row it was cut from. A writer key no live row
-    holds is not withheld. Reads as `_label_sets`."""
+    """Of `writer_keys`, those the request's label scope leaves out a row of, of the rows in
+    the namespace or its derived shadow it judges them by: a writer's live rows of the key,
+    else its newest deleted one. '' and '-' are both no user, answered as '-'. A writer's
+    rows of a key in several sessions are judged together: a chunk names its writer and key,
+    and not always the session of the row it was cut from. A writer key no row holds is not
+    withheld. Reads as `_judged`."""
     if not writer_keys:
         return set()
     bound = {
@@ -2473,41 +2493,66 @@ async def withheld_writer_keys(
         for spelled in ((user,) if named(user) else ANONYMOUS_IDS)
     }
     params: dict[str, Any] = {"org": org, "writers": sorted(bound)}
-    sets = await _label_sets(
-        org, namespace, _WRITER_LABELS_SQL, params, "writers", ch=ch, step="withheld_writer_keys"
+    judged = await _judged(
+        org,
+        namespace,
+        _WRITER_LABELS_SQL,
+        params,
+        "writers",
+        _writer_key,
+        ch=ch,
+        step="withheld_writer_keys",
     )
-    return {
-        WriterKey(str(r["agent"]), str(r["uid"]), str(r["memory_key"]))
-        for r, admitted in sets
-        if not admitted
-    }
+    return {w for w, j in judged.items() if not all(j.admitted)}
 
 
-async def _label_sets(
+def _key(row: dict[str, Any]) -> str:
+    return str(row["memory_key"])
+
+
+def _writer_key(row: dict[str, Any]) -> WriterKey:
+    return WriterKey(str(row["agent"]), str(row["uid"]), str(row["memory_key"]))
+
+
+async def _judged[K](
     org: str,
     namespace: str,
     sql: str,
     params: dict[str, Any],
     sliced: str,
+    group: Callable[[dict[str, Any]], K],
     *,
     ch: _CHClient | None,
     step: str,
-) -> list[tuple[dict[str, Any], bool]]:
-    """The label sets `sql` answers (`_KEY_LABELS_SQL`, `_WRITER_LABELS_SQL`), with
-    `params[sliced]` bound a slice at a time, each with whether the request's label scope
-    admits it. It reads every live row of the namespace and its derived shadow under the
-    plain filter, serves none, and reads ClickHouse's copy under the Postgres authority, as
-    memory.keys does. The request's read scope is not tested: the one caller,
-    memory.export_evidence, refuses a request bound below the namespace. Raises past
-    `_KEY_LABELS_MAX` label sets in a slice."""
+) -> dict[K, _Judged]:
+    """Each key, or writer's key, of the label sets `sql` answers (`_KEY_LABELS_SQL`,
+    `_WRITER_LABELS_SQL`), as `group` names it, with `params[sliced]` bound a slice at a
+    time, judged by its live rows, else by its newest deleted one
+    (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
+    reads every row of the namespace and its derived shadow under the plain filter, a
+    deleted one included, serves none, and reads ClickHouse's copy under the Postgres
+    authority, as memory.keys does. The request's read scope is not tested: the transports
+    refuse both callers, memory.export_evidence and memory.backlinks, to a request bound
+    below the namespace. Raises past `_KEY_LABELS_MAX` label sets in a slice."""
     every = label_scope.every_row(namespace, shadow_of(namespace))
     sql = label_scope.fill(sql, every, params)
     with query_step_tag(step), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
         )
+    held: dict[K, list[dict[str, Any]]] = {}
+    # The shadow's rows last, as `naming.key_names` orders a key's names: of two deleted at
+    # one version, the shadow's is judged.
+    for r in sorted(rows, key=lambda r: is_shadow(str(r["namespace"]))):
+        held.setdefault(group(r), []).append(r)
     label = await label_scope.scope(org, [namespace])
-    return [(r, label_scope.admits(r, label)) for r in rows]
+    out: dict[K, _Judged] = {}
+    for k, of in held.items():
+        judged = label_scope.judged_rows(of, deleted_column="deleted_at", version_column="newest")
+        out[k] = _Judged(
+            judged[0]["deleted_at"] is None, [label_scope.admits(r, label) for r in judged]
+        )
+    return out
 
 
 async def high_memory_ids(

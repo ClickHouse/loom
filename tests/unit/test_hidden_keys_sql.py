@@ -1,8 +1,9 @@
 """The two reads behind an evidence export's links and chunks, as real SQL on
 clickhouse-local over the production `loom.memory`: `hidden_keys` hides a key only when no
-live row of it is read, and names the keys a live row holds, and `withheld_writer_keys`
-withholds a writer's key when any of that writer's rows of it is not read. A row stored with
-'' for no user answers as '-', and the writer read groups both spellings as one writer."""
+row it is judged by is read (its live rows, else its newest deleted one), and names the keys
+a live row holds, and `withheld_writer_keys` withholds a writer's key when any row it is
+judged by is not read. A row stored with '' for no user answers as '-', and the writer read
+groups both spellings as one writer."""
 
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ def _stored(
     removed: tuple[str, ...] = (),
     label_set_id: int = 0,
     gone: bool = False,
+    version: int = 1,
 ) -> dict[str, Any]:
     return {
         "org": "acme",
@@ -44,7 +46,7 @@ def _stored(
         "memory_key": key,
         "memory_type": "semantic",
         "value": f"{key} of {user or 'no user'}",
-        "version": 1,
+        "version": version,
         "created_at": _AT,
         "tombstoned_at": _AT if gone else None,
         "label_set_id": label_set_id,
@@ -74,6 +76,13 @@ _ROWS = [
     _stored("u1", "s1", "labelled", namespace=_SHADOW, label_set_id=9),
     _stored("u1", "s1", "derived", namespace=_SHADOW, label_set_id=7),
     _stored("u1", "s1", "gone", gone=True),
+    # Only a deleted shadow row of a set the caller does not read; such a row beside a live
+    # row it reads; and a deleted row it reads below a newer deleted one it does not.
+    _stored("u1", "s1", "secret", namespace=_SHADOW, label_set_id=9, gone=True),
+    _stored("u1", "s1", "revived", namespace=_SHADOW, label_set_id=9, gone=True, version=2),
+    _stored("u2", "s2", "revived"),
+    _stored("u1", "s1", "redone", gone=True),
+    _stored("u2", "s2", "redone", namespace=_SHADOW, label_set_id=9, gone=True, version=2),
 ]
 # Every key a row holds, a deleted row's included, and a digest's key, which none holds.
 _KEYS = [*dict.fromkeys(r["memory_key"] for r in _ROWS), "summary:s1"]
@@ -113,11 +122,12 @@ async def _withheld(ch: _Answers, *asked: WriterKey) -> set[WriterKey]:
     return await reads.withheld_writer_keys("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
 
 
-async def test_a_key_is_hidden_when_no_live_row_of_it_is_read(local: _Answers) -> None:
+async def test_a_key_is_hidden_when_no_row_it_is_judged_by_is_read(local: _Answers) -> None:
     found = await reads.hidden_keys("acme", "team", _KEYS, ch=local)  # type: ignore[arg-type]
-    # Neither the deleted row's key nor the digest's is a live row's.
-    live = set(_KEYS) - {"gone", "summary:s1"}
-    assert found == HiddenKeys({"lapsed", "labelled"}, live)
+    # Neither the deleted rows' keys nor the digest's is a live row's; a key whose rows are
+    # all deleted is hidden by the newest of them, and a live row outranks a deleted one.
+    live = set(_KEYS) - {"gone", "secret", "redone", "summary:s1"}
+    assert found == HiddenKeys({"lapsed", "labelled", "secret", "redone"}, live)
     # `shared`'s rows of two users, under one label set, answer as one row.
     (answer,) = local.answers[-1:]
     assert [r["memory_key"] for r in answer].count("shared") == 1
@@ -134,11 +144,16 @@ async def test_a_writers_key_is_withheld_when_any_of_its_rows_is_not_read(
         WriterKey("a", "-", "notes"),
         WriterKey("a", "-", "draft"),
         WriterKey("a", "u1", "gone"),
+        WriterKey("a", "u1", "secret"),
+        WriterKey("a", "u1", "redone"),
+        WriterKey("a", "u2", "revived"),
     ]
-    # The '' row of `notes` is bound by the '-' key and answers as '-'.
+    # The '' row of `notes` is bound by the '-' key and answers as '-'; a writer's key whose
+    # rows are all deleted is judged by the newest of them.
     assert await _withheld(local, *writers) == {
         WriterKey("a", "u2", "prefs"),
         WriterKey("a", "-", "notes"),
+        WriterKey("a", "u1", "secret"),
     }
     # `draft`'s '' and '-' rows, and u1's rows of `plan` in two sessions, each under one
     # label set, answer as one row.

@@ -4,11 +4,12 @@ whose parent key the caller reads no row of, or one of whose writer's rows of th
 caller does not read, even while another user's row of the key is read; a chunk names only
 the linked keys the caller reads a row of, and a digest any of whose source rows the
 caller's label scope leaves out is left out, as is a link to the session of a digest the
-export does not serve, unless a live row holds that `summary:` key. A key is hidden when a
-live row of the namespace or of its derived shadow holds it and the request's label scope
-admits none of those rows, and a writer's key is withheld when it leaves out any of that
-writer's rows of it; a key no live row holds (a digest, a deleted row) is neither. The
-export reads the whole namespace: a request bound below it is refused before any read."""
+export does not serve, unless a live row holds that `summary:` key. A key is judged by its
+live rows in the namespace and its derived shadow, else by its newest deleted row there: it
+is hidden when the request's label scope admits none of those rows, and a writer's key is
+withheld when it leaves out any of that writer's rows of it, so a deleted row stays hidden
+from a caller who could not read it; a key no row holds (a digest's) is neither. The export
+reads the whole namespace: a request bound below it is refused before any read."""
 
 from __future__ import annotations
 
@@ -21,8 +22,9 @@ from server.core import label_scope
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
-from server.memory.app import chunk_links, evidence_transfer
+from server.memory.app import chunk_links, evidence_transfer, link_ends
 from server.memory.store import HiddenKeys, operator_edges, reads, summary_sources
+from server.observability import audit
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.memory_store import seed_summary_sources
 
@@ -31,15 +33,23 @@ _LAPSED = "ops#1:public"
 
 
 def _row(
-    key: str, namespace: str = "team", *, label_set_id: int = 0, **more: Any
+    key: str,
+    namespace: str = "team",
+    *,
+    label_set_id: int = 0,
+    deleted: int = 0,
+    **more: Any,
 ) -> dict[str, Any]:
-    """One answer row of the read: a key's label set."""
+    """One answer row of the read: a key's live label set, or with `deleted` the newest
+    version of its deleted rows under one."""
     return {
         "memory_key": key,
         "namespace": namespace,
         "label_set_id": label_set_id,
         "reach_removed": [],
         "input_namespaces": [],
+        "newest": deleted or 1,
+        "deleted_at": "2026-10-01 10:00:00" if deleted else None,
         **more,
     }
 
@@ -58,7 +68,9 @@ def scope(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(label_scope, "scope", scope_of)
 
 
-async def test_a_key_is_hidden_when_no_live_row_of_it_is_read(scope: None) -> None:
+async def test_a_key_is_hidden_when_no_row_it_is_judged_by_is_read(scope: None) -> None:
+    """Fails when a key no live row holds hides nothing: a link to a row deleted under a
+    label set the caller does not read would be served once the row is deleted."""
     ch = RecordingCH().on(
         "FROM loom.memory FINAL",
         [
@@ -68,19 +80,34 @@ async def test_a_key_is_hidden_when_no_live_row_of_it_is_read(scope: None) -> No
             _row("moved"),
             _row("moved", "team~derived", label_set_id=9),
             _row("plain"),
+            # A live row the caller reads outranks a deleted one it does not.
+            _row("revived", "team~derived", label_set_id=9, deleted=5),
+            _row("revived"),
+            # Deleted alone: under a set the caller does not read, under one it reads, and
+            # last under one it does not read after one it reads.
+            _row("secret", "team~derived", label_set_id=9, deleted=5),
+            _row("dropped", deleted=5),
+            _row("redone", deleted=5),
+            _row("redone", "team~derived", label_set_id=9, deleted=6),
+            # Deleted under both names at one version: the shadow's row is judged.
+            _row("tied", "team~derived", label_set_id=9, deleted=5),
+            _row("tied", deleted=5),
         ],
     )
     asked = ["plain", "labelled", "shared", "lapsed", "moved", "summary:s1", "plain"]
+    asked += ["revived", "secret", "dropped", "redone", "tied"]
     found = await reads.hidden_keys("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
-    # One row the caller reads keeps a key, and a key no live row holds is no row's.
-    assert found == HiddenKeys({"labelled", "lapsed"}, set(asked) - {"summary:s1"})
+    # One row the caller reads keeps a key, a key whose rows are all deleted is judged by
+    # the newest of them, and a key no row holds is no row's.
+    live = {"plain", "labelled", "shared", "lapsed", "moved", "revived"}
+    assert found == HiddenKeys({"labelled", "lapsed", "secret", "redone", "tied"}, live)
     (read,) = ch.statements()
-    assert "tombstoned_at IS NULL" in read.sql
+    assert "tombstoned_at IS NULL" not in read.sql and "isNull(tombstoned_at)" in read.sql
     assert read.params["keys"] == sorted(set(asked))
-    # Every live row of the namespace and its shadow, whatever the caller may read, one
-    # answer row per label set of a key, whatever its user and session.
+    # Every row of the namespace and its shadow, whatever the caller may read, one answer
+    # row per label set and state of a key, whatever its user and session.
     assert ["team", "team~derived"] in read.params.values()
-    assert "SELECT DISTINCT memory_key" in read.sql and "LIMIT {lim:UInt32}" in read.sql
+    assert "GROUP BY memory_key" in read.sql and "LIMIT {lim:UInt32}" in read.sql
     assert "user_id" not in read.sql and "session_id" not in read.sql
 
 
@@ -97,12 +124,22 @@ async def test_a_writers_key_is_withheld_when_any_of_its_rows_is_not_read(scope:
             _row("plan", "team~derived", label_set_id=9, agent="a", uid="u3"),
             # A row stored with '' for no user answers as '-'.
             _row("notes", agent="a", uid="-", reach_removed=[_LAPSED]),
+            # u5's rows of `old` are all deleted, the newest under a set the caller does not
+            # read; u6's under one it reads.
+            _row("old", agent="a", uid="u5", deleted=5),
+            _row("old", "team~derived", label_set_id=9, agent="a", uid="u5", deleted=6),
+            _row("old", agent="a", uid="u6", deleted=5),
         ],
     )
     asked = [("a", "u1", "prefs"), ("a", "u2", "prefs"), ("a", "u3", "plan")]
-    asked += [("a", "", "notes"), ("a", "u4", "gone")]
+    asked += [("a", "", "notes"), ("a", "u4", "gone"), ("a", "u5", "old"), ("a", "u6", "old")]
     withheld = await reads.withheld_writer_keys("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
-    assert withheld == {("a", "u1", "prefs"), ("a", "u3", "plan"), ("a", "-", "notes")}
+    assert withheld == {
+        ("a", "u1", "prefs"),
+        ("a", "u3", "plan"),
+        ("a", "-", "notes"),
+        ("a", "u5", "old"),
+    }
     (read,) = ch.statements()
     # Both spellings of no user are bound, and the rows answer per writer and label set,
     # whatever their session.
@@ -112,7 +149,7 @@ async def test_a_writers_key_is_withheld_when_any_of_its_rows_is_not_read(scope:
     assert "(agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}" in (
         read.sql
     )
-    assert "SELECT DISTINCT agent" in read.sql and "session_id" not in read.sql
+    assert "GROUP BY agent, uid, memory_key" in read.sql and "session_id" not in read.sql
     assert ["team", "team~derived"] in read.params.values()
 
 
@@ -220,7 +257,7 @@ async def test_a_link_to_a_session_digest_the_export_leaves_out_is_left_out(
     async def list_live(_org: str, _ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
         return stored[:limit]
 
-    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
+    monkeypatch.setattr(link_ends, "get_client", lambda: _CH())
     monkeypatch.setattr(operator_edges, "list_live", list_live)
     page = await evidence_transfer._export_edges(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
@@ -256,7 +293,7 @@ async def test_a_link_to_a_row_keyed_like_a_session_digest_follows_the_row(
     async def list_live(_org: str, _ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
         return stored[:limit]
 
-    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
+    monkeypatch.setattr(link_ends, "get_client", lambda: _CH())
     monkeypatch.setattr(operator_edges, "list_live", list_live)
     page = await evidence_transfer._export_edges(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
@@ -282,6 +319,8 @@ def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[
 async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_read(
     monkeypatch: pytest.MonkeyPatch, hidden: list[set[Any]], no_blacklisted_values: None
 ) -> None:
+    """Fails when a served chunk, or the audit row of a high chunk released on request,
+    names a key the caller reads no row of."""
     stored = [
         _chunk(0, "plain talk"),
         _chunk(1, "about the archive", "note"),
@@ -305,9 +344,15 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
         # `vault`, a row the caller does not read, had a high version.
         return memory_repo.EvidenceMarks({"vault"} & set(keys), set(keys))
 
+    audits: list[list[dict[str, Any]]] = []
+
+    async def emit_many(_event: str, **kw: Any) -> None:
+        audits.append(kw["subjects"])
+
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
     monkeypatch.setattr(memory_repo, "evidence_marks", marks)
+    monkeypatch.setattr(audit, "emit_many", emit_many)
     page = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=5)
     )
@@ -323,6 +368,21 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     # The cursor follows the last chunk read, kept or not.
     assert page.has_more
     assert evidence_transfer._decode_cursor(page.next_cursor) == ("s", 4)
+    # Released on request, the chunk linked to the high hidden row names only its parent
+    # key, in the answer and in the audit row of its release.
+    every = await evidence_transfer.handle_memory_export_evidence(
+        MemoryExportEvidenceInput(
+            org="o", namespace="team", kind="chunks", limit=5, include_high=True
+        )
+    )
+    assert [(c.chunk_index, c.memory_keys) for c in every.chunks] == [
+        (0, ["k"]),
+        (1, []),
+        (4, ["prefs"]),
+    ]
+    assert audits == [
+        [{"kind": "chunks", "session_id": "s", "chunk_index": 1, "memory_keys": ["note"]}]
+    ]
 
 
 @pytest.mark.parametrize("kind", ["chunks", "digests", "edges"])

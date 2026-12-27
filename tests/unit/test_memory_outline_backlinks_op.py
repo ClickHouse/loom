@@ -151,8 +151,25 @@ def test_headline_takes_the_first_sentence_or_clips() -> None:
     assert cur._headline("  many   spaces here  ") == "many spaces here"
 
 
+@pytest.fixture
+def link_ends_asked(monkeypatch: pytest.MonkeyPatch) -> list[set[str]]:
+    """`unserved_ends` that serves every end, with what each call asked."""
+    asked: list[set[str]] = []
+
+    async def unserved(org: str, namespace: str, keys: Any) -> set[str]:
+        assert (org, namespace) == ("o", "n")
+        asked.append(set(keys))
+        return set()
+
+    monkeypatch.setattr(cur, "unserved_ends", unserved)
+    return asked
+
+
 @pytest.mark.asyncio
-async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("qualified_outline_sources")
+async def test_backlinks_reads_the_six_inverse_sources(
+    monkeypatch: pytest.MonkeyPatch, link_ends_asked: list[set[str]]
+) -> None:
     ch = _RoutedCH(
         {
             # first: the classes read reads the version history too
@@ -197,6 +214,8 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
         out.links_in[0].memory_key == "user_new_pref" and out.links_in[0].relation == "supersedes"
     )
     assert out.links_out[0].relation == "derived_from"
+    # Both ends of every link are checked at once: this key and the other.
+    assert link_ends_asked == [{"user_pref", "user_new_pref", "user_old_pref"}]
     assert out.evidence_count == 4
     assert out.related[0].shared_entities == ["parish", "ottawa"]
     # each related key names the strictest class of its rows, one with no row reads as copied
@@ -401,6 +420,96 @@ async def test_an_outline_lists_no_session_whose_digest_repeats_a_memory_the_cal
         MemoryOutlineInput(org="o", namespace="n", agent="a", sessions_limit=1)
     )
     assert [s.session_id for s in out.sessions] == ["s0"] and out.sessions_total == 2
+
+
+@pytest.mark.asyncio
+async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a link is listed by namespace name alone: the key at its other end, a row
+    the caller does not read or a session whose digest it is not served, would be named."""
+    unserved: set[str] = set()
+
+    async def unserved_ends(org: str, namespace: str, keys: Any) -> set[str]:
+        return unserved & set(keys)
+
+    def link(key: str) -> dict[str, Any]:
+        return {"memory_key": key, "relation": "supports", "created_at": "2026-09-13"}
+
+    ch = _RoutedCH(
+        {
+            "AND to_key = {k:String}": [link("secret"), link("plan")],
+            "AND from_key = {k:String}": [link("summary:s9"), link("notes")],
+        }
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(cur, "unserved_ends", unserved_ends)
+    inp = MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="user_pref")
+    unserved.update({"secret", "summary:s9"})
+    out = await cur.handle_memory_backlinks(inp)
+    assert [e.memory_key for e in out.links_in] == ["plan"]
+    assert [e.memory_key for e in out.links_out] == ["notes"]
+    # A key whose rows the caller does not read lists no link at all.
+    unserved.add("user_pref")
+    out = await cur.handle_memory_backlinks(inp)
+    assert out.links_in == [] and out.links_out == []
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_backlinks_list_no_digest_that_repeats_a_memory_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a digest is listed by its lineage alone: the session of one that repeats
+    a memory carrying a removal the caller does not hold would be named, as `memory.digests`
+    does not name it."""
+    from server.core import label_scope
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_verify import _row
+
+    lapsed = "ops#1:public"
+    rows, heads = [], []
+    for session, removed in (("s0", []), ("s1", [lapsed])):
+        text = f"digest {session}"
+        at = datetime(2026, 9, 12)
+        rows.append(
+            {
+                "session_id": session,
+                "agent": "a",
+                "user_id": "-",
+                "summary_text": text,
+                "key_facts": [text],
+                "derived_from": ["k1"],
+                "created_at": at,
+                "d": at,
+            }
+        )
+        heads.append(
+            _row(
+                namespace="n",
+                agent="a",
+                session_id=session,
+                memory_key="k1",
+                value=text,
+                reach_removed=removed,
+            )
+        )
+
+    async def read(keys, **kwargs):
+        return {identity_key(r): r for r in heads if identity_key(r) in keys}
+
+    async def scope_of(_org: str, _targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), unheld={"n": (lapsed,)})
+
+    monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    ch = _RoutedCH({"coalesce(valid_at, created_at)": rows})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    out = await cur.handle_memory_backlinks(
+        MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="k1")
+    )
+    assert [(d.session_id, d.date) for d in out.digests] == [("s0", "2026-09-12")]
+    [(sql, params)] = [(sql, p) for sql, p in ch.calls if "coalesce(valid_at, created_at)" in sql]
+    assert "has(derived_from, {k:String})" in sql and params["k"] == "k1"
 
 
 @pytest.mark.asyncio

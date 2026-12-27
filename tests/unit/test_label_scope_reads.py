@@ -1161,10 +1161,11 @@ PLAIN_SCOPE: dict[str, str] = {
         "a write's guard of a pinned key: the pin of a row the caller's label scope leaves "
         "out still guards its key, and the holder is returned marked `hidden`"
     ),
-    "server.memory.store.reads:_label_sets": (
-        "which keys, or writers' keys, an evidence export's links and chunks name that the "
-        "caller does not read: it reads every live row of them, tests each with the request's "
-        "scope, and returns the keys alone, so those links and chunks are left out"
+    "server.memory.store.reads:_judged": (
+        "which keys, or writers' keys, the typed links and chunks a read serves name that the "
+        "caller does not read: it reads every row of them, a deleted one included, tests the "
+        "rows each key is judged by with the request's scope, and returns the keys alone, so "
+        "those links and chunks are left out"
     ),
     "server.memory.store.private_notes:heads": (
         "a private save and a move decide on the row that holds the key, whatever its labels, "

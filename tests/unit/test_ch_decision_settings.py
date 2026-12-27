@@ -252,7 +252,6 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 from server.memory.app import (
     curation,
@@ -268,8 +267,8 @@ from server.memory.app import (
     declassify,
     derived_erasure,
     entity_person_erasure,
-    evidence_transfer,
     labels,
+    link_ends,
     person_identity,
     run_reads,
     speaker_decisions,
@@ -3631,7 +3630,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # The rows an evidence export's links and chunks name decide which it leaves out, and
-    # the digests of the sessions its links name which links it leaves out.
+    # the digests of the sessions a served link names which links are left out.
     "hidden keys of exported evidence": lambda c: hidden_keys(
         "acme",
         "team",
@@ -3644,12 +3643,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [WriterKey("a", "-", "k1")],
         ch=c,  # type: ignore[arg-type]
     ),
-    "session digests named by exported links": lambda c: _through(
-        evidence_transfer,
-        evidence_transfer._withheld_digests(
-            MemoryExportEvidenceInput(org="acme", namespace="team", kind="edges"), ["summary:s1"]
-        ),
-        c,
+    "session digests named by served links": lambda c: _through(
+        link_ends, link_ends.withheld_digests("acme", "team", ["summary:s1"]), c
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",

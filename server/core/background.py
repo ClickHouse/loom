@@ -86,13 +86,7 @@ def outside_request() -> contextvars.Context:
     return lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
 
 
-# Two awaitables get each result typed, as `asyncio.gather` types them; at run time the
-# answer is a list either way.
-@overload
-async def gather_or_cancel[A, B](a: Awaitable[A], b: Awaitable[B], /) -> tuple[A, B]: ...
-@overload
-async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]: ...
-async def gather_or_cancel(*aws: Awaitable[Any]) -> Any:
+async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
     """`asyncio.gather`, except that the first awaitable to raise cancels the
     others, and its error (unwrapped, unlike a TaskGroup's) escapes only once
     they have stopped: no sibling outlives the caller's scope."""
