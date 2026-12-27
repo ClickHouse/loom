@@ -1220,7 +1220,7 @@ async def test_only_a_grammatical_opening_can_share_a_name_outside_the_pair(name
     read = Mock(return_value=sources)
     local = _catalog(sources).defer_sources(read, expected_commit=_COMMIT)
     assert local is not None
-    assert await local._preview_pair(intro + _TWO_STEPS, "org", "code-a", _preview()) == expected
+    assert await local._check_preview(intro + _TWO_STEPS, "org", "code-a", _preview()) == expected
     assert read.call_count == int(bool(expected))
 
 
@@ -1348,10 +1348,10 @@ async def test_exhausted_reader_reports_the_error_without_stranding_a_waiter() -
         local.shortlist(_CHARGE, expected_commit=_COMMIT)
     with pytest.raises(RuntimeError) as failure:
         await asyncio.wait_for(
-            local._preview_pair(_TWO_STEPS, "org", "code-a", _preview()), timeout=2
+            local._check_preview(_TWO_STEPS, "org", "code-a", _preview()), timeout=2
         )
     assert isinstance(failure.value.__cause__, StopIteration)
-    assert await local._preview_pair(_TWO_STEPS, "org", "code-a", _preview()) == _PAIR
+    assert await local._check_preview(_TWO_STEPS, "org", "code-a", _preview()) == _PAIR
 
 
 async def test_deferred_pair_still_requires_a_complete_read_and_source_agreement() -> None:
@@ -2352,12 +2352,12 @@ async def test_request_openings_keep_the_wire_query_for_a_supported_pair(opening
 
     lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
     assert lazy
-    assert not await lazy._preview_pair(query, "other", "code-a", _preview())
-    assert not await lazy._preview_pair(query, "org", "code-b", _preview())
+    assert not await lazy._check_preview(query, "other", "code-a", _preview())
+    assert not await lazy._check_preview(query, "org", "code-b", _preview())
     stale = _preview() | {"as_of": {"commit": "b" * 40, "status": "fresh"}}
-    assert not await lazy._preview_pair(query, "org", "code-a", stale)
+    assert not await lazy._check_preview(query, "org", "code-a", stale)
     assert not calls
-    assert await lazy._preview_pair(query, "org", "code-a", _preview()) == _PAIR
+    assert await lazy._check_preview(query, "org", "code-a", _preview()) == _PAIR
     assert calls == [(_COMMIT, tuple(_QUEUE))]
     denied = query.replace("follow", "follow without using")
     assert not await _select(_preview(), denied)

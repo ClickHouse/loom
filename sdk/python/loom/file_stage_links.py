@@ -188,6 +188,7 @@ def rust_package(catalog: FileCatalog) -> bool:
     files = catalog._modules
     return (
         3 <= len(files) <= 32
+        and any(m.path == _LIB for m in files)
         and all(m.path.endswith(".rs") for m in files)
         and sum(m.size_bytes or 0 for m in files) <= _BUDGET
     )
@@ -260,6 +261,7 @@ def _text(node: Node | None) -> str:
 
 
 class _Module(NamedTuple):
+    path: str
     root: Node
     imports: dict[str, str]
     children: set[str]
@@ -301,7 +303,7 @@ def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module 
     if _conditional(root):
         return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
-    result = _Module(root, {}, set(), {}, {}, {}, {})
+    result = _Module(path, root, {}, set(), {}, {}, {}, {})
     for item in _items(root):
         if item.type == "use_declaration":
             use = re.fullmatch(r"(?:pub )?use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});", _text(item))
@@ -501,7 +503,7 @@ def _linked(
     formals = _text(target.child_by_field_name("parameters"))[1:-1].split(", ")
     if expected != [p.partition(": ")[2] for p in formals]:
         return None
-    return _evidence(key, receiver, owner, mod, root, digest)
+    return _evidence(key, owner, mod, root, digest)
 
 
 def _optional_fields(node: Node, left: str, right: str) -> set[str]:
@@ -760,7 +762,6 @@ def _stored(
 
 def _evidence(
     key: str,
-    receiver: str,
     owner: str,
     mod: _Module,
     root: _Module,
@@ -791,7 +792,7 @@ def _evidence(
             following.extend(calls)
         todo = following
     return Stage(
-        "src/" + receiver + ".rs",
+        mod.path,
         frozenset(words),
         _stored(mod, key, seen, owner, digest) if has_variant else frozenset(),
         _decisions(mod, key, seen, owner, digest) if has_variant else frozenset(),

@@ -2051,8 +2051,9 @@ unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows, and checks only the items it loaded: in
 order, a set it has not loaded counts its `item_count` once its load succeeds and one it
 loaded counts nothing, and a set that does not fit is refused and
-`loom.labels.per_item_check_capped` counts its label sets; no reply says so. The tasks of
-one request share that bound and the memo, which is bound with the principal
+`loom.labels.per_item_check_capped` counts its label sets, and the reply's per-item count
+names no number (`left_out: null`), since the rows it left out were checked by no one. The
+tasks of one request share that bound and the memo, which is bound with the principal
 (`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
 load and check each item once, and a principal bound another way, as a probe binds its
 viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
@@ -2064,6 +2065,17 @@ A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it 
 wrote (its `actor`, on a table that names the writer; elsewhere `own` reads as `none`).
 `label_scope.per_item_ceiling` bounds every read inside a block, and under a `none` ceiling
 the loader loads and checks no item, so its scope is kept apart from the request's others.
+The rows the request's per-item scope serves (`PerItemScope.rows`,
+`per_item_scope.rows_served`) bound every read of the request the same way, and a cached
+answer keyed by a scope that holds sets that carry items, the only rows the bound decides,
+keys on that bound too (`LabelScope.cache_key`). It keys on the request's writer only
+where the own term binds it, under `own` or beside `own_only` sets, so readers who hold the
+same sets under `admitted` share a cached answer. A request that serves none of those rows
+checks no item, and neither does one whose items are `none`, whose check admits none. One
+that serves the caller's own rows of the items its check admits, an earlier release's
+client's keyed read, holds those items in its scope, since it leaves out the other
+writers' rows of their sets, and each read that takes the scope counts them
+(`LabelScope.left_out`).
 A write's own-writer clause is no read: under any ceiling it lets in every shadow row of
 its writer, so the writer may revise or delete it.
 Past `SHADOW_IDS_BOUND_MAX`, and on a capped shadow, the subquery reads only the sets that
@@ -2079,11 +2091,16 @@ A person entry has a kept form, `user:<p>#kept`, held as `user:<p>` is held.
 
 Some surfaces cannot run the check for whoever reads them, and each decides by the row's own
 namespace, never by the label state: every labelled row lives in a shadow, and a shadow's
-name is reserved. The SQL surface's views serve no row of a reserved name
-([SQL surface](../reference/sql-surface.md)). No webhook is registered on a reserved name,
-and `webhooks.announce` drops a change in a shadow before it reads the registry, so it
-raises no event and reads nothing for one. The pull request block (`decision.pr_block`) and
-the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
+name is reserved. The SQL surface's views serve no row of a reserved name, and the
+memory history view leaves out every version of a key whose newest version in its
+namespace is a deletion while the namespace's shadow holds the key live: the tombstone a
+revision stored in the shadow leaves on the namespace's version
+([SQL surface](../reference/sql-surface.md#rows-drawn-from-documents-with-their-own-access-lists)).
+No webhook is registered on a reserved name, and `webhooks.announce` drops a change in a
+shadow before it reads the registry, so it raises no event and reads nothing for one; that
+tombstone is written unannounced. A disclosure that moves the row to its target announces
+it there ([disclosure](#disclosure)). The pull request block (`decision.pr_block`) and the
+instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
 their text is published to readers no check ran for.
 
 ## Per-item reads and attribution
@@ -3257,7 +3274,9 @@ The confirm then writes:
 
 - a labelled row: rewritten in place through the declassify writer
   (`declassify.drop_items`), its namespace entries and removals kept, its item set
-  dropped; once the label names nothing, it moves from the shadow to the target;
+  dropped; once the label names nothing, it moves from the shadow to the target, and the
+  target's webhooks are sent `memory.revised` when the key's version there is live or is
+  the deletion the row's revision left unannounced, else `memory.written`;
 - a kept row: a copy into the target over `memory.set`'s path with neither its items nor its
   kept entry, read by every reader of the target; the kept row stays as it was. A kept
   row whose label also names namespaces is copied into the target's shadow under its own

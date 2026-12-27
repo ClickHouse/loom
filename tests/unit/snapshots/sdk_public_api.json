@@ -5875,6 +5875,8 @@
     "DelegatedToken",
     "DelegationClient",
     "DelegationRequired",
+    "EMAIL_THREAD_MEDIA_TYPE",
+    "EMAIL_THREAD_PUT",
     "ErrorCategory",
     "GrantStore",
     "INVALID_RESPONSE_CODE",

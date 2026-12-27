@@ -330,6 +330,9 @@ class SectionResult:
     audience_lost: bool | None = None
     # What of its namespaces a section that answered did not read (`searched`).
     looked: Looked = field(default_factory=Looked)
+    # The knowledge hits an open mark ranked lower, by (namespace, source_uri, chunk_idx):
+    # the citation prior keeps their slots.
+    lowered: frozenset[tuple[str, str, int]] = frozenset()
 
 
 class Section(Protocol):
