@@ -21,6 +21,8 @@ from server.auth import alias_rows, pg_alias_rows
 from server.core import grant_cache, mode_steps, pg
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.erasure.app import saga_steps
+from server.erasure.domain import receipts
+from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import mutations, steps_pg, steps_principals
 from server.knowledge.store import person_addresses
 from tests.unit.ch_fake import RecordingCH
@@ -844,6 +846,114 @@ async def test_a_users_spellings_are_read_from_the_heads_under_the_postgres_auth
     assert ch.calls == []
 
 
+@pytest.mark.parametrize(
+    ("account", "user_id", "spellings"),
+    [
+        (
+            {
+                "owner_email": "ray",
+                "contact_email": "lee@typed.example.com",
+                "active": True,
+                "verified": False,
+            },
+            "lee@typed.example.com",
+            ["lee@typed.example.com"],
+        ),
+        (
+            {
+                "owner_email": "lee@typed.example.com",
+                "contact_email": "",
+                "active": False,
+                "verified": False,
+            },
+            "lee",
+            ["lee", "lee@example.com"],
+        ),
+    ],
+)
+async def test_a_users_spellings_hold_no_handle_of_two_storing_accounts_and_no_handle_of_another(
+    directory: RecordingCH,
+    monkeypatch: pytest.MonkeyPatch,
+    account: dict[str, Any],
+    user_id: str,
+    spellings: list[str],
+) -> None:
+    """Fails when the spellings of an erasure named by an address no account holds that
+    two active accounts store hold the login handle of either, or when those of a login
+    handle hold an email the account stores that is the login handle of another account,
+    a deactivated one too: an account holds its login handle in any state."""
+    monkeypatch.setitem(globals(), "_DIRECTORY", [*_DIRECTORY, account])
+    assert await saga_steps.folded_spellings("acme", user_id) == spellings
+    # The ties, then the holders: no kept address is without a holder, so no alias is read.
+    assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True]
+
+
+# -- the emails the entity step and the census key -------------------------------------------
+
+
+def _email_hashes(*emails: str) -> list[str]:
+    """The person hashes of `emails`, as a user saga pins them."""
+    return sorted(person_hash("acme", "email", email) for email in emails)
+
+
+@pytest.fixture
+def keyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entity person keys read as the person hashes they are drawn from, so a case
+    names the emails keyed with no entity hash key loaded."""
+
+    async def keys(hashes: list[str]) -> list[str]:
+        return sorted(hashes)
+
+    monkeypatch.setattr(saga_steps, "scope_entity_keys", keys)
+
+
+@pytest.mark.usefixtures("keyed")
+@pytest.mark.parametrize(
+    ("user_id", "emails", "reads"),
+    [
+        ("Lee", ["lee@example.com"], 4),
+        ("team@example.com", ["team@example.com"], 3),
+        ("kim@example.com", ["kim@example.com"], 3),
+        ("sam@example.com", ["sam@example.com"], 2),
+        ("sam", [], 1),
+        ("ray", [], 1),
+    ],
+)
+async def test_the_entity_keys_of_a_user_are_those_of_the_verified_emails_among_their_spellings(
+    directory: RecordingCH, user_id: str, emails: list[str], reads: int
+) -> None:
+    """Fails when the entity step, a census or the pin of a user erasure keys a verified
+    email of the user's account that a second account holds verified too, lacks the
+    verified email only that account holds or an id that is itself an address, or keys
+    anything for an id that is no address and has no verified email; or when the keys send
+    another count of reads than they need: the verified ties in one, and the user's
+    spellings after it only where a verified email is tied."""
+    hashes = _email_hashes(*emails)
+    assert await saga_steps.verified_contact_keys("acme", user_id) == hashes
+    assert len(directory.calls) == reads
+    assert await saga_steps.census_contact_keys("acme", "user_id", user_id) == hashes
+    row: dict[str, Any] = {"id": "e1", "detail": ""}
+    await saga_steps.pin_person_hashes("acme", user_id, row)  # type: ignore[arg-type]
+    assert receipts.pinned_person_hashes(row) == hashes
+
+
+@pytest.mark.usefixtures("keyed")
+async def test_a_saga_keys_the_person_hashes_its_row_pins_with_no_directory_read(
+    directory: RecordingCH,
+) -> None:
+    """Fails when, inside `pinning_in` over a row that pins person hashes, the entity step
+    or a census keys other hashes than the pinned ones, a later pin replaces them, or any
+    of the three sends a directory read: a saga keys what its row pins."""
+    pinned = _email_hashes("lee@example.com", "team@example.com")
+    row: dict[str, Any] = {"id": "e1", "detail": receipts.pin_detail(pinned)}
+    with saga_steps.pinning_in(row):
+        assert await saga_steps.verified_contact_keys("acme", "lee") == pinned
+        assert await saga_steps.census_contact_keys("acme", "user_id", "lee") == pinned
+    await saga_steps.pin_person_hashes("acme", "lee", row)  # type: ignore[arg-type]
+    assert receipts.pinned_person_hashes(row) == pinned
+    assert directory.calls == []
+
+
 def _outermost(path: Path, refers: Callable[[ast.AST], bool]) -> set[str]:
     """The outermost functions of the module at `path` (`<module>` outside any) that hold a
     node `refers` accepts."""
@@ -861,19 +971,23 @@ def _outermost(path: Path, refers: Callable[[ast.AST], bool]) -> set[str]:
     return found
 
 
-def _reads_the_ties(node: ast.AST) -> bool:
-    """`aliases.spellings`, or the name imported from `server.auth.aliases`: the two forms
-    the tree reads the ties in."""
-    if isinstance(node, ast.ImportFrom):
-        return node.module == "server.auth.aliases" and any(
-            name.name == "spellings" for name in node.names
+def _reads(reader: str) -> Callable[[ast.AST], bool]:
+    """Whether a node is `aliases.<reader>`, or imports that name from
+    `server.auth.aliases`: the two forms the tree reads the directory's ties in."""
+
+    def refers(node: ast.AST) -> bool:
+        if isinstance(node, ast.ImportFrom):
+            return node.module == "server.auth.aliases" and any(
+                name.name == reader for name in node.names
+            )
+        if not isinstance(node, ast.Attribute) or node.attr != reader:
+            return False
+        owner = node.value
+        return (isinstance(owner, ast.Name) and owner.id == "aliases") or (
+            isinstance(owner, ast.Attribute) and owner.attr == "aliases"
         )
-    if not isinstance(node, ast.Attribute) or node.attr != "spellings":
-        return False
-    owner = node.value
-    return (isinstance(owner, ast.Name) and owner.id == "aliases") or (
-        isinstance(owner, ast.Attribute) and owner.attr == "aliases"
-    )
+
+    return refers
 
 
 def _names_the_tied_spellings(node: ast.AST) -> bool:
@@ -888,20 +1002,27 @@ def test_the_erasure_reads_the_directorys_ties_through_the_users_spellings_alone
     """Fails when a module of the erasure package, or the hygiene command, reads every
     spelling the directory ties to a subject (`aliases.spellings`) anywhere but in
     `_tied_spellings` and in the fence other planes ask (`ledger_reads.names_a_person`,
-    which refuses a write for a match and selects no row), or names `_tied_spellings`
-    anywhere but in `folded_spellings` and `names_the_users`. A new reader that selects a
-    user's rows calls `folded_spellings`: a tied spelling can name another account."""
+    which refuses a write for a match and selects no row), names `_tied_spellings`
+    anywhere but in `folded_spellings` and `names_the_users`, or reads the emails the
+    directory ties to a subject as verified (`aliases.verified_spellings`) anywhere but in
+    `_verified_person_hashes`, which keys of them only those `folded_spellings` keeps. A
+    new reader that selects a user's rows calls `folded_spellings`: a tied spelling, a
+    verified email too, can name another account."""
     root = Path(__file__).resolve().parents[2] / "server"
     ties: dict[str, set[str]] = {}
     tied: dict[str, set[str]] = {}
+    verified: dict[str, set[str]] = {}
     for path in sorted([*(root / "erasure").rglob("*.py"), root / "cli" / "hygiene.py"]):
         module = path.relative_to(root).as_posix()
-        if found := _outermost(path, _reads_the_ties):
+        if found := _outermost(path, _reads("spellings")):
             ties[module] = found
         if found := _outermost(path, _names_the_tied_spellings):
             tied[module] = found
+        if found := _outermost(path, _reads("verified_spellings")):
+            verified[module] = found
     assert ties == {
         "erasure/app/ledger_reads.py": {"names_a_person"},
         "erasure/app/saga_steps.py": {"_tied_spellings"},
     }
     assert tied == {"erasure/app/saga_steps.py": {"folded_spellings", "names_the_users"}}
+    assert verified == {"erasure/app/saga_steps.py": {"_verified_person_hashes"}}

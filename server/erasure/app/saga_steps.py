@@ -269,9 +269,10 @@ async def _tied_spellings(org: str, user_id: str) -> list[str]:
 
 
 async def folded_spellings(org: str, user_id: str) -> list[str]:
-    """The user's spellings, lower-cased and sorted: what every user step, the census, a
-    replay and the export's receipts select a row by. The user id, and each spelling the
-    directory ties to it (`_tied_spellings`) that names no other account
+    """The user's spellings, lower-cased and sorted: what each user step that selects by a
+    spelling, the census, a replay and the export's receipts select a row by; the entity
+    step keys the verified emails among them (`_verified_person_hashes`). The user id, and
+    each spelling the directory ties to it (`_tied_spellings`) that names no other account
     (`_named_alone`). The id alone where the directory ties nothing to it, from the one
     registry read, and nothing for an empty id, with no read. A spelling left out is
     selected by an erasure requested under that spelling. Read at each call: nothing is
@@ -288,13 +289,14 @@ async def _named_alone(org: str, uid: str, tied: Sequence[str]) -> list[str]:
     lower-cased), that name no other account. The user's account is the one account that
     holds the id as its login handle, in any state, or as its verified email
     (`alias_rows.holders_of`); where no account holds the id, the one active account that
-    stores it as its email. Of that account: its login handle, and each tied address that
-    it alone holds or that no account holds, less an address no account holds that
-    another person holds as a verified alias (`alias_rows.verified_pairs`). The id alone
-    where two accounts hold the id, where none holds it and two store it, or where the id
-    is itself such an alias address. One decision read of the holders on the head of the
-    memory authority, and one of the alias rows only where a kept address has no holder,
-    both past another replica's write; a failed read raises."""
+    stores it as its email. Of that account: its login handle, where no other account
+    holds it as a verified email, and each tied address that it alone holds or that no
+    account holds, less an address no account holds that another person holds as a
+    verified alias (`alias_rows.verified_pairs`). The id alone where two accounts hold the
+    id, where none holds it and two store it, or where the id is itself such an alias
+    address. One decision read of the holders on the head of the memory authority, and one
+    of the alias rows only where a kept address has no holder, both past another replica's
+    write; a failed read raises."""
     ch = _default_client()
     holders = await alias_rows.holders_of(org, tied, ch)
     # With no holder of the id, each tied row stores it as its email and adds its handle.
@@ -985,11 +987,13 @@ _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.Context
 
 
 async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
-    """Pin in user saga `row`, once, the person hashes of the emails the directory ties to
-    the user as verified, which `personal.retire` unties later in the saga: in the row's
-    `detail`, which each checkpoint writes, and under Postgres in the saga's Postgres ledger
-    row too, which keeps the first pin and which a replay after a ClickHouse restore reads.
-    Each run writes the pin there again. Raises when the directory cannot be read."""
+    """Pin in user saga `row`, once, the person hashes of the user's verified emails that
+    name no other account (`_verified_person_hashes`), which `personal.retire` unties
+    later in the saga: in the row's `detail`, which each checkpoint writes, and under
+    Postgres in the saga's Postgres ledger row too, which keeps the first pin and which a
+    replay after a ClickHouse restore reads. A row that pins hashes keeps them: no later
+    run reads the directory for it. Each run writes the pin to the Postgres ledger row
+    again. Raises when the directory cannot be read."""
     hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
@@ -1010,14 +1014,14 @@ def pinning_in(row: Mapping[str, Any]) -> Iterator[None]:
 
 
 async def verified_contact_keys(org: str, user_id: str) -> list[str]:
-    """The entity person keys of the user's verified emails (`aliases.verified_spellings`):
-    an address the account only claims reaches no one's entity rows, since a tie to
-    another person's address would erase theirs. Inside `pinning_in`, the emails' person
-    hashes are those the saga's row pins, so its steps, its census, a resume, a replay
-    and `loom erasure-re-verify` key the same ones; the directory is read only when the
-    row pins none. Raises when the directory cannot be read, or when the user has an
-    email and the entity hash key cannot be loaded: the step fails closed and the saga
-    runs it again."""
+    """The entity person keys of the user's verified emails that name no other account
+    (`_verified_person_hashes`): an address the account only claims reaches no one's
+    entity rows, since a tie to another person's address would erase theirs. Inside
+    `pinning_in`, the emails' person hashes are those the saga's row pins, so its steps,
+    its census, a resume, a replay and `loom erasure-re-verify` key the same ones; the
+    directory is read only when the row pins none. Raises when the directory cannot be
+    read, or when the user has an email and the entity hash key cannot be loaded: the
+    step fails closed and the saga runs it again."""
     row = _PIN_ROW.get()
     hashes = None if row is None else receipts.pinned_person_hashes(row)
     if hashes is None:
@@ -1028,13 +1032,20 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
 
 
 async def _verified_person_hashes(org: str, user_id: str) -> list[str]:
-    """The person hashes of the emails the directory ties to the user as verified."""
+    """The person hashes of the user's verified emails that name no other account: of the
+    emails the directory ties to the user as verified (`aliases.verified_spellings`),
+    those the user's spellings keep (`folded_spellings`). One read of the verified ties,
+    then the reads of the spellings, sent only where a verified email is tied; a failed
+    read raises."""
     from server.auth.aliases import verified_spellings
 
     spellings = await verified_spellings(org, user_id)
-    return sorted(
-        {person_hash(org, "email", s) for s in spellings if keyed_hash.contains_contact(s)}
-    )
+    emails = [s for s in spellings if keyed_hash.contains_contact(s)]
+    if not emails:
+        return []
+    kept = set(await folded_spellings(org, user_id))
+    # The spellings are lower-cased; the directory answers an email as it stores it.
+    return sorted({person_hash(org, "email", s) for s in emails if s.lower() in kept})
 
 
 async def scope_entity_keys(email_hashes: Iterable[str]) -> list[str]:
@@ -1048,8 +1059,9 @@ async def scope_entity_keys(email_hashes: Iterable[str]) -> list[str]:
 
 async def census_contact_keys(org: str, scope_type: str, scope_value: object) -> list[str]:
     """The entity person keys a census of the scope counts a person's entity rows under:
-    the user's verified emails' (`verified_contact_keys`, those the saga's row pins
-    inside `pinning_in`) for a user scope, none for any other."""
+    those of the user's verified emails that name no other account
+    (`verified_contact_keys`, those the saga's row pins inside `pinning_in`) for a user
+    scope, none for any other."""
     if scope_type != "user_id":
         return []
     return await verified_contact_keys(org, str(scope_value))
@@ -1057,9 +1069,10 @@ async def census_contact_keys(org: str, scope_type: str, scope_value: object) ->
 
 async def _step_erase_entity_person_by_user(org: str, user_id: str) -> int:
     """The user's entity rows in every namespace of the org (`erase_entity_person`), found
-    by their verified emails and their user id, and the user as the principal that wrote
-    or revoked a pair row left, under each of their spellings: those
-    decisions stay, in force or revoked as they were."""
+    by their verified emails that name no other account (`verified_contact_keys`) and by
+    their user id, and the user as the principal that wrote or revoked a pair row left,
+    under each of their spellings: those decisions stay, in force or revoked as they
+    were."""
     return await erase_entity_person(
         org,
         await verified_contact_keys(org, user_id),
