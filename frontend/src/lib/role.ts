@@ -16,7 +16,8 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   (hierarchical, so PLATFORM_ADMIN too), as does `org_admin_router` in
  *   `server/insights/app/admin_routes.py`, and `resolve_org_scope` widens
  *   `audit.list` / `cost.summary` to the whole org only at ORG_ADMIN. An ADMIN
- *   claim does not reach it. org.owner.set and a platform grant want more: `holdsOrgAdmin`.
+ *   claim does not reach it. org.owner.set and grants.create of a platform grant need more:
+ *   `holdsOrgAdmin`.
  * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
  *   `workers.status`, `settings.*`; `/v1/admin/models`).

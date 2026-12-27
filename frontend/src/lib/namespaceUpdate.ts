@@ -193,10 +193,10 @@ export function canChangeOrgAdmins(whoami: WhoAmI | null, org: string): boolean 
   return canAdministerOrgs(whoami) || (!!whoami?.authenticated && whoami.org === org && hasOrgAdminClaim(whoami));
 }
 
-/** An org admin's own token of `org`, the gate org.owner.set and a platform grant check
- *  (`authz.holds_org_admin`): org_admin among the minted `roles`, where `hasOrgAdminClaim`
- *  reads `wieldedRoles` and so passes a platform admin's token too; never a scoped or
- *  delegated one. */
+/** Whether `whoami` is an org admin's own token of `org`, which org.owner.set and
+ *  grants.create of a platform grant require (`authz.holds_org_admin`). It reads the minted
+ *  `roles`: `hasOrgAdminClaim` reads `wieldedRoles`, which a platform admin's token also
+ *  passes. A scoped or delegated token never passes. */
 export function holdsOrgAdmin(whoami: WhoAmI | null, org: string): boolean {
   if (!whoami?.authenticated || whoami.org !== org || whoami.delegated || whoami.ns_roles) return false;
   return (whoami.roles ?? []).some((r) => r.toLowerCase() === "org_admin");
