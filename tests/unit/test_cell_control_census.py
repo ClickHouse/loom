@@ -399,11 +399,13 @@ GENERIC_SQL_EXCLUSIONS = {
     # manage given the TTL it carried in the backup, read from a copy of its definition
     # there that the restore created, and each copy dropped. A table kept without the
     # block-number columns is first exchanged for its copy, so the drop of that copy's
-    # name removes the table the restore's own migrate created.
+    # name removes the table the restore's own migrate created. The copy a restore reads
+    # whether a path holds a table from is dropped too (`_read_unsure`).
     "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
     "server/cli/backup.py": {
         ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,
         ("_take_backup_definitions", "DROP TABLE IF EXISTS", "{copy}"): 1,
+        ("_read_unsure", "DROP TABLE IF EXISTS", "{copy}"): 1,
     },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,

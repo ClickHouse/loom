@@ -3764,6 +3764,7 @@
 7a68ba935d0a	SELECT term_id, term, action, author, created_at FROM loom.content_screen_terms FINAL WHERE org = {org:String} AND removed = ? AND NOT startsWith(term_id, {detector:String}) AND term_id > {after:Strin
 7a6b5a2cf16c	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 7a828d24a940	SELECT org, namespace FROM loom.memory WHERE memory_type = ? AND agent = ? AND user_id = ? AND session_id = ? AND tombstoned_at IS NULL AND org NOT IN {refused:Array(String)} GROUP BY org, namespace S
+7a890b0ff628	INSERT INTO loom.erasure_requests SELECT * REPLACE (? AS status, {pending:String} AS failure_reason, version + ? AS version) FROM (SELECT * FROM loom.erasure_requests FINAL WHERE (org, id) IN {pairs:A
 7a893f8b0f6b	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone
 7a9b37b2a4a9	DELETE FROM loom.document_marks WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:St
 7ab253978131	ALTER TABLE loom.entity_decisions DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
@@ -6486,6 +6487,7 @@ d3273a0b2a03	SELECT namespace, row_key, erasure_id, kind, basis, label_set_id, p
 d3298bcc25cc	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occur, max(last_seen) AS l
 d32afce57376	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 d32e27c5d024	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
+d33d126bc7a2	SELECT relation, uniqExact(subject, object) AS triples FROM loom.entity_triple_rows WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND NOT inferred AND relation IN {forms:Array(String)
 d341febc332c	SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String} AND (has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(verified_by, ?, ?))) OR has({spellings:Array(String)}, lowerUTF8(r
 d3459e8a42b1	SELECT source_uri, revision, superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {namespace:String} AND source_uri IN {uris:Array(String)} AND sourc
 d34bca563118	SELECT count() AS n FROM loom.knowledge_ingest_cancels WHERE (org = {org:String} AND namespace = {ns:String}) AND ?
@@ -6495,6 +6497,7 @@ d36abed59e00	SELECT count() AS n FROM loom.item_links WHERE org = {org:String} A
 d386d521c1cb	DELETE FROM loom.memory_ivf WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND scope = {scope:String} AND (agent, user_id, session_id, memory_key, version) I
 d38d15833b8d	SELECT count() AS n FROM loom.delegation_consents WHERE org = {org:String} AND arrayExists(namespace -> namespace IN {ns:Array(String)}, arrayMap(pair -> pair.?, ns_roles))
 d3908a5f41bd	SELECT agent, user_id, session_id, memory_key, sha, score FROM ( SELECT agent, user_id, session_id, memory_key, sha, (greatest( arraySum(arrayMap( t -> if(positionCaseInsensitive(e.content_excerpt, t)
+d3a01070f1c6	SELECT relation, uniqExact(subject, object) AS triples FROM loom.entity_triple_rows WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND NOT inferred AND relation IN {forms:Array(String)
 d3a11c2fcbdd	SELECT count() AS n FROM loom.entities_hnsw_staging WHERE org = {org:String} AND namespace = {ns:String}
 d3a1a1a7adba	SELECT count() AS c FROM loom.session_summaries FINAL WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL
 d3a866fbbc2b	SELECT count() AS n FROM loom.entity_records WHERE org = {org:String} AND user_id = {uid:String} AND NOT (hasAny(person_keys, {contact_keys:Array(String)}))

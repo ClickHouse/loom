@@ -2418,6 +2418,10 @@ each group's age and any group whose backup at a newer head is missing.
   `another backup or restore is running, and this server takes one backup or restore at a time (allow_concurrent_backups off)`:
   turn `allow_concurrent_backups` on in the server configuration.
 - No run at all since a restore: run a backup of every group.
+- No new row while each run prints
+  `the database is at migration head <h>, behind this build's <n>`: the schedule runs a
+  newer image than the database's migrations. Point it at the image that serves the
+  database, or wait until `loom migrate` has run, then run `loom backup run --group <group>`.
 - Every run of a group refuses with `a backup of <group> started at <t> is running` while
   none runs: a run killed mid-backup, such as an evicted CronJob pod, left its `running`
   row with no end. Such a row holds back each run of the group for 12 hours and pauses the

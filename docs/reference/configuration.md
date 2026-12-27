@@ -1340,7 +1340,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_ISSUE_EVENTS_MAX` | `int` | `500` | live | The field changes, 10 to 5000, one issue document of a code host or tracker source keeps as History turns: the first and the latest, one line counting the others. A change applies at each issue's next write. |
+| `LOOM_KNOWLEDGE_ISSUE_EVENTS_MAX` | `int` | `500` | live | The field changes, 10 to 5000, one issue document of a code host or tracker source, or an issue thread a worker or a push sends, keeps as History turns: the first and the latest, one line counting the others. A change applies at each issue's next write. |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID` | `str` | `''` |  | OAuth client id for personal Drive connections; empty disables the provider. |
 | `LOOM_CONNECT_GDRIVE_CLIENT_SECRET` | `str` | *(unset)* |  | Secret of that Drive OAuth registration; kept outside source rows. |
 | `LOOM_CONNECT_NOTION_CLIENT_ID` | `str` | `''` |  | Public-integration client id for personal page-store connections; empty disables it. |

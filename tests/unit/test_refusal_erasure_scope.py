@@ -18,6 +18,8 @@ import pytest
 
 from server.core import pg
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.store import ledger
 from server.memory.store import refusals
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -396,6 +398,43 @@ async def test_the_clickhouse_policy_read_waits_only_for_an_erasure_that_may_rea
             await refusals.check_clickhouse(ch, [_ROW])
     else:
         await refusals.check_clickhouse(ch, [_ROW])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value", "waits"),
+    [("user_id", "someone-else", True), ("namespace", "n", True), ("namespace", "other", False)],
+)
+async def test_the_clickhouse_policy_read_waits_for_an_erasure_left_to_a_reconcile(
+    tmp_path: Path, scope_type: str, scope_value: str, waits: bool
+) -> None:
+    """A row `leave_to_reconcile` wrote, `failed` with the reason of a replay left
+    pending, is an unfinished erasure to the policy read: it refuses the intake the
+    erasure may reach as it refused it over the row in progress."""
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    saga = "00000000-0000-4000-8000-00000000000a"
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status) "
+        "VALUES ({id:UUID}, 'o', {t:String}, {v:String}, 'r', 'in_progress')",
+        {"id": saga, "t": scope_type, "v": scope_value},
+    )
+
+    async def refused() -> bool:
+        try:
+            await refusals.check_clickhouse(ch, [_ROW])
+        except refusals.ErasureUnfinished:
+            return True
+        return False
+
+    assert await refused() is waits
+    await ledger.leave_to_reconcile([("o", saga)], ch=ch)
+    row = await ch.query_one(
+        "SELECT toString(status) AS status, failure_reason FROM loom.erasure_requests FINAL "
+        "WHERE id = {id:UUID}",
+        {"id": saga},
+    )
+    assert (row["status"], row["failure_reason"]) == ("failed", REPLAY_PENDING_REASON)
+    assert await refused() is waits
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

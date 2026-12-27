@@ -604,7 +604,7 @@ A page whose rows the caller is served none of still carries the next page's cur
 | `event_type` | exact match                                                          |
 | `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
-| `term_kind`  | only the saves and confirmations of terms of this kind               |
+| `term_kind`  | only the history of terms of this kind                               |
 | `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |

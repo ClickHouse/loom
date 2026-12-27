@@ -1306,8 +1306,8 @@ def test_backups_that_do_not_restore_fail_the_drill_with_both_reports(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A RESTORE that did not end restored, or a migrate that failed, exits 1 once the
-    restore timed a step: the drill connects no further and writes a failed report that
+    """A RESTORE that did not end restored, a migrate that failed, or a set that holds no
+    copy of a table, exits 1 once the restore timed a step: the drill connects no further and writes a failed report that
     `record` takes, so the alert fires. The reason is the restore's alone: no reconcile
     began and no graph was checked."""
     drill_env["restore_code"] = 1

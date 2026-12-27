@@ -220,9 +220,11 @@ describe("MembersDialog and the place's sources", () => {
     expect(screen.getByRole("button", { name: "Add reader" })).not.toHaveAttribute("aria-disabled");
     expect(await screen.findByText("Loading the repository's document sources")).toBeInTheDocument();
     expect(screen.queryByText(NOT_READ)).toBeNull();
+    // The sentence arrives in a status region that is already in the page, so it is
+    // announced, as the loading line it takes the place of is.
+    const regions = screen.getAllByRole("status");
     answer(Object.assign([], { token_roles_read: true }));
-    // Announced, as the loading line it takes the place of is.
-    expect(await screen.findByText(NOT_READ)).toHaveAttribute("role", "status");
+    expect(regions).toContain((await screen.findByText(NOT_READ)).closest('[role="status"]'));
     expect(screen.queryByText("Loading the repository's document sources")).toBeNull();
     expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
   });
