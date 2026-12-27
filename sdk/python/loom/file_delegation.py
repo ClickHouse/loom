@@ -71,6 +71,7 @@ class Evidence(NamedTuple):
     operations: frozenset[bytes]
     subjects: frozenset[bytes]
     inputs: frozenset[bytes]
+    topics: frozenset[bytes]
 
 
 class Delegation(NamedTuple):
@@ -79,6 +80,7 @@ class Delegation(NamedTuple):
     topic: str
     action: str
     operation: str
+    reported: bool
 
     def paths(
         self,
@@ -92,7 +94,7 @@ class Delegation(NamedTuple):
             (self.operation, proof.operations),
             (self.action, proof.actions),
             (self.subject, proof.subjects),
-            (self.topic, proof.inputs),
+            (self.topic, proof.inputs if self.reported else proof.topics),
         ):
             if word and not any(digest(w) in terms for w in _roots(word)):
                 return ()
@@ -166,11 +168,11 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
         if subject != name and (not subject.islower() or _root(subject) == _root(topic)):
             return None
         return Delegation(
-            link, "" if subject in ("it", name) else subject, topic, action, operation
+            link, "" if subject in ("it", name) else subject, topic, action, operation, True
         )
     if subject == name and _root(topic) in _parts(caller.name) | _parts(target.name):
         # Both names are checked against the selected source headers.
-        return Delegation(link, "", "", action, operation)
+        return Delegation(link, "", topic, action, operation, False)
     return None
 
 
@@ -276,6 +278,42 @@ _INPUT_VERBS = frozenset(
 )
 
 
+_ELEMENT_PROPERTY = re.compile(
+    r"(?:a |the )?(?:sequence|list|set|collection|slice|array) of "
+    r"([a-z]+)/([a-z]+) pairs, where (?:the|each) ([a-z]+) "
+    r"(?:has|supports|uses) (?:a |an )?([a-z]+)(?: support)?"
+)
+
+
+def _input_words(doc: str, name: str) -> set[str]:
+    verb, _, description = doc.partition(" ")
+    if verb not in _INPUT_VERBS:
+        return set()
+    if obj := re.fullmatch(r"(?:(?:an?|the) )?([a-zA-Z]+)", description):
+        return _parts(obj[1])
+    # A collection can describe a property of an input element. A mention
+    # elsewhere may describe the result of converting that element.
+    property_of = _ELEMENT_PROPERTY.fullmatch(description)
+    if not property_of or property_of[3] not in property_of.group(1, 2):
+        return set()
+    named = _parts(name)
+    if named & {"regex", "regexp"}:
+        named.update(("regex", "regexp"))
+    return named.intersection(_parts(property_of[4]))
+
+
+def _topics(doc: str, link: Link) -> set[str]:
+    # A question without a reported input can name either operation, but
+    # a value explicitly produced from something else cannot be its input.
+    names = _parts(link.caller.name) | _parts(link.target.name)
+    output = re.match(
+        r"(?:creates|builds|makes|generates|returns|emits) (?:an? |the )?(\w+) from ", doc
+    )
+    if output:
+        names.difference_update(_parts(output[1]))
+    return names
+
+
 def _parameters(params: str) -> dict[str, str]:
     # A grouped declaration shares the type that follows the last name.
     typed: dict[str, str] = {}
@@ -311,16 +349,7 @@ def _inputs(header: str, name: str, doc: str, call: re.Match[str], earlier: str)
     # Only fill gaps in an opaque signature. The object of a verb such as
     # "creates" describes the output, even if it never appears in the return type.
     if passed and passed == names and inputs <= _GENERIC:
-        verb, _, description = doc.partition(" ")
-        obj = re.fullmatch(r"(?:(?:an?|the) )?([a-zA-Z]+)", description)
-        if verb in _INPUT_VERBS:
-            hints = _parts(obj[1]) if obj else set()
-            # A named regular expression input can be documented as a
-            # property of a collection of arguments.
-            spellings = {"regex", "regexp"}
-            if _parts(name) & spellings and _parts(description) & spellings:
-                hints.add("pattern")
-            inputs |= hints - _parts(result)
+        inputs |= _input_words(doc, name) - _parts(result)
     return inputs
 
 
@@ -404,5 +433,6 @@ def error_operations(
                 frozenset(terms),
                 frozenset(map(digest, subjects)),
                 frozenset(map(digest, inputs)),
+                frozenset(map(digest, _topics(_doc(lines[a.path], a), link))),
             )
     return result

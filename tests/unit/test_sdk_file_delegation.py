@@ -365,3 +365,56 @@ func (a *Archive) CreateReceipt(data []byte) error {
     local = catalog.with_sources(sources, expected_commit=_SHA)
     q = "My archive fails when I send a bad receipt to CreateReceipt. Where does it delegate receipt validation? Which helper propagates the decode error?"
     assert local and not local.shortlist(q, expected_commit=_SHA)
+
+    question = "Where does CreateReceipt delegate receipt validation? Which helper propagates the decode error?"
+    assert not local.shortlist(question, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "converts a manifest into a regexp",
+        "parses a manifest and returns a regexp",
+        "accepts a manifest, converting it to a regex",
+        "accepts a regex for the result of checking a manifest",
+    ],
+)
+def test_a_documented_result_cannot_supply_a_pattern_input(doc):
+    caller = f"""// ConvertRegexp {doc}.
+func (a *Archive) ConvertRegexp(data []byte) error {{
+    a.receipt, a.err = validate(data)
+    return a.err
+}}
+"""
+    catalog, sources = _catalog(caller, _HELPER.replace("[]string", "*regexp.Regexp"))
+    eager = catalog.with_sources(sources, expected_commit=_SHA)
+    lazy = catalog.defer_sources(lambda *_: sources, expected_commit=_SHA)
+    q = "My archive fails when I send a bad pattern to ConvertRegexp. Where does it delegate pattern validation? Which helper propagates the decode error?"
+    for local in (eager, lazy):
+        assert local and not local.shortlist(q, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "accepts a regex",
+        "takes a list of key/value pairs, where the value has regex support",
+        "receives a sequence of name/value pairs, where each value supports a regexp",
+    ],
+)
+def test_a_documented_pattern_can_describe_an_input_element(doc):
+    caller = f"""// CheckRegex {doc}.
+func (a *Archive) CheckRegex(values ...string) error {{
+    a.rules, a.err = validate(values...)
+    return a.err
+}}
+"""
+    helper = (
+        _HELPER.replace("a manifest", "a pattern")
+        .replace("data []byte", "data ...string")
+        .replace("Decode(data)", "Decode(data[0])")
+    )
+    catalog, sources = _catalog(caller, helper)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    q = "My archive fails when I send a bad pattern to CheckRegex. Where does it delegate pattern validation? Which helper propagates the decode error?"
+    assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)
