@@ -67,7 +67,7 @@ class FilesMixin(CodeRepoBase):
         cols = "*" if with_embedding else "* EXCEPT (embedding)"
         return await self._ch.query_all(
             f"""
-            SELECT {cols} FROM loom.code_chunks FINAL
+            SELECT {cols} FROM {_chunk_table(embedding_model)} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND path = {{path:String}}
               AND embedding_model = {{model:String}}
@@ -133,17 +133,18 @@ class FilesMixin(CodeRepoBase):
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version) of
+        """(chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit, version) of
         one path's live chunks — what the content-addressed reconcile in ingest compares
         on (`indexed_commit` only the apply of a shipped index). The full rows for the
         chunks it then rewrites (moved spans, tombstones) come from `chunks_full_by_ids`."""
         return await self._ch.query_all(
-            """
-            SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path = {path:String}
-              AND embedding_model = {model:String}
+            f"""
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
+                   indexed_commit, version
+            FROM {_chunk_table(embedding_model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND path = {{path:String}}
+              AND embedding_model = {{model:String}}
               AND tombstoned_at IS NULL
             """,
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
@@ -158,13 +159,13 @@ class FilesMixin(CodeRepoBase):
         out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
         for batch in _batched(sorted(out), 100):
             rows = await self._ch.query_all(
-                """
-                SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit,
-                       version, path
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)}
-                  AND embedding_model = {model:String}
+                f"""
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
+                       indexed_commit, version, path
+                FROM {_chunk_table(embedding_model)} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND path IN {{paths:Array(String)}}
+                  AND embedding_model = {{model:String}}
                   AND tombstoned_at IS NULL
                 """,
                 {"org": org, "ns": ns, "paths": batch, "model": embedding_model},
@@ -390,10 +391,10 @@ class FilesMixin(CodeRepoBase):
         for batch in _batched(sorted(set(chunk_ids)), 500):
             out.extend(
                 await self._ch.query_all(
-                    """
-                SELECT * FROM loom.code_chunks FINAL
+                    f"""
+                SELECT * FROM {_chunk_table(embedding_model)} FINAL
                 WHERE (org, namespace, embedding_model, path, chunk_id)
-                      IN {keys:Array(Tuple(String, String, String, String, String))}
+                      IN {{keys:Array(Tuple(String, String, String, String, String))}}
                   AND tombstoned_at IS NULL
                 """,
                     {"keys": [(org, ns, embedding_model, path, cid) for cid in batch]},

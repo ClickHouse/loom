@@ -4222,11 +4222,9 @@ def _draft_statements(source_kind: str = CURATOR_DRAFT_KIND) -> tuple[Any, Any]:
     sequential: list[bool] = []
 
     class _Reads(RecordingCH):
-        def _read(
-            self, kind: str, sql: str, params: dict[str, Any] | None, external_data: Any = None
-        ) -> Any:
+        def _read(self, *args: Any, **kwargs: Any) -> Any:
             sequential.append(sequential_reads_var.get())
-            return ch._read(kind, sql, params, external_data)
+            return ch._read(*args, **kwargs)
 
     reads = _Reads()
     asyncio.run(DRAFT_COUNT("o", "n", source_kind, limit=1001, ch=reads))

@@ -61,7 +61,7 @@ import {
   envNumber,
   envSwitch,
   git,
-  gitToplevel,
+  hookCheckout,
   okBody,
   planeEnabled,
   postBounded,
@@ -340,7 +340,7 @@ async function main() {
     }
   }
 
-  const scope = resolveScope(payload.cwd);
+  const scope = resolveScope(payload.cwd, { top: hookCheckout(payload).root() });
   // The range `context.pack` takes: it refuses a budget outside it, and a
   // refused pack is a session with no primer.
   const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 200, max: 12000 }));
@@ -366,8 +366,9 @@ async function main() {
   const code = planeEnabled("code");
   const client = hookClient();
   const switches = promptHookWired(client);
-  // The checkout's root, for the repository rules: their sync and their offer.
-  const root = memory && scope.repo ? gitToplevel(checkoutDir(payload)) : "";
+  // Only checkoutDir trims a nonblank path. Keep the scope's original spelling.
+  const checkout = hookCheckout({ session_id: payload.session_id, cwd: checkoutDir(payload) });
+  const root = memory && scope.repo ? checkout.root() : "";
   // The markers of the attention section are kept per server and namespace.
   const scopeKey = `${serverUrl}|${scope.org}|${scope.namespace}`;
   const endedSince = scopedEndedSince(scopeKey);
@@ -392,7 +393,7 @@ async function main() {
   // The checkout's repository lookup (LOOM_CODE_MAP=false drops the code block
   // and the lookup): the code block builds on it, and under Codex the pack
   // waits for it and the namespace read (`slotDecision`).
-  const codeLookup = code && envSwitch("LOOM_CODE_MAP", true) ? lookupCheckout(token, checkoutDir(payload)) : null;
+  const codeLookup = code && envSwitch("LOOM_CODE_MAP", true) ? lookupCheckout(token, checkout.root()) : null;
   const attentionSlot = slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view });
   const [
     { versionLine, body: healthBody },
@@ -459,7 +460,7 @@ async function main() {
   // own: the file is shared by checkouts whose index differs.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
-      ? setupNotice(gitToplevel(checkoutDir(payload)), {
+      ? setupNotice(checkout.root(), {
           client,
           pointers: promptsGetPointers(promptPointersSetting(), codeIndex.entry),
           shared: promptPointersSetting() === "auto",
@@ -881,17 +882,14 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-/** The checkout's repository lookup as {root, remotes, entry, status}: `cwd`
- *  is the payload's checkout (checkoutDir), never this process's own
- *  directory, since the hook's process.cwd() is the plugin's, not the
- *  project's. The checkout's candidates — origin, upstream, the other remotes
+/** The repository lookup for the payload's checkout as {root, remotes, entry, status}.
+ *  The checkout's candidates — origin, upstream, the other remotes
  *  (or the repository LOOM_CODE_REPO / `code_repo` names, which stands in for
  *  the checkout's remotes and works outside any checkout) — are resolved by
  *  the one lookup every hook shares (lib/repo-scope.mjs), which also fills the
  *  cache the shunt and the MCP headers helper read. A fork resolves to its
  *  upstream's index. Without a remote nothing is asked: `entry` is null. */
-async function lookupCheckout(token, cwd) {
-  const root = gitToplevel(cwd);
+async function lookupCheckout(token, root) {
   const remotes = checkoutRemotes(root);
   if (!remotes.length) return { root, remotes, entry: null, status: null };
   const serverUrl = resolveServerUrl();

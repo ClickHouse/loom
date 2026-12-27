@@ -231,7 +231,9 @@ When a topic includes a condition such as “while writes stay ordered” or
 name alone cannot establish how the code behaves under that condition.
 For common location questions such as “where is” and “where does”, the
 SDK withholds a suggestion when there are fewer paths than questions.
-The count alone cannot tell which path answers each question.
+A request such as “which two files” also rules out a list of one or
+three paths. A request for two methods needs more than one filename
+match. The count alone cannot tell which path answers each question.
 These are suggestions for what to inspect. Verify the relevant source
 before editing or explaining a dependency.
 
@@ -257,16 +259,29 @@ and full checkout commit first. Supply unmodified UTF-8 text with the
 original line endings. Byte and line counts can detect a truncated file
 but cannot prove that its contents match the commit.
 
+A caller can defer these reads until a question needs them.
+`source_paths_for` returns the entire eligible list or an empty tuple.
+It reads no files and makes no requests. It can skip a read when the
+declarations already answer or neither the local scorer nor the live
+pair check can use source. An empty tuple applies only to that question.
+
 ```python
-def local_picker(catalog, checkout_sha, checkout_text):
-    if catalog is None or catalog.commit != checkout_sha:
+def source_for(catalog, question, checkout_sha, read_at_commit):
+    if catalog is None:
         return None
-    paths = catalog.source_paths
-    if not paths or not all(path in checkout_text for path in paths):
-        return catalog
-    sources = {path: checkout_text[path] for path in paths}
-    return catalog.with_sources(sources, expected_commit=checkout_sha) or catalog
+    paths = catalog.source_paths_for(question, expected_commit=checkout_sha)
+    if not paths:
+        return None
+    texts = read_at_commit(checkout_sha, paths)
+    return catalog.with_sources(texts, expected_commit=checkout_sha)
 ```
+
+Here `read_at_commit` is the caller's authorized reader. It returns a
+mapping from each requested path to its unmodified text. Call `source_for` while
+you have no source catalog. Use `local or catalog` for the local lookup,
+where `local` is the result of `source_for`. Keep a successful result for
+the same reader, grants, repository, index and checkout only. To load
+the checkout before the first question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the

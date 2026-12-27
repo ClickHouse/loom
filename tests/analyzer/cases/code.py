@@ -198,6 +198,9 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
     await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, ordered=False
+    )
+    await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, with_sites=True
     )
     # The example read: test call sites, a module's own test files first
@@ -378,6 +381,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
     await repo.live_chunk_index_for_path(ORG, NS, "src/a.py", MODEL)
+    await repo.live_chunk_index_for_paths(ORG, NS, ["src/a.py", "src/b.rs"], MODEL)
     # code.branch.diff's capture of the rows the definitions of some paths are read from
     await repo.definition_capture(ORG, NS, ["src/a.py"], MODEL, "treesitter")
     # A SQL test's live facet rows, the ingest key-diff's read;
