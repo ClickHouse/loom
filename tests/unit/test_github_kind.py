@@ -111,6 +111,8 @@ def test_a_changed_history_field_list_changes_the_revision() -> None:
     assert len(fewer) == 8 and fewer != github.revision_digest(item, ())
     assert github.revision_digest(listed, ("status",)) not in (plain, fewer)
     assert github.revision_digest(item, ("status",)) == fewer
+    # A pull request's document holds no History: its digest is the ignore lists' alone.
+    assert github.pull_digest(listed) == plain and github.pull_digest(item) == ""
 
 
 def test_an_issue_is_tagged_with_its_repository_state_and_labels() -> None:

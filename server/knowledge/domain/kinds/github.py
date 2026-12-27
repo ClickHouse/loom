@@ -8,10 +8,10 @@ An issue lives at `github://<owner>/<repo>/issues/<number>` and a pull request a
 `github://<owner>/<repo>/pull/<number>`, either's item id `<owner>/<repo>#<number>` (the
 two share one sequence of numbers), the repository's name lower-cased in each. Its
 revision is its `updated_at`, joined by the digest of its repository item's ignore lists
-and of the source's history fields once a list is set or the fields are not the default,
-so a change of either composes every item again. An issue's History turns are its
-timeline's status, resolution and assignee changes, or the fields `issue_event_fields`
-names (`field_changes`). Each document stores
+once one is set, and an issue's also by that of the source's history fields once they are
+not the default, so a change of the lists composes every item again and one of the fields
+every issue. An issue's History turns are its timeline's status, resolution and assignee
+changes, or the fields `issue_event_fields` names (`field_changes`). Each document stores
 GitHub's node id of its item (`source_fields.DOCUMENT_ID_KEY`), which a transfer to
 another repository keeps. A source reads through a GitHub App installation that holds read
 access to issues and metadata, and to pull requests for `pulls`, and nothing more; a
@@ -311,9 +311,17 @@ def revision_digest(item: Mapping[str, Any], fields: Sequence[str]) -> str:
     return hashlib.sha256(json.dumps(lists).encode()).hexdigest()[:8]
 
 
+def pull_digest(item: Mapping[str, Any]) -> str:
+    """The digest a pull request's revision carries: that of the repository item's ignore
+    lists alone (`revision_digest` under the default fields), since a pull request's
+    document holds no History, so a change of the source's history fields writes none of
+    them again."""
+    return revision_digest(item, default_event_fields("github"))
+
+
 def revision(updated_at: str, digest: str) -> str:
-    """An issue's revision: its `updated_at`, then `#<digest>` once its digest is set
-    (`revision_digest`)."""
+    """An issue's or pull request's revision: its `updated_at`, then `#<digest>` once its
+    digest is set (`revision_digest`, `pull_digest`)."""
     return f"{updated_at}#{digest}" if digest else updated_at
 
 
@@ -1143,6 +1151,7 @@ __all__ = [
     "parse_board_rules",
     "parse_credential",
     "pull_address",
+    "pull_digest",
     "pulls_readable",
     "readable_id",
     "record_of",

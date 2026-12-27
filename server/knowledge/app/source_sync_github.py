@@ -205,8 +205,10 @@ class _Repository:
     item: Mapping[str, Any]
     state: dict[str, Any]
     # The digest of its ignore lists and the source's history fields its issues' revisions
-    # carry (`github.revision_digest`).
+    # carry (`github.revision_digest`), and that of its ignore lists alone its pull
+    # requests' revisions carry (`github.pull_digest`).
     digest: str = ""
+    pull_digest: str = ""
     # The fields of each written issue's history the turn reads; () reads none.
     history: tuple[str, ...] = ()
     # Each issue the turn's listings handled, by file id, at the revision listed: a full
@@ -302,6 +304,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             items[key],
             dict(kept.get(key) or {}),
             github.revision_digest(items[key], kinds.option(src, EVENT_FIELDS_KEY)),
+            github.pull_digest(items[key]),
             history,
             copies=by_repo.get(key, {}),
         )
@@ -525,9 +528,10 @@ def _follow_lists(repo: _Repository) -> None:
     lists leaving out that no turn retired yet (`_ruled_before`). Once the repository has
     a stamp, a change of the digest changed every issue's revision: a full listing of it
     starts afresh, so each issue is written again under the lists and fields as they are
-    now. Any change of the digest drops `ruled`, one of the fields alone too, since that
-    listing judges every issue again before any is retired. A listing from no stamp names
-    every issue anyway."""
+    now. A change of the fields alone leaves the pull requests' revisions (`pull_digest`)
+    as they were, so that listing passes over them unread. Any change of the digest drops
+    `ruled`, one of the fields alone too, since that listing judges every issue again
+    before any is retired. A listing from no stamp names every issue anyway."""
     state = repo.state
     if str(state.get("ignore_digest") or "") != repo.digest:
         state["ignore_digest"] = repo.digest
@@ -1192,7 +1196,9 @@ async def _entry(
     f = {
         "id": github.file_id(repo.key, n),
         "name": f"#{n} {title}",
-        "modifiedTime": github.revision(str(entry["updated_at"]), repo.digest),
+        "modifiedTime": github.revision(
+            str(entry["updated_at"]), repo.pull_digest if pull else repo.digest
+        ),
         "webViewLink": str(entry.get("html_url") or ""),
         "uri": (github.pull_address if pull else github.address)(repo.key, n),
     }
@@ -1313,7 +1319,6 @@ async def _write(
         return sync.counted(result, False)
     unread = max(0, total - len(nodes))
     _count_dropped(repo.counts, composed)
-    _count_events(repo.counts, len(record.events), composed.events_folded)
     if composed.cut_comments or unread:
         result.comments_cut += 1
     doc = github.document(
@@ -1331,6 +1336,7 @@ async def _write(
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
     if out == "written":
+        _count_events(repo.counts, len(record.events), composed.events_folded)
         record_issue_events_folded(composed.events_folded)
     return out
 
@@ -1358,8 +1364,8 @@ async def _history(
 
 
 def _count_events(counts: Counter[str], events: int, folded: int) -> None:
-    """An issue's field changes read and those its document leaves out, into its
-    repository's counts."""
+    """A written issue's field changes read and those its document leaves out, into its
+    repository's counts: a write that fails counts none, so a retried one counts once."""
     if events:
         counts["events"] += events
     if folded:

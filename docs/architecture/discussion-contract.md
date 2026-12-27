@@ -106,17 +106,19 @@ issue's timeline is read for the picked types alone, its first item and newest p
 the issue's first comment page and each older page of 100 by itself, so a changed issue
 with up to 101 changes costs one GraphQL query. A linear issue's newest 50 history nodes
 come with its first comment page, so a changed issue with up to 50 of each costs one
-query; the rest are read 250 nodes a query, at most 10,000, and past that its oldest page
-once. Past `max_bytes` the head, the body and the changes stay and the oldest comments
-leave first; changes that alone would pass it fold more of their middle into the count
-line, so the text stays within the bound. The changes left out are counted in
+query; the rest are read 250 nodes a query, up to 10,000 nodes in all, and past that its
+oldest page once. Past `max_bytes` the head, the body and the changes stay and the oldest
+comments leave first; changes that alone would pass it fold more of their middle into the
+count line, so the text stays within the bound. The changes left out are counted in
 `events_folded` beside the document's other counts and in
 `loom.knowledge.issue_events_folded_total`.
 
 An issue's revision carries the digest of its source's fields once they differ from the
 kind's default, so an upgrade rewrites no issue and a changed list writes each one again:
-a github repository is listed whole, and a linear source's next turns are full until one
-lists every team whole, fetching each issue whose copy carries another digest.
+a github repository is listed whole, its pull requests passed over at the revisions they
+hold, since a pull request's document has no History, and a linear source's next turns
+are full until one lists every team whole, fetching each issue whose copy carries another
+digest.
 
 ### Char offsets count code points
 

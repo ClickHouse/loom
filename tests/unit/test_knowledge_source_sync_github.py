@@ -306,10 +306,13 @@ def test_a_long_history_keeps_its_first_and_latest_changes_and_counts_the_rest(
 
 
 def test_folded_changes_are_counted_once_their_issue_is_written(
-    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+    world: _World,
+    hub: FakeGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fails when a write that failed adds its issue's folded changes to their metric, which
-    the write that succeeds on a later turn adds again."""
+    """Fails when a write that failed adds its issue's folded changes to their metric or to
+    its repository's line, which the write that succeeds on a later turn adds again."""
     world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
     folded: list[int] = []
     monkeypatch.setattr(source_sync_github, "record_issue_events_folded", folded.append)
@@ -321,12 +324,23 @@ def test_folded_changes_are_counted_once_their_issue_is_written(
     async def _waits(src: Any, doc: Any, **_: Any) -> str:
         raise RuntimeError("the store did not answer")
 
-    with monkeypatch.context() as m:
+    def lines() -> list[str]:
+        logged = [
+            r.getMessage() for r in caplog.records if " repository acme/api: " in r.getMessage()
+        ]
+        caplog.clear()
+        return logged
+
+    with monkeypatch.context() as m, caplog.at_level("INFO"):
         m.setattr(source_sync_github.native_write, "write_native", _waits)
         _sync()
     assert folded == [] and not _upserted(world)
-    _sync()
+    assert [line for line in lines() if "events" in line] == []
+    with caplog.at_level("INFO"):
+        _sync()
     assert folded == [2]
+    (line,) = lines()
+    assert " events=12 events_folded=2 " in line
 
 
 def test_no_history_is_read_before_the_gate_or_for_no_fields(

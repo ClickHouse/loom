@@ -2745,14 +2745,9 @@ class KnowledgeSourceKindOptions(ClosedModel):
     issue_event_fields: list[Annotated[str, StringConstraints(max_length=64)]] | None = Field(
         default=None,
         max_length=16,
-        description="github, and linear team and workspace sources: the fields of each "
-        "issue's history its document shows as History turns after its comments, each "
-        "change with who made it and when: github status, resolution, assignee, labels, "
-        "title and milestone; linear status, assignee, priority, project, cycle, title and "
-        "labels. The entry answers the list in effect, the kind's default (status, "
-        "resolution and assignee where the kind reports them) when none is stored; [] reads "
-        "no history; a field the kind's history does not report is refused (BAD_CONFIG). A "
-        "changed list writes every issue again. null keeps the stored value on update.",
+        description="github, and linear team and workspace sources: the issue fields whose "
+        "changes each issue document lists as History turns after its comments, by default "
+        "status, resolution and assignee where the kind reports them; [] lists none.",
     )
 
 

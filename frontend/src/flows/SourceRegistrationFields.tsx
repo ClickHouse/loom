@@ -15,6 +15,7 @@ import { described, fieldError } from "../components/ui/fieldError";
 import { Summary } from "../components/ui/Summary";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
+import { DEFAULT_EVENT_FIELDS } from "../lib/discussion";
 import {
   accessRuleWords,
   addFileType,
@@ -29,7 +30,6 @@ import {
   allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
-  DEFAULT_EVENT_FIELDS,
   DEFAULT_FILE_TYPES,
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,

@@ -18,6 +18,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.kinds.issues import (
     EVENT_FIELDS,
+    EVENTS_MAX,
     IgnoreLists,
     IssueComment,
     IssueEvent,
@@ -26,6 +27,7 @@ from server.knowledge.domain.kinds.issues import (
     compose_issue,
     default_event_fields,
 )
+from server.settings import Settings
 
 OPENED = datetime(2025, 3, 4, 9, 30, tzinfo=UTC)
 HEAD = (
@@ -426,6 +428,12 @@ def test_a_change_keeps_its_values_byte_for_byte_up_to_its_cut():
     # A change by an ignored commenter carries no words of theirs: it stays.
     ignored = _compose(_record(events=events[:1]), IgnoreLists(comment_authors=frozenset({"cy"})))
     assert sum(t.turn_kind == "event" for t in ignored.turns) == 1
+
+
+def test_the_composers_default_event_bound_is_the_settings_default():
+    """A caller that passes no bound, one composing an issue without changes, reads the
+    composer's own: it must not drift from `knowledge_issue_events_max`."""
+    assert EVENTS_MAX == Settings.model_fields["knowledge_issue_events_max"].default
 
 
 def test_the_dashboards_copy_of_the_fields_matches_the_server():

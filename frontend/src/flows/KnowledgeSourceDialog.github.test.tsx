@@ -10,9 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addKnowledgeSource } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS } from "../lib/discussion";
 import {
-  DEFAULT_EVENT_FIELDS,
-  EVENT_FIELDS,
   sourceAddBody,
   type AccessRule,
   type KnowledgeSourceCheckLine,

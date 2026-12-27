@@ -14021,7 +14021,7 @@ export interface KnowledgeSourceKindOptions {
   private_teams?: KnowledgeSourcePrivateAccess | null;
   /** linear, add only: a person attests that every reader of the namespace may read the private teams' issues; required for private_teams access namespace; refused o */
   private_teams_attested?: boolean | null;
-  /** github, and linear team and workspace sources: the fields of each issue's history its document shows as History turns after its comments, each change with who m */
+  /** github, and linear team and workspace sources: the issue fields whose changes each issue document lists as History turns after its comments, by default status,  */
   issue_event_fields?: string[] | null;
 }
 

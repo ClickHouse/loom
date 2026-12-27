@@ -47,7 +47,7 @@ EVENT_FIELDS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
 )
 DEFAULT_EVENT_FIELDS: Final = ("status", "resolution", "assignee")
 EVENT_FIELDS_KEY: Final = "issue_event_fields"  # the kinds' option
-EVENTS_MAX: Final = 500  # the default of `knowledge_issue_events_max`
+EVENTS_MAX: Final = 500  # the default of `knowledge_issue_events_max`, which a test holds equal
 EVENT_VALUE_MAX_CHARS: Final = 1000  # not a setting: a field value as an event shows it
 HISTORY_LINE: Final = "History"
 # Alt texts that name nothing, compared case-folded after stripping: an image or tag with
@@ -182,8 +182,9 @@ def event_fields_option(
     kind: str, *, for_items: Callable[[Sequence[Mapping[str, Any]]], bool] | None = None
 ) -> OptionSpec:
     """The kind's `issue_event_fields`: the fields of its history a source's issues show as
-    History turns, the kind's default when unset, so a source's entry always answers the
-    list in effect; [] reads no history."""
+    History turns, the kind's default when unset, which a source's entry answers then; []
+    reads no history. No history is read before every live replica stores event turns
+    (`ISSUE_EVENTS_MIGRATION`), whatever the entry answers."""
     return OptionSpec(
         key=EVENT_FIELDS_KEY,
         default=default_event_fields(kind),

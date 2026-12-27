@@ -4,7 +4,8 @@
  * who made it and when. None ticked reads no history.
  */
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { EVENT_FIELDS, type EventKind, orderedFields } from "../lib/knowledgeSources";
+import { EVENT_FIELDS, type EventKind } from "../lib/discussion";
+import { orderedFields } from "../lib/knowledgeSources";
 
 export const HISTORY_FIELDS_LABEL = "History fields";
 const HELP =

@@ -12,6 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict } from "../api/knowledgeSources";
@@ -1071,8 +1072,8 @@ export interface KnowledgeSourceKindOptions {
    *  approval, at most BOARD_RULES_MAX; absent from an older server. */
   board_rules?: string[] | null;
   /** github, and linear team or workspace items: the fields of each issue's history shown as
-   *  History turns after its comments (`EVENT_FIELDS` of the kind); an entry answers the list
-   *  in effect, the kind's default when none is stored, and an older server none. [] reads no
+   *  History turns after its comments (`EVENT_FIELDS` of the kind); an entry answers the stored
+   *  list, the kind's default when none is stored, and an older server none. [] reads no
    *  history. */
   issue_event_fields?: string[] | null;
 }
@@ -5230,19 +5231,6 @@ export function sourceFormTouched(f: SourceForm): boolean {
 export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
-
-/** The fields of each tracker kind's issue history a source can show as History turns, in the
- *  server's order, and those it shows when the source names none (tests/fixtures/event_fields.json
- *  holds the server's copy). */
-export const EVENT_FIELDS = {
-  github: ["status", "resolution", "assignee", "labels", "title", "milestone"],
-  linear: ["status", "assignee", "priority", "project", "cycle", "title", "labels"],
-} as const satisfies Record<string, readonly string[]>;
-export const DEFAULT_EVENT_FIELDS = {
-  github: ["status", "resolution", "assignee"],
-  linear: ["status", "assignee"],
-} as const satisfies Record<keyof typeof EVENT_FIELDS, readonly string[]>;
-export type EventKind = keyof typeof EVENT_FIELDS;
 
 /** The tracker kind whose issue history a shared add's source reads: a github source, or a
  *  linear one of teams or the workspace; null for any other. */

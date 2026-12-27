@@ -207,6 +207,30 @@ def test_turning_pulls_off_retires_the_stored_ones_by_rule(world: _World, hub: F
     assert "github://acme/api/issues/1" in world.docs
 
 
+def test_a_changed_history_field_list_writes_the_issues_again_and_no_pull_request(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a pull request's revision carries the history fields, which its document
+    does not hold: the full listing the change starts would read every one again."""
+    _items(world, pulls=True)
+    hub.permissions = dict(READS_PULLS)
+    hub.issue(API, 1, updated=10, node_id="I_1")
+    hub.issue(API, 2, updated=11, pull_request=True)
+    hub.issue(API, 3, updated=20, node_id="I_3")  # the stamp passes both earlier changes
+    _sync()
+    options = {**world.sources[0].kind_options, "issue_event_fields": ["status"]}
+    world.sources = [dataclasses.replace(world.sources[0], kind_options=options)]
+    hub.requests.clear()
+    _sync()
+    assert sorted(q["number"] for q in hub.event_queries()) == [1, 3]
+    assert hub.pull_numbers() == []
+    digest = github.revision_digest(world.sources[0].items[0], ("status",))
+    assert world.docs[github.address(API, 1)]["metadata"]["source_revision"] == (
+        github.revision(at(10), digest)
+    )
+    assert world.docs[PULL]["metadata"]["source_revision"] == at(11)
+
+
 def test_a_missing_permission_keeps_the_stored_pull_requests(
     world: _World, hub: FakeGitHub
 ) -> None:

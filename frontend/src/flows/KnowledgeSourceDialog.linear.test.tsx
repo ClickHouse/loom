@@ -9,10 +9,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getNamespace } from "../api";
 import { addKnowledgeSource, parseKnowledgeSourceLinks } from "../api/knowledgeSources";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS } from "../lib/discussion";
 import {
   ARCHIVED_WORDS,
-  DEFAULT_EVENT_FIELDS,
-  EVENT_FIELDS,
   PRIVATE_TEAMS_ATTESTATION,
   PRIVATE_TEAMS_WORDS,
   sourceAddBody,

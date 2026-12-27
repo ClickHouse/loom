@@ -277,14 +277,15 @@ def test_a_history_past_its_read_bound_reads_its_oldest_page_once_and_says_more_
         tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
     world.sources = [_teams_source(_team(eng))]
     _sync()
-    assert len(tracker.ops("IssueHistory")) == 2
+    # The last page before the bound asks only the nodes left under it.
+    assert [v["first"] for v in tracker.ops("IssueHistory")] == [linear.ID_PAGE_SIZE, 200]
     assert [v["last"] for v in tracker.ops("IssueHistoryOldest")] == [linear.ID_PAGE_SIZE]
     content = world.docs[_uri(1)]["content"]
-    # The first change leads, then the latest 499: of the 800 read, 300 are left out, and
-    # the 50 between the pages were never read.
+    # The first change leads, then the latest 499: of the 750 read, 250 are left out, and
+    # the 100 between the pages were never read.
     assert content.split("History\n\n", 1)[1].startswith(
         "Person 1 changed status at 2026-01-01T00:20:00Z: (none) → S0\n\n"
-        "More than 300 changes between 2026-01-01 and 2026-01-01 are not included."
+        "More than 250 changes between 2026-01-01 and 2026-01-01 are not included."
     )
 
 
@@ -300,7 +301,7 @@ def test_an_oldest_page_that_reaches_the_newest_read_counts_the_history_whole(
     _sync()
     assert len(tracker.ops("IssueHistoryOldest")) == 1
     content = world.docs[_uri(1)]["content"]
-    # The newest 550 and the oldest 250 share 100 nodes: all 700 were read and counted.
+    # The newest 500 and the oldest 250 share 50 nodes: all 700 were read and counted.
     assert "→ S0\n\n200 changes between 2026-01-01 and 2026-01-01 are not included." in content
 
 

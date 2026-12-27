@@ -63,7 +63,8 @@ ID_PAGE_SIZE = 250  # not a setting: the API's page-size ceiling
 # Comments of one issue read at most: past them the issue is not written, never in part.
 MAX_ISSUE_COMMENTS = 2000  # not a setting: far above any issue's discussion
 # The history nodes of one issue read from its newest: twice the ceiling of the events an
-# issue's document keeps, 40 pages. Past it the oldest page is read instead of the rest.
+# issue's document keeps, 40 pages after the first. Past it the oldest page is read
+# instead of the rest.
 HISTORY_NODES_MAX = 10_000  # not a setting: as above
 # A bound on one listing page's answer (50 nodes of ids, titles, stamps and links).
 _PAGE_MAX_BYTES = 4 * 1024 * 1024  # not a setting: far above any real page
@@ -1056,10 +1057,10 @@ async def issue_history(
     api_key: Credential, issue_id: str, first: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """An issue's history nodes from its newest: the page `first` holds (`issue_comments`
-    with `history`), then ID_PAGE_SIZE a page, the pages `PAGE_PACE_S` apart, up to
-    HISTORY_NODES_MAX; and, when more are left past that, its oldest page, so the first
-    change is read without the pages between; [] otherwise. NotFound when the key cannot
-    see the issue."""
+    with `history`), then ID_PAGE_SIZE a page, the pages `PAGE_PACE_S` apart, the last one
+    cut so that no more than HISTORY_NODES_MAX are read; and, when more are left past
+    that, its oldest page, so the first change is read without the pages between; []
+    otherwise. NotFound when the key cannot see the issue."""
     what = f"issue {issue_id} history"
 
     async def read(query: str, variables: dict[str, Any]) -> dict[str, Any]:
@@ -1078,7 +1079,8 @@ async def issue_history(
             raise LinearError(what, "repeated_cursor")
         seen.add(cursor)
         await pause(PAGE_PACE_S)
-        issue = await read(_ISSUE_HISTORY, {"first": ID_PAGE_SIZE, "after": cursor})
+        size = min(ID_PAGE_SIZE, HISTORY_NODES_MAX - len(newest))
+        issue = await read(_ISSUE_HISTORY, {"first": size, "after": cursor})
         nodes, cursor = _connection(issue, "history", what, cursor)
         newest.extend(nodes)
     if not cursor:

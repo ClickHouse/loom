@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { DiscussionTurn } from "../api";
 import { repositoryText } from "../test/opNames";
-import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS } from "./knowledgeSources";
 import {
   codePointSlice,
+  DEFAULT_EVENT_FIELDS,
+  EVENT_FIELDS,
   eventChange,
   excerptPieces,
   lowConfidenceLine,
