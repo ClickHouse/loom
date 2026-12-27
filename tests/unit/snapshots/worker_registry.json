@@ -5515,7 +5515,7 @@
   },
   {
    "behind_interval_seconds": 600,
-   "deadline_seconds()": 900.0,
+   "deadline_seconds()": 3600.0,
    "due_scope": null,
    "first_pass_due": {
     "id": "server.knowledge.workers.content_recount:first_pass_due"
@@ -5525,7 +5525,7 @@
    "idle_interval_seconds": null,
    "interval_seconds": 86400,
    "max_pass_live": null,
-   "max_pass_seconds": null,
+   "max_pass_seconds": 3600.0,
    "name": "content_recount",
    "needs_llm": false,
    "owned_tables": [],

@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from server.core import bm25
+from server.core import bm25, ch
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import content_bm25, content_recount
 from server.knowledge.domain import content_postings as postings
@@ -334,18 +334,39 @@ def test_the_leg_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatch
     assert params["keep"] == 50
 
 
-def test_the_recount_runs_on_its_interval_within_one_deadline(
+def test_the_recount_runs_on_its_interval_within_its_own_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.workers import registry
 
-    monkeypatch.setattr(registry.settings, "knowledge_content_recount_interval_seconds", 600)
-    monkeypatch.setattr(registry.settings, "knowledge_content_recount_behind_interval_seconds", 120)
+    s = registry.settings
+    monkeypatch.setattr(s, "knowledge_content_recount_interval_seconds", 600)
+    monkeypatch.setattr(s, "knowledge_content_recount_behind_interval_seconds", 120)
+    monkeypatch.setattr(s, "knowledge_content_recount_pass_seconds", 900)
     spec = registry.worker_spec("content_recount")
     assert spec.interval_seconds == 600 and spec.first_pass_due is not None
     assert spec.behind_interval_seconds == 120
-    # The lowest interval still leaves the longest settle wait (600 s) room to write.
-    assert spec.deadline_seconds() > 600
+    # The shortest pass still leaves the longest settle wait (600 s) room to read and write.
+    assert spec.deadline_seconds() == 900
+
+
+def test_a_recount_steps_through_even_term_ranges_with_its_heavy_terms_in_slices() -> None:
+    w = -(-(1 << 64) // 5)
+    steps = postings.recount_steps(450, {}, 0, 100)
+    assert [(s.lo, s.hi, s.heavy) for s in steps] == [
+        (i * w, min((i + 1) * w, 1 << 64) - 1, ()) for i in range(5)
+    ]
+    # A sweep resumed inside a range starts with the rest of it.
+    assert postings.recount_steps(450, {}, 3 * w + 5, 100)[0] == (3 * w + 5, 4 * w - 1, ())
+    # Heavy terms leave the ranges' count and join the step that holds them, in slices.
+    t = 2 * w + 7
+    steps = postings.recount_steps(450, {postings.CORPUS_TERM: 250, t: 150}, 0, 100)
+    third = -(-(1 << 64) // 3)
+    assert [(s.lo, s.heavy) for s in steps] == [(0, ((0, 3),)), (third, ((t, 2),)), (2 * third, ())]
+    slices = postings.key_slices(3)
+    assert slices[0][0] == bytes(16) and slices[-1][1] == b"\xff" * 16
+    ends = [int.from_bytes(k, "big") for pair in slices for k in pair]
+    assert all(ends[i] + 1 == ends[i + 1] for i in range(1, len(ends) - 1, 2))
 
 
 class FakeShard:
@@ -421,7 +442,9 @@ async def test_statistics_are_not_served_past_their_ttl(
     assert len(c.reads) == 3
 
 
-_AT = datetime(2026, 1, 2, 3, 4, 5, 123_000, tzinfo=UTC)
+# A mark's insert time as the driver reads a DateTime64: a naive UTC wall time.
+_AT = datetime(2026, 1, 2, 3, 4, 5, 123_000)
+_AT_MS = (_AT.replace(tzinfo=UTC) - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
 
 
 def _mark(ns_id: int = 2, org_id: int = 1) -> store.Mark:
@@ -429,19 +452,37 @@ def _mark(ns_id: int = 2, org_id: int = 1) -> store.Mark:
 
 
 class Recount:
-    """The recount's statements on fake shards: each namespace's marks and placement, the
-    corrections each read of a term range returns in turn, and what the pass writes."""
+    """The recount's statements on fake shards: each namespace's marks, placement and plan,
+    the corrections each read of a term range returns in turn, the keys documents written
+    meanwhile hold at each check, and what the pass writes."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *marks: store.Mark) -> None:
         self.marked = {1: list(marks)}
         self.state = {m.ns_id: "active" for m in marks}
         self.postings = {m.ns_id: 0 for m in marks}
+        self.heavy: dict[int, dict[int, int]] = {m.ns_id: {} for m in marks}
         # (ns_id, lo) -> the corrections of each read, the last one repeated
         self.reads: dict[tuple[int, int], list[dict[tuple[int, int], tuple[int, int]]]] = {}
+        # ns_id -> the keys written documents hold at each check, the last one repeated
+        self.written: dict[int, list[set[tuple[int, int]]]] = {}
         self.failing: set[int] = set()
         self.sent: list[tuple[Any, ...]] = []
+        # The time each check asks for writes since, in the shard's epoch milliseconds.
+        self.since: list[int] = []
+        # The max_execution_time each range read is sent with.
+        self.deadlines: list[Any] = []
         self.now = 0.0
-        for name in ("marks", "postings_count", "recount", "insert_term_counts", "clear_mark"):
+        for name in (
+            "marks",
+            "now_ms",
+            "plan",
+            "recount",
+            "term_slice",
+            "term_df_rows",
+            "touched",
+            "insert_term_counts",
+            "clear_mark",
+        ):
             monkeypatch.setattr(store, name, getattr(self, name))
         monkeypatch.setattr(content_recount.content_placement, "rows", self.rows)
         monkeypatch.setattr(content_recount.content_directory, "client", self.client)
@@ -474,13 +515,21 @@ class Recount:
     async def marks(self, c: int) -> list[store.Mark]:
         return self.marked[c]
 
-    async def postings_count(self, c: int, org_id: int, ns_id: int) -> int:
-        return self.postings[ns_id]
+    async def now_ms(self, c: int) -> int:
+        """The shard's clock runs 1,000 s ahead of the fake one, in milliseconds."""
+        return round((1_000 + self.now) * 1000)
+
+    async def plan(self, c: int, org_id: int, ns_id: int, span: int) -> store.Plan:
+        return store.Plan(self.postings[ns_id], dict(self.heavy[ns_id]))
 
     async def recount(
-        self, c: int, org_id: int, ns_id: int, lo: int, hi: int
+        self, c: int, org_id: int, ns_id: int, lo: int, hi: int, heavy: list[int]
     ) -> list[postings.TermCount]:
         """A read takes a second of the fake clock."""
+        sent = ch.ContentShardClient("member", 8443, "shard_1")._statement_settings(
+            store.RECOUNT_SQL, store.RECOUNT_SETTINGS, "read"
+        )
+        self.deadlines.append(sent["max_execution_time"])
         self.now += 1.0
         self.sent.append(("read", ns_id, lo))
         if ns_id in self.failing:
@@ -488,6 +537,24 @@ class Recount:
         found = self.reads.get((ns_id, lo), [{}])
         answer = found.pop(0) if len(found) > 1 else found[0]
         return [postings.TermCount(org_id, ns_id, t, b, *v) for (t, b), v in answer.items()]
+
+    async def term_slice(
+        self, c: int, org_id: int, ns_id: int, term: int, first: bytes, last: bytes
+    ) -> store.Counts:
+        self.sent.append(("slice", ns_id, term, first, last))
+        return {0: (1, 10)}
+
+    async def term_df_rows(self, c: int, org_id: int, ns_id: int, term: int) -> store.Counts:
+        return {0: (2, 20), 1: (0, 4)}
+
+    async def touched(
+        self, c: int, org_id: int, ns_id: int, keys: list[tuple[int, int]], since_ms: int
+    ) -> set[tuple[int, int]]:
+        self.sent.append(("touched", ns_id, sorted(keys)))
+        self.since.append(since_ms)
+        found = self.written.get(ns_id, [set()])
+        held = found.pop(0) if len(found) > 1 else found[0]
+        return held & set(keys)
 
     async def insert_term_counts(self, c: int, rows: list[postings.TermCount], token: str) -> None:
         self.sent.append(("insert", rows[0].ns_id, sorted((r.term, r.chunks) for r in rows)))
@@ -507,30 +574,41 @@ async def _pass(
         pass_context.clear()
 
 
-async def test_the_recount_writes_what_two_reads_agree_on_then_clears_the_mark(
+def _sent(fake: Recount, what: str) -> list[tuple[Any, ...]]:
+    return [s[1:] for s in fake.sent if s[0] == what]
+
+
+async def test_the_recount_writes_what_no_write_touched_then_clears_the_mark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A batch between its count insert and its head insert at one read moves its keys at
-    that read alone: the pass writes the keys both reads find alike, and keeps the mark
-    until a pass whose two reads agree on every key."""
+    """A batch between its count insert and its head insert at a read makes its keys read
+    wrong; its head lands before the check, so the pass holds back the keys its document
+    holds, writes the rest, and keeps the mark until a sweep that holds nothing back."""
     fake = Recount(monkeypatch, _mark())
     drift, in_flight = {(7, 0): (-1, -1)}, {(8, 2): (1, 1)}
-    fake.reads[2, 0] = [drift | in_flight, drift, {}]
+    fake.reads[2, 0] = [drift | in_flight, {}]
+    fake.written[2] = [{(8, 2)}, set()]
     result, ctx = await _pass()
-    assert fake.sent == [("read", 2, 0), ("read", 2, 0), ("insert", 2, [(7, -1)])]
-    assert (result.corrections, result.unsettled, result.recounted) == (1, 1, 0)
-    assert result.oldest_mark_s == 90 and ctx.behind
-    assert json.loads(ctx.cursor) == {"at": [1, 1, 2], "marked": _AT.isoformat(), "next": 0}
-    # The next pass finds the counts exact at both reads and clears the mark, after the
-    # second read.
+    assert fake.sent == [
+        ("read", 2, 0),
+        ("touched", 2, [(7, 0), (8, 2)]),
+        ("insert", 2, [(7, -1)]),
+    ]
+    assert (result.corrections, result.held, result.recounted) == (1, 1, 0)
+    assert result.oldest_mark_s == 90 and not ctx.behind
+    # The sweep ended: the next starts over, after the namespace this pass ended on.
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 2], "sweeps": []}
     fake.sent.clear()
     result, ctx = await _pass(ctx.cursor)
-    assert fake.sent == [("read", 2, 0), ("read", 2, 0), ("clear", 2)]
+    assert fake.sent == [("read", 2, 0), ("clear", 2)]
     assert (result.recounted, result.oldest_mark_s, ctx.behind) == (1, 0, False)
 
 
-async def test_the_second_read_waits_the_settle_time(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_step_is_checked_the_settle_time_after_its_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake = Recount(monkeypatch, _mark(2), _mark(3))
+    fake.reads[2, 0] = fake.reads[3, 0] = [{(7, 0): (-1, -1)}]
     waited: list[float] = []
 
     async def sleep(seconds: float) -> None:
@@ -539,8 +617,11 @@ async def test_the_second_read_waits_the_settle_time(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(content_recount.asyncio, "sleep", sleep)
     await _pass()
-    # The first reads end at 1 and 2; each second read starts 5 after its first began.
-    assert waited == [3.0, 0.0] and fake.now == 7.0
+    # The reads end at 1 and 2; each check runs 5 after its read ended, and holds back the
+    # keys of documents with a head row since the settle time before its read began.
+    assert waited == [4.0, 1.0] and fake.now == 7.0
+    assert fake.since == [995_000, 996_000]
+    assert [s[0] for s in fake.sent].count("insert") == 2
 
 
 async def test_corrections_are_inserted_before_the_mark_is_cleared(
@@ -553,66 +634,72 @@ async def test_corrections_are_inserted_before_the_mark_is_cleared(
     assert (result.corrections, result.recounted) == (2, 1)
 
 
-def _read_starts(fake: Recount) -> list[int]:
-    return [sent[2] for sent in fake.sent if sent[0] == "read"]
-
-
-async def test_a_namespace_too_large_for_one_pass_resumes_at_its_next_range(
+async def test_a_namespace_too_large_for_one_pass_resumes_at_its_next_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Five ranges of a second each: the first reads stop where the second reads would no
-    longer fit in the time left (13.5 s, a settle wait of 5), and the next pass starts at
-    the first range not yet read alike twice."""
+    """Five ranges of a second each: the reads stop when what is left after the settle wait
+    (4.5 s of 9.5, a settle wait of 5) no longer covers two steps, and the next pass starts
+    at the first step not yet checked."""
     fake = Recount(monkeypatch, _mark())
     fake.postings[2] = 450
     w = -(-(1 << 64) // 5)
-    result, ctx = await _pass(time_left=13.5)
-    assert _read_starts(fake) == [0, w, 2 * w, 3 * w] * 2
-    assert json.loads(ctx.cursor) == {"at": [1, 1, 2], "marked": _AT.isoformat(), "next": 4 * w}
+    result, ctx = await _pass(time_left=9.5)
+    assert [lo for _, lo in _sent(fake, "read")] == [0, w, 2 * w]
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 2], "sweeps": [[1, 1, 2, _AT_MS, 3 * w, 0]]}
     assert result.recounted == 0 and ctx.behind
     fake.sent.clear()
     result, ctx = await _pass(ctx.cursor)
-    assert _read_starts(fake) == [4 * w, 4 * w] and fake.sent[-1] == ("clear", 2)
+    assert [lo for _, lo in _sent(fake, "read")] == [3 * w, 4 * w]
+    assert fake.sent[-1] == ("clear", 2)
     # A mark written since the cursor was left starts the namespace over.
     fake.marked[1] = [replace(_mark(), ins_time=_AT + timedelta(seconds=1))]
     fake.sent.clear()
-    await _pass(json.dumps({"at": [1, 1, 2], "marked": _AT.isoformat(), "next": 4 * w}))
-    assert _read_starts(fake)[0] == 0
+    await _pass(json.dumps({"after": [1, 1, 2], "sweeps": [[1, 1, 2, _AT_MS, 3 * w, 0]]}))
+    assert _sent(fake, "read")[0] == (2, 0)
 
 
-async def test_a_range_whose_reads_differ_holds_the_namespaces_progress(
+async def test_a_held_step_moves_the_sweep_on_and_the_walk_reaches_the_next_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = Recount(monkeypatch, _mark())
-    fake.postings[2] = 300
-    w = -(-(1 << 64) // 3)
-    fake.reads[2, w] = [{(7, 0): (1, 1)}, {}, {}]
-    result, ctx = await _pass()
-    assert result.unsettled == 1 and json.loads(ctx.cursor)["next"] == w
+    """A namespace of ten ranges whose first range a write touches at every read, and one
+    behind it: the first pass reads past the held range until its time runs out, and the
+    next starts with the namespace after it, then goes on with the first one's sweep."""
+    fake = Recount(monkeypatch, _mark(2), _mark(3))
+    fake.postings[2] = 1000
+    w = -(-(1 << 64) // 10)
+    fake.reads[2, 0] = [{(7, 0): (1, 1)}]
+    fake.written[2] = [{(7, 0)}]
+    result, ctx = await _pass(time_left=13.5)
+    assert [lo for _, lo in _sent(fake, "read")] == [i * w for i in range(7)]
+    assert result.held == 1 and ctx.behind
+    assert json.loads(ctx.cursor)["sweeps"] == [[1, 1, 2, _AT_MS, 7 * w, 1]]
     fake.sent.clear()
-    result, _ = await _pass(ctx.cursor)
-    assert _read_starts(fake) == [w, 2 * w] * 2 and result.recounted == 1
+    result, ctx = await _pass(ctx.cursor, time_left=13.5)
+    assert _sent(fake, "read") == [(3, 0), (2, 7 * w), (2, 8 * w), (2, 9 * w)]
+    assert ("clear", 3) in fake.sent and ("clear", 2) not in fake.sent
+    # The sweep that held a key back ends with the mark standing; the next one starts over.
+    assert result.recounted == 1 and json.loads(ctx.cursor)["sweeps"] == []
 
 
 async def test_one_namespace_failing_stops_neither_the_others_nor_the_walk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A read that fails (a memory limit, say) leaves its namespace marked and noted; the
-    pass recounts the others, and the next pass starts past it."""
+    pass recounts the others, and the next pass starts past the last one it read."""
     fake = Recount(monkeypatch, _mark(2), _mark(3))
     fake.failing.add(2)
     result, ctx = await _pass()
     assert ("clear", 3) in fake.sent and ("clear", 2) not in fake.sent
-    assert result.recounted == 1 and ctx.count == 1 and ctx.behind
-    assert json.loads(ctx.cursor) == {"at": [1, 1, 4]}
-    # A namespace marked since, past the failing one, has its turn first; with no time for
-    # more, the pass after starts at the failing one.
+    assert result.recounted == 1 and ctx.count == 1
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 3], "sweeps": []}
+    # A namespace marked since, past the last one read, has its turn first; with no time
+    # for more, the pass after starts at the failing one.
     fake.marked[1] = [_mark(2), _mark(5)]
-    fake.state[5], fake.postings[5] = "active", 0
+    fake.state[5], fake.postings[5], fake.heavy[5] = "active", 0, {}
     fake.sent.clear()
     _, ctx = await _pass(ctx.cursor, time_left=6.0)
-    assert fake.sent == [("read", 5, 0), ("read", 5, 0), ("clear", 5)]
-    assert json.loads(ctx.cursor)["at"] == [1, 1, 2]
+    assert fake.sent == [("read", 5, 0), ("clear", 5)]
+    assert json.loads(ctx.cursor)["after"] == [1, 1, 5] and ctx.behind
 
 
 @pytest.mark.parametrize("leaves", ["placement", "org"])
@@ -620,7 +707,7 @@ async def test_the_pass_writes_only_to_active_namespaces_of_orgs_that_take_work(
     monkeypatch: pytest.MonkeyPatch, leaves: str
 ) -> None:
     """Marks of `dropping` and `restoring` namespaces are not read; a namespace that leaves
-    `active`, or whose org stops taking work, between the reads and the write gets no
+    `active`, or whose org stops taking work, between the read and the write gets no
     correction and keeps its mark."""
     fake = Recount(monkeypatch, _mark(2), _mark(3), _mark(4))
     fake.state.update({3: "dropping", 4: "restoring"})
@@ -643,12 +730,79 @@ async def test_the_pass_writes_only_to_active_namespaces_of_orgs_that_take_work(
     )
     result, ctx = await _pass()
     assert {ns for what, ns, *_ in fake.sent} == {2}
-    assert [what for what, *_ in fake.sent] == ["read", "read"]
+    assert [what for what, *_ in fake.sent] == ["read", "touched"]
     assert result.recounted == 0 and ctx.count == 0
 
 
+async def test_a_heavy_term_is_read_in_document_slices_less_its_term_df_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The corpus term, with more postings than a range holds, is left out of its range's
+    read and read a document-key slice at a time; its counts summed over the slices, less
+    what `term_df` holds of it, are its corrections."""
+    fake = Recount(monkeypatch, _mark())
+    fake.heavy[2] = {postings.CORPUS_TERM: 250}
+    reads: list[list[int]] = []
+    recount = fake.recount
+
+    async def read(c: int, org_id: int, ns_id: int, lo: int, hi: int, heavy: list[int]) -> Any:
+        reads.append(heavy)
+        return await recount(c, org_id, ns_id, lo, hi, heavy)
+
+    monkeypatch.setattr(store, "recount", read)
+    result, _ = await _pass()
+    assert reads == [[postings.CORPUS_TERM]]
+    assert [s[2:] for s in _sent(fake, "slice")] == postings.key_slices(3)
+    # Three slices of (1, 10) in bucket 0 against term_df's (2, 20), and bucket 1's (0, 4)
+    # against none.
+    assert _sent(fake, "touched") == [(2, [(0, 0), (0, 1)])]
+    assert _sent(fake, "insert") == [(2, [(0, 0), (0, 1)])]
+    assert result.corrections == 2
+
+
+async def test_each_read_runs_under_the_time_the_pass_can_give(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step's statements end within half of what the pass has left after the settle wait,
+    however long the read class's deadline; outside a supervised pass they keep the read
+    class's."""
+    monkeypatch.setattr(content_recount.ch.settings, "ch_timeout_read_s", 30.0)
+    fake = Recount(monkeypatch, _mark())
+    await _pass(time_left=105.0)
+    assert fake.deadlines == [50]
+    fake.deadlines.clear()
+    await _pass()
+    assert fake.deadlines == [30]
+
+
+async def test_a_cursor_of_another_shape_starts_a_new_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = Recount(monkeypatch, _mark())
+    for cursor in ("[1, 2]", "nope", '{"after": 5, "sweeps": [[1], "x", null]}'):
+        fake.sent.clear()
+        await _pass(cursor)
+        assert fake.sent == [("read", 2, 0), ("clear", 2)]
+
+
+def test_the_corrections_token_names_the_mark_and_the_read() -> None:
+    ns = content_recount._Marked(1, None, _mark(), 3)  # type: ignore[arg-type]
+    rows = [postings.TermCount(1, 2, 7, 0, -1, -1)]
+    step = postings.RecountStep(0, 99, ())
+    item = content_recount._Step(ns, step, {(7, 0): (-1, -1)}, 1_000, 0.0)
+    token = content_recount._token(item, rows)
+    assert token.startswith(f"term_df:recount:1:2:{_AT_MS}:1000:0:")
+    marked = replace(_mark(), ins_time=_AT + timedelta(seconds=1))
+    later = content_recount._Marked(1, None, marked, 3)  # type: ignore[arg-type]
+    assert content_recount._token(replace(item, ns=later), rows) != token
+    assert content_recount._token(replace(item, began_ms=1_001), rows) != token
+
+
 async def test_clearing_a_mark_writes_its_own_insert_time() -> None:
+    """The driver reads the mark's time as a naive UTC wall time and writes a naive one as
+    local time, so the clear row carries it as UTC."""
     c = FakeShard()
     await store.clear_mark(c, _mark())
     ((table, (row,), _),) = c.inserts
-    assert table == "pass_marks" and row["cleared"] == 1 and row["ins_time"] == _AT
+    assert table == "pass_marks" and row["cleared"] == 1
+    assert row["ins_time"] == _AT.replace(tzinfo=UTC) and row["ins_time"].tzinfo is UTC

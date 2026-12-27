@@ -13,6 +13,7 @@ The case names its org apart (`fg-recount-*`), so it runs again on the same stor
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from collections.abc import Mapping, Sequence
 from unittest import mock
@@ -26,7 +27,8 @@ from server.knowledge.store import content_postings as store
 from server.settings import settings
 from tests.integration import _content_documents as documents
 
-# The pass's wait between a range's two reads, short for the case: no batch is in flight.
+# The pass's wait between a step's reads and its writes, short for the case: no batch is in
+# flight, and the case waits it out after its writes so none of them holds a key back.
 _SETTLE_S = 1.0
 
 
@@ -57,6 +59,7 @@ async def recount_killed_midway(shard: int) -> list[str]:
         problems.append("setup: the counts were exact before the recount")
     kept = settings.knowledge_content_recount_settle_s
     settings.knowledge_content_recount_settle_s = _SETTLE_S
+    await asyncio.sleep(2 * _SETTLE_S)
     try:
         with mock.patch.object(store, "clear_mark", side_effect=Killed):
             try:
@@ -71,8 +74,8 @@ async def recount_killed_midway(shard: int) -> list[str]:
         result = await content_recount.recount([shard])
         if _marked(await store.marks(c), ns):
             problems.append("the next pass left the namespace marked")
-        if result.unsettled:
-            problems.append(f"the next pass read {result.unsettled} term range(s) unalike")
+        if result.held:
+            problems.append(f"the next pass held back {result.held} correction(s)")
         if await documents.term_df(c, ns) != want:
             problems.append("after the next pass term_df is not the recount from live postings")
         if await store.recount(c, ns.org_id, ns.ns_id):

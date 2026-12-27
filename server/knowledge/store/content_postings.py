@@ -9,11 +9,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from server.core import bm25, ch
-from server.knowledge.domain.content_postings import Hit, Posting, TermCount, TermRange
+from server.core import bm25, ch, ch_params
+from server.knowledge.domain.content_postings import (
+    CORPUS_TERM,
+    LAST_TERM,
+    Hit,
+    Posting,
+    TermCount,
+    TermRange,
+)
 
 # The `pass_marks` pass of the daily recount's mark.
 RECOUNT = "recount"
@@ -83,6 +90,12 @@ async def marks(c: ch.ContentShardClient) -> list[Mark]:
     ]
 
 
+def as_utc(at: datetime) -> datetime:
+    """`at` as an aware UTC time: the driver reads a `DateTime64` as a naive UTC wall time,
+    and writes a naive one as the process's local time."""
+    return at.replace(tzinfo=UTC) if at.tzinfo is None else at
+
+
 async def clear_mark(c: ch.ContentShardClient, mark: Mark) -> None:
     """Clear `mark` with a row of the same key and `ins_time`: of two equal versions the one
     inserted last wins, so this one hides the mark read, and a mark written since, whose
@@ -94,77 +107,115 @@ async def clear_mark(c: ch.ContentShardClient, mark: Mark) -> None:
         "cleared": 1,
         "org": mark.org,
         "namespace": mark.namespace,
-        "ins_time": mark.ins_time,
+        "ins_time": as_utc(mark.ins_time),
     }
     await c.insert("pass_marks", [row])
 
 
-# What `term_df` should hold for a term range of the namespace, less what it holds: one row
-# a (term, bucket) that differs. A posting counts when its version's newest head is live and
-# it carries that head's group index, which leaves out a version's postings under its old
-# group until the masking pass deletes them; it counts as a chunk too when the head carries
-# no label restriction, its group is one the principal of all zero bytes holds (a
-# namespace-wide group) and the chunk has `hidden = 0`. A corpus posting adds its chunk's
-# length in place of 1 (`content_postings.term_counts`).
-RECOUNT_SQL = """
+# The namespace-wide groups: the bitmap of the namespace's principal of all zero bytes.
+_WIDE = """
 WITH (
     SELECT groupBitmapMergeState(groups) FROM access_principal_groups
     WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
       AND principal = toFixedString('', 16)
-) AS wide
-SELECT term, bucket, sum(chunks) AS d_chunks, sum(postings) AS d_postings
-FROM (
-    SELECT p.term AS term, p.bucket AS bucket,
-        toInt64(l.counted AND p.hidden = 0) AS chunks,
-        toInt64(if(p.term = 0, if(l.counted AND p.hidden = 0, p.chunk_length, 0), 1)) AS postings
-    FROM postings AS p
-    INNER JOIN (
+) AS wide"""
+# Postings `p` joined to the live versions `l` (`_live`) count as `term_df` counts them: a
+# posting counts when its version's newest head is live and it carries that head's group
+# index, which leaves out a version's postings under its old group until the masking pass
+# deletes them; it counts as a chunk too when the head carries no label restriction, its
+# group is namespace-wide and the chunk has `hidden = 0`. A corpus posting adds its chunk's
+# length in place of 1 (`content_postings.term_counts`).
+_COUNTS = """
+    toInt64(l.counted AND p.hidden = 0) AS chunks,
+    toInt64(if(p.term = 0, if(l.counted AND p.hidden = 0, p.chunk_length, 0), 1)) AS postings"""
+_JOIN = """p.doc_key = l.doc_key AND p.content_version = l.content_version
+        AND p.group_index = l.group_index"""
+
+
+def _live(docs: str = "") -> str:
+    """The namespace's live versions with their group index and whether their chunks count;
+    `docs` narrows the heads read (SQL that starts with AND)."""
+    return f"""
         SELECT h.doc_key AS doc_key, h.content_version AS content_version,
             g.group_index AS group_index,
             h.label_set_id = 0 AND bitmapContains(wide, g.group_index) AS counted
         FROM (
             SELECT doc_key, content_version, access_group, writer_bucket, label_set_id
             FROM heads FINAL
-            WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND state = 'live'
+            WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND state = 'live'{docs}
         ) AS h
         INNER JOIN (
             SELECT access_group, bucket, group_index
             FROM access_groups FINAL
-            WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-        ) AS g ON h.access_group = g.access_group AND h.writer_bucket = g.bucket
-    ) AS l ON p.doc_key = l.doc_key AND p.content_version = l.content_version
-        AND p.group_index = l.group_index
-    WHERE p.org_id = {org_id:UInt64} AND p.ns_id = {ns_id:UInt64}
-      AND p.term BETWEEN {lo:UInt64} AND {hi:UInt64}
+            WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
+        ) AS g ON h.access_group = g.access_group AND h.writer_bucket = g.bucket"""
+
+
+# What `term_df` should hold for the terms `lo` to `hi` of the namespace but the heavy terms,
+# less what it holds: one row a (term, bucket) that differs. The join reads every live head
+# of the namespace, since a range's terms are spread over its documents.
+RECOUNT_SQL = f"""{_WIDE}
+SELECT term, bucket, sum(chunks) AS d_chunks, sum(postings) AS d_postings
+FROM (
+    SELECT p.term AS term, p.bucket AS bucket,{_COUNTS}
+    FROM postings AS p
+    INNER JOIN ({_live()}
+    ) AS l ON {_JOIN}
+    WHERE p.org_id = {{org_id:UInt64}} AND p.ns_id = {{ns_id:UInt64}}
+      AND p.term BETWEEN {{lo:UInt64}} AND {{hi:UInt64}}
+      AND p.term NOT IN {{heavy:Array(UInt64)}}
     UNION ALL
     SELECT term, bucket, -chunks, -postings
     FROM term_df
-    WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-      AND term BETWEEN {lo:UInt64} AND {hi:UInt64}
+    WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
+      AND term BETWEEN {{lo:UInt64}} AND {{hi:UInt64}}
+      AND term NOT IN {{heavy:Array(UInt64)}}
 )
 GROUP BY term, bucket
 HAVING d_chunks != 0 OR d_postings != 0
 ORDER BY term, bucket
 """
-# The recount's joins and its grouping spill to disk past these many bytes, so a statement's
-# memory does not grow with the namespace's versions. not a setting: as
-# `turn_liveness.GONE_JOIN_SETTINGS`, a bound on one statement
+# A heavy term's counts by bucket from the postings and the live heads of one document-key
+# slice: both reads are key ranges, so a slice reads its share of either.
+_SLICE = (
+    " AND doc_key BETWEEN toFixedString(unhex({first:String}), 16)"
+    " AND toFixedString(unhex({last:String}), 16)"
+)
+TERM_SQL = f"""{_WIDE}
+SELECT bucket, sum(chunks) AS chunks, sum(postings) AS postings
+FROM (
+    SELECT p.bucket AS bucket,{_COUNTS}
+    FROM postings AS p
+    INNER JOIN ({_live(_SLICE)}
+    ) AS l ON {_JOIN}
+    WHERE p.org_id = {{org_id:UInt64}} AND p.ns_id = {{ns_id:UInt64}}
+      AND p.term = {{term:UInt64}}{_SLICE.replace(" doc_key", " p.doc_key")}
+)
+GROUP BY bucket
+"""
+# The recount's joins and its grouping spill to disk past these many bytes. not a setting:
+# as `turn_liveness.GONE_JOIN_SETTINGS`, a bound on one statement
 RECOUNT_SETTINGS = {
     "join_algorithm": "grace_hash",
     "max_bytes_in_join": 268435456,
     "max_bytes_before_external_group_by": 268435456,
 }
-LAST_TERM = (1 << 64) - 1
 
 
 async def recount(
-    c: ch.ContentShardClient, org_id: int, ns_id: int, lo: int = 0, hi: int = LAST_TERM
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    lo: int = 0,
+    hi: int = LAST_TERM,
+    heavy: Sequence[int] = (),
 ) -> list[TermCount]:
-    """The corrections that bring the namespace's `term_df` rows of terms `lo` to `hi` to a
-    count of the postings of its live versions; none when they hold that."""
+    """The corrections that bring the namespace's `term_df` rows of terms `lo` to `hi`, the
+    `heavy` terms aside, to a count of the postings of its live versions; none when they
+    hold that."""
     rows = await c.query_all(
         RECOUNT_SQL,
-        {"org_id": org_id, "ns_id": ns_id, "lo": lo, "hi": hi},
+        {"org_id": org_id, "ns_id": ns_id, "lo": lo, "hi": hi, "heavy": list(heavy)},
         settings=RECOUNT_SETTINGS,
     )
     return [
@@ -180,14 +231,121 @@ async def recount(
     ]
 
 
-async def postings_count(c: ch.ContentShardClient, org_id: int, ns_id: int) -> int:
-    """The namespace's postings as `term_df` counts them, the corpus row aside."""
-    row = await c.query_one(
-        "SELECT sum(postings) AS n FROM term_df WHERE org_id = {org_id:UInt64} "
-        "AND ns_id = {ns_id:UInt64} AND term != 0",
-        {"org_id": org_id, "ns_id": ns_id},
+Counts = dict[int, tuple[int, int]]
+
+
+async def term_slice(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, term: int, first: bytes, last: bytes
+) -> Counts:
+    """A heavy term's counts by bucket from the live postings of the documents whose keys
+    run from `first` to `last`: bucket -> (chunks, postings)."""
+    rows = await c.query_all(
+        TERM_SQL,
+        {
+            "org_id": org_id,
+            "ns_id": ns_id,
+            "term": term,
+            "first": first.hex(),
+            "last": last.hex(),
+        },
+        settings=RECOUNT_SETTINGS,
     )
-    return max(int(row["n"]), 0) if row else 0
+    return {int(r["bucket"]): (int(r["chunks"]), int(r["postings"])) for r in rows}
+
+
+async def term_df_rows(c: ch.ContentShardClient, org_id: int, ns_id: int, term: int) -> Counts:
+    """What `term_df` holds of one term, by bucket: bucket -> (chunks, postings)."""
+    rows = await c.query_all(
+        "SELECT bucket, sum(chunks) AS chunks, sum(postings) AS postings FROM term_df "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term = {term:UInt64} "
+        "GROUP BY bucket",
+        {"org_id": org_id, "ns_id": ns_id, "term": term},
+    )
+    return {int(r["bucket"]): (int(r["chunks"]), int(r["postings"])) for r in rows}
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What a recount sizes its steps by: the namespace's postings as `term_df` counts them,
+    the corpus row aside, and its heavy terms with their postings."""
+
+    postings: int
+    heavy: dict[int, int]
+
+
+# The namespace's postings, its corpus postings (one a chunk, which `term_df` does not count)
+# and the terms of more postings than a range holds. Each scalar subquery reads in key order,
+# so its grouping holds one term at a time.
+PLAN_SQL = """
+SELECT
+    (SELECT sum(postings) FROM term_df
+     WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term != 0) AS postings,
+    (SELECT count() FROM postings
+     WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term = 0) AS corpus,
+    (SELECT groupArray((term, n)) FROM (
+        SELECT term, sum(postings) AS n FROM term_df
+        WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term != 0
+        GROUP BY term
+        HAVING n > {range:UInt64}
+    )) AS heavy
+"""
+
+
+async def plan(c: ch.ContentShardClient, org_id: int, ns_id: int, range_postings: int) -> Plan:
+    """The namespace's `Plan` for ranges of about `range_postings` postings."""
+    rows = await c.query_all(
+        PLAN_SQL,
+        {"org_id": org_id, "ns_id": ns_id, "range": range_postings},
+        settings={"optimize_aggregation_in_order": 1},
+    )
+    if not rows:
+        return Plan(0, {})
+    row = rows[0]
+    heavy = {int(t): int(n) for t, n in row["heavy"]}
+    if int(row["corpus"]) > range_postings:
+        heavy[CORPUS_TERM] = int(row["corpus"])
+    return Plan(max(int(row["postings"]), 0), heavy)
+
+
+async def now_ms(c: ch.ContentShardClient) -> int:
+    """The shard's clock in epoch milliseconds: the clock a head row's `ins_time` is set by."""
+    row = await c.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
+    if row is None:
+        raise RuntimeError("the shard returned no time")
+    return int(row["ms"])
+
+
+# The keys of `keys` that a posting of a document holds whose head has a row inserted after
+# `since`: a batch of such a document may have been between its `term_df` insert and its
+# head insert when the recount read them.
+TOUCHED_SQL = """
+SELECT DISTINCT term, bucket FROM postings
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+  AND (term, bucket) IN {keys:Array(Tuple(UInt64, UInt8))}
+  AND doc_key IN (
+      SELECT doc_key FROM heads
+      WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+        AND ins_time > fromUnixTimestamp64Milli({since:Int64})
+  )
+"""
+
+
+async def touched(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    keys: Sequence[tuple[int, int]],
+    since_ms: int,
+) -> set[tuple[int, int]]:
+    """The (term, bucket) keys of `keys` held by a posting of a document with a head row
+    inserted after `since_ms` (epoch milliseconds, the shard's clock)."""
+    out: set[tuple[int, int]] = set()
+    for part in ch_params.chunks(list(keys)):
+        rows = await c.query_all(
+            TOUCHED_SQL, {"org_id": org_id, "ns_id": ns_id, "keys": part, "since": since_ms}
+        )
+        out.update((int(r["term"]), int(r["bucket"])) for r in rows)
+    return out
 
 
 # -- statistics ---------------------------------------------------------------------------

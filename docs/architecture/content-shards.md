@@ -383,44 +383,63 @@ namespace with a `pass_marks` row of pass `recount`
 (`server/knowledge/store/content_postings.py`, `mark_recount`).
 
 The `content_recount` worker runs under the Postgres authority, at start and then every
-`knowledge_content_recount_interval_seconds` (`server/knowledge/app/content_recount.py`). It
-reads the marks of `active` namespaces whose org takes work, and recounts each namespace a
-term range at a time: as many ranges as the namespace has
-`knowledge_content_recount_range_postings` postings, by `term_df`'s count. A range never
-splits a term, and the corpus row sits in the first. One statement reads a range: what
-`term_df` should hold for its terms, counted from the postings of the namespace's live
-versions by the writers' rule, less what it holds. A posting counts when its version's
-newest head is `live` and it carries that head's group index, so a version's postings under
-its old group, until the masking pass deletes them, count once. The statement's joins and
-grouping spill to disk past a fixed size, so its memory does not grow with the namespace;
-each range also reads the namespace's live heads.
+`knowledge_content_recount_interval_seconds`, a pass running up to
+`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`). It
+reads the marks of `active` namespaces whose org takes work and recounts each in steps. What
+`term_df` should hold of a term is counted from the postings of the namespace's live
+versions by the writers' rule: a posting counts when its version's newest head is `live`
+and it carries that head's group index, so a version's postings under its old group, until
+the masking pass deletes them, count once.
 
-A pass reads each range twice, the second read at least `knowledge_content_recount_settle_s`
-after the first, longer than a batch takes from its first row insert to its head insert, so
-no batch is in flight at both. A batch between its `term_df` insert and its head insert at
-one read makes its own keys read differently from the other read. The pass inserts the
-corrections both reads find alike, re-reading the namespace's `placement` row and its org's
-state first, and writes nothing to a namespace no longer `active` at the generation it read
-or whose org stopped taking work. A range whose reads differ on any key is read again by a
-later pass.
+A step is a term range. The term space is cut into even ranges, as many as
+`knowledge_content_recount_range_postings` goes into the namespace's postings by `term_df`'s
+count; term ids are uniform hashes, so a range holds about that many. One statement reads a
+range: its counts from the postings, less what `term_df` holds. Its join is built from every
+live head of the namespace, since a range's terms are spread over the namespace's documents,
+so a range's statement reads its postings and the namespace's live heads, and fewer, larger
+ranges read the heads fewer times. A heavy term, one with more postings than a range holds
+(the corpus term of a namespace with more chunks than that, a word most chunks hold), is
+left out of its range's statement and read in document-key slices, as many as a range goes
+into its postings. A slice's postings and live heads are both key ranges, so it reads its
+share of each. The slices' counts are summed and what `term_df` holds of the term
+subtracted. The statements' joins and grouping spill to disk past a fixed size.
 
-Once every range of a namespace has read alike twice, the pass clears the mark with a row of
-the same key and `ins_time`, which hides the mark it read and leaves a later mark standing.
-A pass killed between its last insert and the clear leaves the mark, and the next pass finds
-nothing to correct.
+A step's corrections are written `knowledge_content_recount_settle_s` after its last read,
+longer than a batch takes from its first row insert until its head insert is acknowledged. A
+batch between its `term_df` insert and its head insert at a read makes the keys its document
+holds read wrong, and its head row lands within the settle time. So the pass holds back the
+corrections of every key that a posting of a document holds whose head has a row inserted
+since the settle time before the step's first read, by the shard's clock, the one a head
+row's `ins_time` is set by, and inserts the rest, after re-reading the namespace's
+`placement` row and its org's state: it writes nothing to a namespace no longer `active` at
+the generation it read or whose org stopped taking work. A key a write touches in every such
+window, such as the corpus row of a namespace under steady writes, waits for a pass that
+finds a window without one. The check reads the postings of the documents written, so it
+relies on the compaction pass leaving an ended version's postings for at least the settle
+time after its end.
 
-The first reads stop when the time left after the settle wait would no longer cover second
-reads as long as they took. The pass's cursor keeps the namespace it stopped in and its next
-range, so a namespace no one pass can read is resumed where it stopped; a mark written since
-starts it over. A read that fails stops the pass's work on that namespace alone, and the
-walk over the marked namespaces continues past it. A pass that leaves a mark standing
-reports the oldest mark's age (`oldest_mark_s`) and is followed by the next after
-`knowledge_content_recount_behind_interval_seconds`.
+A namespace's sweep reads its steps in term order and may span passes: the pass's cursor
+keeps each unfinished sweep's next step and the mark it began under, and a mark written
+since starts it over. When a sweep ends having held nothing back, the pass clears the mark
+with a row of the same key and `ins_time`, which hides the mark it read and leaves a later
+mark standing; a sweep that held a correction back ends with the mark standing, and the
+next sweep reads every step again. A pass killed between its last insert and the clear
+leaves the mark, and the next sweep finds nothing to correct.
 
-The corrections' deduplication token names the namespace, the range and the corrections, so
-a retried insert adds them once. A path marks after the last attempt of the write it covers,
-so no recount that read before that attempt landed clears its mark. The pass holds no lease
-and runs no mutation.
+Each pass starts its walk after the namespace the previous pass ended on, so a namespace
+too large for one pass does not keep the others waiting. A step starts only while the time
+left after the settle wait covers twice the longest step so far, and its statements end
+within half of that time; a heavy term is read within its step, so the pass's length bounds
+the largest one. A statement that fails stops that namespace's sweep for the pass, and the
+walk goes on. A pass that runs out of time with marks left to read is followed by the next
+after `knowledge_content_recount_behind_interval_seconds`. It reports the corrections it
+held back (`held`) and the oldest standing mark's age (`oldest_mark_s`).
+
+The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
+first read and the corrections, so a retried insert adds them once and no later read's
+corrections are taken for a duplicate. A path marks after the last attempt of the write it
+covers, so no recount that read before that attempt landed clears its mark. The pass holds
+no lease and runs no mutation.
 
 ## Registries
 

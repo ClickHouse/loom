@@ -1109,9 +1109,9 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Recounts the term counts of each content namespace marked after a retried or lost
     # count write, from the postings of its live versions (Postgres authority: content
-    # shards). Its first pass runs at start; its wait between a term range's two reads
-    # (knowledge_content_recount_settle_s, at most 600 s) fits the default deadline. A pass
-    # that leaves a namespace marked is followed by the next after the behind interval.
+    # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
+    # room for the settle wait after the reads (at most 600 s). A pass that runs out of
+    # time with marked namespaces left is followed by the next after the behind interval.
     _Worker(
         "content_recount",
         "server.knowledge.workers.content_recount",
@@ -1120,6 +1120,7 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
         first_pass_due="first_pass_due",
         behind_interval="knowledge_content_recount_behind_interval_seconds",
+        max_pass_setting="knowledge_content_recount_pass_seconds",
     ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
