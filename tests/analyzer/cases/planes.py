@@ -196,6 +196,7 @@ _SKIP_HANDLERS = {
     "handle_memory_cross_promote",
     "handle_erasure_request",
     "handle_memory_delete",
+    "handle_memory_delete_op",
     "handle_memory_redact",
     "handle_memory_outcome_run",
     "handle_memory_record_write",
@@ -2284,16 +2285,6 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         limit=2001,
         ch=ch,
     )
-
-
-async def _citation_credit_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """The reads of citation credits: the distinct citers of each item, and the items a
-    run was served in a namespace and credited none of."""
-    from server.knowledge.store import citation_credits
-
-    items = [("memory", NS, "k1"), ("document", NS, "doc://a")]
-    await citation_credits.credit_counts(ORG, items, days=30, ch=ch)
-    await citation_credits.uncited_for_run(ORG, NS, "run-1", ch=ch)
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -5082,14 +5073,6 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
-            "citation_credits.reads",
-            "server.knowledge.store.citation_credits",
-            _citation_credit_reads,
-            {},
-        )
-    )
-    out.append(
-        Case(
             "runs.without_passes",
             "server.tasks.store.runs",
             _runs_without_passes,
@@ -5457,6 +5440,9 @@ def cases() -> list[Case]:
                     "rows": 1,
                     "total": 1,
                     "tag": "billing",
+                    # an array column, so `relation_verbs` reads it back and the drive
+                    # goes on to `relation_form_counts`
+                    "sample_ids": [],
                 }
             ],
         )

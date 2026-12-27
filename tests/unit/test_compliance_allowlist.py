@@ -132,7 +132,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
     monkeypatch.setattr(sections, "org_wide_scope", org_wide_scope)
     monkeypatch.setattr(sections, "AUDIT_PAGE", 1)
     monkeypatch.setattr(audit_app.audit_repo, "list_page", list_page)
-    monkeypatch.setattr(audit_app, "readable_sources", nothing_named)
+    monkeypatch.setattr(audit_app, "readable_names", nothing_named)
     monkeypatch.setattr(audit_app, "listed_namespaces", nothing_named)
     window = sections.Window(datetime(2026, 1, 15, tzinfo=UTC), datetime(2026, 3, 10, tzinfo=UTC))
     pages = [page async for page in sections.READERS["audit"].pages("acme", window)]

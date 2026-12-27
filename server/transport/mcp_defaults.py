@@ -53,7 +53,7 @@ from typing import Any
 
 from server.code.api.models_symbol import EDIT_TEST_CONTEXT_LINES
 from server.core.read_envelope import Applied
-from server.operations.toolsets import resolve_toolset, toolset_parts
+from server.operations.toolsets import RECALL_TOOLSET, resolve_toolset, toolset_parts
 
 MCP_DEFAULT_ARGUMENTS: dict[str, dict[str, Any]] = {
     "code.index_status": {"brief": True},
@@ -78,6 +78,16 @@ _CODING_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
 
 
 def mcp_argument_defaults(op_name: str, toolset: str | None = None) -> dict[str, Any]:
+    if op_name == "search.query":
+        from server.settings import settings
+
+        if resolve_toolset(toolset, settings.mcp_toolset) == RECALL_TOOLSET:
+            return {
+                "top_k": 3,
+                "sections": ["memory"],
+                "namespace_scope": "this",
+                "bodies": "excerpt",
+            }
     defaults = MCP_DEFAULT_ARGUMENTS.get(op_name, {})
     coding_defaults = _CODING_ARGUMENT_DEFAULTS.get(op_name)
     if coding_defaults:

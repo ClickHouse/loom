@@ -346,10 +346,10 @@ def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
 def load_runs(base_path: str, treat_path: str) -> tuple[dict[str, Any], list[ArmScores]]:
     """Two saved `--out` reports as a pair of arms: the baseline arm of each, named by its
     file. Returns the first report. ValueError when a report records no `PAIRED_BY` key
-    or a baseline row with no `ranks`, when the runs answered other questions (a query,
-    gold key set or kind, or their order, by `questions_sha256`), or when they read another
-    `--top-k`, `--op` or `--namespace-scope`: rows pair by position, and a saved row keeps
-    no gold key."""
+    or keeps a baseline row with no `ranks`, when the runs answered other questions (a
+    query, gold key set or kind, or their order, by `questions_sha256`), or when they read
+    another `--top-k`, `--op` or `--namespace-scope`: rows pair by position, and a saved
+    row keeps no gold key."""
     reports = [json.loads(Path(path).read_text()) for path in (base_path, treat_path)]
     for path, report in zip((base_path, treat_path), reports, strict=True):
         missing = [key for key in PAIRED_BY if key not in report]

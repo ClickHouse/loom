@@ -318,6 +318,12 @@ async def test_a_read_serves_the_label_to_a_reader_of_its_namespaces_only(
     got = await w.ok(w.p1, "knowledge.get", document)
     assert got.get("label") == label, got
 
+    by_score = {"namespace": NS, "agent": "a", "sort_by": "score"}
+    listed = await w.ok(w.p1, "memory.list", by_score)
+    assert [(e["memory_key"], e.get("label")) for e in listed["entries"]] == [("plan", label)]
+    hidden_list = await w.ok(w.y, "memory.list", by_score)
+    assert (hidden_list["total"], hidden_list["entries"]) == (0, [])
+
     hidden = await w.ok(w.y, "memory.get", memory)
     assert (hidden["found"], "label" in hidden) == (False, False), hidden
     absent = await w.op(w.y, "knowledge.get", document)

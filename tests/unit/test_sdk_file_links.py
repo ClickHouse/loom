@@ -803,3 +803,96 @@ def test_registering_a_pattern_requires_adding_the_returned_value(action, expect
     assert local.shortlist(q, expected_commit=_HEAD) == (
         ("stream.go", "wire.go") if expected else ()
     )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find the tests for send_batch and packet_encoder.",
+        "Find the caller of send_batch and packet_encoder.",
+        "Find the callers of send_batch and packet_encoder.",
+        "Locate the documentation for send_batch and packet_encoder.",
+        "Who calls send_batch and packet_encoder?",
+        "Show me the examples for send_batch and packet_encoder.",
+        "Where are send_batch and packet_encoder used?",
+        "Show me references to send_batch and packet_encoder.",
+        "Which function invokes send_batch and packet_encoder?",
+        "Find the callers of packet_encoder and send_batch.",
+        "Where are both send_batch and packet_encoder tested?",
+    ],
+)
+def test_naming_an_operation_and_its_helper_does_not_find_other_artifacts(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find the send_batch and packet_encoder implementations.",
+        "Trace send_batch to packet_encoder.",
+        "Where does send_batch invoke packet_encoder?",
+        "Which files define send_batch and packet_encoder?",
+        "Show the caller send_batch and its callee packet_encoder.",
+        "Show send_batch, the caller of packet_encoder.",
+        "Find send_batch and its helper packet_encoder.",
+        "Trace send_batch to packet_encoder, its callee.",
+    ],
+)
+def test_a_named_call_can_still_identify_both_endpoints(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "The documentation is outdated. Where are send_batch and packet_encoder implemented?",
+        "Where are send_batch and packet_encoder defined? I saw them used together.",
+        "Our tests don't build. Find the declarations of send_batch and packet_encoder.",
+        "Find send_batch and packet_encoder. The examples don't work.",
+    ],
+)
+def test_the_requested_files_are_distinct_from_a_problem_report(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+def test_a_named_caller_can_have_two_named_callees() -> None:
+    a, b = _entries()
+    a["links"].append([0, 2, 0, "calls"])
+    catalog = _catalog(a, b, _entry("lib/log.py", "log_result"))
+    query = "Find send_batch, the caller of packet_encoder and log_result."
+    assert catalog.shortlist(query, expected_commit=_HEAD) == (
+        "lib/send.py",
+        "lib/frame.py",
+        "lib/log.py",
+    )
+
+
+@pytest.mark.parametrize(
+    "report,action,wants_files",
+    [
+        (
+            "The tests call send_batch and packet_encoder.",
+            "Where are send_batch and packet_encoder implemented?",
+            True,
+        ),
+        (
+            "The documentation names send_batch and packet_encoder.",
+            "Please show me where they are defined.",
+            True,
+        ),
+        ("I saw send_batch and packet_encoder.", "Where are their tests?", False),
+        ("I saw send_batch and packet_encoder.", "Who calls them?", False),
+        ("I saw send_batch and packet_encoder.", "Show me the documentation.", False),
+        ("I use send_batch and packet_encoder.", "Find references to both.", False),
+    ],
+)
+def test_the_request_sets_the_role_of_names_in_a_report(
+    report: str, action: str, wants_files: bool
+) -> None:
+    catalog = _catalog(*_entries())
+    query = f"{report} {action}"
+    expected = ("lib/send.py", "lib/frame.py") if wants_files else ()
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected

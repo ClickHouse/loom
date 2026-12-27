@@ -3994,6 +3994,11 @@ class KnowledgeSettings(BaseModel):
     document_extractor_max_artifact_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
 
     # ---- document sources ----
+    # The field changes, 10 to 5000, one issue document of a code host or tracker source,
+    # or an issue thread a worker or a push sends, keeps as History turns: the first and
+    # the latest, one line counting the others. A change applies at each issue's next
+    # write.
+    knowledge_issue_events_max: Annotated[int, LIVE] = Field(default=500, ge=10, le=5000)
     # OAuth client id for personal Drive connections; empty disables the provider.
     connect_gdrive_client_id: str = ""
     # Secret of that Drive OAuth registration; kept outside source rows.
@@ -4810,12 +4815,11 @@ class McpSettings(BaseModel):
     mcp_auth_mode: Literal["required", "discovery_only", "open"] = "required"
 
     # Which tools `tools/list` shows when a connection names no `?toolset=` (a request that
-    # names one gets that one instead). Rosters are the frozensets in
-    # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
-    # "assistant", nor where "coding" lists the code tools alone); on every toolset but
-    # "assistant" this is visibility only and every op stays callable by name over MCP and
-    # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
-    # "context" refuses a direct call of any other op too.
+    # names one gets that one instead). See server/operations/toolsets.py for the rosters.
+    # "assistant" and "recall" limit calls to their own reads. Both list loom_search
+    # from the registry and omit loom_activate and loom_op. "readonly" and "context"
+    # route reads only through loom_op. "context" also refuses direct calls to other ops.
+    # The toolset does not affect /v1/*.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).
     #   "coding"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it
@@ -4832,6 +4836,7 @@ class McpSettings(BaseModel):
     #                 only. It joins any curated roster: "core+context" and
     #                 "coding+context" keep their other part's tools and route writes by
     #                 role.
+    #   "recall"    — only loom_memory_get and loom_search. No startup memories or profile.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.
@@ -10019,6 +10024,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.set_documents": 3000,
     "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
+    # one remote read when a token is rotated, one claimed row read and write
+    "code.repo.update": 5000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
     # whole.
@@ -10631,7 +10638,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # extractions, then one bulk write: one priors read, one vector lookup and one
     # provider batch for up to 500 documents' windows, one chunks insert, one documents
     # commit and the turn's proof again around them. Priced at the extractions and the
-    # embedding call.
+    # embedding call. A batch that writes an issue thread is the shape `issue_thread`.
     "knowledge.source.worker.put_batch": 60_000,
     # One page of an identity turn: the turn's proof, one entity record write and one
     # membership insert, then the state write under the namespace's sources lease. The
@@ -11640,16 +11647,29 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "original": a put of a document original, extracted inside the call: the extractor's
     # timeout (document_extractor_timeout_s, 180 s) and the write after it. "transcript": a
     # put of a transcript, parsed, its turn map built and written as one document.
-    # "unfurl": a put whose source unfurls links also fetches them, side by side under one
-    # deadline of at most 30 s (`knowledge_unfurl_timeout_s`); an original's or a
-    # transcript's put is held to the larger of its two budgets. Not measured.
-    "knowledge.source.worker.put": {"original": 200_000, "transcript": 30_000, "unfurl": 33_000},
+    # "issue_thread": a put of an issue thread's record, parsed, composed with a turn per
+    # comment and per field change, and written as a transcript is. "unfurl": a put whose
+    # source unfurls links also fetches them, side by side under one deadline of at most
+    # 30 s (`knowledge_unfurl_timeout_s`); an original's, a transcript's or a thread's put
+    # is held to the larger of its two budgets. Not measured.
+    "knowledge.source.worker.put": {
+        "original": 200_000,
+        "transcript": 30_000,
+        "issue_thread": 30_000,
+        "unfurl": 33_000,
+    },
     # "unfurl": a batch whose source unfurls links fetches for at most 40 s
     # (`unfurl.BATCH_UNFURL_S`): an entry with a link to fetch starts only while its whole
     # timeout fits before then, so every fetch ends by it; the batch's own 60 s follow,
-    # under the 180 s the worker waits for a batch's answer (`BATCH_TIMEOUT_S`). Not
+    # under the 180 s the worker waits for a batch's answer (`BATCH_TIMEOUT_S`).
+    # "issue_thread": a batch that writes issue threads, up to 20, each alone, as its put
+    # writes it: the composing, the speaker suppression and keep-out reads, a screen, an
+    # embedding call and the turn map's write of each. The texts of the call stay within
+    # its 32,000,000 bytes, so the threads together embed no more than one bulk write
+    # does, in up to 20 calls: 60 s more than the batch's own 60 s and the unfurl's 40 s,
+    # whose deadline the threads' fetches keep too, still under the worker's 180 s. Not
     # measured.
-    "knowledge.source.worker.put_batch": {"unfurl": 100_000},
+    "knowledge.source.worker.put_batch": {"unfurl": 100_000, "issue_thread": 160_000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with

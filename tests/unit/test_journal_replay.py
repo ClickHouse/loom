@@ -1829,6 +1829,7 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     hold_id = run.report.restrictive[0].record_id
     for held in run.report.restrictive[1:3]:
         assert hold_id in held.detail
+        assert held.detail.endswith("place the hold again, then run loom reconcile again")
         assert f"  {held.kind} {held.record_id}: {held.detail}" in run.report.checklist
     # The journal records every other change: step 2 names the listed ones alone.
     assert "  2. Make again each change listed re-issue below." in run.report.checklist
@@ -1847,6 +1848,15 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     ]
     assert [e["id"] for e in run.hold_back(ledger)] == ["l-2", "l-3"]
     assert any(line.startswith("  erasure l-1: legal hold") for line in run.report.checklist)
+    # Each one held back, in the order it was, with its scope type and its completion:
+    # None for an open one.
+    assert list(run.held.items()) == [
+        (("acme", "e-running"), ("user_id", at + timedelta(seconds=30))),
+        (("acme", "e-after"), ("user_id", at + timedelta(seconds=90))),
+        (("acme", "l-1"), ("user_id", at)),
+        (("acme", "l-4"), ("user_id", None)),
+    ]
+    assert run.replay_owed
 
 
 @pytest.mark.parametrize("apply", [False, True])
@@ -1876,6 +1886,11 @@ def test_a_named_erasure_of_an_org_whose_hold_was_not_made_again_is_listed_for_r
     assert census.requeued == [] and census.replayed == [] and run.erased == []
     assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
     assert run.exit_code(0) == 3
+    # An open one alone: no replay is owed, so a run publishes the documents it holds.
+    assert run.held == {("acme", "e-1"): ("user_id", None)} and not run.replay_owed
+    # Nor is one owed for a completed session erasure held back beside it.
+    session = {"id": "s-1", "org": "acme", "scope_type": "session", "completed_at": at}
+    assert run.hold_back([session]) == [] and not run.replay_owed
 
 
 def test_a_ledger_erasure_held_back_lists_its_journal_record_held_back_too(
@@ -1928,6 +1943,7 @@ def test_a_hold_the_run_makes_again_holds_nothing_back(
     assert _replayed(run) == [("legal_holds", "held"), ("erasure.request", "applied")]
     assert census.replayed == [("e-after", "clickhouse")]
     assert run.unplaced == [] and run.hold_back([{"id": "l-1", "org": "acme"}])
+    assert run.held == {} and not run.replay_owed
 
 
 def test_a_legal_hold_record_after_a_postgres_restore_holds_back_no_erasure(

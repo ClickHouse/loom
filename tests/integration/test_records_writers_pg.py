@@ -3,7 +3,8 @@ the test ClickHouse: concurrent writes of a key leave one head and one active re
 ClickHouse; a send that fails answers PUBLICATION_PENDING (a decision or kind op's write
 and a supersede answer as written) and the publish loop lands it; a job ClickHouse refuses
 holds back no other; a NUL in a value is written and one in a key refused; the retirement
-keeps the record of a live writer; records with no key are queried from ClickHouse; the
+keeps the record of a live writer; a read of heads by id leaves out a head its writer's
+row hides from the reader; records with no key are queried from ClickHouse; the
 first boot's copy makes each key's newest active record its head, page by page, and closes
 the others; and the reconcile after a restore sends a lost head again and closes a record
 no head holds, keeping one written beside its reads. A
@@ -16,14 +17,16 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 
-from server.core import ch, jobs, mode_steps, pg, pg_lease
+from server.core import ch, jobs, label_scope, mode_steps, pg, pg_lease
 from server.core.errors import ValidationError
+from server.core.label_scope import LabelScope
 from server.erasure.domain.scopes import Unfinished
 from server.memory.api.models_records import (
     MemoryRecordQueryInput,
@@ -211,8 +214,9 @@ async def test_a_nul_in_a_value_is_written_and_one_in_a_key_is_refused(
 
 
 async def _live_row(
-    org: str, key: str, agent: str, memory_type: str, *, status: str = "active"
+    org: str, key: str, agent: str, memory_type: str, *, status: str = "active", **row: Any
 ) -> None:
+    """The writer's memory head at `key`, its jsonb `row` holding `row`'s fields too."""
     mid = uuid4()
     await pg.execute(
         "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
@@ -223,7 +227,7 @@ async def _live_row(
         agent,
         key,
         mid,
-        {"memory_id": str(mid), "version": 1, "memory_type": memory_type, "status": status},
+        {"memory_id": str(mid), "version": 1, "memory_type": memory_type, "status": status} | row,
     )
 
 
@@ -314,6 +318,40 @@ async def test_a_retirement_keeps_the_record_of_a_live_writer_and_retires_the_re
         "decision:kept": ["active"],
         "decision:typed": ["tombstoned"],
     }
+
+
+async def test_a_read_of_heads_by_id_judges_each_head_by_its_writers_row(
+    stores: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """memory.record.query's hydration of heads by id (`pg_records.heads_by_ids`) and the
+    history's check (`pg_records.hidden_heads`) judge each head by its writer's memory row
+    at the key, as `memory_current`'s jsonb holds it: a reader the row's removal leaves out
+    is served the other head alone and told the hidden one, and a reader whose scope
+    leaves out a removal neither row carries reads both."""
+    org = unique_org("recwrite")
+    removal = "hr#3:default_label"
+    await _live_row(org, "decision:hidden", "w1", "decision", reach_removed=[removal])
+    await _live_row(org, "decision:shown", "w2", "decision")
+    for key, agent in (("decision:hidden", "w1"), ("decision:shown", "w2")):
+        await _decision(org, key, agent)
+    held = await pg.fetch(
+        "SELECT memory_key, record_id::text AS rid FROM loom.records WHERE org = $1", org
+    )
+    ids = {r["memory_key"]: r["rid"] for r in held}
+    hidden, shown = ids["decision:hidden"], ids["decision:shown"]
+    reader = [LabelScope(targets=(NS,), unheld={NS: (removal,)})]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(reader[0], targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    served, _ = await pg_records.heads_by_ids(org, NS, [hidden, shown])
+    assert [r["rid"] for r in served] == [shown]
+    assert await pg_records.hidden_heads(org, NS, [hidden, shown]) == {hidden}
+    reader[0] = LabelScope(targets=(NS,), unheld={NS: ("ops#1:default_label",)})
+    served, _ = await pg_records.heads_by_ids(org, NS, [hidden, shown])
+    assert sorted(r["rid"] for r in served) == sorted([hidden, shown])
+    assert await pg_records.hidden_heads(org, NS, [hidden, shown]) == set()
 
 
 async def test_a_decision_written_after_its_rows_delete_keeps_no_head(
