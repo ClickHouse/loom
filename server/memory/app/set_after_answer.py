@@ -28,14 +28,14 @@ retired or made a duplicate meanwhile keeps its document, which a search for rep
 past facts reads, and is not judged. A row that was deleted, holds other content or became
 `high` is owed neither.
 
-The check judges only the rows written before its own (`check_on_commit`'s `inserted`: the
-second each row's value was written, then its version): of two close writes that both answer
-before their verdict, the later is judged against the earlier once the earlier step's
-document is in, and the earlier never against the later. When the earlier step's embed ends
-last, neither is judged against the other, as with two writes sent at once. A write that
-waits checks before its own insert and reads every stored row; a write never retires the row
-that retired its own since its check (`conflicts.apply_refines`), nor marks itself a
-duplicate of a row marked a duplicate of it (`_land_duplicate`).
+The check judges only the rows written before its own (`check_on_commit`'s `inserted`: each
+row's `updated_at` second, then its version): of two close writes that both answer before
+their verdict, the later is judged against the earlier once the earlier step's document is
+in, and the earlier never against the later. When the earlier step's embed ends last,
+neither is judged against the other, as with two writes sent at once. A write that waits
+checks before its own insert and reads every stored row; a write never retires the row that
+retired its own since its check (`conflicts.apply_refines`), nor marks itself a duplicate of
+a row marked a duplicate of it (`_land_duplicate`).
 
 A step that fails or is cancelled before its document is in leaves the row to the embedding
 worker (`_leave_to_worker`). A process that stops first leaves it to the worker's orphan
@@ -317,8 +317,8 @@ async def judge_after_answer(
         head, marked, owed = await _write_search_document(w, ch, cfg)
         if head is None or head["status"] not in SERVED_STATUSES:
             return
-        # When its value was written, as its peers are dated (`written_before`): a key's
-        # next value keeps the `created_at` of its first.
+        # Its `updated_at` second, as its peers are dated (`written_before`): a key's next
+        # value keeps the `created_at` of its first.
         written_s = calendar.timegm(w.memory_row["updated_at"].utctimetuple())
         _, result = await conflict_check(w, cfg_task, inserted=(written_s, w.version))
         with traced("memory.set.late_verdict", verdict=result.verdict):
