@@ -43,7 +43,7 @@
   "server/tasks/store/repo.py::labelled_counts": "reads the labelled lines' item sets and counts for the check per_item.counts runs; serves no text",
   "server/tasks/store/repo.py::lease_strays": "the lease reconcile: serves no row",
   "server/tasks/store/repo.py::sweep_candidates": "the sweeper's candidates: moves rows and serves none",
-  "server/tasks/store/repo.py::task_history": "its reader passes keep (per_item.served); the backfill and reminder checks serve no event",
+  "server/tasks/store/repo.py::task_history": "every caller passes keep: per_item.served for task.history, per_item.every_event for the backfill and reminder checks, which serve no event",
   "server/tasks/store/repo.py::task_line_sets": "reads the labelled lines' item sets of a cursor page's tasks for the check per_item.events_served runs; serves no text",
   "server/tasks/store/repo.py::task_waits": "a run's waits on a person: a task's status and time, no line's text",
   "server/tasks/store/tasks_copy.py::duplicate_keys": "the authority copy: serves no row",

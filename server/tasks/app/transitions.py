@@ -149,12 +149,11 @@ async def _prior_task(prior: TaskRow, *, backfill: bool = True) -> TaskCreateOut
         backfill = False
     if backfill and prior["status"] in ("todo", "triage") and int(prior["fence"]) == 0:
         await _backfill_created_event(prior)
-    task = _payload(prior)
     if await per_item.left_out(prior["org"], prior):
         # The poster's own task, whose labelled line its check refuses: its state, with
         # that text blank, as a run's texts read for such a line.
-        task = task.model_copy(update={"reason": "", "outcome": {}})
-    return TaskCreateOutput(task=task, created=False, seq=int(prior["version"]))
+        prior = cast(TaskRow, {**prior, "reason": "", "outcome": ""})
+    return TaskCreateOutput(task=_payload(prior), created=False, seq=int(prior["version"]))
 
 
 async def _backfill_created_event(
@@ -165,7 +164,11 @@ async def _backfill_created_event(
     first. `patch` and `source_class` are those of a task Loom itself posts; a caller's
     task names the mode it landed in."""
     events = await repo.task_history(
-        prior["org"], str(prior["task_id"]), inbox=prior["inbox"], consistent=True
+        prior["org"],
+        str(prior["task_id"]),
+        inbox=prior["inbox"],
+        consistent=True,
+        keep=per_item.every_event,
     )
     if any(e["event"] == "created" for e in events):
         return False

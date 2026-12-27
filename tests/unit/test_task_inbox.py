@@ -353,7 +353,7 @@ class FakeRepo:
         self.events.append(dict(row))
 
     async def task_history(
-        self, org, task_id, *, inbox, since_seq=0, limit=500, consistent=False, keep=None
+        self, org, task_id, *, inbox, since_seq=0, limit=500, consistent=False, keep
     ):
         rows = [
             e
@@ -363,7 +363,7 @@ class FakeRepo:
             and e["task_id"] == str(task_id)
             and e["seq"] > since_seq
         ]
-        return (await keep(rows) if keep is not None else rows)[:limit]
+        return (await keep(rows))[:limit]
 
     async def events_since(
         self,
@@ -1679,7 +1679,9 @@ def test_a_made_up_task_id_reads_as_not_found_not_as_a_parse_error() -> None:
 async def test_fetch_task_and_history_skip_clickhouse_for_a_non_uuid() -> None:
     ch = StubCH()
     assert await repo.fetch_task(ORG, "nope", ch=ch) is None
-    assert await repo.task_history(ORG, "nope", inbox="work", ch=ch) == []
+    assert (
+        await repo.task_history(ORG, "nope", inbox="work", keep=per_item.every_event, ch=ch) == []
+    )
     assert ch.execute_calls == [] and ch.insert_calls == []
 
 
@@ -1716,34 +1718,45 @@ async def test_history_reads_after_since_seq_with_only_the_tasks_first_creation(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     held = [(1, "created"), (2, "accepted"), (3, "created"), (4, "claimed"), (5, "progress")]
     ch = _stored_events(*held)
-    whole = await repo.task_history(ORG, TASK, inbox="work", ch=ch)
+    whole = await repo.task_history(ORG, TASK, inbox="work", keep=per_item.every_event, ch=ch)
     assert [r["seq"] for r in whole] == [1, 2, 4, 5]
     [read] = ch.statements("FROM loom.task_events")
     assert "seq > {since:UInt64}" in read.sql and read.params["since"] == 0
     # The read keeps to the task's inbox, a prefix of the table's key with `org`.
     assert "inbox = {inbox:String}" in read.sql and read.params["inbox"] == "work"
-    assert await repo.task_history(ORG, TASK, inbox="other", ch=ch) == []
+    assert await repo.task_history(ORG, TASK, inbox="other", keep=per_item.every_event, ch=ch) == []
     # The first page lost seq 3 and read on from there to fill its limit.
     ch.calls.clear()
-    first = await repo.task_history(ORG, TASK, inbox="work", limit=3, ch=ch)
+    first = await repo.task_history(
+        ORG, TASK, inbox="work", limit=3, keep=per_item.every_event, ch=ch
+    )
     assert [r["seq"] for r in first] == [1, 2, 4]
     assert [s.params["since"] for s in ch.statements("FROM loom.task_events")] == [0, 3]
-    rest = await repo.task_history(ORG, TASK, inbox="work", since_seq=4, ch=ch)
+    rest = await repo.task_history(
+        ORG, TASK, inbox="work", since_seq=4, keep=per_item.every_event, ch=ch
+    )
     assert [r["seq"] for r in [*first, *rest]] == [r["seq"] for r in whole]
     # A page that starts past the first creation leaves out the second.
     ch.calls.clear()
-    after = await repo.task_history(ORG, TASK, inbox="work", since_seq=2, ch=ch)
+    after = await repo.task_history(
+        ORG, TASK, inbox="work", since_seq=2, keep=per_item.every_event, ch=ch
+    )
     assert [r["seq"] for r in after] == [4, 5]
     [count] = ch.statements("SELECT count() AS n")
     assert count.params == {"org": ORG, "inbox": "work", "tid": TASK, "seq": 2}
     # One that starts before the task's first event keeps its created event.
     later = _stored_events(*((s + 10, e) for s, e in held))
-    from_before = await repo.task_history(ORG, TASK, inbox="work", since_seq=5, ch=later)
+    from_before = await repo.task_history(
+        ORG, TASK, inbox="work", since_seq=5, keep=per_item.every_event, ch=later
+    )
     assert [r["seq"] for r in from_before] == [11, 12, 14, 15]
     # A page that holds no created event asks no count.
     ch.calls.clear()
     assert [
-        r["seq"] for r in await repo.task_history(ORG, TASK, inbox="work", since_seq=3, ch=ch)
+        r["seq"]
+        for r in await repo.task_history(
+            ORG, TASK, inbox="work", since_seq=3, keep=per_item.every_event, ch=ch
+        )
     ] == [4, 5]
     assert ch.statements("SELECT count() AS n") == []
 

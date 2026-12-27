@@ -22,7 +22,7 @@ import pytest
 from server.core.leases import ClaimExpired, Lease
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.tasks.api import models_task as wire
-from server.tasks.app import inboxes, transitions
+from server.tasks.app import inboxes, per_item, transitions
 from server.tasks.store import repo
 from server.tasks.store.rows import TASK_FIELDS
 from tests.integration._resources import unique_org
@@ -706,7 +706,9 @@ async def test_a_create_cancelled_mid_insert_and_retried_logs_one_creation(
     release.set()
     await landing
 
-    history = await repo.task_history(org, retry.task.task_id, inbox="bot", consistent=True)
+    history = await repo.task_history(
+        org, retry.task.task_id, inbox="bot", consistent=True, keep=per_item.every_event
+    )
     assert [e["event"] for e in history] == ["created"]
     after, _ = await repo.events_since(
         org, since_seq=int(seen[-1]["seq"]), lag_s=0, warning_scope=WHOLE_NAMESPACE, keep=_every

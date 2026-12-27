@@ -5,7 +5,6 @@ lines for a reader (`server.tasks.app.per_item`, `rows.per_item_candidates`)."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import UTC, datetime
 from functools import partial
@@ -16,7 +15,7 @@ from fastapi import HTTPException
 
 from server.auth import context as auth_context
 from server.auth import namespace_labels
-from server.core import instances, label_scope
+from server.core import instances, label_scope, request_work
 from server.core.errors import (
     DerivationPendingError,
     OverloadedError,
@@ -600,18 +599,18 @@ def _count(status: str, n: int, *, set_id: int = 0, for_me: int = 1) -> dict[str
 async def test_a_count_leaves_out_the_refused_labelled_lines(
     checked: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The labelled lines are read beside the count, not after it; with auth off the count
-    is read alone."""
-    reading = asyncio.Event()
-    labelled_reads: list[str] = []
+    """The labelled lines are read after the count, so a line stored between the two reads
+    lowers the count rather than show in it unchecked; with auth off, and for an empty
+    count, the count is read alone."""
+    reads: list[str] = []
+    counted: list[dict[str, Any]] = [_count("done", 9), _count("failed", 1), _count("todo", 4)]
 
     async def inbox_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
-        await asyncio.wait_for(reading.wait(), 5)
-        return [_count("done", 9), _count("failed", 1), _count("todo", 4)]
+        reads.append("count")
+        return counted
 
     async def labelled_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
-        labelled_reads.append(org)
-        reading.set()
+        reads.append("labelled")
         return [
             _count("done", 2, set_id=ADMITTED),
             _count("done", 3, set_id=REFUSED),
@@ -622,9 +621,13 @@ async def test_a_count_leaves_out_the_refused_labelled_lines(
     monkeypatch.setattr(repo, "labelled_counts", labelled_counts)
     got = await per_item.counts(ORG, inbox="ops")
     assert [(c["status"], c["n"]) for c in got] == [("done", 6), ("todo", 4)]
+    assert reads == ["count", "labelled"]
+    counted.clear()
+    assert await per_item.counts(ORG, inbox="ops") == []
+    counted.append(_count("done", 9))
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    assert [c["n"] for c in await per_item.counts(ORG, inbox="ops")] == [9, 1, 4]
-    assert labelled_reads == [ORG]
+    assert [c["n"] for c in await per_item.counts(ORG, inbox="ops")] == [9]
+    assert reads == ["count", "labelled", "count", "count"]
 
 
 async def test_past_the_bound_every_labelled_line_of_a_group_is_left_out(
@@ -719,6 +722,29 @@ def test_a_kept_line_reads_as_the_placeholder_to_every_other_reader(
     assert per_item.board_row(labelled_board, frozenset())["doing"] == "reading"
 
 
+def test_a_served_lines_item_set_is_noted_for_the_runs_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A line whose text the request reads notes its item set, so the run's record takes
+    its items as reads; a line read as the placeholder or as '', one whose texts hold
+    nothing, and one with no items note none."""
+    monkeypatch.setattr(labels, "holds_line", lambda kept: kept == "me@example.com")
+    with request_work.collect_served() as served:
+        per_item.task_text(_row(5, "other@example.com", reason="kept"), {"pr": 7})
+        per_item.task_text(_row(6, reason=""), {})
+        per_item.task_text(_row(reason="plain"), {"pr": 7})
+        per_item.task_text(_row(7, "me@example.com"), {"pr": 7})
+        per_item.event_text(_row(8, note="admitted"), {})
+        per_item.event_text(_row(9, "other@example.com", note="kept"), {})
+        per_item.board_row(_row(10, doing="reading"), frozenset())
+        per_item.board_row(_row(11, doing="reading"), frozenset({11}))
+        per_item.as_read(_row(12, final_response="", summary=""), frozenset(), per_item.RUN_TEXT)
+    assert served.item_sets == {7, 8, 10}
+    # Outside a content read nothing is noted.
+    per_item.task_text(_row(13, reason="r"), {})
+    assert served.item_sets == {7, 8, 10}
+
+
 async def test_a_create_retry_answers_a_refused_labelled_line_with_its_text_blank(
     checked: Any, fake: inbox_tests.FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -727,9 +753,12 @@ async def test_a_create_retry_answers_a_refused_labelled_line_with_its_text_blan
     task_id = await _posted(
         fake, monkeypatch, reason="drawn from page 2", outcome='{"pr": 7}', item_set_id=REFUSED
     )
-    got = await transitions._prior_task(fake.tasks[task_id], backfill=False)
+    with request_work.collect_served() as served:
+        got = await transitions._prior_task(fake.tasks[task_id], backfill=False)
     assert (got.task.reason, got.task.outcome) == ("", {})
     assert got.task.status == fake.tasks[task_id]["status"] and not got.created
+    # The text was not served, so its items are no read of the poster's.
+    assert served.item_sets == set()
 
 
 def test_an_event_carries_its_line_only_when_it_has_items() -> None:

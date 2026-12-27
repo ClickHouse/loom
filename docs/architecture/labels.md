@@ -2294,11 +2294,13 @@ under the Postgres memory authority claims in one statement, so it checks the in
 labelled todo lines first and claims only the labelled lines whose sets the check
 admitted: a line that reaches todo after the check (a reopen, the resume sweep) is left
 out, not claimed unchecked. `task.counts` keeps its statement and subtracts, per group,
-the labelled lines the caller's check refuses, read beside the count by one statement of
+the labelled lines the caller's check refuses, read after the count by one statement of
 at most `LINE_SETS_MAX` + 1 (group, item set) pairs; past the bound a second statement,
-which reads every group as the count does, subtracts every labelled line of each group.
-`task.updates`, `task.watch` and `task.history` drop the events whose labelled line the
-reader's check refuses. The cursor reads of `task.updates` and `task.watch` span many
+which reads every group as the count does, subtracts every labelled line of each group. A
+labelled line stored between the two reads lowers the count rather than show in it, but
+one whose status moved between them is counted, for that one answer, in the group it
+left. `task.updates`, `task.watch` and `task.history` drop the events whose labelled line
+the reader's check refuses. The cursor reads of `task.updates` and `task.watch` span many
 tasks, so they also drop every event of a task whose row's labelled line the check
 refuses, a task the reads answer as missing, whatever line the event carries: a page's
 labelled task lines are read by the tasks' keys (`repo.task_line_sets`). A webhook notice,
@@ -2317,6 +2319,14 @@ poster its own task whose labelled line its check refuses with its reason and ou
 blank. The session judge reads no final response whose run carries a line with items. Each
 statement that reads `loom.tasks` or `loom.task_events` takes the filter or has an
 exemption with its reason (`tests/unit/test_task_per_item_reads.py`).
+
+A request served the text of a line that carries items, a labelled line its check admits
+or a kept line it holds, notes the line's item set (`request_work.note_served_item_set`),
+and the run's record stores its items as item reads, as it stores a served memory row's
+(`run_reads.record_reply`): a later write of the reader that copies the text is labelled
+or kept by those items. A line read as the placeholder or as '' notes nothing, and the
+`task.watch` stream, which is no registered operation and records no read of any kind,
+notes nothing either.
 
 A user erasure takes the rows each table's user predicate names
 (`server/erasure/store/census.py`), and a namespace erasure the rest of the namespace's

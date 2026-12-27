@@ -967,7 +967,7 @@ async def task_history(
     since_seq: int = 0,
     limit: int = 500,
     consistent: bool = False,
-    keep: Callable[[list[TaskEventRow]], Awaitable[list[TaskEventRow]]] | None = None,
+    keep: Callable[[list[TaskEventRow]], Awaitable[list[TaskEventRow]]],
     ch: _CHClient | None = None,
 ) -> list[TaskEventRow]:
     """At most `limit` of the task's events after `since_seq`, in seq order, without a
@@ -977,7 +977,8 @@ async def task_history(
     event of a task is logged under the inbox it was posted to, and the read keeps to that
     part of the table's key. `consistent` reads every acknowledged insert, for a caller
     that writes an event only when the read finds none. `keep` drops the events a reader is
-    not served (`per_item.served`), which count toward no limit."""
+    not served (`per_item.served`), which count toward no limit; a caller that serves no
+    event passes `per_item.every_event`."""
     if not is_uuid(task_id):
         return []
     ch = ch or _default_client()
@@ -1018,7 +1019,7 @@ async def task_history(
                     continue
                 created = True
             page.append(r)
-        kept += await keep(page) if keep is not None and page else page
+        kept += await keep(page) if page else page
         if end is None or len(kept) >= limit:
             return kept[: int(limit)]
         since = end

@@ -26,6 +26,7 @@ from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
 from server.knowledge.app import gaps
 from server.observability.budget_notifications import writer_lease_name
+from server.tasks.app import per_item
 from server.tasks.app.common import (
     TaskMoved,
     _create_pg,
@@ -264,7 +265,9 @@ async def finish_post(task: TaskRow) -> bool:
     if pg.enabled():
         return False
     org, task_id = str(task["org"]), str(task["task_id"])
-    events = await repo.task_history(org, task_id, inbox=str(task["inbox"]), consistent=True)
+    events = await repo.task_history(
+        org, task_id, inbox=str(task["inbox"]), consistent=True, keep=per_item.every_event
+    )
     if any(e["event"] == "created" for e in events):
         return False
     async with AsyncExitStack() as stack:

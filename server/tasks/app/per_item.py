@@ -9,18 +9,19 @@ none) and `kept_person`. A kept line serves its text to its holder alone and
 `label_scope.KEPT_PRIVATE_TEXT` to every other reader, who still sees the row's state. A
 labelled line (`kept_person` '') is served only to a request every item's list admits: a
 task or event whose line its check refuses is not served, listed or counted, and a run's
-texts read as ''.
+texts read as ''. A line whose text a request is served notes its item set, so the run's
+record takes its items as reads, as a served memory row's are.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final, cast
 
 from server.auth import namespace_labels
+from server.core import request_work
 from server.core.error_summary import error_summary
 from server.core.label_scope import KEPT_PRIVATE_TEXT
 from server.core.logging_config import log_value
@@ -80,8 +81,8 @@ async def refused_sets(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset
     """The item sets of `rows`' labelled lines that the current request's check refuses:
     those with an item whose list does not admit it, those that lost an item (an erasure
     of a mirror emptied the set or cut it short, or a whole purge retired it:
-    `labels.whole_item_sets`), and those that cannot be read. Every request reads them
-    with auth off."""
+    `labels.whole_item_sets`), and those that cannot be read. With auth off, none is
+    refused."""
     ids = {_set_of(r) for r in rows if labelled(r)}
     if not ids or not settings.auth_actually_required():
         return frozenset()
@@ -100,6 +101,12 @@ async def served[R: Mapping[str, Any]](org: str, rows: Sequence[R]) -> list[R]:
     events of one task, whose row's line the request was checked against already."""
     refused = await refused_sets(org, rows)
     return [r for r in rows if not (labelled(r) and _set_of(r) in refused)]
+
+
+async def every_event[R: Mapping[str, Any]](events: list[R]) -> list[R]:
+    """The events a read that serves none to a reader keeps (a check whether a task has its
+    created event): every one."""
+    return events
 
 
 async def events_served[R: Mapping[str, Any]](org: str, events: Sequence[R]) -> list[R]:
@@ -183,16 +190,16 @@ async def counts(
 ) -> list[InboxCountRow]:
     """`repo.inbox_counts` for the current request: less, per group, the labelled lines its
     check refuses, a group that holds no other row left out. The labelled lines are read
-    beside the count, per group and item set, or, past `LINE_SETS_MAX` pairs, by a
-    second read of every labelled line of each group. A kept line is counted: its state
-    shows. With auth off no check runs, and the count is read alone."""
+    after the count, per group and item set, or, past `LINE_SETS_MAX` pairs, by a second
+    read of every labelled line of each group: a line stored between the two reads lowers
+    the count, never shows in it unchecked. A kept line is counted: its state shows. With
+    auth off no check runs, and the count is read alone."""
     scope: dict[str, Any] = {"namespace": namespace, "inbox": inbox, "me": me}
-    if not settings.auth_actually_required():
-        return await repo.inbox_counts(org, **scope)
-    rows, pairs = await asyncio.gather(
-        repo.inbox_counts(org, **scope), repo.labelled_counts(org, **scope)
-    )
-    if not rows or not pairs:
+    rows = await repo.inbox_counts(org, **scope)
+    if not rows or not settings.auth_actually_required():
+        return rows
+    pairs = await repo.labelled_counts(org, **scope)
+    if not pairs:
         return rows
     if len(pairs) > LINE_SETS_MAX:
         refused_pairs = await repo.labelled_counts(org, **scope, per_set=False)
@@ -211,6 +218,14 @@ async def counts(
     return out
 
 
+def _note_served(row: Mapping[str, Any], *texts: Any) -> None:
+    """Note `row`'s item set as served when the request reads any of its line's `texts`, so
+    the run's record takes the line's items as item reads, as a served memory row's are,
+    and the reader's later writes carry them (`request_work.note_served_item_set`)."""
+    if any(texts):
+        request_work.note_served_item_set(_set_of(row))
+
+
 def _hidden(text: str) -> str:
     """`text` as a reader of a line kept for another identity reads it: the placeholder,
     or '' for no text."""
@@ -219,18 +234,22 @@ def _hidden(text: str) -> str:
 
 def task_text(row: Mapping[str, Any], outcome: Any) -> tuple[str, Any]:
     """A task row's reason and outcome as the request reads them: for a line kept for
-    another identity, the placeholder in place of each that holds text."""
+    another identity, the placeholder in place of each that holds text; any other line's
+    item set is noted as served when either holds text (`_note_served`)."""
     reason = str(row.get("reason") or "")
     if not private(row):
+        _note_served(row, reason, outcome)
         return reason, outcome
     return _hidden(reason), {"text": KEPT_PRIVATE_TEXT} if outcome else outcome
 
 
 def event_text(row: Mapping[str, Any], patch: Any) -> tuple[str, str, Any]:
     """A task event's reason, note and patch as the request reads them: for a line kept
-    for another identity, the placeholder in place of each text, and an empty patch."""
+    for another identity, the placeholder in place of each text, and an empty patch; any
+    other line's item set is noted as served when one of them holds text."""
     reason, note = str(row.get("reason") or ""), str(row.get("note") or "")
     if not private(row):
+        _note_served(row, reason, note, patch)
         return reason, note, patch
     return _hidden(reason), _hidden(note), {}
 
@@ -241,13 +260,15 @@ def as_read(
     """`row` with its line's `texts` (`BOARD_TEXT`, `RUN_TEXT`, `INTENT_TEXT`,
     `CHECK_TEXT`) as the request reads them, over the item sets its check `refused`: each
     text's placeholder for a line kept for another identity, '' for a labelled line its
-    check refuses. A text with nothing in it stays empty."""
+    check refuses. A text with nothing in it stays empty. A line whose text is served
+    notes its item set (`_note_served`)."""
     out = dict(row)
     if private(row):
         kept = True
     elif labelled(row) and _set_of(row) in refused:
         kept = False
     else:
+        _note_served(row, *(out.get(f) for f in texts))
         return out
     for field, placeholder in texts.items():
         if out.get(field):
