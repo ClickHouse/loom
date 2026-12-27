@@ -28,6 +28,9 @@ _PAYLOAD_SEGMENTS: frozenset[str] = frozenset(
 TEST_PAYLOAD_PATH_PATTERN = rf"(?:^|/)(?:{'|'.join(sorted(_PAYLOAD_SEGMENTS))})/"
 _TEST_DIR_SEGMENTS: frozenset[str] = frozenset({"tests", "test"})
 _JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+# Type checks and property tests sit beside the code they exercise. The SQL
+# reader uses the same expression as the test and symbol lookups.
+TS_TEST_VARIANT = re.compile(r"[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$")
 _TS_TEST_RE = re.compile(r"\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$")
 _JAVA_TEST_RE = re.compile(r"(^Test[A-Z]\w*|Tests?|IT)\.java$")
 _SCALA_TEST_RE = re.compile(r"(Spec|Suite|Tests?|IT)\.scala$")
@@ -71,6 +74,8 @@ def is_test_unit_path(path: str) -> bool:
             or base == "conftest.py"
             or in_test_dir
         )
+    if TS_TEST_VARIANT.search(base):
+        return True
     if base.endswith(_JS_EXTS):
         return (
             bool(_TS_TEST_RE.search(base))

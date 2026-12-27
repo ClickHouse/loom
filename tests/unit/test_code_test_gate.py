@@ -27,6 +27,11 @@ from tests.unit.code_fixtures import RepairState
         ("server/memory/app/test_foo.py", True),
         ("pkg/store_test.go", True),
         ("web/app.spec.ts", True),
+        ("web/app.test-d.ts", True),
+        ("web/app.spec-d.mts", True),
+        ("web/app.test-prop.ts", True),
+        ("web/app.test-data.ts", False),
+        ("web/app.test-d.ts.bak", False),
         ("core/FolioSpec.scala", True),
         ("billing/src/it/scala/LedgerSuite.scala", True),
         ("core/Folio.scala", False),
@@ -60,6 +65,8 @@ def test_is_test_path(path, expected) -> None:
         ("web/app.spec.ts", "npx vitest run web/app.spec.ts", False),
         ("src/Storages/MergeTree/tests/gtest_parts.cpp", "", True),
         ("tests/fixtures/data.json", "", True),
+        ("web/app.test-d.ts", "", True),
+        ("web/app.test-prop.ts", "", True),
     ],
 )
 def test_run_recipes(path, run, unknown) -> None:

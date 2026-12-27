@@ -57,6 +57,8 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 
+from server.code.domain.index.test_conventions import TS_TEST_VARIANT
+
 # Evidence kinds, strongest first. The integer is the sort key and the name rides the wire
 # as `why`; keep the order stable — the plugin renders it.
 CHANGED_TEST = "changed_test"
@@ -95,6 +97,7 @@ _TEST_FILE_RE = re.compile(
     r"|[^/]+\.(test|spec)\.(ts|js|tsx|jsx|mjs|cjs)|[^/]*Tests?\.(java|kt|cs|swift|php)"
     r"|[^/]*(Tests?|Spec|Suite|IT)\.scala"  # ScalaTest's `FolioSpec`, MUnit's `FolioSuite`
     r"|gtest_[^/]+\.(cpp|cc)|[^/]+-test\.(cpp|cc))$"  # `-test.cpp`
+    rf"|{TS_TEST_VARIANT.pattern}"
 )
 TEST_PATH_PATTERN = f"(?:{_TEST_DIR_RE.pattern}|{_TEST_FILE_RE.pattern})"
 
@@ -114,7 +117,10 @@ def is_test_named(path: str) -> bool:
 
 
 def _stem(path: str) -> str:
-    name = PurePosixPath(path).stem.lower()
+    base = PurePosixPath(path)
+    name = (
+        TS_TEST_VARIANT.sub("", base.name) if TS_TEST_VARIANT.search(base.name) else base.stem
+    ).lower()
     # 02345_foo_bar.sql -> foo_bar; test_foo -> foo; foo_test -> foo
     name = re.sub(r"^\d+_", "", name)
     name = re.sub(r"^test_?", "", name)
