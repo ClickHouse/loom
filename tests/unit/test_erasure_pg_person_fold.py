@@ -457,10 +457,11 @@ def test_clickhouse_only_reads_a_bracketed_marker_as_it_read_the_spelling() -> N
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_each_case_class_holds_every_character_re2_folds_with_it() -> None:
-    """Fails when a bracket holds fewer characters than RE2's `(?i)` matches, as it did
-    for ΐ, ΰ and ﬅ: Postgres under "C" then leaves a marker ClickHouse-only rewrites. For
-    each character with another case, RE2 matches exactly the characters of its bracket,
-    or, with no bracket, the character and its ASCII cases (run on clickhouse-local)."""
+    """Fails when a bracket and RE2's `(?i)` match different characters (ΐ, ΰ and ﬅ fold by
+    `S` entries of CaseFolding.txt alone): Postgres under "C" then leaves a marker
+    ClickHouse-only rewrites, or takes one it leaves. For each character with another case,
+    RE2 matches exactly the characters of its bracket, or, with no bracket, the character
+    and its ASCII cases (run on clickhouse-local)."""
     points = map(chr, range(sys.maxunicode + 1))
     cased = [c for c in points if len({c, c.lower(), c.upper(), c.casefold()}) > 1]
     rows = run(
