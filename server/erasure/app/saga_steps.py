@@ -992,7 +992,7 @@ async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     later in the saga: in the row's `detail`, which each checkpoint writes, and under
     Postgres in the saga's Postgres ledger row too, which keeps the first pin and which a
     replay after a ClickHouse restore reads. A row that pins hashes keeps them: no later
-    run reads the directory for it. Each run writes the pin to the Postgres ledger row
+    run reads the directory for them. Each run writes the pin to the Postgres ledger row
     again. Raises when the directory cannot be read."""
     hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
@@ -1020,8 +1020,8 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     `pinning_in`, the emails' person hashes are those the saga's row pins, so its steps,
     its census, a resume, a replay and `loom erasure-re-verify` key the same ones; the
     directory is read only when the row pins none. Raises when the directory cannot be
-    read, or when the user has an email and the entity hash key cannot be loaded: the
-    step fails closed and the saga runs it again."""
+    read, or when an email is keyed and the entity hash key cannot be loaded: the step
+    fails closed and the saga runs it again."""
     row = _PIN_ROW.get()
     hashes = None if row is None else receipts.pinned_person_hashes(row)
     if hashes is None:

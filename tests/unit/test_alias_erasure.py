@@ -884,7 +884,8 @@ async def test_a_users_spellings_hold_no_handle_of_two_storing_accounts_and_no_h
     a deactivated one too: an account holds its login handle in any state."""
     monkeypatch.setitem(globals(), "_DIRECTORY", [*_DIRECTORY, account])
     assert await saga_steps.folded_spellings("acme", user_id) == spellings
-    # The ties, then the holders: no kept address is without a holder, so no alias is read.
+    # The ties, then the holders, and no alias read: the first list is the id alone, which
+    # two active accounts store, and an account holds each spelling the second keeps.
     assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True]
 
 

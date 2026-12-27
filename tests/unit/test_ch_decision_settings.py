@@ -2838,7 +2838,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The whole entry list, as the ledger step of a user erasure asks for it.
     "erased user's entry list": _entry_list,
-    # The list every user step, the census and the export's receipts select by.
+    # The list each user step that selects by a spelling, the census and the export's
+    # receipts select by.
     "erased user's spellings": _users_spellings,
     # The org identity source's directory: whose account a record's primary is, the
     # directory aliases a retirement picks and the re-read that keeps one changed since.
