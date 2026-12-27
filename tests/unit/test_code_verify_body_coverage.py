@@ -68,3 +68,43 @@ async def test_missing_edge_needs_every_candidate_body(
     assert out.reason == reason
     assert out.verdict == ("refuted" if case == "quiet" else "not_established")
     assert read.await_count == read_count
+
+
+async def test_compiler_id_lent_to_siblings_is_not_proof_for_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = AsyncMock(spec=CodeRepo)
+
+    def definition(key: str, start: int, end: int, tier: str = "treesitter") -> dict[str, Any]:
+        return dict(
+            qualified_name="Jobs::run",
+            name="run",
+            tier=tier,
+            kind="function",
+            symbol_id=key,
+            path="src/jobs.cpp",
+            start_line=start,
+            end_line=end,
+            extent_commit="b" if tier == "treesitter" else "a",
+        )
+
+    repo.functions_for_paths.return_value = [
+        definition("first", 1, 3),
+        definition("sibling", 5, 7),
+        definition("old", 24, 24, "scip"),
+    ]
+    repo.symbols_by_name.return_value = [
+        dict(qualified_name="Queue::send", name="send", tier="scip", kind="method", symbol_id="to")
+    ]
+    repo.edges_for_symbols.return_value = []
+    repo.source_chunks_for_span.return_value = [
+        dict(
+            content="void Jobs::run() {\n  return;\n}\n", start_line=1, end_line=3, kind="function"
+        )
+    ]
+    monkeypatch.setattr(verify, "dispatch_boundaries", AsyncMock(return_value={}))
+    claim = CodeVerifyInput(kind="calls", subject="src/jobs.cpp:2", object="Queue::send")
+    (row,) = await verify._resolve_claim_symbol(repo, "o", "n", claim.subject)
+    assert row["symbol_id"] == "first" and row["overload_ids"] == ["old"]
+    out = await verify._verify(claim, repo, "o", "n")
+    assert out.verdict == "not_established" and out.reason == "no_edge_subject_not_compiler_indexed"

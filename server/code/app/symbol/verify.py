@@ -514,8 +514,9 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 complete = complete and len(checked) == len(seeds)
                 mentioned = any(_name_in_body(b, bare) for b in bodies)
                 span_attrs(sp, results=sum(1 for b in bodies if b), stale=not complete)
-            # a parser row of an overload carries its file's compiler ids in `overload_ids`
-            scip_subject = all(str(s.get("tier")) == "scip" or s.get("overload_ids") for s in seeds)
+            # Borrowed overload ids can lead to an edge. They cannot prove
+            # the compiler covered the definition at the requested line.
+            scip_subject = all(s.get("tier") == "scip" for s in seeds)
             if scip_subject and complete and not mentioned:
                 return CodeVerifyOutput(
                     verdict="refuted",

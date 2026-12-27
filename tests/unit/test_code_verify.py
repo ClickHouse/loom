@@ -175,14 +175,14 @@ def test_calls_absence_with_treesitter_only_subject_is_floored(
     assert out.verdict == "not_established" and out.reason == "no_edge_subject_not_compiler_indexed"
     assert "not compiler-indexed" in out.explanation
 
-    # a parser row of an overload walks its file's compiler ids: an edge from one confirms,
-    # and with none the absence is evidence
+    # An edge can confirm a claim about the named overload set. A borrowed
+    # compiler id alone leaves the parser definition unverified.
     repo.symbols["DB::C::h"]["overload_ids"] = ["sC2"]
     repo.callees["sC2"] = [_edge("sC2", "sA", "DB::C::h", "DB::A::f")]
     assert asyncio.run(go()).verdict == "confirmed"
     del repo.callees["sC2"]
     out = asyncio.run(go())
-    assert out.verdict == "refuted" and out.reason == "no_edge_no_mention"
+    assert out.verdict == "not_established" and out.reason == "no_edge_subject_not_compiler_indexed"
 
 
 def test_unused_refuted_by_recorded_caller() -> None:
