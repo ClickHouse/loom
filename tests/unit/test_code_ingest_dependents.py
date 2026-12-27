@@ -2578,6 +2578,32 @@ def test_a_lap_cannot_hold_a_later_steps_lookups(monkeypatch) -> None:
     assert _lap(repo) is None and not asyncio.run(d.read_pending(repo, "o", "n"))[1]["scans"]
 
 
+def test_a_lap_page_with_no_paths_is_not_held(monkeypatch) -> None:
+    """A lap widened at the last path stages an empty page when it wraps. That page moves the
+    lap on, so the leg is not held by it and goes on to read every path before the lap ends."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 5)
+    repo = _Repo()
+    repo.live = ["src/a.cpp", "src/b.cpp", "src/c.cpp"]
+    lap = d.Lap(head=SHA, since=1, after="src/c.cpp", until="src/c.cpp")
+    asyncio.run(d._write_lap(repo, "o", "n", lap))
+    seen, _, ingest_file = _fakes()
+    assert _staged(repo, ingest_file) == 3
+    assert [p for p, _ in seen] == repo.live and _lap(repo) is None
+
+
+def test_a_lap_page_whose_paths_all_fail_is_held(monkeypatch) -> None:
+    """A lap page whose only path fails saves it as a retry and counts as held, as a failing
+    lookup's page does: the leg tries the retry once and stops before the lap's next page."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo()
+    repo.live = ["src/boom.cpp", "src/z.cpp"]
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
+    seen, _, ingest_file = _fakes()
+    assert _staged(repo, ingest_file) == 0
+    assert [p for p, _ in seen] == ["src/boom.cpp", "src/boom.cpp"]
+    assert _lap(repo) == d.Lap(head=SHA, since=_lap(repo).since, after="src/boom.cpp")
+
+
 def test_a_record_the_previous_version_wrote_with_a_checkpoint_drains_its_lookups() -> None:
     """A worker of the previous version leaves a checkpoint (`resume`) beside the lookups it
     saved. A step saves its own lookups beside them and rewrites the record without the
