@@ -666,12 +666,16 @@ async def _go_lane_context(
     wanted = candidate_method_keys(pf, name_table)
     factories = await off_loop(factory_receivers, pf, name_table) if b")." in pf.source else {}
     extra: list[tuple[str, str]] = []
-    if factories:
+    if factories and len(wanted) < 500:
         existing = set(wanted) | verified_method_keys(pf, [])
         extra = list(dict.fromkeys(k for _, k in factories.values() if k not in existing))
     # Verify method paths in the same batch. Never displace or add type evidence.
-    keys = (wanted + extra)[:500]
-    rows = await repo.symbols_by_keys(org, ns, keys) if keys else []
+    extra = extra[: max(0, 500 - len(wanted))]
+    keys = wanted[:500] + extra
+    if extra:
+        rows = await repo.symbols_by_keys(org, ns, keys, independent=extra)
+    else:
+        rows = await repo.symbols_by_keys(org, ns, keys) if keys else []
     verified = verified_method_keys(pf, rows) if factories else set()
     if extra:
         original = set(wanted[:500])

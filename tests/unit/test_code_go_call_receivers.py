@@ -347,7 +347,7 @@ func (p Printer) Next() *Page {{return nil}}
     method = next(s for s in parsed["page.go"].symbols if s.name == "Flush")
 
     class Repo:
-        async def symbols_by_keys(self, org, ns, keys):
+        async def symbols_by_keys(self, org, ns, keys, *, independent=()):
             assert keys == [(method.qualified_name, method.id)]
             return [
                 dict(
@@ -370,6 +370,75 @@ func (p Printer) Next() *Page {{return nil}}
     }
     table["Flush"].append(("extra", "/.print::Page::Flush", "function"))
     assert not factory_receivers(pf, table)
+
+
+async def test_factory_lookup_preserves_a_field_on_the_same_line_as_a_compiler_method(monkeypatch):
+    from server.code.app.index import ingest_edges
+    from server.code.store.index import CodeRepo
+
+    parsed, table, index = _module(
+        {
+            "go.mod": b"module example.com/print",
+            "printer.go": b"""package print
+type Printer struct{}
+func (p Printer) Print(){ p.Next().Flush() }
+func (p Printer) Next() *Page { return &Page{} }
+func (p Printer) Load(r Registry){ r.Flush.Run() }
+func (p Printer) Run(){}
+""",
+            "other.go": b"""package print
+type Page struct{}
+type Detail struct{}
+type Registry struct{Flush Detail};func (Page) Flush(){}
+func (Detail) Run(){}
+""",
+        }
+    )
+
+    async def modules(*args):
+        return index
+
+    monkeypatch.setattr(ingest_edges, "_go_module_index", modules)
+
+    class CH:
+        calls = 0
+
+        async def query_all(self, sql, params):
+            self.calls += 1
+            assert "FROM loom.code_symbols FINAL" in sql
+            keys = {tuple(k) for k in params["keys"]}
+            assert {qn for qn, _ in keys if qn.endswith("::Flush")} == {
+                "/.print::Page::Flush",
+                "/.print::Registry::Flush",
+            }
+            rows = []
+            for s in parsed["other.go"].symbols:
+                if (s.qualified_name, s.id) not in keys:
+                    continue
+                row = dict(
+                    qualified_name=s.qualified_name,
+                    symbol_id=s.id,
+                    name=s.name,
+                    kind=s.kind,
+                    signature=s.signature,
+                    path=s.path,
+                    start_line=s.start_line,
+                    end_line=s.end_line,
+                    tier="treesitter",
+                )
+                rows.append(row)
+                if s.qualified_name == "/.print::Page::Flush":
+                    rows.append({**row, "tier": "scip"})
+            return rows
+
+    pf = parsed["printer.go"]
+    store = CH()
+    ctx = await ingest_edges._go_lane_context(CodeRepo(store), "o", "n", pf, table)
+    assert store.calls == 1
+    edges, _ = extract_edges_and_misses(pf, table, None, None, ctx)
+    assert {(e.to_qualified_name, e.confidence) for e in edges if e.line == 5} == {
+        ("/.print::Detail::Run", 0.9)
+    }
 
 
 @pytest.mark.parametrize(
@@ -523,7 +592,7 @@ func Touch() {}
         async def name_candidates(self, org, ns, names):
             return {name: table[name] for name in names if name in table}
 
-        async def symbols_by_keys(self, org, ns, keys):
+        async def symbols_by_keys(self, org, ns, keys, *, independent=()):
             return [
                 dict(
                     qualified_name=qn,
@@ -649,7 +718,7 @@ func (p Printer) Next() *Page {return nil}
     monkeypatch.setattr(ingest_edges, "_go_module_index", modules)
 
     class Repo:
-        async def symbols_by_keys(self, org, ns, keys):
+        async def symbols_by_keys(self, org, ns, keys, *, independent=()):
             assert keys == [(qn, "wrong")]
             return [
                 dict(
