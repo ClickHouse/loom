@@ -349,10 +349,12 @@ Two request headers change how a call resolves:
   every row that carries per-item content under `"own"` and `false`, the rows the token
   kept or labelled included, since the check of a row's per-item entries admits no
   document there; under `true` they serve each one the check admits. A store warns of a
-  save the answer kept where it does not read it back. The
-  one exception is the Haystack store's get of a document by its URI, which sends neither:
-  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
-  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
+  save the answer kept in another namespace, or under another user than its reads take:
+  under `true` a `memory.get`, `memory.list` or `memory.bulk_get` takes the token's own
+  kept rows under any user (below). The one exception is the Haystack store's get of a
+  document by its URI, which sends neither: `knowledge.get` is an op with a contract, so
+  the SDKs raise when a server a release behind names its `include_per_item` in
+  `ignored_args`. Sent with neither, a
   `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
   among them.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
@@ -427,15 +429,15 @@ That get and that delete look the kept row up alone (`get_by_key`'s `own_kept_on
 a row of the user they name never hides it. The term adds only rows the caller wrote,
 filed under its own person, inside the label scope and the token's read scope, so it
 crosses no tenant or user boundary, and it stores nothing: a build without it reads such
-a row only under the person's user, and a client against it neither reads such a save
-back under another user nor warns of it.
+a row only under the person's user, and a store at `true` against it neither reads such a
+save back under another user nor warns of it.
 
-A `memory.get`, `memory.list` or `memory.bulk_get` that serves a row of a derived shadow
-written by another principal, whose label set carries items or whose label holds a
-person's kept entry, marks its answer `mirrored` as a read of a mirror does
-(`label_scope.foreign_per_item`, `per_item_marks.served`), so a client's session
-protection stops its automatic capture; where no request holds the mark, those rows are
-left out. That rule marks nothing for a principal's own kept or labelled rows; a read at
+A `memory.get`, `memory.list` or `memory.bulk_get`, of the present or of another time,
+that serves a row of a derived shadow written by another principal, whose label set
+carries items or whose label holds a person's kept entry, marks its answer `mirrored` as
+a read of a mirror does (`label_scope.foreign_per_item`, `per_item_marks.served`,
+`past_time.served_answers`), so a client's session protection stops its automatic
+capture; where no request holds the mark, those rows are left out. That rule marks nothing for a principal's own kept or labelled rows; a read at
 `true` that checks their per-item entries against the mirrors that hold their items is
 marked by that check all the same. Each entry of those reads carries its row's `label`,
 as `memory.get` answers it ([labelled outputs](labels.md#labelled-outputs)).

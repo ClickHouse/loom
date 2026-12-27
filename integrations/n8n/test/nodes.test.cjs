@@ -220,12 +220,18 @@ test("a turn kept where the history does not read it is reported, and one kept w
     ["input", "ai_memory", [[{ json: { action: "saveContext" } }]]],
     ["output", "ai_memory", 0, [[{ json: { action: "saveContext", warning: message } }]]],
   ]);
-  // Under another user than the history's, in its namespace, its reads, made on the client's
-  // own, serve its own kept turn whatever user they name.
-  const person = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice@example.com" } } });
+  // Under another user than the history's, in its namespace: below All Readable its reads
+  // take no turn filed under another user, and under All Readable, made on the client's own,
+  // they serve the token's own kept turn whatever user they name.
+  const elsewhere = { kept_in: { namespace: "ns", user_id: "alice@example.com" } };
+  const person = harness({ kept: elsewhere });
   const { response: other } = await new LoomMemory().supplyData.call(person.context(), 0);
   await other.saveContext({ input: "first" }, { output: "one" });
-  assert.deepEqual([person.warnings, person.executionLog], [[], []]);
+  assert.match(person.warnings[0], /^Loom Chat Memory: 1 saved row was kept in namespace 'ns' under user 'alice@/);
+  const all = harness({ kept: elsewhere });
+  const { response: readable } = await new LoomMemory().supplyData.call(all.context({ perItem: "all" }), 0);
+  await readable.saveContext({ input: "first" }, { output: "one" });
+  assert.deepEqual([all.warnings, all.executionLog], [[], []]);
   const here = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice" } } });
   const { response: same } = await new LoomMemory().supplyData.call(here.context(), 0);
   await same.saveContext({ input: "first" }, { output: "one" });

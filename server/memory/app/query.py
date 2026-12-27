@@ -1283,9 +1283,10 @@ async def _bulk_get_at(
         stated_dates_only=input.stated_dates_only,
         widen=False,
     )
+    answers = await past_time.served_answers(input.org, input.namespace, read.answers, instants)
     results: dict[str, MemoryGetOutput] = {}
     served: list[tuple[str, MemoryRow]] = []
-    for key, answer in read.answers.items():
+    for key, answer in answers.items():
         out = past_output(answer, None)
         out._projection = keep
         results[key] = out
@@ -1295,12 +1296,12 @@ async def _bulk_get_at(
         input.org,
         input.namespace,
         input.agent,
-        [(key, row) for key, row in served if read.answers[key].high],
+        [(key, row) for key, row in served if answers[key].high],
     )
     if served:
         _record_read_exposure("memory.bulk_get", input, [key for key, _ in served])
     for key, row in served:
-        note_row(row, high=read.answers[key].high)
+        note_row(row, high=answers[key].high)
     missing = [k for k in input.memory_keys if not results[k].found]
     return MemoryBulkGetOutput(results=results, missing=missing, coverage=read.coverage)
 

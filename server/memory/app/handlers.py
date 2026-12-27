@@ -584,7 +584,7 @@ async def _point_lookup(
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
 
     async def read(
-        who: Any, filters: ReadFilters, op: str, with_kept: OwnKept | None = None
+        who: Any, filters: ReadFilters, op: str, own_kept: OwnKept | None = None
     ) -> MemoryRow | None:
         with traced("ch.query.memory", op=op, memory_key=input.memory_key):
             return await memory_repo.get_by_key(
@@ -595,7 +595,7 @@ async def _point_lookup(
                 strong=strong,
                 include_expired=False,  # an expired fact reads as gone, like search
                 scope=filters,
-                own_kept=with_kept,
+                own_kept=own_kept,
             )
 
     scope = user_scope(identity.user_id) if wide and identity.agent != "*" else None
@@ -953,7 +953,8 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
         instants,
         stated_dates_only=input.stated_dates_only,
     )
-    answer = read.answers[input.memory_key]
+    served = await past_time.served_answers(input.org, input.namespace, read.answers, instants)
+    answer = served[input.memory_key]
     row = answer.row
     if answer.serves_value and row is not None:
         from server.memory.app.query import _record_read_exposure
@@ -1403,8 +1404,8 @@ async def handle_memory_delete(
     # The key's versions under the target and its derived shadow: the caller deletes the
     # one it is served, its own writes included, and the rest go with it unannounced. Over
     # the wire, a caller that reads as a person deletes its own kept row of the key too,
-    # which only an automatic read serves (`_own_kept_row`): the row is that caller's own
-    # write.
+    # which only an automatic read at `true` serves (`_own_kept_row`): the row is that
+    # caller's own write.
     own = writer_actor() or ""
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # A strong read: a delete right after a set must not no-op on a replica lag miss.

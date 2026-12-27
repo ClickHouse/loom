@@ -77,6 +77,7 @@ from server.core.past_time import (
 from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
+from server.memory.app import per_item_marks
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
@@ -327,6 +328,20 @@ class ReadRule:
 KEY_RULE = ReadRule(None, LIVE_STATUSES, expiry_applies=True)
 
 
+def _never(instants: Instants, *gaps: str) -> KeyAnswer:
+    """What a key that never existed answers at `instants`: nothing held, or still
+    pending."""
+    never: Decision[MemoryRow] = decide(
+        [],
+        instants.record_ns,
+        instants.world,
+        served=None,
+        ends_apply=False,
+        settled=instants.settled,
+    )
+    return KeyAnswer(never, dropped=True, gaps=frozenset(gaps))
+
+
 def judge(
     key: KeyId,
     rows: Sequence[MemoryRow],
@@ -350,17 +365,9 @@ def judge(
     so a hidden version never gives its place to the version below it."""
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
-        # As a key that never existed answers: nothing held, or still pending.
-        never: Decision[MemoryRow] = decide(
-            [],
-            instants.record_ns,
-            instants.world,
-            served=None,
-            ends_apply=False,
-            settled=instants.settled,
-        )
-        decision = never if verdict is None else Decision[MemoryRow](verdict)
-        return KeyAnswer(decision, dropped=verdict is None, gaps=frozenset(gaps))
+        if verdict is None:
+            return _never(instants, *gaps)
+        return KeyAnswer(Decision[MemoryRow](verdict), gaps=frozenset(gaps))
 
     if bounds is None and head is None:
         return absent()
@@ -918,6 +925,21 @@ async def read_keys(
         instants, namespace, list(answers.values()), history=history, window=window
     )
     return PastRead(answers, coverage)
+
+
+async def served_answers[K](
+    org: str, namespace: str, answers: Mapping[K, KeyAnswer], instants: Instants
+) -> dict[K, KeyAnswer]:
+    """`answers` of a read of `namespace` at `instants`, once the request's answer is
+    marked when one of them serves another principal's per-item row, as a read of the
+    present marks it (`per_item_marks.served`). Where no request holds the mark, such a key
+    answers as one that never existed."""
+    rows = [row for a in answers.values() if a.found and (row := a.row) is not None]
+    kept = {id(row) for row in await per_item_marks.served(org, namespace, rows)}
+    return {
+        key: a if not a.found or id(a.row) in kept else _never(instants)
+        for key, a in answers.items()
+    }
 
 
 # How a statement of what a namespace can answer for asks for less.

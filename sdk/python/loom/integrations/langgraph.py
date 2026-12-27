@@ -70,8 +70,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import recall_body
-from loom.per_item import warn_kept
+from loom.memory import SENTINEL, recall_body
+from loom.per_item import read_back_user, warn_kept
 from loom.session_protection import automatic_roots
 
 if TYPE_CHECKING:
@@ -513,8 +513,9 @@ class LoomStore(BaseStore):
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))
         answer = await awrite_from_outside(self._agent.memory.set, mk, dict(op.value), **kwargs)
-        # Its reads serve its own kept rows under any user, and its search reads every user.
-        warn_kept(self, answer, self._agent.namespace)
+        # The store reads its rows back under no user.
+        user = read_back_user(self._agent.transport.automatic_per_item, SENTINEL)
+        warn_kept(self, answer, self._agent.namespace, user)
         return None
 
     async def _search(self, op: Any) -> list[Any]:

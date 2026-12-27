@@ -1,6 +1,6 @@
-"""An automatic read of a caller's own rows reads back the rows a write kept for the
-caller's person (`per_item_scope.OwnKept`), filed under the person's user whatever user
-the read names: `memory.get`, `memory.bulk_get` and `memory.list` take them beside the user
+"""An automatic read that checks items reads back the rows a write kept for the caller's
+person (`per_item_scope.OwnKept`), filed under the person's user whatever user the read
+names: `memory.get`, `memory.bulk_get` and `memory.list` take them beside the user
 they name, one row of a key, that user's own first, and a `memory.delete` deletes the
 caller's own kept row of the key with the named user's row, or alone. A delete made in
 process reaches no kept row.
@@ -713,7 +713,7 @@ def test_the_score_list_widens_its_own_user_predicate_alone(unbound_scope: None)
         ["session_id = {sid:String}"],
         None,
     )
-    per_item_scope.bind(per_item_scope.PerItemScope(Items.NONE, Rows.OWN, own_kept=ANA))
+    per_item_scope.bind(per_item_scope.PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_kept=ANA))
     writer, statement, sessions, own_kept = query._score_identity(body, params, shadowed)
     assert writer == plain[0] and sessions == plain[2] and own_kept == ANA
     assert statement == ["agent = {agent:String}", user_sql("-", NS, ANA, {})]
@@ -770,7 +770,7 @@ async def test_the_score_list_answers_one_row_per_key_and_counts_the_keys(
         return list(paged), out.total
 
     assert await listed() == ([("both", "-"), ("plain", "-")], 2)
-    per_item_scope.bind(per_item_scope.PerItemScope(Items.NONE, Rows.OWN, own_kept=ANA))
+    per_item_scope.bind(per_item_scope.PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_kept=ANA))
     assert await listed() == ([("both", "-"), ("kept", "Ana"), ("plain", "-")], 3)
     assert counted == [("both", NS), ("kept", SHADOW), ("plain", NS)]
 

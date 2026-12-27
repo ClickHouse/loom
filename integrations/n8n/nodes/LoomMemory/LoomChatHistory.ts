@@ -45,18 +45,18 @@ export const PROTECTED_MESSAGE =
 
 /**
  * What to report of a save whose answer kept the turn where the history does not read it
- * back (its `withheld.kept_in` names another namespace than `namespace`); undefined when it
- * did not. A turn kept for the token's person under another user is read back: the
- * history's reads are made on the client's own, and serve its own kept rows whatever user
- * they name. The SDK's `keptElsewhere` and `keptMessage` make the same check and say the
- * same, but the published SDK this node bundles does not export them.
+ * back (its `withheld.kept_in` names another namespace than `namespace`, or another user
+ * than `userId` when given); undefined when it did not. The history's reads are made on the
+ * client's own: under All Readable they serve the token's own kept turns whatever user
+ * they name, so it passes no user there. The SDK's `keptElsewhere` and `keptMessage` make
+ * the same check and say the same, but the published SDK this node bundles does not
+ * export them.
  */
-export function keptWarning(answer: unknown, namespace: string): string | undefined {
+export function keptWarning(answer: unknown, namespace: string, userId?: string): string | undefined {
   const withheld = (answer as { withheld?: Withheld } | null | undefined)?.withheld;
   const keptIn = withheld?.kept_in;
-  if (!keptIn || typeof keptIn !== "object" || keptIn.namespace === namespace) {
-    return undefined;
-  }
+  if (!keptIn || typeof keptIn !== "object") return undefined;
+  if (keptIn.namespace === namespace && (userId === undefined || keptIn.user_id === userId)) return undefined;
   const ways = (Array.isArray(withheld.ways_forward) ? withheld.ways_forward : [])
     .filter((way) => way?.route)
     .map((way) => (way.link || way.change ? `${way.route} (${way.link || way.change})` : String(way.route)));
@@ -158,7 +158,8 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
       },
       this.scope,
     );
-    const kept = keptWarning(answer, this.agent.namespace);
+    const user = this.reads.perItem === true ? undefined : (this.scope.userId ?? "-");
+    const kept = keptWarning(answer, this.agent.namespace, user);
     if (kept) this.reads.warn(kept, "saveContext");
   }
 

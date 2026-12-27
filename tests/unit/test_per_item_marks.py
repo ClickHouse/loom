@@ -1,11 +1,13 @@
 """A memory read that serves another principal's per-item row marks its answer `mirrored`,
 as a read of a mirror does, so a client's session protection stops that session's automatic
-reads and saves (`server.memory.app.per_item_marks`).
+reads and saves (`server.memory.app.per_item_marks`), at the present or at another time
+(`past_time.served_answers`).
 
 A defect these fail on: a read that marks nothing for another writer's row whose label
 carries items or a kept entry; one that marks the reader's own kept or labelled row, a
 target row, or a shadow row whose label carries neither; one that serves such a row when
-the answer cannot be marked.
+the answer cannot be marked; a read at another time that skips the rule, or answers such a
+key other than as one that never existed.
 """
 
 from __future__ import annotations
@@ -19,7 +21,10 @@ import pytest
 from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
-from server.memory.app import per_item_marks
+from server.core.past_time import Instants
+from server.memory.app import past_time, per_item_marks
+from server.memory.app.past_time import KeyAnswer
+from server.memory.domain.past_time import Decision
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
@@ -28,6 +33,8 @@ SCOPE = LabelScope(
     targets=(NS,), shadows={SHADOW: (ITEMS, PLAIN)}, per_item={SHADOW: frozenset({ITEMS})}
 )
 ME = "human:ana"
+# A settled record time a read of another time asks about.
+AT = Instants("record", 1_000)
 
 
 def _row(
@@ -100,3 +107,35 @@ async def test_a_read_that_cannot_mark_its_answer_leaves_those_rows_out(
     marks.bag = False
     own, foreign = _row(actor=ME), _row()
     assert await per_item_marks.served(ORG, NS, [own, foreign]) == [own]
+
+
+def _answers(**rows: Any) -> dict[str, KeyAnswer]:
+    """An answer at another time that serves each of `rows` by key, and one that serves
+    none."""
+    out = {key: KeyAnswer(Decision("value", row)) for key, row in rows.items()}
+    return {**out, "gone": KeyAnswer(Decision("no_recorded_assertion"))}
+
+
+@pytest.mark.asyncio
+async def test_a_read_at_another_time_marks_its_answer_as_one_of_the_present(
+    marks: SimpleNamespace,
+) -> None:
+    answers = _answers(own=_row(actor=ME), foreign=_row())
+    assert await past_time.served_answers(ORG, NS, answers, AT) == answers
+    assert marks.marked == 1
+    own = _answers(own=_row(actor=ME))
+    assert await past_time.served_answers(ORG, NS, own, AT) == own
+    assert marks.marked == 1
+
+
+@pytest.mark.asyncio
+async def test_a_read_at_another_time_that_cannot_mark_answers_as_for_a_key_never_held(
+    marks: SimpleNamespace,
+) -> None:
+    marks.bag = False
+    answers = _answers(own=_row(actor=ME), foreign=_row())
+    served = await past_time.served_answers(ORG, NS, answers, AT)
+    assert served["own"] == answers["own"] and served["gone"] == answers["gone"]
+    foreign = served["foreign"]
+    assert (foreign.found, foreign.row, foreign.dropped) == (False, None, True)
+    assert foreign.verdict == "no_recorded_assertion"

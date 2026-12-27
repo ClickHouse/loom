@@ -9,7 +9,8 @@ content, so every setting serves it.
 On a server that requires sign-in, person x reads a mirrored copy whose list names x and z
 and saves through a store. Where person r, whom the list leaves out, reads the namespace,
 the save is kept for x: its answer names x's scope, the store reads it back at `True` alone
-and under another user than the one it is filed under, and r reads it not at all. Where
+and under another user than the one it is filed under, a LangGraph save warns of it below
+`True` alone, and r reads it not at all. Where
 only x and z read the namespace, the save is stored labelled, under the user the store
 names, and read back the same way, and a row z saved after reading the copy is read by
 x's stores at `True`. A read at `True` checks those rows' items against the mirror, so its
@@ -28,6 +29,7 @@ import asyncio
 import json
 import os
 import uuid
+import warnings
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -442,11 +444,21 @@ async def test_the_langgraph_store_reads_back_a_save_kept_or_labelled_for_its_pe
             assert got is listed, (namespace, setting, key)
             return got
 
-        async with _store_agent(world, "x", KEPT, "own", tmp_path / "kept", "langgraph") as a:
-            await LoomStore(a).aput(STORE_NS, "kept-plan", {"note": "partner discount"})
+        # Filed under x's user, read under none: below True the store warns of the save.
+        with pytest.warns(per_item.LoomKeptWriteWarning, match="under user 'x'"):
+            async with _store_agent(world, "x", KEPT, "own", tmp_path / "kept", "langgraph") as a:
+                await LoomStore(a).aput(STORE_NS, "kept-plan", {"note": "partner discount"})
         assert _kept_in(_saved(sent, "memory.set")) == {"namespace": KEPT, "user_id": "x"}
-        # Filed under x's user, read under none: back at True alone.
+        # Back at True alone.
         assert [await holds(KEPT, s, "kept-plan") for s in SETTINGS] == [False, False, True]
+        # At True the store reads its kept saves back under any user, so it warns of none.
+        async with _store_agent(world, "x", KEPT, True, tmp_path / "again", "langgraph") as a:
+            store = LoomStore(a)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", per_item.LoomKeptWriteWarning)
+                await store.aput(STORE_NS, "kept-again", {"note": "partner discount"})
+            assert await store.aget(STORE_NS, "kept-again") is not None
+        assert _kept_in(_saved(sent, "memory.set")) == {"namespace": KEPT, "user_id": "x"}
         await _reads_none(world, "r", KEPT)
         # Deleted at "own", the kept row is gone: the delete reaches it under x's user.
         async with _store_agent(world, "x", KEPT, "own", tmp_path / "d", "langgraph") as a:

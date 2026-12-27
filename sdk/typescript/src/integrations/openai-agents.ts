@@ -21,7 +21,7 @@ import { type AgentInputItem, type FunctionTool, type Session, tool } from "@ope
 import type { Agent, Scope } from "../agent.js";
 import { Capabilities } from "../capabilities.js";
 import { LoomError } from "../errors.js";
-import { warnKept } from "../per-item.js";
+import { readBackUser, warnKept } from "../per-item.js";
 import {
   boundProtection,
   requireAutomaticAllowed,
@@ -247,7 +247,8 @@ export class LoomSession implements Session {
     // Keep one payload and the transport's idempotency key across retries; never fall back to point writes.
     const answer = await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
     await this.requireAllowed();
-    warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log);
+    const { automaticPerItem, log } = this.agent.client.transport;
+    warnKept(this, answer, this.agent.namespace, log, readBackUser(automaticPerItem, this.userId ?? "-"));
   }
 
   async popItem(): Promise<AgentInputItem | undefined> {

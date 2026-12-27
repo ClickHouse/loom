@@ -328,9 +328,7 @@ async def _get_by_key(
         identity_clause = f"AND agent = {{agent:String}}{user} AND session_id = {{sid:String}}"
         # A key may hold a head under the namespace and one under a shadow it reads: one
         # is picked as the wildcard read picks it, and as the Postgres authority does.
-        shadowed = user_in_where or label_scope.reads_shadows(
-            label, [identity.namespace], table="loom.memory"
-        )
+        shadowed = label_scope.reads_shadows(label, [identity.namespace], table="loom.memory")
         order_clause = f"ORDER BY {first}{WILDCARD_KEY_ORDER}" if shadowed else ""
     identity_clause += scope_and(scope, params)
     # The sort key goes in PREWHERE, applied per
@@ -2286,7 +2284,6 @@ def _keys_locate(
     pick_clause = (
         f"ORDER BY memory_key ASC, {first}{WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
         if not (agent_clause and user_clause and session_clause)
-        or first
         or label_scope.reads_shadows(label, [identity.namespace], table="loom.memory")
         else ""
     )
