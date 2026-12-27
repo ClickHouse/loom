@@ -119,6 +119,14 @@ DECISION_PURGE_TABLES: Final = {
     "loom.memory_chunk_vectors_staging": (
         "the same purge rebuild drops a build's staging copies before it fills them again"
     ),
+    "loom.memory_ivf": (
+        "the same purge request: the ivf build stops serving the scope's clusters, deletes"
+        " its centroids and begins again, and its fill deletes the rows of dead versions"
+    ),
+    "loom.memory_chunk_ivf": (
+        "the chunk purge request, as loom.memory_ivf: the ivf build begins again and its"
+        " fill deletes the rows of dead chunks"
+    ),
     "loom.memory_records": "the extractor identity's records of the keys",
     "loom.memory_record_versions": "the same, every version",
     "loom.memory_record_fields": "by the record ids read first",

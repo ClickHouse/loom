@@ -1,6 +1,8 @@
 """Build, verify and drop the memory vector index and the memory chunk index of each
-namespace whose method is `hnsw`. A pass with no such namespace and none left to drop
-is two reads of the state table, one for each index."""
+namespace whose method is `hnsw`, and fill, cluster and keep the memory coded copies of
+each one whose method is `ivf`. A pass with no such namespace and none left to drop is
+two reads of the state table, one for each index, and hourly a read of the namespaces
+each copy holds."""
 
 from server.core.ch import set_query_tag
 from server.core.vectors.index.build import MAX_PASS_SECONDS as MAX_PASS_SECONDS

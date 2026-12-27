@@ -5,9 +5,10 @@
 // tests/integration/test_session_save.py runs it and reads what was saved.
 //
 //   node save-session.mjs --server <url> --org <org> --namespace <ns>
-//     --scenario save|review|off|verbatim --report <file>
+//     --scenario save|review|off|verbatim [--peritem <value>] --report <file>
 //
-// LOOM_API_KEY holds the token. The checkout is on feat/save and its
+// LOOM_API_KEY holds the token; with `--peritem` the hooks run with
+// LOOM_AUTOMATIC_PER_ITEM set to it. The checkout is on feat/save and its
 // transcript holds 3 prompts and 3 replies, one of them a decision. Scenario
 // `save` types `loom: save`, waits up to 150 s for the save's outcome in the
 // session's notices file, searches as another session on the branch would for
@@ -20,7 +21,8 @@
 // first search that served a key the save kept started (null when none did),
 // outputs: {save, next}, or {save, again} for `verbatim`: the hook's parsed
 // stdout, notices: the notices file's events, requests: [{at_ms, answered_ms,
-// path, headers, body}] for the memory and brief posts}.
+// path, headers, body, answer}] for the memory and brief posts, `answer` the
+// server's JSON answer (null for none)}.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -38,7 +40,8 @@ const CC = fileURLToPath(new URL("../..", import.meta.url));
 const ORIGIN = "https://github.com/loom-e2e/save.git";
 const SCENARIOS = ["save", "review", "off", "verbatim"];
 const USAGE =
-  "usage: save-session.mjs --server <url> --org <org> --namespace <ns> --scenario save|review|off|verbatim --report <file>";
+  "usage: save-session.mjs --server <url> --org <org> --namespace <ns> --scenario save|review|off|verbatim " +
+  "[--peritem <value>] --report <file>";
 // The posts a test reads back; every other request is forwarded and not kept.
 const KEPT_OPS = new Set(["/v1/memory.set_from_messages", "/v1/memory.set", "/v1/session.brief_save"]);
 // The sentence scenario `verbatim` keeps as written.
@@ -72,6 +75,15 @@ function parseArgs(argv) {
   return out;
 }
 
+/** The JSON `bytes` hold; null for none. */
+function jsonOf(bytes) {
+  try {
+    return JSON.parse(bytes.toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** Forwards each request to `target` unchanged and keeps the memory and brief posts. */
 async function recorder(target) {
   const requests = [];
@@ -94,8 +106,10 @@ async function recorder(target) {
           headers,
           body: ["GET", "HEAD"].includes(req.method) ? undefined : body,
         });
+        const answer = Buffer.from(await r.arrayBuffer());
+        if (kept) kept.answer = jsonOf(answer);
         res.writeHead(r.status, { "content-type": r.headers.get("content-type") || "application/json" });
-        res.end(Buffer.from(await r.arrayBuffer()));
+        res.end(answer);
       } catch {
         res.writeHead(502);
         res.end();
@@ -197,6 +211,7 @@ async function main() {
     LOOM_AUTO_SIGNUP: "off",
     LOOM_HOOK_TIMEOUT_MS: "5000",
     LOOM_CAPTURE_REVIEW: opts.scenario === "review" ? "on" : "off",
+    ...(opts.peritem ? { LOOM_AUTOMATIC_PER_ITEM: opts.peritem } : {}),
     CLAUDE_PLUGIN_ROOT: CC,
     CLAUDE_PLUGIN_OPTION_SERVER_URL: `${rec.url}/mcp?toolset=coding&schema_profile=plugin`,
   });

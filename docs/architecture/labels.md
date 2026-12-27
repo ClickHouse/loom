@@ -2255,8 +2255,9 @@ is whole while its items still give its id at the generation it was stored under
 (`labels.whole_item_sets`): a set that an erasure of a mirror emptied or cut short, or
 that holds the retired row a whole purge adds, lost items, and no set holds them beside
 the write's, so the write is refused 409 `reason: "items_gone"`; a stored set that cannot
-be read refuses it 503. A question's rows carry no line: a write that would store one on a
-question is refused 422, and a reassign posts its replacement with no line.
+be read refuses it 503. A question's line is written by `question.ask` and
+`question.answer` alone (below): a task write that would store one on a question is
+refused 422, and a reassign posts its replacement with no line.
 
 The other task texts are stored with no line of their own: the title and brief of
 `task.create` and `task.update`, the constraints of `task.accept`, the notes of
@@ -2359,6 +2360,88 @@ authority `pg:loom.tasks` also counts the events kept for the user that the outb
 not sent, for which `pg_tasks.delete` waits the insert bound, so that `tasks.delete`
 blanks them in `loom.task_events`. A line withheld for a bot's or a token's writer
 identity names no person, and goes with its namespace.
+
+### Questions
+
+`question.ask` and `question.answer` store lines too (`stores_lines`), settled for the
+readers of the namespace that owns the question's inbox. That namespace's readers are the
+question's addressees: `to` names a question inbox, never a person, and every reader of
+the inbox's owner namespace is served the question and every writer there may answer it,
+whoever the run's person is. The ask is settled by the table above with those people as
+the target's readers, so a person's question that its items would hide from one of them
+is kept unless it asks for `labelled`, and a labelled one reaches those of them its items
+admit.
+
+- **Asking.** A question asked after a per-item read takes the ask's line. A kept
+  question also names its `readers` (a third column, `Array(String)` in ClickHouse and
+  `text[]` in Postgres): its person and the token subject that asked it, spelled
+  `sub:<subject>` (`per_item.poster_reader`). A row or event whose `readers` is set is
+  served, listed and counted only to a request whose identities it names: the identities
+  it holds a kept line by (`labels.line_holders`) and its token subject
+  (`per_item.identities`). A labelled question names no reader and is left out by its
+  items, as a labelled line is. A question is for a person to read, so the ask settles
+  its line with `for_person`: a withheld outcome, which a writer with no person reaches
+  past `write_label_max_items` and only that writer's own identity would read, is refused
+  422 `per_item_label_over_limit`, `cause: label_limit`, before anything is stored. Every
+  event of a question carries the question's readers, and an event with no line of its own
+  takes the question's.
+- **Answering.** An answer that carries items, the question's or the answerer's own,
+  records no decision, since a decision carries no line. Its words meet the blacklist of
+  the question's namespace first, as a decision's do, and it closes the question with its
+  choice, text and note in the outcome (`questions.HELD_OUTCOME_KEYS`). The row keeps its
+  line and readers, so the question, and its `done` event, stay served to every reader
+  they were: a kept question's row takes the items of an answer kept for its own holder,
+  whose readers read it whole. Any other answer whose line is not the row's, kept for
+  another identity or carrying items the question does not, names its item set in the
+  outcome (`answer_set`) and, when kept, that identity (`kept_for`). A reader that holds
+  no line by the identity it is kept for (`labels.holds_line`: one that does not act for
+  the answerer), or whose check refuses `answer_set`, reads the outcome as
+  `{"answered_privately": true}` (`per_item.question_outcome`, with the sets
+  `per_item.admitted_answers` admits), and the poll's answer as `answered_privately` with
+  no choice, text, note or time; a reader it serves reads the outcome without
+  `answer_set`, and the rollback check matches `answer_set`. An answer that carries no
+  item records its decision as before. An answer that drew on no item of the answerer's
+  keeps the question's line, and answers `withheld` for it as a task line write over a
+  stored line does (`per_item.line_answer`): `kept_in` for a holder answering their own
+  kept question. `question.answer` takes `dry_run`
+  (hidden on MCP), which answers `withheld` and stores nothing; the dashboard's answer
+  dialog sends it once when it opens. A task read answers `kept_for_you` on a task whose
+  line is kept for the caller, so the Tasks page and `loom questions` say where a kept
+  question is kept.
+- **Reads.** Every question statement that serves or counts questions
+  (`server/tasks/store/questions.py` and its Postgres twins) leaves out the rows whose
+  readers leave the caller out, in the statement (`LeftOut.readers`). The one exception is
+  the sixth-question limit's read (`open_for_run`), which counts every open question of
+  the run; its refusal names only those the caller is served. `task.counts`' question
+  counts first read the item sets of the open labelled questions (`question_line_sets`)
+  and bind those the caller's check refuses (`LeftOut.sets`, or `every` past
+  `LINE_SETS_MAX`), so each group stays one row. The run board's open questions are
+  grouped by item set (`line_set`; a run holds at most six), and `per_item.counted_groups`
+  drops the refused sets. The worklist lists through `per_item.listed`. The inbox counts
+  subtract the hidden rows with the refused labelled lines, and a webhook notice drops
+  every event that names readers.
+- **Served text.** A question's title and brief are its line's text: a read that serves
+  them (`task.get`, `task.list`, a run's questions) notes the row's item set
+  (`per_item.task_text`, `per_item.note_read`), so the reader's later writes carry its
+  items. An answer served whole notes the set it names (`answer_set`), or the row's, whose
+  line it is held under (`per_item.question_outcome`), on every path that serves it: a
+  task read, the asker's poll, a retry of the ask's key and a run's questions. The
+  worklist names no question text, and notes nothing.
+- **Retries.** Only the call that stores a question or an answer answers `withheld`,
+  `withheld_from_readers` and `applied`; the stored row does not keep the outcome's
+  reason, ways forward or items, so a retry of the ask's idempotency key and a poll answer
+  the question as stored.
+- **Erasure.** `readers` names a kept question's person, and a user erasure deletes every
+  version of a question whose readers name the user, as it deletes one addressed to them
+  or posted by their token (`predicates.QUESTION_PEOPLE` and its Postgres twin): a
+  personal agent's question kept for its person goes with that person. Its events, whose
+  `readers` name the person too, go with the user's own events
+  (`predicates.TASK_EVENT_PEOPLE`). An answer kept for its answerer on another's
+  question names them only in the answered version's `kept_for`
+  (`predicates.QUESTION_KEPT_FOR`): the step blanks it in place, as it blanks a line kept
+  for the user, and the outcome becomes `{"answered_privately": true}`, which every
+  reader but the answerer read before. The question stays answered and served to its
+  asker, and the census counts the answers it has not blanked yet.
 
 ## One current version per key
 

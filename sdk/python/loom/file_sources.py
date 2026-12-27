@@ -633,7 +633,12 @@ class SourceCatalog:
             target = _DEFINITION_TARGET.match(query)
             if len(definition) != 1 or target is None:
                 return False
-            names.add(target[1] or target[2])
+            name = target[1] or target[2]
+            if definition[0].lower().startswith("implement") and self.catalog._contract_at(
+                winner.path, name
+            ):
+                return False
+            names.add(name)
         for name in names:
             rows = self.catalog._matches(name)
             if (definition and not rows) or any(d.path != winner.path for d in rows):

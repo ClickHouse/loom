@@ -117,7 +117,7 @@ Copy a procedure from a namespace the caller can read into the request namespace
 | `name` | `str` | Name of the new procedure (`new_name` or the source's). |
 | `steps` | `list[str]` | The copied steps. |
 | `forked_from` | `dict[str, Any]` | Lineage: source org, namespace, key, revision, digest, template flag, run stats, who forked it, why, and when. |
-| `source_class` | `str` | Provenance class of the source's memory row, which the name and steps were copied from: asserted \| extracted \| observed \| derived \| imported \| external, and `imported` for a row that stores none or one this build does not know. |
+| `source_class` | `str` | Provenance class of the name and steps: `imported`, or `external` for a source read as `external`, for a copy into another namespace than its source's; inside one namespace the class of the source's memory row. |
 
 ## `procedure.list`
 
@@ -181,9 +181,9 @@ Where am I in this procedure, and what comes next?
 | `status` | `Literal['template', 'exercised', 'authored', 'candidate', 'quarantined']` | `template`, `exercised`, `authored`, `candidate` or `quarantined`. |
 | `matched` | `bool` | True when `at` (or the last of `recent_path`) names a node of the graph. |
 | `active` | `dict[str, Any] \| None` | The node the agent is at; `None` when not matched. |
-| `hops` | `list[list[dict[str, Any]]]` | hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted). |
-| `entry_nodes` | `list[str]` | When not matched: node ids with no incoming edge, where the procedure starts. |
-| `dominant_next` | `list[str]` | Next node ids along the proven path from the active node. |
+| `hops` | `list[list[dict[str, Any]]]` | hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted); at most 1024 transitions in all, the first of a stored graph that holds more. |
+| `entry_nodes` | `list[str]` | When not matched: node ids with no incoming edge, where the procedure starts; at most 256, the first of a stored graph that holds more. |
+| `dominant_next` | `list[str]` | Next node ids along the proven path from the active node; at most 256, the first of a stored graph that holds more. |
 | `revisits` | `dict[str, int]` | Trajectory window: visits per node in this run, whether the active node is being revisited, and the untaken exits from it. |
 | `looping` | `bool` | True when the active node already appears earlier in `recent_path`. |
 | `exits` | `list[str]` | When looping: node ids reachable from the active node not yet visited in this run; empty otherwise. |

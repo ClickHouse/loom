@@ -6,8 +6,8 @@ names its model and width, a document written after its index insert failed, an 
 insert that builds its graph inside the write, an index row for a tombstone, an unserved
 status, an excluded type, a stub, another model or width, or a row the publication
 refused, an index insert that spans more than 100 partitions, an index turned on by a
-state nobody could read or by a method row with no build row, a state statement while
-the index is turned off, an index row that does not carry its source row's `created_at`,
+state nobody could read or by a method row with no build row, an index row or a second
+state statement while the index is turned off, a copy row it leaves out, an index row that does not carry its source row's `created_at`,
 an index insert that follows a state older than the wait for the publication's
 locks, and a key row written while a process below the key leg's migration is live,
 or of a key vector of another width.
@@ -299,12 +299,24 @@ async def test_an_unreadable_state_or_no_build_row_writes_no_index_row(install: 
     assert ch.inserts() == ["loom.memory_embeddings"]
 
 
-async def test_the_index_turned_off_sends_no_state_statement(install: Any) -> None:
+async def test_the_index_turned_off_writes_no_index_row_and_keeps_the_copies(
+    install: Any,
+) -> None:
+    """With every index turned off for the deployment a write sends no index row, and
+    reads the org's state once, for the copies alone: a namespace whose memory method is
+    `ivf` still takes its copy rows first. No read serves the copy meanwhile, and once
+    the indexes are on again its clusters hold the memories written while they were
+    off."""
     ch = install(_CH(_state()), off=True)
     await inserts.insert_embedding_rows([_row()], ch=ch)
     assert ch.inserts() == ["loom.memory_embeddings"]
-    assert not any(S.state == sql for _, sql, _ in ch.calls)
-    assert not any("memory_vector_state" in sql for _, sql, _ in ch.calls)
+    assert [sql for _, sql, _ in ch.calls if "memory_vector_state" in sql] == [S.state]
+
+    clustered = [{"namespace": "n", "slot": vi.METHOD, "value": vi.IVF, "detail": "{}"}]
+    ch = install(_CH(clustered), off=True)
+    await inserts.insert_embedding_rows([_row()], ch=ch)
+    assert ch.inserts() == ["loom.memory_ivf", "loom.memory_embeddings"]
+    assert [r["cid"] for r in ch.rows("loom.memory_ivf")] == [0]
 
 
 async def test_a_promoted_copy_gets_its_index_row_first(

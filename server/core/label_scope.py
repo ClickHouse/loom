@@ -95,6 +95,10 @@ PER_ITEM_WRITE_MIGRATION: Final = 463
 # an item once every live build serves a kept line's placeholder and leaves out a refused
 # one.
 LINE_PER_ITEM_MIGRATION: Final = 466
+# The migration that gives task rows and events their readers
+# (schemas/migrations/468_question_readers.sql): a question, or its answer, carries an item
+# once every live build reads a question's line and readers.
+QUESTION_READERS_MIGRATION: Final = 468
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -1923,6 +1927,10 @@ _INDEX_COPY = (
     "a graph index copy of base rows: each candidate is read again on its base row, whose "
     "read applies the label condition, and no shadow is indexed"
 )
+_CLUSTERED_COPY = (
+    "a coded copy of base rows that a clustered read proposes keys from: each candidate is "
+    "read again on its base row, whose read applies the label condition"
+)
 _DERIVED_FROM_ITEM = (
     "derived from the items it points at or describes; a reader is checked on those items"
 )
@@ -2017,6 +2025,8 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         "loom.memory_chunk_vectors": _INDEX_COPY,
         "loom.memory_chunk_vectors_staging": _INDEX_COPY,
+        "loom.memory_ivf": _CLUSTERED_COPY,
+        "loom.memory_chunk_ivf": _CLUSTERED_COPY,
         "loom.vector_centroids": (
             "the cluster centres a vector read routes a query by, each the mean of a cluster "
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
