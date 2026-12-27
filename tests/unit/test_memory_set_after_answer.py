@@ -1719,7 +1719,7 @@ _TUESDAY = "Deploys happen on Tuesday"
     ],
     ids=["unchanged", "entities", "invalid_at", "run_id", "attestation", "label_set"],
 )
-def test_a_restatement_keeps_the_heads_document_only_if_every_column_it_copies_is_kept(
+def test_a_restatement_keeps_the_heads_document_only_if_no_other_copied_column_changes(
     change: dict[str, Any],
 ) -> None:
     """Fails when a restatement that changes a column the head's document copies (its

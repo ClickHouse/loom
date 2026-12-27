@@ -261,9 +261,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     An ordinary write whose call does not wait (a call over MCP does), a new key or under
     ClickHouse alone a key's next value, runs this phase after its answer, once its search
     document is stored, against the rows stored before it and pinned rows, and lands the
-    verdict on its stored row (`memory/app/set_after_answer.py`; which writes, in [a verdict
-    reached after the
-    answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+    verdict on its stored row (`memory/app/set_after_answer.py`; which writes, in
+    [a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
     No verdict on the write calls an LLM. With the conflict resolver on, the peer read
     reaches down to `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` (0.60), and a write
