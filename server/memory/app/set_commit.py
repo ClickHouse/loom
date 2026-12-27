@@ -72,6 +72,7 @@ from server.memory.domain.conflicts import (
 )
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
@@ -889,7 +890,6 @@ async def _land_plain_clickhouse(
     inserts the `stub` of that document right after it, as a write that waits inserts the
     document itself, and the fence lifts the stub with the row."""
     import server.memory.store as memory_repo
-    from server.memory.domain.memory_types import is_embedded
     from server.observability.otel import traced
 
     memory_row = w.memory_row
@@ -941,7 +941,8 @@ async def _insert_stub(stub: dict[str, Any], ch: Any) -> None:
     """Insert the stub of a row's search document. Never raises: the row is stored, and a
     search serves the value it replaced until its document is in. When the process stops
     first, the worker's walk passes over the key, which holds a document, and its scan of
-    recent memories takes it only while the key's first write is inside its window."""
+    recent memories takes it only when the row was written within the scan's window less the
+    orphan grace of the key's first write."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 

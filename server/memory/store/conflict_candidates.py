@@ -43,8 +43,8 @@ def written_before(params: Mapping[str, Any]) -> str:
     `before_version` in `params`) to pinned rows and rows whose value was written before
     that row's, by `updated_at` (which a verdict's mark keeps), then `version`: of two close
     writes that both answer before their verdict, the later judges the earlier and not the
-    reverse. A lock, label, demotion or reopen moves `updated_at` too, so a row one of them
-    touched after that second is left out. '' for any other check."""
+    reverse. Any other later write of a row (a lock, a label, an unpin) moves `updated_at`
+    too, so a row written that way after that second is left out. '' for any other check."""
     if "before_version" not in params:
         return ""
     return (

@@ -326,13 +326,13 @@ the rows that restate the value it replaced; a later write close to it is judged
 After a hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes
 it once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default);
 until then `memory.get` reads it and `memory.search` does not find it. A write over a key's
-live value whose stub was not stored is the exception: the worker takes it only while its
-key's first write is within `LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` (900 by default);
-otherwise its replaced value serves until the key is written again or `memory.reindex` runs
-with `force`. A write over a key's live value holds its stub from the worker for as long, so
-the worker does not embed the row beside its step, and a step that fails or is cancelled
-ends the hold. A failed step records a `set.verdict` drop (`step_failed`), and one cancelled
-at shutdown records one too (`cancelled`) ([ingest
+live value holds its stub from the worker for as long, so the worker does not embed the row
+beside its step, and a step that fails or is cancelled ends the hold. One whose stub was not
+stored is the exception: the worker takes it only when it was written less than
+`LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` minus that grace (300 s by default) after its
+key's first write; otherwise its replaced value serves until the key is written again or
+`memory.reindex` runs with `force`. A failed step records a `set.verdict` drop
+(`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
 drops](../../operations/maintenance.md#memory-ingest-drops)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
@@ -340,15 +340,16 @@ writes that both answer before their verdict, on any Loom process, the later is 
 against the earlier once the earlier's search document is stored, which its write does right
 after its embed, and the earlier is never judged against the later. A row counts as stored
 when its value was written, so a revision of a key is later than a row written before it,
-however long ago its key was first written. A lock, a label, a demotion or a reopen dates a
-row too, so a row one of them touched in a later second than the write, before its check, is
-left out of that check. When the earlier's embed ends after the later's check, neither flags
-the other, as with two writes sent at once, and `memory.consolidate` finds the pair as it
-finds other near-duplicates ([duplicates](#duplicates)). A write that waits for its verdict
-is judged against the search documents stored when its check runs, those of later writes
-that answered first included. A write never retires the row that retired its own since its
-check, nor is marked a duplicate of a row marked a duplicate of it, so two writes that each
-refine or duplicate the other leave one of them served.
+however long ago its key was first written. Any later write of a row but a verdict's status
+mark (a lock, a label, a demotion, an unpin, a reopen) dates it too, so a row written that
+way in a later second than the write, before its check, is left out of that check. When the
+earlier's embed ends after the later's check, neither flags the other, as with two writes
+sent at once, and `memory.consolidate` finds the pair as it finds other near-duplicates
+([duplicates](#duplicates)). A write that waits for its verdict is judged against the search
+documents stored when its check runs, those of later writes that answered first included. A
+write never retires the row that retired its own since its check, nor is marked a duplicate
+of a row marked a duplicate of it, so two writes that each refine or duplicate the other
+leave one of them served.
 
 ### Namespace conflict policy
 
