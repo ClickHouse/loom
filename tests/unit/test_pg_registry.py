@@ -114,7 +114,7 @@ def test_the_per_person_indexes_hold_what_the_reads_compare() -> None:
     def address(column: str) -> str:
         return pg_registry.index_key(pg_registry.folded(f"replace({column}, U&'\\212A', 'k')"))
 
-    sql = " ".join((MIGRATION.parent / "183_namespaces_address_indexes.sql").read_text().split())
+    sql = " ".join((MIGRATION.parent / "185_namespaces_address_indexes.sql").read_text().split())
     for column in ("owner_email", "contact_email"):
         assert f"ON loom.namespaces (org, {address(column)});" in sql
         assert address(f"n.{column}") in grant_cache._pg_read_sql()

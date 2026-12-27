@@ -2460,7 +2460,7 @@ the expression the reads compare (`folded`: ASCII letters folded alone, as Click
 ClickHouse-only matches exactly (`exactly`); `owner_email` and `contact_email` within an org
 in the form the grant map compares with an alias, ASCII letters folded and the Kelvin sign
 read as the `k` that `str.lower()` lowers it to, for its check of who else holds the alias
-(`schemas/pg_migrations/183_namespaces_address_indexes.sql`); and a GIN index over the
+(`schemas/pg_migrations/185_namespaces_address_indexes.sql`); and a GIN index over the
 released spellings of the rows that keep one. Erasure deletes the org's replay answers in
 Postgres `idempotency` (its `idempotency_revisions` rows cascading) and sets the org's
 `idempotency_fences` row, as `server/erasure/store/steps_pg.py` does today: by org, since
