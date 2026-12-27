@@ -46,8 +46,9 @@ against a local git origin, a stub gh, the CLI from this repository and a stub L
    - `ONTOLOGY_PRUNE: "true"` to retire the terms the file drops (off by default). The
      file's `scope` must then name `LOOM_NAMESPACE`: Loom refuses to prune a file exported
      from another namespace, and the jobs send no retarget, which would retire every term
-     the file does not list. Once an apply records a commit, every plan and apply of such a
-     file fails until its `scope` is set.
+     the file does not list. Once an apply records a commit, a plan or apply of such a file
+     fails as soon as Loom holds a term the file does not list that a prune would change
+     (one the file dropped, or one added in Loom), until its `scope` is set.
 3. Add the repository variable `LOOM_BASE_URL`, the server (the jobs refuse to run without
    it). A repository holds one copy of the template, so one vocabulary file: a second copy
    would share the apply's concurrency group `ontology-apply`, the plan comment and the
@@ -120,8 +121,8 @@ The plan is one comment, edited at each run, and the job summary:
   version that records no commit (an apply run with `--source` and no `--commit`), with a
   recorded commit this repository's history lacks, after a rewritten branch, and with a
   file whose `scope` names another namespace, whose base Loom ignores. With
-  `ONTOLOGY_PRUNE` on, Loom also refuses to prune that file, and the comment says to set
-  its `scope` to `LOOM_NAMESPACE` or set `ONTOLOGY_PRUNE` to false.
+  `ONTOLOGY_PRUNE` on, Loom also refuses each term that file's prune would change, and the
+  comment says to set its `scope` to `LOOM_NAMESPACE` or set `ONTOLOGY_PRUNE` to false.
 - One row per term the merge changes, refuses or leaves to Loom (same terms are counted),
   with each field's base, Loom and file values and what applying it does. Conflicts and
   refused terms come first. The comment holds at most 100 rows; the summary holds every

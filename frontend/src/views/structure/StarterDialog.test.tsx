@@ -114,10 +114,10 @@ const entry = (name: string, source = ""): OntologyEntry =>
 function show(applyReason: string | null = null, entries: OntologyEntry[] = []) {
   const onApplied = vi.fn();
   const onClose = vi.fn();
-  const view = render(
+  render(
     <StarterDialog scope={scope} entries={entries} applyReason={applyReason} onApplied={onApplied} onClose={onClose} />,
   );
-  return { onApplied, onClose, view };
+  return { onApplied, onClose };
 }
 
 async function pick(label: RegExp) {
@@ -140,7 +140,7 @@ describe("StarterDialog", () => {
         first_types: "billing has no entity types yet: after this, extraction types entities and steers verbs.",
       }),
     );
-    const { view } = show();
+    show();
     const option = await screen.findByRole("radio", {
       name: "Engineering: services, libraries, APIs, datastores, teams, incidents and decisions, with ownership and dependencies (4 terms)",
     });
@@ -151,7 +151,7 @@ describe("StarterDialog", () => {
     expect(planOntology).toHaveBeenCalledWith(scope, { starter: "engineering@1", status: "accepted" });
     expect(screen.getByText(/^billing has no entity types yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add 1 term" })).toBeInTheDocument();
-    expect(await axeViolations(view.container)).toEqual([]);
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
   });
 
   // Fails when a refused term is ticked, so the primary is held back, or is sent in `only`.
@@ -193,14 +193,14 @@ describe("StarterDialog", () => {
   it("applies the Refused chip and focuses the first refused row from the footer", async () => {
     vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
     vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add"), REFUSED]));
-    const { view } = show();
+    show();
     await pick(/^Engineering/);
     await userEvent.click(screen.getByRole("button", { name: "1 refused: show it" }));
     expect(screen.getByRole("button", { name: /^Refused,/ })).toHaveAttribute("aria-pressed", "true");
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["entity_type/incident"]);
     await waitFor(() => expect(rows[0]).toHaveFocus());
-    expect(await axeViolations(view.container)).toEqual([]);
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
   });
 
   it("plans again when Add as changes and says so after a pending apply", async () => {

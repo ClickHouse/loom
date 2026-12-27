@@ -482,17 +482,20 @@ def test_a_prune_refused_for_the_file_s_scope_says_what_to_change(
     assert render.apply_tail(answer) == [
         "Nothing was written: the next run plans this commit's changes again."
     ]
-    # a term the file lists and Loom refuses is still fixed in the file
+    # a term the file lists and Loom refuses is still fixed in the file, the pruned one not
     listed = plan_row(
         "outage", "refused", refusal={"reason": "alias_taken", "field": "aliases", "text": "x"}
     )
     answer["rows"].append(listed)
     assert render.apply_tail(answer)[-1] == (
-        "Fix each refused term in `ontology.yaml` and push again."
+        "Fix each refused term that `ontology.yaml` lists and push again."
     )
-    # with no such refusal, no word of it
+    # with no such refusal, no word of it, and every refused term is fixed in the file
     answer["rows"] = [listed]
     assert render.report("plan", answer, applied_file(), "", NOW).tail == []
+    assert render.apply_tail(answer)[-1] == (
+        "Fix each refused term in `ontology.yaml` and push again."
+    )
 
 
 def test_resolution_lines_print_whole_and_paste_back() -> None:

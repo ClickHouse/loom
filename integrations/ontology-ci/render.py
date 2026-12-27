@@ -585,9 +585,15 @@ def apply_tail(answer: Mapping[str, Any]) -> list[str]:
             "conflict.",
         ]
     tail += [UNNAMED.format(name=code(r.get("name"))) for r, ref in conflicts if ref is None]
-    if any(r.get("action") == "refused" and not scope_refused(r) for r in rows):
+    refused = [r for r in rows if r.get("action") == "refused"]
+    if any(not scope_refused(r) for r in refused):
         path = code(os.environ.get("ONTOLOGY_PATH", ""))
-        tail.append(f"Fix each refused term in {path} and push again.")
+        # Beside a scope refusal the table's refused terms include pruned ones the file
+        # does not list, which SCOPE_PRUNE says how to fix.
+        if any(scope_refused(r) for r in refused):
+            tail.append(f"Fix each refused term that {path} lists and push again.")
+        else:
+            tail.append(f"Fix each refused term in {path} and push again.")
     return tail
 
 

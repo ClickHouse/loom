@@ -27,6 +27,7 @@ import {
   blockers,
   type Choices,
   chosen,
+  focusFirstRow,
   planSummary,
   reviewable,
   showRows,
@@ -235,10 +236,7 @@ export function ApplyFileDialog({
         setStatus(planSummary(now));
         setChangedSince(moved.length);
         setFilter(null);
-        if (moved.length > 0)
-          requestAnimationFrame(() =>
-            document.querySelector<HTMLElement>(`[data-conflict="${termKey(moved[0])}"] [role="radio"]`)?.focus(),
-          );
+        if (moved.length > 0) focusFirstRow(moved);
         return;
       }
       setApplyError(err);

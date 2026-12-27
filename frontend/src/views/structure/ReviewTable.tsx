@@ -130,14 +130,22 @@ export function typesAfter(plan: OntologyPlan, choices: Choices): number | null 
 export const addsType = (plan: OntologyPlan, choices: Choices) =>
   plan.rows.some((r) => writes(r, choices) && r.type_delta === 1);
 
-/** What a footer's "show it" button does: the chip of `action`, then, once the filtered
- *  table is drawn, the focus on the first of `rows`: its conflict choice, else the row. */
-export function showRows(onFilter: (next: PlanAction) => void, action: PlanAction, rows: readonly PlanRow[]) {
-  onFilter(action);
+/** Once the table is drawn, the focus on the first of `rows`: its conflict choice, else the
+ *  row. The row is matched on its key, not with a selector, which a term name holding a
+ *  double quote would break. */
+export function focusFirstRow(rows: readonly PlanRow[]) {
+  const key = termKey(rows[0]);
   requestAnimationFrame(() => {
-    const row = document.querySelector<HTMLElement>(`[data-row="${termKey(rows[0])}"]`);
+    const row = [...document.querySelectorAll<HTMLElement>("[data-row]")].find((el) => el.dataset.row === key);
     (row?.querySelector<HTMLElement>('[role="radio"]') ?? row)?.focus();
   });
+}
+
+/** What a footer's "show it" button does: the chip of `action`, then the focus on the
+ *  first of `rows`. */
+export function showRows(onFilter: (next: PlanAction) => void, action: PlanAction, rows: readonly PlanRow[]) {
+  onFilter(action);
+  focusFirstRow(rows);
 }
 
 function shown(value: unknown): string {
@@ -251,7 +259,7 @@ export function ReviewTable({
           return {
             id: key,
             ...marks,
-            // A refused row holds no control that takes focus, so the row takes it (`showRows`).
+            // A refused row holds no control that takes focus, so the row takes it (`focusFirstRow`).
             tabIndex: r.action === "refused" ? -1 : undefined,
             items: [
               {
@@ -286,7 +294,7 @@ export function ReviewTable({
                   <div className="space-y-1">
                     <p className="m-0 break-words">{r.action === "refused" ? r.refusal?.text : r.consequence}</p>
                     {r.action === "conflict" && (
-                      <div data-conflict={key}>
+                      <div>
                         <p className="m-0 text-text-muted">{causeLine(r)}</p>
                         <ChoiceGroup
                           inline
