@@ -5,6 +5,8 @@ declared-not-searched, so the hop is derived from the handler's text."""
 
 from __future__ import annotations
 
+import pytest
+
 from server.code.domain.extract.edges_treesitter import Edge, extract_edges_and_misses
 from server.code.domain.extract.go_grpc import (
     grpc_edges,
@@ -68,8 +70,9 @@ def test_embedding_and_registration_name_the_service() -> None:
     assert grpc_wanted_names(pf) == ["FooService", "GetThing", "Helper", "ListThings"]
 
 
-def test_edges_bind_struct_to_service_and_methods_to_rpcs() -> None:
-    pf = parse_go("cmd/server/server.go", HANDLER)
+@pytest.mark.parametrize("header", [b"", b"// +build linux\n\n", b"  //go:build linux\n\n"])
+def test_edges_bind_struct_to_service_and_methods_to_rpcs(header: bytes) -> None:
+    pf = parse_go("cmd/server/server.go", header + HANDLER)
     edges = grpc_edges(pf, _table(), Edge)
     got = {(e.edge_kind, e.from_qualified_name, e.to_qualified_name, e.confidence) for e in edges}
     assert got == {

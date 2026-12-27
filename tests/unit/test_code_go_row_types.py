@@ -7,6 +7,8 @@ implied type into the row; an indexed receiver is spelled `c[]`."""
 
 from __future__ import annotations
 
+import pytest
+
 from server.code.app.index.ingest_parse import parse_file
 from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 from server.code.domain.extract.go_implementors import (
@@ -114,9 +116,9 @@ _FILES = {
 }
 
 
-def _module():
-    parsed = {p: parse_file(p, src) for p, src in _FILES.items() if p.endswith(".go")}
-    index = go_module_index({"go.mod": _FILES["go.mod"].decode()})
+def _module(files=_FILES):
+    parsed = {p: parse_file(p, src) for p, src in files.items() if p.endswith(".go")}
+    index = go_module_index({"go.mod": files["go.mod"].decode()})
     table: dict[str, list[tuple[str, str, str]]] = {}
     for pf in parsed.values():
         for s in pf.symbols:
@@ -183,13 +185,10 @@ def test_the_ingest_reads_const_and_type_rows_for_the_file() -> None:
     assert rows["proto.proto::ColumnTypeNone"] not in ids  # not named by this file
 
 
-async def test_the_lane_reads_its_rows_by_the_keys_of_its_name_table(monkeypatch) -> None:
-    """Each candidate's name table entry holds its qualified name, so the lane reads the
-    rows by (qualified_name, symbol_id), the sort key: a read by bare ids would first take
-    the namespace's slice of the id-keyed side table."""
+async def _lane(monkeypatch, files, *, omit=""):
     from server.code.app.index import ingest_edges
 
-    parsed, table, index = _module()
+    parsed, table, index = _module(files)
     defined = {(s.qualified_name, s.id): s for f in parsed.values() for s in f.symbols}
     asked: list[list[tuple[str, str]]] = []
 
@@ -206,7 +205,7 @@ async def test_the_lane_reads_its_rows_by_the_keys_of_its_name_table(monkeypatch
                     "signature": s.signature,
                 }
                 for qn, sid in keys
-                if (s := defined.get((qn, sid)))
+                if (s := defined.get((qn, sid))) and s.path != omit
             ]
 
     async def module_index(repo, org: str, ns: str):
@@ -216,10 +215,59 @@ async def test_the_lane_reads_its_rows_by_the_keys_of_its_name_table(monkeypatch
     pf = parsed["proto/use_test.go"]
     ctx = await ingest_edges._go_lane_context(Repo(), "o", "n", pf, table)
     assert ctx is not None
+    # A read by bare ids would take the namespace's slice of the id-keyed side table.
     (keys,) = asked
     assert keys == candidate_method_keys(pf, table) and set(keys) <= set(defined)
+    return pf, table, ctx
+
+
+async def test_the_lane_reads_its_rows_by_the_keys_of_its_name_table(monkeypatch) -> None:
+    _, _, ctx = await _lane(monkeypatch, _FILES)
     assert ctx["go_value_types"] == {"ColumnTypeInt8": "ColumnType"}
     assert ctx["go_type_elems"] == {"ColDate32": "Date32"}
+
+
+@pytest.mark.parametrize("header", [b"// +build linux\n\n", b"  //go:build linux\n\n"])
+async def test_a_build_constraint_preserves_receiver_types_in_a_sibling(monkeypatch, header):
+    files = {p: header + src if p.endswith(".go") else src for p, src in _FILES.items()}
+    files["proto/column.go"] += b"type Stamp = Date32\ntype Clock struct{Date32; value Date32}\n"
+    files["proto/use_test.go"] += b"""type Local = Date32
+func read(t Stamp, c Clock, l Local) {
+    t.Time()
+    c.Time()
+    c.value.Time()
+    l.Time()
+}
+"""
+    pf, table, ctx = await _lane(monkeypatch, files)
+    edges, misses = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert not misses
+    assert [(e.line, e.to_qualified_name, e.confidence) for e in edges] == [
+        (5, "proto.proto::ColumnType::Array", 0.9),
+        *((n, "proto.proto::Date32::Time", 0.9) for n in (6, 8, 11, 15, 16, 17, 18)),
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("omit", ["", "proto/timer.go"])
+async def test_two_build_variants_cannot_choose_a_receiver_by_row_order(monkeypatch, reverse, omit):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": b"// +build linux\n\npackage proto\ntype Clock struct{Wall}\n",
+        "proto/timer.go": b"// +build !linux\n\npackage proto\ntype Clock struct{Timer}\n",
+        "proto/use_test.go": b"""package proto
+type Wall struct{}
+func (Wall) Tick() {}
+type Timer struct{}
+func (Timer) Tick() {}
+func read(c Clock) { c.Tick() }
+""",
+    }
+    if reverse:
+        files = dict(reversed(files.items()))
+    pf, table, ctx = await _lane(monkeypatch, files, omit=omit)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert not [e for e in edges if e.edge_kind == "calls"]
 
 
 async def test_the_lane_reads_at_most_500_keys_a_file(monkeypatch) -> None:

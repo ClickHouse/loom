@@ -8,6 +8,7 @@ import asyncio
 import logging
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Any
@@ -640,6 +641,7 @@ async def _go_lane_context(
         return None
     from server.code.domain.extract.go_implementors import (
         candidate_method_keys,
+        declaration_signature,
         go_clauses_of,
         implementor_type_names,
         struct_embeds,
@@ -670,8 +672,14 @@ async def _go_lane_context(
         # At most 500 keys a file, so one file's read stays bounded
         rows = await repo.symbols_by_keys(org, ns, wanted[:500])
         lane_context["go_method_sigs"] = {
-            str(r["symbol_id"]): str(r.get("signature") or "") for r in rows
+            str(r["symbol_id"]): declaration_signature(str(r.get("signature") or "")) for r in rows
         }
+        # Name-keyed maps cannot distinguish build variants. A competing ID
+        # matters even when the bounded read did not return its row.
+        names = {str(r["qualified_name"]) for r in rows}
+        counts = Counter(qn for qn, _ in wanted if qn in names)
+        counts.update(s.qualified_name for s in pf.symbols if s.qualified_name in names)
+        rows = [r for r in rows if counts[str(r["qualified_name"])] == 1]
         # The types each bound struct embeds, from its row
         embeds = {
             str(r["qualified_name"]): struct_embeds(str(r.get("signature") or ""))

@@ -83,13 +83,22 @@ def _top_level_parts(text: str) -> list[str]:
     return out
 
 
+def declaration_signature(signature: str) -> str:
+    """The build constraint distinguishes symbol IDs but is not part of a Go type."""
+    if signature.endswith("]"):
+        declaration, marker, _ = signature.rpartition(" [go:build ")
+        if marker:
+            return declaration
+    return signature
+
+
 def _shape(signature: str) -> tuple[int, bool, str]:
     """(parameter count, variadic, result types) of a Go signature as
     `lang_go._params` writes it — `[T any](ctx context.Context, keys
     ...string) ([]byte, error)`. Parameter names are dropped, so
     `Append(v any)` and `Append(value any)` agree; a parameter group
     `a, b int` counts two."""
-    sig = signature.split(" [go:build", 1)[0].strip()
+    sig = declaration_signature(signature).strip()
     if sig.startswith("["):
         depth = 0
         for i, ch in enumerate(sig):
@@ -382,7 +391,7 @@ def candidate_method_keys(
 def value_type(signature: str) -> str:
     """The declared type in a const / var row's signature: `const KindA Kind` → `Kind`,
     `var Default` → ''."""
-    parts = signature.split(" ", 2)
+    parts = declaration_signature(signature).split(" ", 2)
     if len(parts) != 3 or parts[0] not in ("const", "var"):
         return ""
     tname = parts[2].strip().lstrip("*")
@@ -396,7 +405,7 @@ def type_alias_target(signature: str) -> str:
     """The type a `type` row aliases: `type Dynamic = Variant` → `Variant`, `type D =
     chcol.Dynamic` → `chcol.Dynamic`; '' for a defined type (`type Kind int`) or
     anything that is not a plain named target."""
-    m = _TYPE_HEAD.match(signature)
+    m = _TYPE_HEAD.match(declaration_signature(signature))
     if m is None or not m.group(1).startswith("= "):
         return ""
     target = m.group(1)[2:].strip().lstrip("*")
@@ -407,7 +416,7 @@ def type_element(signature: str) -> str:
     """The element type a named container's row declares: `type ColDate32 []Date32` →
     `Date32`, `type Set map[string]*Item` → `Item`, `type Kind int` → '' (not a
     container)."""
-    m = _TYPE_HEAD.match(signature)
+    m = _TYPE_HEAD.match(declaration_signature(signature))
     if m is None:
         return ""
     under = m.group(1).strip()
@@ -443,10 +452,10 @@ def type_element(signature: str) -> str:
 def struct_embeds(signature: str) -> list[str]:
     """The embedded types a struct row's signature lists: `type T
     struct{+Base,+io.Closer}` → ['Base', 'io.Closer']; [] otherwise."""
-    if "{+" not in signature or not signature.endswith("}"):
+    body = declaration_signature(signature).rpartition("struct{")[2]
+    if not body.endswith("}"):
         return []
-    inner = signature[signature.index("{") + 1 : -1]
-    return [part[1:] for part in inner.split(",") if part.startswith("+")]
+    return [part[1:] for part in body[:-1].split(",") if part.startswith("+")]
 
 
 def implementor_edges(
@@ -471,6 +480,7 @@ __all__ = [
     "IMPLEMENTS_CONFIDENCE",
     "candidate_method_keys",
     "compatible",
+    "declaration_signature",
     "implementor_edges",
     "implementor_type_names",
     "interface_method_names",
