@@ -92,6 +92,8 @@ async def _py_lane_context(
     pf: ParsedFile,
     lane_context: dict[str, Any] | None,
     name_table: dict[str, list[tuple[str, str, str]]] | None = None,
+    *,
+    edges_only: bool = False,
 ) -> dict[str, Any] | None:
     """For a Python file, the namespace's present paths as `py_present` — they tell a
     Python definition from another script language's under the shared name scheme, and a
@@ -114,7 +116,7 @@ async def _py_lane_context(
     inits = [p for p in pf.includes if p.endswith(".py")][:_MAX_PY_INIT_TEXTS]
     texts = {p: t for p in inits if (t := await _package_json_text(repo, org, ns, p))}
     roots = await _py_roots_for(repo, org, ns, pf, live)
-    bases = await _py_class_bases(repo, org, ns, pf, name_table or {})
+    bases = await _py_class_bases(repo, org, ns, pf, name_table or {}, edges_only=edges_only)
     return {
         **(lane_context or {}),
         "present": live,
@@ -136,12 +138,16 @@ async def _py_class_bases(
     ns: str,
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
+    *,
+    edges_only: bool,
 ) -> dict[str, list[str]]:
     """{class qualified name: [base qualified names]} for the classes this file's
     heritage clauses name and their bases, from the `inherits` rows — so
     `self.process()` in a compiler subclass reaches `Compiled.process` two files up, and
     `super().__init__()` a mixin's. One keyed edge read per level, `PY_BASES_DEPTH`
-    levels, only for files with clauses."""
+    levels, only for files with clauses. A failed read stops the walk, except on an
+    edges-only pass, which fails the file instead: a partial hierarchy would retire the
+    live calls it no longer binds."""
     if not pf.inherits:
         return {}
     ids: list[str] = []
@@ -164,7 +170,9 @@ async def _py_class_bases(
                 edge_kinds=["inherits"],
                 limit=2000,
             )
-        except Exception as e:  # noqa: BLE001 — a missing hierarchy costs recall, not the file
+        except Exception as e:  # a missing hierarchy costs recall, not the file
+            if edges_only:
+                raise
             logger.debug("code ingest: inherits read failed for %s: %s", pf.path, e)
             break
         ids = []
@@ -285,7 +293,9 @@ async def _derive_edges(
         names = await _edge_names(repo, org, ns, pf, header)
         name_table, chains = names.calls, names.chains
         lane_context = await _go_lane_context(repo, org, ns, pf, name_table)
-        lane_context = await _py_lane_context(repo, org, ns, pf, lane_context, name_table)
+        lane_context = await _py_lane_context(
+            repo, org, ns, pf, lane_context, name_table, edges_only=stats.edges_only
+        )
         callee_returns = await _ts_callee_returns(
             repo,
             org,
