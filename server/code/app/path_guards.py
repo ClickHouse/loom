@@ -44,6 +44,7 @@ from server.code.app.spans import code_span, set_code_span_attributes, span_attr
 from server.code.app.symbol.verify import (
     _resolve_claim_symbol,
     bfs_callees,
+    call_definition_ids,
     call_target,
     is_call_path_prefix,
     reach_seeds,
@@ -230,18 +231,9 @@ def _judge_hops(
     for h in chain:
         # the hop is the (caller, callee) PAIR: every call site of it stands
         # on the path, so each is judged and listed (the BFS batch held them)
-        own = {
-            "path": h["path"],
-            "line": int(h["line"]),
-            "tier": h["tier"],
-            "confidence": h["confidence"],
-        }
-        pair_sites = list(h.get("sites") or [])
-        if not any(x["path"] == own["path"] and x["line"] == own["line"] for x in pair_sites):
-            pair_sites.append(own)
         judged: list[dict[str, Any]] = []
-        for x in pair_sites:
-            key = (h["from_symbol_id"], callee_tag(h["to_symbol_id"]), x["path"], int(x["line"]))
+        for x in h["sites"]:
+            key = (x["from_symbol_id"], callee_tag(x["to_symbol_id"]), x["path"], int(x["line"]))
             found = by_site.get(key)
             if int(x["line"]) == 0 and CAUSE_NO_SITE not in causes:
                 causes.append(CAUSE_NO_SITE)
@@ -264,7 +256,7 @@ def _judge_hops(
                 "line": int(h["line"]),
                 "tier": h["tier"],
                 "confidence": h["confidence"],
-                "guards": judged[0]["guards"] if len(judged) == 1 else _own_guards(judged, own),
+                "guards": judged[0]["guards"] if len(judged) == 1 else _own_guards(judged, h),
                 "mentions_hit": hop_hit,
                 "sites": judged,
                 "sites_named": sum(1 for x in judged if x["mentions_hit"]),
@@ -302,6 +294,12 @@ async def _path_guards(
         want_is_path = is_call_path_prefix(input.to_symbol)
         objects = [] if want_is_path else await _resolve(repo, org, ns, input.to_symbol, "to")
         want, want_ids = call_target(input.to_symbol, objects)
+        site_groups = {
+            key: i
+            for i, row in enumerate((*seeds, *objects))
+            if row.get("tier_ids")
+            for key in call_definition_ids(row)
+        }
         span_attrs(sp, results=len(seeds))
 
     with code_span("path_guards.walk", depth=input.depth) as sp:
@@ -311,6 +309,7 @@ async def _path_guards(
             ns,
             seed_ids,
             seed_path=seed_path,
+            site_groups=site_groups,
             want=want,
             want_is_path=want_is_path,
             want_ids=want_ids,
@@ -338,7 +337,8 @@ async def _path_guards(
         )
 
     with code_span("path_guards.guards", hops=len(chain)) as sp:
-        rows = await repo.call_guards_for_callers(org, ns, [h["from_symbol_id"] for h in chain])
+        callers = list(dict.fromkeys(s["from_symbol_id"] for h in chain for s in h["sites"]))
+        rows = await repo.call_guards_for_callers(org, ns, callers)
         by_site = site_guards_of(rows)
         span_attrs(sp, results=len(rows))
 

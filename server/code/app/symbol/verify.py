@@ -73,14 +73,27 @@ def is_call_path_prefix(name: str) -> bool:
     )
 
 
-def reach_seeds(name: str, rows: list[dict[str, Any]]) -> tuple[list[str], str]:
-    """Walk both ids of each definition, excluding ids lent by other overloads."""
+def reach_seeds(
+    name: str, rows: list[dict[str, Any]], *, calls: bool = False
+) -> tuple[list[str], str]:
+    """A file or line constrains the first hop to the definition's own ids and path."""
     location = _parse_location(name)
     if location:
         rows = rows[:1]
     path = str(rows[0]["path"]) if location or _parse_file_symbol(name) else ""
+    if calls and not path:
+        return _seed_ids_of(rows), ""
     ids = (str(sid) for row in rows for sid in row.get("tier_ids") or [row["symbol_id"]])
     return list(dict.fromkeys(ids)), path
+
+
+def call_definition_ids(row: dict[str, Any]) -> set[tuple[str, str]]:
+    """One definition's own ids. Compiler ids lent by other overloads cannot identify it."""
+    ids = {(str(row["tier"]), str(row["symbol_id"]))}
+    if joined := row.get("tier_ids"):
+        # A joined row lists the compiler id first, once if both tiers share it.
+        ids.update(("treesitter", str(sid)) for sid in joined[1:] or joined)
+    return ids
 
 
 def call_target(name: str, rows: list[dict[str, Any]]) -> tuple[str, set[tuple[str, str]] | None]:
@@ -92,13 +105,8 @@ def call_target(name: str, rows: list[dict[str, Any]]) -> tuple[str, set[tuple[s
     elif not _parse_file_symbol(name):
         return _normalize_claim_name(name), None
 
-    # The edge path is the caller's. Bind the callee by its own ids, never the
-    # compiler ids borrowed from other overloads for walks starting at this row.
-    ids = {(str(r["tier"]), str(r["symbol_id"])) for r in rows}
-    for row in rows:
-        if joined := row.get("tier_ids"):
-            # A joined row lists the compiler id first, once if both tiers share it.
-            ids.update(("treesitter", str(sid)) for sid in joined[1:] or joined)
+    # The edge path is the caller's. Bind the callee by its own ids.
+    ids = {key for row in rows for key in call_definition_ids(row)}
     return str(rows[0]["qualified_name"]), ids
 
 
@@ -237,6 +245,7 @@ async def bfs_callees(
     depth: int,
     want_ids: set[tuple[str, str]] | None = None,
     seed_path: str = "",
+    site_groups: dict[tuple[str, str], int] | None = None,
     boundary_frontier: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]] | None, int, bool]:
     """Bounded forward BFS over `calls` edges, compiler tier preferred per pair. Returns
@@ -247,10 +256,19 @@ async def bfs_callees(
     confidence for a keyed follow-up read and `sites`, every call site of that (from, to)
     pair the batch held (a pair with several sites is one hop with several places to
     check); the chain is rebuilt through parent pointers, seed first."""
+
+    def site_pair(edge: dict[str, Any]) -> tuple[str | int, str | int]:
+        # Joined endpoints share their sites. The walk itself keeps the recorded ids.
+        src, dst = str(edge["from_symbol_id"]), str(edge["to_symbol_id"])
+        if not site_groups:
+            return src, dst
+        tier = str(edge["tier"])
+        return site_groups.get((tier, src), src), site_groups.get((tier, dst), dst)
+
     parents: dict[str, tuple[str, dict[str, Any]]] = {}
     # every call site of a (from, to) pair the walk saw — the batch already
     # holds them, so a chain row can list the pair's other sites for free
-    sites: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    sites: dict[tuple[str | int, str | int], list[dict[str, Any]]] = {}
     visited: set[str] = set(seed_ids)
     targets = {sid for _, sid in want_ids or ()}
     frontier = list(seed_ids)
@@ -284,8 +302,10 @@ async def bfs_callees(
         # first pass: every site of every pair in the batch, BEFORE the walk
         # can return on a hit halfway through it
         for r in rows:
-            sites.setdefault((str(r["from_symbol_id"]), str(r["to_symbol_id"])), []).append(
+            sites.setdefault(site_pair(r), []).append(
                 {
+                    "from_symbol_id": str(r["from_symbol_id"]),
+                    "to_symbol_id": str(r["to_symbol_id"]),
                     "path": str(r["path"]),
                     "line": int(r["line"] or 0),
                     "tier": str(r["tier"]),
@@ -321,9 +341,7 @@ async def bfs_callees(
                             "to_symbol_id": str(edge["to_symbol_id"]),
                             "confidence": float(edge.get("confidence") or 0.0),
                             "sites": sorted(
-                                sites.get(
-                                    (str(edge["from_symbol_id"]), str(edge["to_symbol_id"])), []
-                                ),
+                                sites[site_pair(edge)],
                                 key=lambda x: (x["path"], x["line"]),
                             ),
                         }
@@ -518,11 +536,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
         want_is_path: bool,
         want_ids: set[tuple[str, str]] | None,
     ) -> tuple[list[dict[str, Any]] | None, int, bool]:
-        seed_ids, seed_path = (
-            reach_seeds(input.subject, seeds)
-            if input.kind == "reaches"
-            else (_seed_ids_of(seeds), "")
-        )
+        seed_ids, seed_path = reach_seeds(input.subject, seeds, calls=input.kind == "calls")
         chain, visited, exhausted = await bfs_callees(
             repo,
             org,
