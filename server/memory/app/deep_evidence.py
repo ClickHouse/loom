@@ -20,8 +20,9 @@ Shape:
    a whole-window memory cannot expand into its whole conversation. While the ask holds
    unattested `external` rows out of its pool, a turn probation holds is not opened.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
-   role-tagged and labelled with each key the prompt shows its memory under so
-   citations keep working, a turn copied from outside Loom fenced as a memory's text is.
+   tagged with a role of a closed set and labelled with each key the prompt shows its
+   memory under so citations keep working, a turn copied from outside Loom fenced as a
+   memory's text is.
 
 Ordinary CH or LLM failures remain best effort. Lost access propagates so the
 caller discards the generated answer. Nothing here writes.
@@ -49,7 +50,7 @@ from server.memory.app.search.named_memories import (
     names_memory,
 )
 from server.memory.domain.probation import turn_is_probationary
-from server.memory.domain.prompt_fence import fence, new_nonce
+from server.memory.domain.prompt_fence import fence, new_nonce, turn_role
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_types import RowKey, hit_row_key
 from server.memory.domain.sensitivity import without_high
@@ -442,7 +443,8 @@ def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
     """The block the synthesizer reads. Empty string when there is nothing. A turn copied
     from outside Loom (`source_class`) is fenced as a memory's text is in the window
     (`prompt_fence.fence`), labelled with the first key it is shown under, the nonce
-    drawn from the block's own turns so the same turns render the same block."""
+    drawn from the block's own turns so the same turns render the same block. The role
+    stands outside the fence and is named from a closed set (`prompt_fence.turn_role`)."""
 
     if not turns:
         return ""
@@ -455,7 +457,7 @@ def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
 
     parts = [
         f"[{t.observed_at[:10] or 'undated'}] [{'] ['.join(t.memory_keys)}]"
-        f" ({t.role or 'turn'}) {text(t)}"
+        f" ({turn_role(t.role)}) {text(t)}"
         for t in turns
     ]
     return "\n\n".join(parts)

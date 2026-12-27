@@ -270,21 +270,19 @@ async def test_order_window_turns_join_the_first_reading_for_ordering_questions(
     st = SimpleNamespace(
         memory_ask_order_window_max_days=95,
         memory_ask_cue_window_turns_top_k=24,
-        memory_ask_exclude_unverified_external=True,
     )
     si = SimpleNamespace(
         org="o", namespace="n", agent="a", user_id=None, observation_date="2023-01-30"
     )
     text, note = await _order_window_turns(
-        si, "What is the order of the sports events I watched in January?", st
+        si, "What is the order of the sports events I watched in January?", st, held_out=True
     )
     assert "Staples Center" in text and note == awe.ORDER_TURNS_NOTE
-    assert await _order_window_turns(si, "How many sports events did I watch in January?", st) == (
-        "",
-        "",
-    )
     assert await _order_window_turns(
-        si, "What is the order of the sports events I watched?", st
+        si, "How many sports events did I watch in January?", st, held_out=True
+    ) == ("", "")
+    assert await _order_window_turns(
+        si, "What is the order of the sports events I watched?", st, held_out=True
     ) == ("", "")
 
 

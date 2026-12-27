@@ -632,14 +632,16 @@ async def _not_recorded_turns(
     search_input: Any,
     question: str,
     answer: str,
+    *,
+    held_out: bool,
 ) -> tuple[str, str, int]:
     """When the first answer says the memories do not record the asked fact,
     recall the raw turns the question's words match for a second reading — on
     chat-history QA misses the fact often sat in a turn the extractor passed over or
-    in a row the chunk wall kept out of the window. While the pool holds unattested
-    `external` rows out, so do the turns, which the count leaves out too. Returns
-    (rendered turns, note, turn count); empty text when the fallback does not apply or
-    nothing matched."""
+    in a row the chunk wall kept out of the window. When `held_out` (the pool holds
+    unattested `external` rows out), so do the turns, which the count leaves out too.
+    Returns (rendered turns, note, turn count); empty text when the fallback does not
+    apply or nothing matched."""
     from server.memory.app import ask_when_evidence as _awe
     from server.settings import settings as _s
 
@@ -661,7 +663,7 @@ async def _not_recorded_turns(
         user_id=getattr(search_input, "user_id", None),
         question=question,
         top_k=int(_s.memory_ask_when_evidence_top_k),
-        held_out=bool(_s.memory_ask_exclude_unverified_external),
+        held_out=held_out,
         observation_date=getattr(search_input, "observation_date", None),
     )
     logger.info("memory.ask: not-recorded fallback recalled %d turn(s)", len(turns))
@@ -685,14 +687,15 @@ async def _not_recorded_second(
     *,
     search_input: Any,
     answer: str,
+    held_out: bool,
 ) -> tuple[str, int]:
     """The second reading over the dated raw turns when the
     answer says the memories do not record the asked fact. Returns (second
     answer, turns read) — ("", 0) when the fallback does not apply, nothing
     was recalled, or the second reading came back empty. The synthesis kwargs
     are the first reading's with the note appended and the turns as the raw
-    evidence."""
-    raw, note, n = await _not_recorded_turns(search_input, question, answer)
+    evidence. `held_out` as `_not_recorded_turns` reads it."""
+    raw, note, n = await _not_recorded_turns(search_input, question, answer, held_out=held_out)
     if not raw and not note:
         return "", 0
     kw = dict(kwargs)

@@ -4,7 +4,8 @@ The first is a declared-`external` row nobody attested, or a hit that repeats
 one. It is held out while LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL is on
 (the default): each leg passes what it adds through probation as it joins the
 pool, so no later leg reads a held row for what to fetch next or counts it, and
-the pool is passed once more after the last leg. The second is a superseded
+the pool is passed once more after the last leg. The hold is the one the ask
+read where it started, carried on its run. The second is a superseded
 row, which leaves the pool unless the caller asked for retired rows with
 `include_superseded`. The question's own search result keeps its hits either
 way. The pure filters have their own tests; these check that the pool applies
@@ -43,6 +44,11 @@ HITS = [
 ]
 
 
+def _hold_read() -> bool:
+    """The hold as an ask reads it where it starts: the setting, once, for its run."""
+    return bool(settings.memory_ask_exclude_unverified_external)
+
+
 def _run(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -64,6 +70,7 @@ def _run(
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=_hold_read(),
     )
 
 
@@ -183,6 +190,7 @@ def _leg_run(question: str, ranked: list[Any] | None = None) -> pool._AskRun:
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=_hold_read(),
     )
     run.ranked = list(ranked or [])
     run.query_text = question
@@ -316,28 +324,6 @@ async def _facets(monkeypatch: pytest.MonkeyPatch, found: list[Any]) -> pool._As
     return run
 
 
-async def _literal_turns(monkeypatch: pytest.MonkeyPatch, found: list[Any]) -> pool._AskRun:
-    async def _turns(*_: Any, **__: Any) -> list[Any]:
-        return list(found)
-
-    monkeypatch.setattr(pool, "is_count_intent", lambda _intent: True)
-    monkeypatch.setattr(pool, "derive_key_facets", lambda *_a, **_k: [])
-    monkeypatch.setattr("server.memory.app.ask_literal_evidence.literal_complete", _turns)
-    run = _leg_run("how many events are in Chicago", [_hit("user_event_location")])
-    await pool._complete_facets(run)
-    return run
-
-
-async def _pending_turns(monkeypatch: pytest.MonkeyPatch, found: list[Any]) -> pool._AskRun:
-    async def _stage(_inp: Any, _question: str, ranked: list[Any]) -> tuple[list[Any], int]:
-        return [*found, *ranked], len(found)
-
-    monkeypatch.setattr(pool, "_pending_evidence_stage", _stage)
-    run = _leg_run("what did we decide about the cache", [_hit("cache_cap")])
-    await pool._order_pool(run)
-    return run
-
-
 _LEGS = {
     "compound_part": _compound,
     "decomposed_hop": _decomposition,
@@ -349,8 +335,6 @@ _LEGS = {
     "option_completion": _options,
     "bridge_completion": _bridges,
     "facet_completion": _facets,
-    "literal_completion": _literal_turns,
-    "pending_turns": _pending_turns,
 }
 
 
@@ -362,11 +346,12 @@ async def test_every_leg_holds_out_what_it_adds_as_it_joins_the_pool(
     """A hit any leg other than the question's own search adds (a compound part's or a
     decomposed hop's search, the bridge follow by key or by meaning, the rows and chunks
     the question names, their chase, the chunks of the dates it mentions, the rows stating
-    its options, bridge and facet completion, the turns literal completion adds and the
-    turns of batches waiting for extraction) never joins the pool, so synthesis never
-    reads it, when it is an `external` row nobody attested or repeats one, whatever class
-    it names; an attested one joins. The leg runs with only its reads stubbed and nothing
-    after it. Fails when a leg adds a hit without passing it through probation."""
+    its options, bridge and facet completion and the turns of batches waiting for
+    extraction) never joins the pool, so synthesis never reads it, when it is an
+    `external` row nobody attested or repeats one, whatever class it names; an attested
+    one joins. The leg runs with only its reads stubbed and nothing after it. Fails when a
+    leg adds a hit without passing it through probation. Literal completion adds only
+    turns, which its own read holds (`tests/unit/test_ask_holds_out_external_turns.py`)."""
     settings_override(memory_ask_exclude_unverified_external=held_out)
     held, kept = _leg_hits(leg)
     run = await _LEGS[leg](monkeypatch, [*held, *kept])

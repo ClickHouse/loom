@@ -93,15 +93,11 @@ def _world_knowledge_allowed(world_knowledge: str | None, settings: Any) -> bool
     return str(_wk_mode or "forbid").lower() == "allow"
 
 
-def _shows_held_passages(search_input: Any) -> bool:
+def _shows_held_passages(search_input: Any, held_out: bool) -> bool:
     """Whether the ask shows source passages (`bodies: "source"`) while probation holds
-    rows out of its pool. Probation holds a passage by its evidence row, which no stored
-    window names, so such an ask neither serves nor stores a precedent."""
-    from server.settings import settings
-
-    return getattr(search_input, "bodies", "") == "source" and bool(
-        settings.memory_ask_exclude_unverified_external
-    )
+    rows out of its pool (`held_out`). Probation holds a passage by its evidence row, which
+    no stored window names, so such an ask neither serves nor stores a precedent."""
+    return held_out and getattr(search_input, "bodies", "") == "source"
 
 
 def _pin_identity(search_input: Any, precedent_key: str) -> tuple[Any, str]:
@@ -140,7 +136,7 @@ async def _fast_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_fast_max_age_hours),
             targets=sorted(run.precedent_scopes or ()),
-            held_out=bool(_settings.memory_ask_exclude_unverified_external),
+            held_out=run.held_out,
         )
         if _prior is not None:
             return MemoryAskResult(
@@ -183,7 +179,7 @@ async def _reuse_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_max_age_hours),
             retrieved_at=run.retrieved_at,
-            held_out=bool(_settings.memory_ask_exclude_unverified_external),
+            held_out=run.held_out,
         )
         if prior is not None:
             _shown_keys = _keys_of(run.memories)
@@ -325,8 +321,7 @@ async def _fill_pool(
     # Loom's model answers from this pool and never read the request's instruction file:
     # the searches leave out nothing that file carries. A pool that holds unattested
     # external rows out has the aggregate the searches compute leave them out too.
-    held = bool(run.settings.memory_ask_exclude_unverified_external)
-    with without_request_repo(), probation.holding_out(held):
+    with without_request_repo(), probation.holding_out(run.held_out):
         await _retrieve(run)
         notes = await _widen_by_question(run, llm=llm, llm_cheap=llm_cheap, decompose=decompose)
         await _order_pool(run)
@@ -511,6 +506,7 @@ async def ask(
     route_prior_max_cheap: float | None = None,
     default_answer_chars: int | None = None,
     prepared_knowledge: PreparedKnowledge | None = None,
+    held_out: bool,
 ) -> MemoryAskResult:
     """Retrieve then optionally synthesize. `search_input` is a ready
     MemorySearchInput; `llm`, `allow_synthesis` and `budget_capped` are decided
@@ -538,7 +534,11 @@ async def ask(
     served, without an LLM call, if the synthesis window is byte-identical
     to the evidence it was written from; after a fresh answer that cites,
     the answer is stored as the new precedent, unless its window holds a row that
-    `precedent_scopes`, the label scopes the key was hashed from, leave out."""
+    `precedent_scopes`, the label scopes the key was hashed from, leave out.
+
+    `held_out` is the probation hold the handler read once for the ask, the value that
+    key was hashed with: every leg takes it (`_AskRun.held_out`) and none reads the
+    live setting, which can change while the ask runs."""
     if prepared_knowledge is None:
         prepared_knowledge = await prepare_knowledge(
             search_input, question or search_input.query, enabled=knowledge
@@ -546,7 +546,11 @@ async def ask(
     with prepared_knowledge.scope():
         # Run notes are no part of a precedent's key or evidence, and neither is the row
         # probation holds a source passage by.
-        if prepared_knowledge.plan.marked or scratchpad or _shows_held_passages(search_input):
+        if (
+            prepared_knowledge.plan.marked
+            or scratchpad
+            or _shows_held_passages(search_input, held_out)
+        ):
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)
@@ -577,6 +581,7 @@ async def ask(
                 question,
                 set_window=set_window,
                 settings=_settings,
+                held_out=held_out,
             )
             run.precedent_scopes = precedent_scopes
             _prior_result = await _fast_precedent(run, precedent_key, precedent_shape)

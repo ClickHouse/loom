@@ -204,13 +204,14 @@ async def _prepare_synthesis(
                 trigger=ans.deep_task_key[0],
                 selector=ans.deep_task_key[1],
                 settings=_settings,
+                held_out=run.held_out,
             )
         )
         ans.deep_task.add_done_callback(_retain_task_result)
         ans.deep_first_on = True if deep_first is None else bool(deep_first)
 
     reader.order_turns_text, reader.order_turns_note = await _order_window_turns(
-        search_input, question, _settings
+        search_input, question, _settings, held_out=run.held_out
     )
 
 
@@ -257,6 +258,7 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
             reader.first_kwargs(),
             search_input=search_input,
             answer=ans.answer,
+            held_out=run.held_out,
         )
         if second.strip():
             ans.serve(second, _keys_cited(second, run.memories))
@@ -355,6 +357,7 @@ async def _deep_answer(
                 trigger=deep_trigger,
                 selector=deep_selector,
                 settings=_settings,
+                held_out=run.held_out,
             )
         ans.deep_fired = True
         ans.deep_reason = deep_trigger
@@ -423,6 +426,7 @@ async def _deep_answer(
                     reader.first_kwargs(),
                     search_input=search_input,
                     answer=ans.answer,
+                    held_out=run.held_out,
                 )
                 if second.strip():
                     ans.serve(second, _keys_cited(second, run.memories))
@@ -682,10 +686,11 @@ async def _run_deep_pass(
     trigger: str,
     selector: str,
     settings: Any,
+    held_out: bool,
 ) -> Any:
     """The deep-evidence selection over the ranked pool —
-    shared by the serial call and the pre-started task. The turns it opens leave out
-    what the pool's probation holds, while that setting of the ask is on."""
+    shared by the serial call and the pre-started task. When `held_out` (the ask's pool
+    holds probationary rows out), the turns it opens leave out what probation holds."""
     from server.memory.app.deep_evidence import deep_evidence_pass
 
     pool_n = int(settings.memory_ask_deep_evidence_pool)
@@ -698,5 +703,5 @@ async def _run_deep_pass(
         max_memories=int(settings.memory_ask_deep_evidence_max_memories),
         max_chars_per_memory=int(settings.memory_ask_deep_evidence_max_chars_per_memory),
         max_chars_total=int(settings.memory_ask_deep_evidence_max_chars),
-        held_out=bool(settings.memory_ask_exclude_unverified_external),
+        held_out=held_out,
     )

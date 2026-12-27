@@ -69,8 +69,16 @@ def turn_is_probationary(stored: str, *, behind_external: bool = False) -> bool:
     in place of its text. No attestation covers an evidence row, so a turn that stores
     `external` is held, and so is one that stores no class Loom knows (`SOURCE_CLASSES`)
     when the memory it stands behind names `external` (`behind_external`): that memory's
-    attestation binds its own text, not the turn's."""
+    attestation binds its own text, not the turn's. A turn of a batch still waiting for
+    extraction is read by the class its batch declared. The dated-turn recall passes the
+    class `memory.recall` names, where '' is a turn of Loom's own text and a turn that
+    stores no class Loom knows is `imported`, so it never passes `behind_external=True`."""
     return stored == "external" or (behind_external and stored not in SOURCE_CLASSES)
+
+
+# The turns `turn_is_probationary` keeps among those that stand behind no memory, as a
+# predicate over the `source_class` column of a statement on evidence rows.
+UNHELD_TURN_SQL = "source_class != 'external'"
 
 
 def exclude_unverified_external[H](hits: list[H]) -> tuple[list[H], int]:

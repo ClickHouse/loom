@@ -935,10 +935,16 @@ Loom knows is held too when a hit it is shown under names `external`: its memory
 typed record that cites it. Any other turn that stores no such class stays and is read as
 copied text; `loom reextract` stores a class on it ([provenance](../provenance.md)). A
 turn that joins the pool as a hit names the class its evidence row stores, or the one its
-waiting batch declared. A held turn takes one of the slots its read is limited to, as a
-held row does. The answer's `deep_chars`, `pending_evidence` and `when_evidence_turns`
-count only the turns that stay, and a kept turn copied from outside Loom is fenced in the
-synthesis prompt as a memory's text is.
+waiting batch declared. Only the dated turns are recalled before the hold:
+`memory.recall` reads the `top_k` turns it is asked for, and a held turn is one of them.
+In every other read a held turn takes none of the turns, rows or characters the read is
+limited to: the source turns opened behind the selected facts, the turns that state a
+value a count question names, and the turns of waiting batches, whose read still scans
+the newest batches whatever class they declared. The answer's `deep_chars`,
+`pending_evidence` and `when_evidence_turns` count only the turns that stay. A kept turn
+copied from outside Loom is fenced in the synthesis prompt as a memory's text is, and the
+prompt names the role of a source turn or a dated turn as `user`, `assistant`, `system`
+or `tool`, and as `turn` for any other role its row stores.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).

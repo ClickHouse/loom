@@ -104,17 +104,14 @@ def _recency_rerank(results: list[Any], w: float) -> list[Any]:
     return sorted(results, key=lambda m: -(_sim(m) + w * recency.get(id(m), 0.0)))
 
 
-async def _pending_evidence_stage(
-    search_input: Any, question: str, ranked: list[Any]
-) -> tuple[list[Any], int]:
+async def _pending_evidence_stage(search_input: Any, question: str, *, held_out: bool) -> list[Any]:
     """The pending-evidence stage of memory.ask: when the
-    scope has extraction batches in flight, the turns they hold join the pool
-    as raw rows ahead of the ranked hits, so the answer knows what was just
-    said. LLM-free, bounded, fail-open. Returns the widened pool and how many
-    rows it added (0 when nothing was pending)."""
+    scope has extraction batches in flight, the turns they hold are read as raw
+    rows for the pool, so the answer knows what was just said. LLM-free, bounded,
+    fail-open. Returns those rows ([] when nothing was pending), less the turns
+    of the batches probation holds when `held_out` (`rank_pending_turns`)."""
     from server.settings import settings as _settings
 
-    pending_evidence_n = 0
     try:
         from server.memory.app.pending_disclosure import pending_extraction as _pend_n
         from server.memory.app.pending_evidence import pending_evidence_for as _pend_hits
@@ -130,22 +127,22 @@ async def _pending_evidence_stage(
             )
             > 0
         ):
-            _pending = await _pend_hits(
-                question,
-                org=str(getattr(search_input, "org", "") or ""),
-                namespace=str(getattr(search_input, "namespace", "") or ""),
-                agent=str(getattr(search_input, "agent", "") or "") or None,
-                user_id=_uid_or_none,
-                max_turns=int(_settings.memory_ask_pending_evidence_turns),
-                max_batches=int(_settings.memory_ask_pending_evidence_batches),
+            return list(
+                await _pend_hits(
+                    question,
+                    org=str(getattr(search_input, "org", "") or ""),
+                    namespace=str(getattr(search_input, "namespace", "") or ""),
+                    agent=str(getattr(search_input, "agent", "") or "") or None,
+                    user_id=_uid_or_none,
+                    held_out=held_out,
+                    max_turns=int(_settings.memory_ask_pending_evidence_turns),
+                    max_batches=int(_settings.memory_ask_pending_evidence_batches),
+                )
             )
-            if _pending:
-                ranked = list(_pending) + list(ranked)
-                pending_evidence_n = len(_pending)
     except Exception as e:  # noqa: BLE001 — pending evidence never fails an answer
         degradations.partial("memory.ask", "pending_evidence_dropped", e)
         logger.debug("memory.ask pending evidence skipped: %s", e)
-    return ranked, pending_evidence_n
+    return []
 
 
 _DECOMPOSE_SYSTEM = (
@@ -321,7 +318,7 @@ def _time_cue_first(
 
 
 async def _order_window_turns(
-    search_input: Any, question: str, settings_obj: Any
+    search_input: Any, question: str, settings_obj: Any, *, held_out: bool
 ) -> tuple[str, str]:
     """An ORDERING question with a time cue of up to
     three months ("the concerts I attended in the past two months", "the
@@ -330,8 +327,8 @@ async def _order_window_turns(
     aside (the NBA game, the Brooklyn festival) is otherwise absent from a
     list the reader gives confidently, so no second reading is triggered.
     Ordering questions only: the count version measured negative on
-    multi-session. While the ask's setting holds unattested `external` rows out of its
-    pool, the turns leave out those `memory.recall` names `external`. Returns (rendered
+    multi-session. When `held_out` (the ask holds unattested `external` rows out of its
+    pool), the turns leave out those `memory.recall` names `external`. Returns (rendered
     turns, note) or ("", "")."""
     from server.memory.app import ask_when_evidence as _awe
     from server.memory.domain.synth_policy import _ORDER_SET_RE
@@ -353,7 +350,7 @@ async def _order_window_turns(
             user_id=getattr(search_input, "user_id", None),
             question=question,
             bounds=bounds,
-            held_out=bool(settings_obj.memory_ask_exclude_unverified_external),
+            held_out=held_out,
             top_k=int(settings_obj.memory_ask_cue_window_turns_top_k or 24),
         )
     except Exception as exc:  # noqa: BLE001 — additive, never blocks the answer

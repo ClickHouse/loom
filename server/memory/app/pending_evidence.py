@@ -11,7 +11,9 @@ This module reads the pending batches in the asked scope, ranks their turns
 by lexical overlap with the question, and hands the best few back as hits
 the synthesizer can read — labelled `source="pending"`, keyed
 `pending:<queue_id>:<turn>`, carrying the batch's session and the class its
-request declared, which the ask's probation reads. No model call,
+request declared, which the ask's probation reads: while the ask holds
+unattested `external` rows out of its pool, a batch that declared `external`
+gives no turn and takes none of the turns the read is cut to. No model call,
 bounded reads, fail-open to nothing.
 """
 
@@ -26,6 +28,7 @@ from typing import Any
 from server.core import pg
 from server.core.datetimes import to_naive_utc
 from server.memory.api.models_search import _MemorySearchHit
+from server.memory.domain.probation import turn_is_probationary
 from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
@@ -63,6 +66,7 @@ def rank_pending_turns(
     question: str,
     batches: list[dict[str, Any]],
     *,
+    held_out: bool,
     max_turns: int = 5,
     min_overlap: int = 2,
     max_chars: int = 600,
@@ -70,7 +74,10 @@ def rank_pending_turns(
     """The pending turns most lexically related to the question. Score is
     the count of shared content words (then the shared fraction of the
     question's words); a turn under `min_overlap` shared words is not
-    evidence. A malformed payload is skipped and noted."""
+    evidence. A malformed payload is skipped and noted. When `held_out` (the
+    ask's pool holds probationary rows out), a batch that declared `external`
+    gives no turn (`probation.turn_is_probationary`): it leaves before the cut
+    to `max_turns`, which counts kept turns only."""
     q_tokens = _tokens(question)
     if not q_tokens:
         return []
@@ -88,6 +95,9 @@ def rank_pending_turns(
         qid = str(b.get("queue_id") or "")
         sid = str(b.get("session_id") or data.get("session_id") or "")
         declared = str(data.get("source_class") or "")
+        named = fenced_class(declared) if declared else ""
+        if held_out and turn_is_probationary(named):
+            continue
         for i, m in enumerate(msgs):
             if not isinstance(m, dict):
                 continue
@@ -107,7 +117,7 @@ def rank_pending_turns(
                     content=content[:max_chars],
                     score=round(score, 4),
                     enqueued_at=str(b.get("enqueued_at") or ""),
-                    source_class=fenced_class(declared) if declared else "",
+                    source_class=named,
                 )
             )
     out.sort(key=lambda t: (-t.score, t.queue_id, t.index))
@@ -217,12 +227,14 @@ async def pending_evidence_for(
     namespace: str,
     agent: str | None,
     user_id: str | None,
+    held_out: bool,
     max_turns: int = 5,
     max_batches: int = 20,
     ch: Any | None = None,
 ) -> list[Any]:
     """Hits for the pending turns that speak to the question; [] when nothing
-    is pending, nothing matches, or the read fails."""
+    is pending, nothing matches, or the read fails. `held_out` as
+    `rank_pending_turns` reads it."""
     try:
         batches = await pending_batches(
             org=org,
@@ -234,7 +246,7 @@ async def pending_evidence_for(
         )
         if not batches:
             return []
-        turns = rank_pending_turns(question, batches, max_turns=max_turns)
+        turns = rank_pending_turns(question, batches, held_out=held_out, max_turns=max_turns)
         return pending_hits(turns, namespace=namespace)
     except Exception as e:  # noqa: BLE001 — pending evidence never fails an answer
         degradations.partial("memory.ask", "pending_evidence_dropped", e)

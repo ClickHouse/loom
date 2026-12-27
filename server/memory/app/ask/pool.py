@@ -129,6 +129,8 @@ class _AskRun:
     target_k: int
     window: int
     recency_weight: float
+    # Whether probation holds rows out: a live setting, read once so the key and each leg agree.
+    held_out: bool
     pool_k_used: int = 0
     ranked: list[Any] = dc_field(default_factory=list)
     results: list[Any] = dc_field(default_factory=list)
@@ -197,10 +199,12 @@ def _ask_pool_size(
     *,
     set_window: int | None,
     settings: Any,
+    held_out: bool,
 ) -> _AskRun:
     """Size the ask: how many rows retrieval fetches (the pool) and how many
     the synthesizer reads (the window), and widen the search input to the
-    pool when a later phase needs more than top_k."""
+    pool when a later phase needs more than top_k. `held_out` is the probation
+    hold the ask read, which the run carries to every leg."""
     _settings = settings
     # Recency-aware retrieval: an agent's memory holds stale copies of the same
     # fact across sessions, and the freshest can rank below them on cosine
@@ -255,20 +259,23 @@ def _ask_pool_size(
         target_k=target_k,
         window=window,
         recency_weight=w_rec,
+        held_out=held_out,
         pool_k_used=pool_k_used,
     )
 
 
 def _hold_out_unattested(run: _AskRun, hits: Iterable[Any]) -> list[Any]:
-    """`hits` less those probation holds: a hit that is an `external` row nobody attested,
-    or that repeats one (`probation.is_probationary`). Each leg passes what it adds through
-    it before the row joins the pool, so a held row is never in the synthesis window, the
-    answer's `results` or its receipt, and no later leg reads it for what to fetch next or
-    counts it; `pipeline._fill_pool` passes the whole pool once more after the last leg.
-    A read outside `memory.ask` still lists such a hit; an answer as of a past time keeps
-    it in `results`."""
+    """`hits` less those probation holds, while the run holds any (`run.held_out`): a hit
+    that is an `external` row nobody attested, or that repeats one
+    (`probation.is_probationary`). Each leg passes what it adds through it before the row
+    joins the pool, so a held row is never in the synthesis window, the answer's `results`
+    or its receipt, and no later leg reads it for what to fetch next or counts it; literal
+    completion's read and the pending stage's leave a held turn out themselves.
+    `pipeline._fill_pool` passes the whole pool once more after the last leg. A read
+    outside `memory.ask` still lists such a hit; an answer as of a past time keeps it in
+    `results`."""
     hits = list(hits)
-    if not run.settings.memory_ask_exclude_unverified_external:
+    if not run.held_out:
         return hits
     from server.memory.domain.probation import exclude_unverified_external
 
@@ -450,11 +457,10 @@ async def _order_pool(run: _AskRun) -> None:
     from server.core import request_work as _rw
 
     _rw.mark_stage("retrieval")
-    pooled, added = await _pending_evidence_stage(search_input, question, run.ranked)
-    # Probation before a pending turn joins the pool or counts in `pending_evidence`: the
-    # stage puts the turns it read first.
-    pending = _hold_out_unattested(run, pooled[:added])
-    run.ranked, run.pending_evidence_n = pending + pooled[added:], len(pending)
+    # The stage's read leaves the held batches out before it cuts to its cap, so what it
+    # returns joins the pool, ahead of the ranked hits, and counts in `pending_evidence`.
+    pending = await _pending_evidence_stage(search_input, question, held_out=run.held_out)
+    run.ranked, run.pending_evidence_n = pending + run.ranked, len(pending)
     _rw.mark_stage("pending")
     if run.recency_weight > 0 and run.ranked:
         run.ranked = _recency_rerank(run.ranked, run.recency_weight)
@@ -731,19 +737,16 @@ async def _complete_facets(run: _AskRun) -> None:
                 run.results = run.ranked[: run.target_k]
                 run.synth_pool = run.ranked[: run.window]
         # Literal completion: the raw turns that name the asked value — a fact the extractor
-        # dropped is still a turn. Probation before a turn widens the window, as for every
-        # leg; the completion's statement count leaves out the turns it holds.
+        # dropped is still a turn. Its statement leaves out the turns probation holds, so
+        # none widens the window, is counted as a statement or takes a row of the read.
         from server.memory.app.ask_literal_evidence import literal_complete
 
-        turns = _hold_out_unattested(
-            run,
-            await literal_complete(
-                search_input,
-                run.query_text,
-                run.ranked,
-                max_hits=int(_settings.memory_ask_literal_completion_max or 40),
-                held_out=bool(_settings.memory_ask_exclude_unverified_external),
-            ),
+        turns = await literal_complete(
+            search_input,
+            run.query_text,
+            run.ranked,
+            max_hits=int(_settings.memory_ask_literal_completion_max or 40),
+            held_out=run.held_out,
         )
         if turns:
             run.window = max(
@@ -935,7 +938,7 @@ async def _mark_definitions(run: _AskRun) -> None:
     apply_marks(hits, marks)
     # Probation: a claim that would be held out of the pool as a hit is named to the
     # answering model without its text.
-    if run.settings.memory_ask_exclude_unverified_external:
+    if run.held_out:
         for i, mark in marks.items():
             hits[i]._ask_withheld_claims = frozenset(
                 head.memory_key for head in mark.heads if row_is_probationary(head)

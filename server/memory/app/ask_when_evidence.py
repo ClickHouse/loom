@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.memory.domain.probation import turn_is_probationary
-from server.memory.domain.prompt_fence import fence, new_nonce
+from server.memory.domain.prompt_fence import fence, new_nonce, turn_role
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
 
@@ -110,7 +110,9 @@ class DatedTurn:
 def render_turns(turns: list[DatedTurn], *, max_chars: int = 320) -> str:
     """One line a turn, dated with the day it was said. A turn copied from outside Loom
     (`source_class`) is fenced as a memory's text is in the window (`prompt_fence.fence`),
-    the nonce drawn from the turns so the same turns render the same text."""
+    the nonce drawn from the turns so the same turns render the same text. The role stands
+    outside the fence and is named from a closed set (`prompt_fence.turn_role`), `user`
+    for a turn that stores none."""
     nonce = new_nonce(*(t.content for t in turns))
     lines = []
     for t in turns:
@@ -120,7 +122,7 @@ def render_turns(turns: list[DatedTurn], *, max_chars: int = 320) -> str:
         if t.source_class:
             body = fence("turn", body, nonce)
         stamp = t.day or "date unknown"
-        lines.append(f"[turn @ {stamp}] {t.role or 'user'}: {body}")
+        lines.append(f"[turn @ {stamp}] {turn_role(t.role or 'user')}: {body}")
     return "\n".join(lines)
 
 

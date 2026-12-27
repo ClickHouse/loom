@@ -110,6 +110,7 @@ def _ask_run(question: str, ranked: list[Any]) -> Any:
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=True,
     )
     run.ranked = list(ranked)
     run.query_text = question

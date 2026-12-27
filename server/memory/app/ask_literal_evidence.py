@@ -12,8 +12,9 @@ extracts the literals from the question stem (capitalised spans, quoted strings)
 the user turns containing each from `memory_evidence` with sequential consistency, and
 adds them as hits labelled with their minute so the count runs over the whole set. Each
 hit names the class its evidence row is read by, and while the ask's pool holds
-unattested `external` rows out, a turn whose row stores `external` is no hit and no
-statement of the count. Fail-open to no extra hits.
+unattested `external` rows out, a turn whose row stores `external` is no hit, no
+statement of the count and none of the rows the read is limited to. Fail-open to no
+extra hits.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from typing import Any
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.domain.probation import turn_is_probationary
+from server.memory.domain.probation import UNHELD_TURN_SQL
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.question_literals import question_literals
 from server.memory.domain.sensitivity import without_high
@@ -46,8 +47,11 @@ LAST_LITERAL_STATEMENTS: contextvars.ContextVar[int] = contextvars.ContextVar(
 
 
 async def fetch_turns_with_literal(
-    *, org: str, namespace: str, literal: str, limit: int, ch: Any | None = None
+    *, org: str, namespace: str, literal: str, limit: int, held_out: bool, ch: Any | None = None
 ) -> list[dict[str, Any]]:
+    """The oldest `limit` live user turns of the namespace that hold `literal`, each with
+    the class its latest version stores; when `held_out` (the ask's pool holds
+    probationary rows out), less the turns probation holds."""
     from contextlib import nullcontext
 
     from server.core.ch import get_client, sequential_reads
@@ -56,8 +60,10 @@ async def fetch_turns_with_literal(
     client = ch or get_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "lit": literal, "lim": int(limit)}
     in_scope = scope_and(request_scope(), params)
-    # Versioned, not FINAL. The class is that of the version picked, so probation reads
-    # it after the read and never as a predicate here.
+    # Versioned, not FINAL. The hold is a predicate of the outer query: outside the version
+    # pick, where it would let an older version of another class stand in for a held turn,
+    # and before the LIMIT, so a held turn takes none of its rows.
+    unheld = f" AND {UNHELD_TURN_SQL}" if held_out else ""
     sql = f"""
         SELECT session_id, role, toString(observed_at) AS observed_at, content, source_class
         FROM (
@@ -71,7 +77,7 @@ async def fetch_turns_with_literal(
             ORDER BY evidence_id, created_at DESC
             LIMIT 1 BY evidence_id
         )
-        WHERE tombstoned_at IS NULL
+        WHERE tombstoned_at IS NULL{unheld}
         ORDER BY observed_at ASC, evidence_id
         LIMIT {{lim:UInt32}}
     """
@@ -129,9 +135,9 @@ async def literal_complete(
 ) -> list[Any]:
     """Extra hits for the turns naming the question's literals; [] when the
     question names none or on any failure. When `held_out` (the ask's pool holds
-    probationary rows out), a turn whose evidence row stores `external` is left out
-    before the count and the hits, so it takes the place of no kept turn of the same
-    words."""
+    probationary rows out), the read returns no turn whose evidence row stores
+    `external`: such a turn is no statement of the count and no hit, and takes the
+    place of no kept turn of the same words."""
     LAST_LITERAL_STATEMENTS.set(0)
     lits = question_literals(stem)
     if not lits:
@@ -142,13 +148,11 @@ async def literal_complete(
     for lit in lits:
         try:
             rows += await fetch_turns_with_literal(
-                org=org, namespace=ns, literal=lit, limit=max_hits * 2
+                org=org, namespace=ns, literal=lit, limit=max_hits * 2, held_out=held_out
             )
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             degradations.partial("memory.ask", "literal_turns_dropped", e)
             log.warning("literal completion failed for %r (fail-open): %s", lit, e)
-    if held_out:
-        rows = [r for r in rows if not turn_is_probationary(str(r.get("source_class") or ""))]
     # A turn that reads as high still counts as a statement, but its text never
     # becomes a hit or reaches the synthesis prompt.
     LAST_LITERAL_STATEMENTS.set(len(rows))
