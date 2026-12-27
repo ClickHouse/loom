@@ -303,7 +303,10 @@ order, and the search stops at the first namespace, the addressed one included, 
 match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40): a namespace later in the
 order is not searched, so a better match there is not returned. For anyone else the
 addressed namespace and the private ones are read first, and the public ones only when
-that first pass comes up short.
+that first pass comes up short. The memory section of a `search.query` request that names
+its namespaces reads them as a scoped token's, whoever asks: in the request's order, the
+addressed one only where the request lists it, up to the first whose best match reaches
+that similarity ([named namespaces](../features/unified-search.md#named-namespaces)).
 
 Some namespaces a caller can read are not its own and are never swept: those reached
 through a `*` claim or an org or platform role, public namespaces it has not joined, and
