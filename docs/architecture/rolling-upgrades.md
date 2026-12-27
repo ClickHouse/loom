@@ -20535,7 +20535,7 @@ in ClickHouse as before.
      label, a removal or a cited run refuses the snapshot with 409 `labels_not_in_release`,
      as on N-1, since N-1 ignores both fields and restores every row into the target
      unlabelled. N restores a row of a payload N-1 wrote with the label of the stored
-     version it matches, and any other row as the restoring caller's content (rule 937),
+     version it matches, and any other row as the restoring caller's content (rule 944),
      and answers a restore of a labelled row 503 `OVERLOADED`, reason
      `rollout_incomplete`, until every live process stores labelled rows. The instance
      bundle moves to version 4:
@@ -23099,7 +23099,7 @@ in ClickHouse as before.
        checks N-1's 404 for `org.register_ontology`, N's 503 for it while N-1 serves, the
        term N stores once N-1 stops, and that N-1 then lists no org term.
 
-937. **A snapshot holds its per-item rows apart and seals each row, and a restore and a
+944. **A snapshot holds its per-item rows apart and seals each row, and a restore and a
      rollback reinstate each version with its label** (no migration; no stored form
      changes; `labelled_memories`, `seal`, `version_text` and the restore's `counts` on
      the wire). N's `namespace.snapshot` holds each row whose label set carries items, or
