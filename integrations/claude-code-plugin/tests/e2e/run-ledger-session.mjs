@@ -98,6 +98,7 @@ import { fileURLToPath } from "node:url";
 
 import { hostEnv } from "../host-env.mjs";
 import { codexManifest, runHook, wired } from "../mode-session.mjs";
+import { PHRASE } from "../../lib/capture-review.mjs";
 import { readRunState } from "../../lib/run-hook.mjs";
 
 // This tree's `integrations/`, whose plugins a session runs unless `--root` names another.
@@ -129,12 +130,10 @@ const ANSWERED = new Set([
   "/v1/session.brief_list",
   "/v1/run.begin",
 ]);
-// The person's capture review prompt (`PHRASE.review` in lib/capture-review.mjs).
-const REVIEW_PROMPT = "review Loom memories";
 // What the `gh` on a `--surfaces` session's PATH answers of the pull request it edits and
 // of its repository: a PR of the checkout's branch, pushed by the owner of the checkout's
 // origin, that changes the file the session edits, on a private repository.
-const GH = (branch, owner) => `#!/bin/sh
+const ghScript = (branch, owner) => `#!/bin/sh
 case "$1 $2" in
   "pr view") echo '{"files":[{"path":"src/billing.py"}],"changedFiles":1,"headRefName":"${branch}","headRepositoryOwner":{"login":"${owner}"}}' ;;
   "repo view") echo '{"visibility":"PRIVATE"}' ;;
@@ -253,7 +252,7 @@ function sandbox(branch, origin, surfaces) {
   if (surfaces) {
     for (const name of ["CLAUDE.md", "AGENTS.md"]) fs.writeFileSync(path.join(box.cwd, name), "# Rules\n\nRun mypy.\n");
     const owner = new URL(origin).pathname.split("/")[1];
-    fs.writeFileSync(path.join(box.bin, "gh"), GH(branch, owner), { mode: 0o755 });
+    fs.writeFileSync(path.join(box.bin, "gh"), ghScript(branch, owner), { mode: 0o755 });
   }
   const git = (...a) => execFileSync("git", a, { cwd: box.cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
@@ -493,7 +492,7 @@ async function main() {
           prompts.push(printed);
           await drained(box, rec);
         }
-        await turn(REVIEW_PROMPT, "No memories wait for your review.");
+        await turn(PHRASE.review, "No memories wait for your review.");
         const pr = `${opts.origin.replace(/\.git$/, "")}/pull/${opts.pr}\n`;
         await turn("note the rate change on the pull request", "The pull request notes it.", () =>
           shellRun(`gh pr edit ${opts.pr} --add-label billing`, pr),

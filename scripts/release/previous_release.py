@@ -66,15 +66,10 @@ def _version_at(tag: str, path: str, pattern: re.Pattern[str]) -> str | None:
     return match["v"] if match else None
 
 
-def _tags() -> list[str]:
-    return _git("tag", "--list", "v*").split()
-
-
-def highest() -> dict[str, str]:
-    """Each client's highest version over every release tag that names one."""
-    tags = [t for t in _tags() if _TAG.fullmatch(t)]
+def highest(tags: list[str]) -> dict[str, str]:
+    """Each client's highest version over every release tag of `tags` that names one."""
     found: dict[str, str] = {}
-    for tag in tags:
+    for tag in (t for t in tags if _TAG.fullmatch(t)):
         for client, (path, pattern) in CLIENTS.items():
             version = _version_at(tag, path, pattern)
             held = found.get(client)
@@ -84,7 +79,8 @@ def highest() -> dict[str, str]:
 
 
 def main() -> int:
-    clients, tag = highest(), prepare.highest_final(_tags())
+    tags = _git("tag", "--list", "v*").split()
+    clients, tag = highest(tags), prepare.highest_final(tags)
     if set(clients) != set(CLIENTS):
         print(f"no release tag names {sorted(set(CLIENTS) - set(clients))}", file=sys.stderr)
         return 1
