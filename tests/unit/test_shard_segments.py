@@ -1,8 +1,9 @@
 """`shard_segments.text_at` (docs/architecture/content-shards.md#segments): one keyed
-statement on the namespace's shard names each version asked, or as many as the versions'
-keys need, one key read takes the source keys its heads name, and the text is the join of
-the version's opened segments; a version the shard does not hold, an erased head and a
-deleted source key answer as missing. The shard and the Postgres key read are fakes;
+statement on each shard that holds the versions asked, or as many as the versions' keys
+need, one key read takes the source keys its heads name, and the text is the join of the
+version's opened segments; a version the shard does not hold, an erased head, a deleted
+source key and a version missing a segment answer as missing. A preview alone opens only the
+segments it is in. The shards and the Postgres key read are fakes;
 tests/integration/test_shard_segments_pg.py runs them for real."""
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import base64
 import contextlib
 import uuid
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -21,32 +23,44 @@ from server.core.content_directory import Entry, Resolution, ShardRange
 from server.knowledge.domain import content_seal as cs
 from server.knowledge.domain import segments as sg
 from server.knowledge.domain.chunking import chunk_document
+from server.knowledge.domain.sealed_documents import PREVIEW_BYTES
 from server.knowledge.store import shard_segments, source_keys
 from tests.unit.embedder_tokens import window_spec
 
 ENTRY = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 1)
+# A namespace spread over two shards: writer bucket 0 on shard 1, bucket 1 on shard 2.
+SPREAD = Entry("acme", "spread", 7, 12, (ShardRange(0, 0, 1), ShardRange(1, 1, 2)), "active", 1, 2)
 VERSION = 1_700_000_000_000_000_000
 TEXT = "The reading room opens at nine on weekdays and at ten on Saturdays. " * 20
 
 
+@dataclass
 class _Shard:
-    """A content shard's `heads` and `segments`, answering the keyed read as its join does:
-    every segment of each version asked, beside its newest head row."""
+    """A content shard's `heads` and `segments`, answering the keyed read as its statement
+    does: the segments of each version asked that start before `before` (and chunk 0), each
+    row once, beside its version's newest head row."""
 
-    def __init__(self) -> None:
-        self.heads: dict[tuple[bytes, int], dict[str, Any]] = {}
-        self.segments: list[dict[str, Any]] = []
-        self.sent: list[tuple[str, dict[str, Any]]] = []
+    heads: dict[tuple[int, bytes, int], dict[str, Any]] = field(default_factory=dict)
+    segments: list[dict[str, Any]] = field(default_factory=list)
+    sent: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.sent.append((sql, params))
-        assert (params["org_id"], params["ns_id"]) == (ENTRY.org_id, ENTRY.ns_id)
-        asked = {(d, v) for v, _, _, d in params["keys"]}
-        assert asked == set(params["versions"])
-        out = []
+        ns_id, asked = params["ns_id"], set(params["versions"])
+        assert params["org_id"] == ENTRY.org_id
+        out, seen = [], set()
         for s in self.segments:
-            head = self.heads.get((s["doc_key"], s["content_version"]))
-            if head is not None and (s["doc_key"], s["content_version"]) in asked:
+            at = (s["doc_key"], s["content_version"])
+            head = self.heads.get((ns_id, *at))
+            once = (*at, s["chunk"])
+            if (
+                s["ns_id"] == ns_id
+                and head is not None
+                and at in asked
+                and once not in seen
+                and (s["chunk"] == 0 or s["window_start"] < params["before"])
+            ):
+                seen.add(once)
                 out.append({**s, "enc": base64.b64encode(s["enc"]).decode(), **head})
         return out
 
@@ -66,58 +80,83 @@ class _Keys:
         return {r: self.held[r] for r in refs if r in self.held}
 
 
+@dataclass
+class _World:
+    shards: dict[int, _Shard]
+    keys: _Keys
+
+    @property
+    def sent(self) -> list[tuple[str, dict[str, Any]]]:
+        return [s for shard in self.shards.values() for s in shard.sent]
+
+
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> tuple[_Shard, _Keys]:
-    shard, keys = _Shard(), _Keys()
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    found = _World({1: _Shard(), 2: _Shard()}, _Keys())
+    entries = {e.namespace: e for e in (ENTRY, SPREAD)}
 
     async def resolve(org: str, namespaces: list[str]) -> Resolution:
-        return Resolution({n: ENTRY for n in namespaces if (org, n) == ("acme", "team")})
+        return Resolution({n: entries[n] for n in namespaces if org == "acme" and n in entries})
+
+    async def client(shard: int) -> _Shard:
+        return found.shards[shard]
 
     @contextlib.asynccontextmanager
     async def connection() -> AsyncIterator[object]:
         yield object()
 
     monkeypatch.setattr(content_directory, "resolve", resolve)
+    monkeypatch.setattr(content_directory, "client", client)
     monkeypatch.setattr(pg, "connection", connection)
-    monkeypatch.setattr(source_keys, "read_keys", keys.read_keys)
-    return shard, keys
+    monkeypatch.setattr(source_keys, "read_keys", found.keys.read_keys)
+    return found
 
 
 def _write(
-    shard: _Shard, keys: _Keys, uri: str, text: str, *, key_no: int = 1, erased: bool = False
-) -> None:
-    """A version of `uri` as its writer stores it: its head row with its document key
-    wrapped under source key `key_no`, and its sealed segments."""
-    ref = ("team", cs.DIRECT, key_no)
-    source_key = keys.held.setdefault(ref, cs.SourceKey(bytes([key_no]) * 32))
+    world: _World,
+    uri: str,
+    text: str,
+    *,
+    entry: Entry = ENTRY,
+    key_no: int = 1,
+    erased: bool = False,
+) -> list[dict[str, Any]]:
+    """A version of `uri` as its writer stores it on the shard its bucket names: its head
+    row with its document key wrapped under source key `key_no`, and its sealed segments.
+    The segment rows."""
+    ref = (entry.namespace, cs.DIRECT, key_no)
+    source_key = world.keys.held.setdefault(ref, cs.SourceKey(bytes([key_no]) * 32))
     wrap_key, _ = cs.subkeys(source_key)
     document_key = cs.new_document_key()
     doc = cs.doc_address(uri)
+    shard = world.shards[entry.shard_of_doc(doc)]
     wrapped = "" if erased else cs.wrap(wrap_key, document_key).hex().upper()
-    shard.heads[doc, VERSION] = {"source_id": cs.DIRECT, "key_no": key_no, "wrapped_key": wrapped}
+    head = {"source_id": cs.DIRECT, "key_no": key_no, "wrapped_key": wrapped}
+    shard.heads[entry.ns_id, doc, VERSION] = head
     found = sg.of_chunks(text, chunk_document(text, spec=window_spec(40)))
-    for row in sg.seal(found, document_key, ENTRY.org_id, ENTRY.ns_id, doc, VERSION):
-        shard.segments.append({**row, "doc_key": doc, "content_version": VERSION})
+    ids = {"ns_id": entry.ns_id, "doc_key": doc, "content_version": VERSION}
+    rows = [
+        {**row, **ids}
+        for row in sg.seal(found, document_key, entry.org_id, entry.ns_id, doc, VERSION)
+    ]
+    shard.segments += rows
+    return rows
 
 
 async def test_the_text_is_its_segments_join_from_one_statement_and_one_key_read(
-    world: tuple[_Shard, _Keys],
+    world: _World,
 ) -> None:
-    shard, keys = world
-    _write(shard, keys, "doc://a", TEXT)
-    _write(shard, keys, "doc://b", "Short.", key_no=2)
+    _write(world, "doc://a", TEXT)
+    _write(world, "doc://b", "Short.", key_no=2)
     got = await shard_segments.text_at(
-        "acme",
-        "team",
-        {"doc://a": (VERSION, False), "doc://b": (VERSION, True)},
-        ch=shard,  # type: ignore[arg-type]
+        "acme", "team", {"doc://a": (VERSION, False), "doc://b": (VERSION, True)}
     )
     assert got == {
         "doc://a": {"content": TEXT, "content_preview": TEXT.encode()[:220].decode()},
         "doc://b": {"content": "Short.", "content_preview": "Short."},
     }
-    assert len(shard.sent) == 1 and keys.reads == 1
-    sql, params = shard.sent[0]
+    assert len(world.sent) == 1 and world.keys.reads == 1
+    sql, params = world.sent[0]
     assert sorted(params["versions"]) == sorted(
         (cs.doc_address(u), VERSION) for u in ("doc://a", "doc://b")
     )
@@ -125,62 +164,121 @@ async def test_the_text_is_its_segments_join_from_one_statement_and_one_key_read
 
 
 async def test_a_version_the_shard_lacks_an_erased_head_and_a_deleted_key_answer_as_missing(
-    world: tuple[_Shard, _Keys],
+    world: _World,
 ) -> None:
-    shard, keys = world
-    _write(shard, keys, "doc://kept", "Kept text.")
-    _write(shard, keys, "doc://erased", "Erased text.", erased=True)
-    _write(shard, keys, "doc://unkeyed", "Unkeyed text.", key_no=3)
-    del keys.held[("team", cs.DIRECT, 3)]
+    _write(world, "doc://kept", "Kept text.")
+    _write(world, "doc://erased", "Erased text.", erased=True)
+    _write(world, "doc://unkeyed", "Unkeyed text.", key_no=3)
+    del world.keys.held[("team", cs.DIRECT, 3)]
     asked = {u: (VERSION, False) for u in ("doc://kept", "doc://erased", "doc://unkeyed")}
     asked["doc://never"] = (VERSION, False)
     asked["doc://kept-later"] = (VERSION + 1, False)
-    got = await shard_segments.text_at("acme", "team", asked, columns=("content",), ch=shard)  # type: ignore[arg-type]
+    got = await shard_segments.text_at("acme", "team", asked, columns=("content",))
     assert got == {"doc://kept": {"content": "Kept text."}}
 
 
+async def test_a_version_missing_a_segment_answers_as_missing_and_a_row_stored_twice_reads_once(
+    world: _World,
+) -> None:
+    """A version its write left short is left out and its neighbours on the page are read;
+    a row inserted again is read once (`LIMIT 1 BY`)."""
+    short = _write(world, "doc://short", TEXT)
+    tail = _write(world, "doc://tail", TEXT)
+    twice = _write(world, "doc://twice", TEXT)
+    assert len(short) > 2
+    shard = world.shards[1]
+    shard.segments.remove(short[1])
+    shard.segments.remove(tail[-1])
+    shard.segments.append(dict(twice[1]))
+    asked = {u: (VERSION, False) for u in ("doc://short", "doc://tail", "doc://twice")}
+    got = await shard_segments.text_at("acme", "team", asked, columns=("content",))
+    assert got == {"doc://twice": {"content": TEXT}}
+    assert "LIMIT 1 BY s.doc_key, s.content_version, s.chunk" in world.sent[0][0]
+
+
+async def test_a_preview_alone_opens_only_the_segments_its_bytes_are_in(
+    world: _World,
+) -> None:
+    rows = _write(world, "doc://a", TEXT)
+    _write(world, "doc://b", "Short.")
+    opened: list[int] = []
+    real = sg.opened
+
+    def counted(found: Any, *args: Any) -> list[sg.Segment]:
+        opened.append(len(found))
+        return real(found, *args)
+
+    asked = {u: (VERSION, False) for u in ("doc://a", "doc://b")}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sg, "opened", counted)
+        got = await shard_segments.text_at("acme", "team", asked, columns=("content_preview",))
+    assert got == {
+        "doc://a": {"content_preview": TEXT.encode()[:PREVIEW_BYTES].decode()},
+        "doc://b": {"content_preview": "Short."},
+    }
+    assert world.sent[0][1]["before"] == PREVIEW_BYTES
+    needed = [r for r in rows if r["chunk"] == 0 or r["window_start"] < PREVIEW_BYTES]
+    assert sorted(opened) == [1, len(needed)] and len(needed) < len(rows)
+
+
+async def test_a_lone_surrogate_reads_back_and_its_preview_replaces_it(world: _World) -> None:
+    """Text kept in base64 may hold a lone surrogate: the text keeps it, and the preview cuts
+    the UTF-8 bytes as the preview of such text does."""
+    text = "A lone \ud800 half of a pair."
+    _write(world, "doc://s", text)
+    asked = {"doc://s": (VERSION, False)}
+    assert await shard_segments.text_at("acme", "team", asked, columns=("content",)) == {
+        "doc://s": {"content": text}
+    }
+    got = await shard_segments.text_at("acme", "team", asked, columns=("content_preview",))
+    expected = text.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
+    assert got == {"doc://s": {"content_preview": expected}} and "\ud800" not in expected
+
+
+async def test_a_namespace_over_two_shards_takes_one_statement_on_each(world: _World) -> None:
+    uris = [f"doc://{i}" for i in range(40)]
+    for uri in uris:
+        _write(world, uri, f"{uri} {TEXT}", entry=SPREAD)
+    placed = {u: SPREAD.shard_of_doc(cs.doc_address(u)) for u in uris}
+    assert set(placed.values()) == {1, 2}
+    got = await shard_segments.text_at(
+        "acme", "spread", dict.fromkeys(uris, (VERSION, False)), columns=("content",)
+    )
+    assert got == {u: {"content": f"{u} {TEXT}"} for u in uris}
+    assert [len(world.shards[s].sent) for s in (1, 2)] == [1, 1] and world.keys.reads == 1
+    for s in (1, 2):
+        asked = world.shards[s].sent[0][1]["versions"]
+        assert sorted(asked) == sorted((cs.doc_address(u), VERSION) for u in uris if placed[u] == s)
+
+
 async def test_more_versions_than_one_statement_carries_are_read_in_parts(
-    world: tuple[_Shard, _Keys],
+    world: _World,
 ) -> None:
     """Each statement's version keys stay within one ClickHouse form field, and every
     version asked is read."""
-    shard, keys = world
     uris = [f"doc://{i}" for i in range(2000)]
     for uri in uris:
-        _write(shard, keys, uri, uri)
+        _write(world, uri, uri)
     got = await shard_segments.text_at(
-        "acme",
-        "team",
-        dict.fromkeys(uris, (VERSION, False)),
-        columns=("content",),
-        ch=shard,  # type: ignore[arg-type]
+        "acme", "team", dict.fromkeys(uris, (VERSION, False)), columns=("content",)
     )
     assert got == {u: {"content": u} for u in uris}
-    assert len(shard.sent) > 1 and keys.reads == 1
-    for _, params in shard.sent:
-        for name in ("versions", "keys"):
-            assert sum(map(rendered_width, params[name])) + 2 <= FIELD_BYTES
+    assert len(world.sent) > 1 and world.keys.reads == 1
+    for _, params in world.sent:
+        assert sum(map(rendered_width, params["versions"])) + 2 <= FIELD_BYTES
 
 
-async def test_another_orgs_or_an_unplaced_namespace_sends_no_statement(
-    world: tuple[_Shard, _Keys],
-) -> None:
-    shard, keys = world
-    _write(shard, keys, "doc://a", TEXT)
+async def test_another_orgs_or_an_unplaced_namespace_sends_no_statement(world: _World) -> None:
+    _write(world, "doc://a", TEXT)
     for org, namespace in (("other", "team"), ("acme", "elsewhere")):
-        got = await shard_segments.text_at(org, namespace, {"doc://a": (VERSION, False)}, ch=shard)  # type: ignore[arg-type]
-        assert got == {}
-    assert shard.sent == [] and keys.reads == 0
+        assert await shard_segments.text_at(org, namespace, {"doc://a": (VERSION, False)}) == {}
+    assert world.sent == [] and world.keys.reads == 0
 
 
-async def test_no_key_read_when_no_head_holds_a_key(world: tuple[_Shard, _Keys]) -> None:
-    shard, keys = world
-    _write(shard, keys, "doc://erased", "Erased text.", erased=True)
-    assert (
-        await shard_segments.text_at("acme", "team", {"doc://erased": (VERSION, False)}, ch=shard)
-        == {}
-    )  # type: ignore[arg-type]
-    assert len(shard.sent) == 1 and keys.reads == 0
+async def test_no_key_read_when_no_head_holds_a_key(world: _World) -> None:
+    _write(world, "doc://erased", "Erased text.", erased=True)
+    assert await shard_segments.text_at("acme", "team", {"doc://erased": (VERSION, False)}) == {}
+    assert len(world.sent) == 1 and world.keys.reads == 0
 
 
 async def test_a_column_a_shard_does_not_hold_refuses() -> None:

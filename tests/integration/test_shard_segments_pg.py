@@ -1,11 +1,12 @@
 """A content namespace's text read back from its shard's segments under the Postgres
 authority (docs/architecture/content-shards.md#segments), on a Postgres database and content
-shards of the test's own (LOOM_PG_DSN, LOOM_CH_*). A BEIR corpus that
-`bench/beir_knowledge.py` fetches, chunked as the write chunks it and stored by a test
-writer, reads back as each document's text and each chunk's window text; its stored segment
-bytes are within 15% of its segments' text compressed and sealed alone; a read sends one
-shard statement and one Postgres statement; and a version whose newest head holds no key, or
-whose source key was deleted, answers as missing."""
+shards of the test's own (LOOM_PG_DSN, LOOM_CH_*). Documents chunked as the write chunks
+them and stored by a test writer read back as each document's text and each chunk's window
+text; a page of them sends one statement on each shard that holds them and one Postgres
+statement; a version whose newest head holds no key, or whose source key was deleted,
+answers as missing. A BEIR corpus that `bench/beir_knowledge.py` fetches reads back too,
+and its stored segment bytes are within 15% of its segments' text compressed and sealed
+alone."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from server.knowledge.app import writes
 from server.knowledge.domain import content_seal as cs
 from server.knowledge.domain import segments as sg
 from server.knowledge.domain.chunking import Chunk, TextShape
+from server.knowledge.domain.sealed_documents import PREVIEW_BYTES
 from server.knowledge.store import shard_segments, source_keys
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
@@ -39,9 +41,6 @@ SEAL_BYTES = 28
 # How far the stored segments may be from their text compressed and sealed alone: the
 # JSON, heading paths and speakers that ride with the text stay within it.
 WITHIN = 0.15
-# The documents a request reads at once, such as a listing's page.
-PAGE = 100
-
 # A document's text and the chunks the write cuts of it, by source address.
 Planned = dict[str, tuple[str, list[Chunk]]]
 
@@ -68,6 +67,22 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> Planned:
     }
 
 
+def _synthetic(n: int) -> Planned:
+    """`n` reports with headings, each chunked as the write chunks it."""
+    counter = FakeNGramEmbedder()
+    docs: Planned = {}
+    for i in range(n):
+        text = (
+            f"# Report {i}\n\n## Findings\n\n"
+            + f"Finding {i} holds for every sample the survey took. " * 40
+            + "\n\n## Method\n\n"
+            + f"Method {i} draws its samples each week. " * 30
+        )
+        shape = TextShape(title=f"Report {i}")
+        docs[f"doc://reports/{i}"] = (text, writes.chunk_text(text, shape=shape, counter=counter))
+    return docs
+
+
 @pytest.fixture
 async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
     async with own_shards(monkeypatch) as found:
@@ -79,6 +94,21 @@ async def _place(org: str, namespace: str, shard: int) -> Entry:
         made = await content_directory.place(conn, org, [namespace], shard=shard)
     await content_placement.insert_placement(made)
     return made[0]
+
+
+async def _spread(org: str, namespace: str, shards: tuple[int, int]) -> Entry:
+    """`namespace` placed over two shards: writer bucket 0 on the first, 1 on the second."""
+    await _place(org, namespace, shards[0])
+    ranges = [{"first": b, "last": b, "shard": s} for b, s in enumerate(shards)]
+    await pg.execute_in_transaction(
+        "UPDATE loom.content_namespaces SET shard = $3, writer_buckets = 2 "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        namespace,
+        ranges,
+    )
+    content_directory.clear()
+    return (await content_directory.resolve(org, [namespace])).placed[namespace]
 
 
 async def _source(org: str, namespace: str) -> uuid.UUID:
@@ -113,13 +143,11 @@ def _ids(entry: Entry, uri: str, version: int) -> dict[str, Any]:
 
 
 def _head(entry: Entry, uri: str, source_id: uuid.UUID, key_no: int, wrapped: bytes) -> dict:
-    doc_key = cs.doc_address(uri)
-    bucket = content_directory.bucket_of(int.from_bytes(doc_key[:8], "big"), entry.writer_buckets)
     return {
         **_ids(entry, uri, VERSION),
         "head_version": 1,
         "state": "live",
-        "writer_bucket": bucket,
+        "writer_bucket": content_directory.doc_bucket(cs.doc_address(uri), entry.writer_buckets),
         "source_uri": uri,
         "source_id": source_id,
         "access_group": bytes(16),
@@ -129,86 +157,90 @@ def _head(entry: Entry, uri: str, source_id: uuid.UUID, key_no: int, wrapped: by
 
 
 async def _write(entry: Entry, source_id: uuid.UUID, docs: Planned) -> None:
-    """Each document of `docs` at `VERSION`, as a writer stores it under the source's key:
-    a head holding a fresh document key wrapped under the source key, and the document's
-    segments sealed under the document key."""
+    """Each document of `docs` at `VERSION`, as a writer stores it under the source's key
+    on the shard its writer bucket names: a head holding a fresh document key wrapped under
+    the source key, and the document's segments sealed under the document key."""
     key_no, key = await _key(entry.org, entry.namespace, source_id)
     wrap_key, _ = cs.subkeys(key)
-    heads, rows = [], []
+    heads: dict[int, list[dict]] = {}
+    rows: dict[int, list[dict]] = {}
     for uri, (text, chunks) in docs.items():
         document = cs.new_document_key()
-        heads.append(_head(entry, uri, source_id, key_no, cs.wrap(wrap_key, document)))
         ids = _ids(entry, uri, VERSION)
+        shard = entry.shard_of_doc(ids["doc_key"])
+        head = _head(entry, uri, source_id, key_no, cs.wrap(wrap_key, document))
+        heads.setdefault(shard, []).append(head)
         found = sg.of_chunks(text, chunks)
         sealed = sg.seal(found, document, entry.org_id, entry.ns_id, ids["doc_key"], VERSION)
-        rows += [{**ids, **r} for r in sealed]
-    client = await content_directory.client(entry.shard_of_bucket(0))
-    await client.insert("heads", heads)
-    await client.insert("segments", rows)
+        rows.setdefault(shard, []).extend({**ids, **r} for r in sealed)
+    for shard, held in heads.items():
+        client = await content_directory.client(shard)
+        await client.insert("heads", held)
+        await client.insert("segments", rows[shard])
 
 
 def _at(docs: Planned) -> dict[str, tuple[int, bool]]:
     return {uri: (VERSION, False) for uri in docs}
 
 
-async def test_a_corpus_reads_back_as_its_text_and_its_windows(
-    shards: Shards, corpus: Planned, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Every document of the corpus reads back as its text, every chunk's window as its
-    chunk's text, from segments whose stored bytes are within `WITHIN` of their text
-    compressed and sealed alone; the read of a page of its documents sends one shard
-    statement and one Postgres statement."""
-    org = unique_org("segments-beir")
-    entry = await _place(org, "papers", shards.pooled[0])
-    await _write(entry, cs.DIRECT, corpus)
-    at = _at(corpus)
-    read = await shard_segments.segments_at(org, "papers", at)
-    assert read.keys() == corpus.keys()
-    for uri, (text, chunks) in corpus.items():
+async def _read_back(org: str, namespace: str, docs: Planned) -> None:
+    """Every document of `docs` reads back as its text, and every chunk's window as its
+    chunk's text."""
+    at = _at(docs)
+    read = await shard_segments.segments_at(org, namespace, at)
+    assert read.keys() == docs.keys()
+    for uri, (text, chunks) in docs.items():
         assert sg.join(read[uri]) == text, uri
         windows = [sg.window_text(read[uri], i) for i in range(len(chunks))]
         assert windows == [c.text for c in chunks], uri
+    texts = await shard_segments.text_at(org, namespace, at)
+    assert {u: t["content"] for u, t in texts.items()} == {u: t for u, (t, _) in docs.items()}
 
-    texts = await shard_segments.text_at(org, "papers", at)
-    assert {u: t["content"] for u, t in texts.items()} == {u: t for u, (t, _) in corpus.items()}
-    # A page of documents, as a request reads them, takes one statement on each side once
-    # the process holds the directory's rows, which it checks only now and then.
-    monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 7200)
-    monkeypatch.setattr(settings, "acl_watermark_poll_seconds", 3600)
-    page = dict(itertools.islice(at.items(), PAGE))
-    await shard_segments.text_at(org, "papers", page)
+
+async def _statements(org: str, namespace: str, at: dict[str, tuple[int, bool]]) -> tuple[int, int]:
+    """The ClickHouse and Postgres statements a read of `at` sends once the process holds
+    the directory's rows."""
+    await shard_segments.text_at(org, namespace, at)
     bag = request_work.RequestWork()
     with request_work.bind(bag):
-        assert (await shard_segments.text_at(org, "papers", page)).keys() == page.keys()
-    assert (bag.ch_statements, bag.pg_statements) == (1, 1)
-
-    client = await content_directory.client(shards.pooled[0])
-    stored = await client.query_all(
-        "SELECT count() AS n, sum(length(enc)) AS bytes FROM segments "
-        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
-        {"org_id": entry.org_id, "ns_id": entry.ns_id},
-    )
-    alone = sum(
-        len(zlib.compress(s.text.encode("utf-8", "surrogatepass"))) + SEAL_BYTES
-        for found in read.values()
-        for s in found
-    )
-    n, stored_bytes = int(stored[0]["n"]), int(stored[0]["bytes"])
-    assert n == sum(len(chunks) for _, chunks in corpus.values())
-    assert abs(stored_bytes - alone) <= WITHIN * alone, (stored_bytes / n, alone / n)
+        assert (await shard_segments.text_at(org, namespace, at)).keys() == at.keys()
+    return bag.ch_statements, bag.pg_statements
 
 
-async def test_a_version_without_its_key_answers_as_missing(
-    shards: Shards, corpus: Planned
+async def test_a_page_takes_one_statement_on_each_shard_and_one_key_statement(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A namespace on one shard and one spread over two read back; a page of documents
+    takes one statement on each shard that holds them and one Postgres statement."""
+    org = unique_org("segments-page")
+    docs = _synthetic(40)
+    single = await _place(org, "single", shards.pooled[0])
+    spread = await _spread(org, "spread", shards.pooled)
+    assert {spread.shard_of_doc(cs.doc_address(u)) for u in docs} == set(shards.pooled)
+    for entry in (single, spread):
+        await _write(entry, cs.DIRECT, docs)
+        await _read_back(org, entry.namespace, docs)
+    # The directory's rows are checked only now and then.
+    monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 7200)
+    monkeypatch.setattr(settings, "acl_watermark_poll_seconds", 3600)
+    assert await _statements(org, "single", _at(docs)) == (1, 1)
+    assert await _statements(org, "spread", _at(docs)) == (2, 1)
+    # A preview alone reads the same page in as many statements.
+    preview = await shard_segments.text_at(org, "spread", _at(docs), columns=("content_preview",))
+    assert preview == {
+        u: {"content_preview": t.encode()[:PREVIEW_BYTES].decode()} for u, (t, _) in docs.items()
+    }
+
+
+async def test_a_version_without_its_key_answers_as_missing(shards: Shards) -> None:
     """A version whose newest head row holds no wrapped key (an erased one), or whose source
     key was deleted, is left out of the read; the namespace's other versions are read."""
     org = unique_org("segments-keys")
     entry = await _place(org, "papers", shards.pooled[0])
     source = await _source(org, "papers")
-    some = iter(corpus.items())
+    some = iter(_synthetic(20).items())
     direct = dict(itertools.islice(some, 10))
-    synced = dict(itertools.islice(some, 10))
+    synced = dict(some)
     await _write(entry, cs.DIRECT, direct)
     await _write(entry, source, synced)
     at = _at({**direct, **synced})
@@ -226,3 +258,31 @@ async def test_a_version_without_its_key_answers_as_missing(
     async with pg.transaction() as conn:
         await source_keys.delete_namespace_keys(conn, org, ["papers"])
     assert await shard_segments.text_at(org, "papers", at) == {}
+
+
+async def test_a_corpus_reads_back_from_segments_within_15_percent_of_its_text_sealed_alone(
+    shards: Shards, corpus: Planned
+) -> None:
+    """Every document of the corpus reads back as its text, every chunk's window as its
+    chunk's text, from segments whose stored bytes are within `WITHIN` of their text
+    compressed and sealed alone."""
+    org = unique_org("segments-beir")
+    entry = await _place(org, "papers", shards.pooled[0])
+    await _write(entry, cs.DIRECT, corpus)
+    await _read_back(org, "papers", corpus)
+
+    read = await shard_segments.segments_at(org, "papers", _at(corpus))
+    client = await content_directory.client(shards.pooled[0])
+    stored = await client.query_all(
+        "SELECT count() AS n, sum(length(enc)) AS bytes FROM segments "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    alone = sum(
+        len(zlib.compress(s.text.encode("utf-8", "surrogatepass"))) + SEAL_BYTES
+        for found in read.values()
+        for s in found
+    )
+    n, stored_bytes = int(stored[0]["n"]), int(stored[0]["bytes"])
+    assert n == sum(len(chunks) for _, chunks in corpus.values())
+    assert abs(stored_bytes - alone) <= WITHIN * alone, (stored_bytes / n, alone / n)

@@ -238,16 +238,27 @@ def _fit_context(
     return header[:k] + tail if k >= 0 else fit_text(line, counter, cap)[0]
 
 
-def window_context(spec: WindowSpec) -> Callable[[tuple[str, ...], tuple[str, ...]], str]:
+def section_header(spec: WindowSpec, path: tuple[str, ...]) -> str:
+    """The header of a window of `spec` under heading path `path`, before it is fitted:
+    `chunk_context` of the spec's title and description and the path. Every chunker and
+    `window_context` take it from here, so a rebuilt window gets the context its write gave
+    it."""
+    return chunk_context(spec.title, spec.description, SEPARATOR.join(path))
+
+
+# A window's context of its heading path and the speakers of its turns (`window_context`).
+WindowContext = Callable[[tuple[str, ...], tuple[str, ...]], str]
+
+
+def window_context(spec: WindowSpec) -> WindowContext:
     """The context the chunkers give a window of `spec` under a heading path and with the
-    speakers of its turns: `chunk_context` of the spec's title and description and the path,
-    then the line naming the speakers, cut to half a window as `window_plan` cuts it. So a
-    window rebuilt from stored text embeds as its write embedded it. Fitted once per path
-    and speakers."""
+    speakers of its turns: its `section_header`, then the line naming the speakers, cut to
+    half a window as `window_plan` cuts it. So a window rebuilt from stored text embeds as
+    its write embedded it. Fitted once per path and speakers."""
 
     @cache
     def context(path: tuple[str, ...], speakers: tuple[str, ...]) -> str:
-        header = chunk_context(spec.title, spec.description, SEPARATOR.join(path))
+        header = section_header(spec, path)
         return _fit_context(header, speakers, spec.counter, spec.budget_tokens)
 
     return context
@@ -487,7 +498,7 @@ def _windowed(
         stride_share=spec.stride_share,
         apart=[(s - start, e - start) for s, e in apart if s < end and e > start],
         turns=_clipped(turns, start, end),
-        header=chunk_context(spec.title, spec.description, SEPARATOR.join(path)),
+        header=section_header(spec, path),
         max_windows=max_chunks - len(chunks),
     )
     chunks += [
@@ -553,9 +564,7 @@ def chunk_document(
     if not chunks:  # no headings, or headings and no body: the whole text
         _windowed(chunks, text, (0, len(text)), None, spec, apart, turns, max_chunks, feeds)
     if not chunks:  # empty: one empty chunk, which still carries its context
-        header = fit_header(
-            chunk_context(spec.title, spec.description, ""), spec.counter, spec.budget_tokens
-        )
+        header = fit_header(section_header(spec, ()), spec.counter, spec.budget_tokens)
         tokens = spec.counter.count_tokens(embedding_text(header, text))
         return [Chunk(0, text, context=header, tokens=tokens, content_class=spec.content_class)]
     return chunks
@@ -599,12 +608,14 @@ __all__ = [
     "TextShape",
     "TurnSpan",
     "Window",
+    "WindowContext",
     "WindowSpec",
     "chunk_context",
     "chunk_document",
     "embedding_text",
     "fit_header",
     "outline",
+    "section_header",
     "turn_spans",
     "window_context",
     "window_plan",

@@ -2,11 +2,13 @@
 (docs/architecture/content-shards.md#segments): for every chunker path the segments join
 back to the document's text, start at offset 0 with no gap and no overlap, and rebuild each
 window the chunkers cut, with its context, byte for byte; each carries its chunk's
-hidden-text mark; a row seals its text with the heading path and speakers only where they
-change, and opens only at its own place."""
+hidden-text mark; a row seals its text with its heading path and speakers, so it opens
+alone, and opens only at its own place; a read knows from the rows' chunk count whether it
+holds a whole version."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import zlib
@@ -237,9 +239,11 @@ def _payloads(rows: list[dict[str, Any]], key: cs.DocumentKey) -> list[dict[str,
 
 
 @pytest.mark.parametrize("name", ["prose.md", "thread.md"])
-def test_the_heading_path_and_speakers_are_stored_where_they_change_and_come_back_for_every_chunk(
+def test_every_segment_holds_its_own_heading_path_and_speakers_and_opens_alone(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A passage read opens only the segments its window reaches into, so a segment carries
+    its chunk's heading path and speakers itself, each left out when empty."""
     set_windows(monkeypatch, 48, 0.82)
     text = _text(name)
     chunks, _ = _planned(text, _shape(name))
@@ -247,16 +251,14 @@ def test_the_heading_path_and_speakers_are_stored_where_they_change_and_come_bac
     key = cs.new_document_key()
     rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION)
     payloads = _payloads(rows, key)
-    before: Chunk | None = None
     for c, payload in zip(chunks, payloads, strict=True):
-        was = (before.section_path, before.speakers) if before else ((), ())
-        assert ("path" in payload) == (c.section_path != was[0])
-        assert ("speakers" in payload) == (c.speakers != was[1])
-        before = c
-    assert any("path" in p for p in payloads) and not all("path" in p for p in payloads)
-    opened = sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION)
-    assert opened == found
-    assert [(s.path, s.speakers) for s in opened] == [(c.section_path, c.speakers) for c in chunks]
+        assert payload.get("path", []) == list(c.section_path)
+        assert payload.get("speakers", []) == list(c.speakers)
+    assert any("path" in p or "speakers" in p for p in payloads)
+    assert sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION) == found
+    for c, row in zip(chunks, rows, strict=True):
+        [alone] = sg.opened([row], key, ORG_ID, NS_ID, DOC, VERSION)
+        assert (alone.path, alone.speakers) == (c.section_path, c.speakers)
 
 
 def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
@@ -269,6 +271,7 @@ def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
     for s, r in zip(found, rows, strict=True):
         assert set(r) == {
             "chunk",
+            "chunk_count",
             "window_start",
             "window_end",
             "enc",
@@ -277,6 +280,7 @@ def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
             "hidden_passage",
         }
         assert (r["window_start"], r["window_end"]) == (s.window_start, s.window_end)
+        assert r["chunk_count"] == len(chunks) == s.chunks
         assert (r["hidden"], r["hidden_reason"], r["hidden_passage"]) == (
             s.hidden,
             s.hidden_reason,
@@ -285,7 +289,7 @@ def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
         assert s.text.encode() not in r["enc"]
 
 
-def test_a_segment_opens_only_at_its_own_place_and_a_missing_one_refuses() -> None:
+def test_a_segment_opens_only_at_its_own_place() -> None:
     text = NO_HEADINGS
     found = sg.of_chunks(text, chunk_document(text, spec=window_spec(40, 0.82)))
     key = cs.new_document_key()
@@ -304,8 +308,24 @@ def test_a_segment_opens_only_at_its_own_place_and_a_missing_one_refuses() -> No
             sg.opened(rows, key, *elsewhere)
     with pytest.raises(cs.SealBroken):
         sg.opened(rows, cs.new_document_key(), ORG_ID, NS_ID, DOC, VERSION)
-    with pytest.raises(ValueError, match="every chunk"):
-        sg.opened(rows[1:], key, ORG_ID, NS_ID, DOC, VERSION)
+
+
+def test_a_version_is_whole_with_each_chunk_once_and_a_preview_with_its_first_characters() -> None:
+    text = NO_HEADINGS
+    found = sg.of_chunks(text, chunk_document(text, spec=window_spec(40, 0.82)))
+    assert len(found) > 3 and found[0].chunks == len(found)
+    assert sg.whole(found) and sg.whole(found, chars=10)
+    for short in (found[1:], found[:-1], [found[0], *found[2:]], [*found, found[-1]]):
+        assert not sg.whole(short)
+    assert not sg.whole([found[0], found[0], *found[1:]])
+    assert not sg.whole([])
+    # The chunks from 0 that hold a text's first characters serve a preview of them.
+    first = found[:2]
+    held = len(sg.join(first))
+    assert sg.whole(first, chars=held) and not sg.whole(first, chars=held + 1)
+    assert not sg.whole(first)
+    # Rows that disagree on their version's chunk count are not one version.
+    assert not sg.whole([found[0], dataclasses.replace(found[1], chunks=2)], chars=1)
 
 
 def test_a_raw_seal_is_the_compressed_json_and_28_bytes_and_keeps_every_character() -> None:

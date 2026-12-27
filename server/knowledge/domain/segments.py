@@ -10,21 +10,22 @@ in the segment before it, or in segment 0. Window i is rebuilt from segment i an
 segments after it up to window i's end (`window_text`), and embedded with its chunker's
 context (`window`): the same characters the write embeds, so the input's digest is the same.
 
-A segment's row (`seal`) holds its text sealed under its version's document key, with its
-heading path and speakers only where they differ from the chunk before's, and plain: its
-window's start and end, so a read picks the segments a window reaches into without opening
-any, and its chunk's hidden-text mark.
+A segment's row (`seal`) holds its text sealed under its version's document key with its
+heading path and speakers, so any one segment opens alone, and plain: its window's start and
+end, so a read picks the segments a window reaches into without opening any, its version's
+chunk count, so a read knows when it holds them all (`whole`), and its chunk's hidden-text
+mark.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
 
 from server.knowledge.domain import content_seal
-from server.knowledge.domain.chunking import Chunk, embedding_text
+from server.knowledge.domain.chunking import Chunk, WindowContext, embedding_text
 from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.hidden_text import VISIBLE, ChunkMark
@@ -32,9 +33,6 @@ from server.knowledge.domain.section_split import marker_lines
 
 # A span of the document's text, `end` exclusive.
 Span = tuple[int, int]
-# The context a window is embedded with, of its heading path and its speakers
-# (`chunking.window_context`).
-Context = Callable[[tuple[str, ...], tuple[str, ...]], str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,11 +50,12 @@ class ChunkWindow:
 @dataclass(frozen=True, slots=True)
 class Segment:
     """One chunk's segment: its text, which starts at its window's start (at 0 for chunk 0),
-    where its window ends, the window's heading path and speakers, the marker lines of its
-    text that the window reads as spaces, and its chunk's hidden-text mark, the passage as
-    its 64-bit id (`passage_id`)."""
+    where its window ends, how many chunks its version has, the window's heading path and
+    speakers, the marker lines of its text that the window reads as spaces, and its chunk's
+    hidden-text mark, the passage as its 64-bit id (`passage_id`)."""
 
     chunk: int
+    chunks: int
     window_start: int
     window_end: int
     text: str
@@ -97,6 +96,7 @@ def split(text: str, windows: Sequence[ChunkWindow], blanks: Iterable[Span] = ()
         out.append(
             Segment(
                 chunk=i,
+                chunks=len(windows),
                 window_start=w.start,
                 window_end=w.end,
                 text=text[a:b],
@@ -167,7 +167,7 @@ def window_text(segments: Sequence[Segment], i: int) -> str:
     return "".join(parts)[first.window_start - first.start : first.window_end - first.start]
 
 
-def window(segments: Sequence[Segment], i: int, context: Context) -> str:
+def window(segments: Sequence[Segment], i: int, context: WindowContext) -> str:
     """Chunk i's embedding input as the write builds it (`chunking.embedding_text`): its
     context, of `context` (`chunking.window_context` of the document's window spec), then
     its window text."""
@@ -188,26 +188,24 @@ def seal(
     content_version: int,
 ) -> list[dict[str, Any]]:
     """Each of a version's segments as its `segments` row holds it beside the version's key
-    and identity columns: its chunk, its window's start and end, its chunk's hidden-text
-    mark, and `enc`, its text sealed under `key` at its own place
-    (`content_seal.seal_bytes`) with its heading path and speakers where they differ from
-    the chunk before's (none before chunk 0) and the spans it blanks."""
+    and identity columns: its chunk, the version's chunk count, its window's start and end,
+    its chunk's hidden-text mark, and `enc`, its text sealed under `key` at its own place
+    (`content_seal.seal_bytes`) with its heading path, its speakers and the spans it blanks,
+    each left out when empty."""
     rows: list[dict[str, Any]] = []
-    path: tuple[str, ...] = ()
-    speakers: tuple[str, ...] = ()
     for s in segments:
         payload: dict[str, Any] = {"text": s.text}
-        if s.path != path:
+        if s.path:
             payload["path"] = list(s.path)
-        if s.speakers != speakers:
+        if s.speakers:
             payload["speakers"] = list(s.speakers)
         if s.blanks:
             payload["blanks"] = [list(b) for b in s.blanks]
-        path, speakers = s.path, s.speakers
         at = _place(org_id, ns_id, doc_key, content_version, s.chunk)
         rows.append(
             {
                 "chunk": s.chunk,
+                "chunk_count": s.chunks,
                 "window_start": s.window_start,
                 "window_end": s.window_end,
                 "enc": content_seal.seal_bytes(payload, key, at),
@@ -227,30 +225,23 @@ def opened(
     doc_key: bytes,
     content_version: int,
 ) -> list[Segment]:
-    """The segments of a version's rows as `seal` sealed them, every chunk's: each row's
-    `enc` opened under `key` at its own place, its heading path and speakers carried from
-    the chunk before where it holds none. ValueError when the rows are not every chunk from
-    0; `content_seal.SealBroken` when one does not open."""
-    ordered = sorted(rows, key=lambda r: int(r["chunk"]))
-    if [int(r["chunk"]) for r in ordered] != list(range(len(ordered))):
-        raise ValueError("a version's segments are not every chunk from 0")
+    """The segments of some of a version's rows as `seal` sealed them, in chunk order: each
+    row's `enc` opened under `key` at its own place. `whole` says whether they are all a
+    read needs; `content_seal.SealBroken` when one does not open."""
     out: list[Segment] = []
-    path: tuple[str, ...] = ()
-    speakers: tuple[str, ...] = ()
-    for r in ordered:
+    for r in sorted(rows, key=lambda r: int(r["chunk"])):
         chunk = int(r["chunk"])
         at = _place(org_id, ns_id, doc_key, content_version, chunk)
         payload = content_seal.unseal_bytes(bytes(r["enc"]), key, at)
-        path = tuple(payload.get("path", path))
-        speakers = tuple(payload.get("speakers", speakers))
         out.append(
             Segment(
                 chunk=chunk,
+                chunks=int(r["chunk_count"]),
                 window_start=int(r["window_start"]),
                 window_end=int(r["window_end"]),
                 text=payload["text"],
-                path=path,
-                speakers=speakers,
+                path=tuple(payload.get("path", ())),
+                speakers=tuple(payload.get("speakers", ())),
                 blanks=tuple((int(a), int(b)) for a, b in payload.get("blanks", ())),
                 hidden=int(r["hidden"]),
                 hidden_reason=str(r["hidden_reason"]),
@@ -258,3 +249,14 @@ def opened(
             )
         )
     return out
+
+
+def whole(found: Sequence[Segment], chars: int | None = None) -> bool:
+    """Whether `found`, one version's segments in chunk order, are each of its chunks once
+    from 0, or, given `chars`, the chunks from 0 that hold its first `chars` characters (all
+    of a shorter text). A version its write left short, or a row stored twice, is not."""
+    counts = {s.chunks for s in found}
+    if len(counts) != 1 or [s.chunk for s in found] != list(range(len(found))):
+        return False
+    left = counts.pop() - len(found)
+    return left == 0 or (chars is not None and left > 0 and len(join(found)) >= chars)
