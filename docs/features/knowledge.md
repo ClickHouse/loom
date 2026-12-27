@@ -7322,7 +7322,9 @@ counts for neither filter, and the answer's `degraded` names
 `decided_in` link from a document to a decision mined from it, counts only where the
 decision is shown to you as a node of a links read (below); when the decisions cannot be
 read, such a link counts for neither filter and `degraded` names
-`knowledge: decisions_unread`.
+`knowledge: decisions_unread`. When a mirrored source's access cannot be read for a
+filter, a link that rests on one of its copies counts for neither filter and the search
+serves no mirrored copy, as a search whose own read of a mirror fails.
 
 A relation the addressed namespace does not register answers 422 `relation_unknown`
 with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
@@ -7499,21 +7501,21 @@ last listing. Once that is older than the age, the read asks the source whether 
 may still open the item, through the same live re-read as `recheck_permissions`. A read
 asks once it has closed its reads of the mirror. All the asks of one read wait at most
 `knowledge_live_search_timeout_s` together and, inside a `search.query` section, end
-before the section is cut. The wait is an upstream's, so the operation's own latency
-budget does not bound it. Search and listing never ask about a copy they would leave out
-for the caller anyway, such as an org-wide copy its source does not show in search. A
-search asks about the copies each of its legs keeps, up to the leg's pool, before the legs
-are fused into the page. A listing asks about its page and the one copy past it, which
-tells it whether a next page exists. When two sources hold one item, a search or listing
-asks about the copy it would serve. If that source revokes the copy or gives no answer,
-the read serves the other copy instead, under the same rule, as a fetch does, and a
-listing places the item by that copy. A copy that can get no answer, in the cases listed
-below, is withheld without a read of its row or an ask, and a listing gives it no place on
-the page. When the source revokes copies of a full page or gives no answer for them, the
-listing reads the mirror once more from the start of the page, leaving those copies out,
-for twice as many copies as the page lacks. A page that loses more than that ends short at
-the last copy it read, and still carries a `next_cursor`: the next page reads on from
-there.
+before the section is cut. The asks of a search with link filters wait what its filters'
+reads left of that time. The wait is an upstream's, so the operation's own latency budget
+does not bound it. Search and listing never ask about a copy they would leave out for the
+caller anyway, such as an org-wide copy its source does not show in search. A search asks
+about the copies each of its legs keeps, up to the leg's pool, before the legs are fused
+into the page. A listing asks about its page and the one copy past it, which tells it
+whether a next page exists. When two sources hold one item, a search or listing asks about
+the copy it would serve. If that source revokes the copy or gives no answer, the read
+serves the other copy instead, under the same rule, as a fetch does, and a listing places
+the item by that copy. A copy that can get no answer, in the cases listed below, is
+withheld without a read of its row or an ask, and a listing gives it no place on the page.
+When the source revokes copies of a full page or gives no answer for them, the listing
+reads the mirror once more from the start of the page, leaving those copies out, for twice
+as many copies as the page lacks. A page that loses more than that ends short at the last
+copy it read, and still carries a `next_cursor`: the next page reads on from there.
 
 - **Admitted.** The copy is served.
 - **Revoked.** The copy is left out and counted nowhere.

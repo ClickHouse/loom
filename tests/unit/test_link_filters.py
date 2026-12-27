@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -25,7 +27,7 @@ from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import findings, item_links_read, knowledge_search, link_filters
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, StrongOnly
-from server.knowledge.app.knowledge_search import SearchScope
+from server.knowledge.app.knowledge_search import SearchRequest, SearchScope
 from server.knowledge.app.link_filters import (
     NARROW,
     WITNESS_CANDIDATES,
@@ -33,6 +35,7 @@ from server.knowledge.app.link_filters import (
     LinkFilterTerms,
     compile_link_filters,
 )
+from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.addresses import decision_address, key
 from server.knowledge.domain.assigned_source import assigned_uri
@@ -66,7 +69,8 @@ class FilterWorld(LinkWorld):
     filter, each page recorded, and whose reach answers a check of a named namespace.
     `beyond` holds the namespaces of the reach a search's fan-out leaves out, which a
     call may still name. Its plan answers the stored keys a mirror read takes, and a case
-    may hand the reader a plan that is unread or failed, or one whose check fails."""
+    may hand the reader a plan that is unread or failed, one whose check fails, or one
+    whose asks have waited `asked_s`."""
 
     candidate_reads: list[tuple[CandidateFilter, tuple[str, str], int]] = field(
         default_factory=list
@@ -80,6 +84,8 @@ class FilterWorld(LinkWorld):
     # The check, counted from 1 over the world's plans, that fails its plan; 0 = none.
     failing_check: int = 0
     checks: int = 0
+    # How long the asks of each plan `prepare` hands over have waited.
+    asked_s: float = 0.0
 
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach - self.beyond), list(self.skipped))
@@ -88,6 +94,7 @@ class FilterWorld(LinkWorld):
         plan = await super().prepare(org, namespaces, **kw)
         admits = plan.check
         plan.failed, plan.unread = self.plan_state == "failed", self.plan_state == "unread"
+        plan._asked_s = self.asked_s
         plan.discovery_keys = lambda: ["anyone"]
 
         async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
@@ -700,6 +707,7 @@ async def test_a_search_called_directly_refuses_before_it_reads(
 
 MIRROR = "acl-1"
 ONE = "doc://made-up/one"
+TWO = "doc://made-up/two"
 REFUSED = {"reason": "link_filter_candidates", "field": "not_linked"}
 
 
@@ -737,6 +745,29 @@ def _fix_in_team(world: FilterWorld, *fixed: str) -> None:
 
 def _reads(world: FilterWorld) -> list[tuple[str, ...]]:
     return [f.namespaces for f, _, _ in world.candidate_reads]
+
+
+def _runs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[bool, bool, float]]:
+    """Stop a search of `pub` where its run starts: the list takes, for each run, whether
+    its plan is failed, whether it is unread, and how long its asks have waited."""
+    seen: list[tuple[bool, bool, float]] = []
+
+    async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
+        return SearchScope(("pub",), ())
+
+    async def run(request: SearchRequest, plan: ReadPlan) -> None:
+        seen.append((plan.failed, plan.unread, plan._asked_s))
+
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
+    monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
+    monkeypatch.setattr(knowledge_search, "_run_search", run)
+    return seen
+
+
+async def _resolved(**kw: Any) -> SearchRequest:
+    """The request of a search of `pub`, its link filters compiled."""
+    sent = KnowledgeSearchInput(org=ORG, namespace="pub", query="release notes", **kw)
+    return await knowledge_search.resolve_search(sent)
 
 
 @pytest.mark.parametrize("kind", ["absent", "deleted", "not_readable", "not_shown"])
@@ -989,6 +1020,130 @@ async def test_more_mirrored_copies_holding_a_link_than_the_node_cap_refuse(
         "setting": "knowledge_links_traverse_max_nodes",
         "limit": 2,
     }
+
+
+# --- a search continues the plans of its link filters -------------------------------------
+
+
+@pytest.mark.parametrize("state", ["failed", "unread", "mirror_read", "links_read"])
+async def test_a_search_run_is_failed_where_the_plan_of_its_link_filter_failed_or_is_unread(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A `not_linked` search whose filter's plan failed or could not be read: before the
+    mirror read, at the check of the mirror read, or at a check made while the links are
+    read, after the mirror read kept both copies. The search's plan is failed before its
+    run, as a failed candidate read fails it, with no note, and so is the plan of counts
+    read alone."""
+    seen = _runs(monkeypatch)
+    one = _mirrored(world, ONE)
+    if state == "links_read":
+        two = _mirrored(world, TWO)
+        world.link(two[1], TWO, ONE, ns=MIRROR, relation="fixes")
+        world.failing_check = 2
+    else:
+        _fix_in_team(world, ONE)
+        world.plan_state = state if state in ("failed", "unread") else ""
+        world.failing_check = 1 if state == "mirror_read" else 0
+
+    request = await _resolved(not_linked=NO_FIX)
+    if state == "links_read":
+        assert world.confirmed == [one, two]  # kept by the mirror read, before the plan failed
+    with degradations.scoped() as notes:
+        await knowledge_search.run_checked_search(request, ReadPlan(ORG, marked=True))
+    assert seen == [(True, False, 0.0)]
+    assert notes == []
+
+    monkeypatch.setattr(knowledge_search, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    alone = ReadPlan(ORG, marked=True)
+    await knowledge_search.counted_alone(request, alone)
+    assert alone.failed and not alone.unread
+
+
+async def test_the_terms_carry_the_plan_of_a_linked_to_item_outside_the_scope(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The terms carry two plans, the links scope's and the one `linked_to` read its item
+    under in a namespace outside that scope, and a search's plan is failed once the
+    second one is."""
+    seen = _runs(monkeypatch)
+    world.reach.add("side")
+    world.beyond.add("side")  # read by name, out of the search's fan-out
+    world.doc(ISSUE)
+    world.doc(FIX, ns="side")
+    world.doc("docs/plan.md", ns="side")
+    world.link(FIX, FIX, ISSUE, ns="side", relation="fixes")
+    world.link(FIX, FIX, "docs/plan.md", ns="side", relation="mentions")
+
+    request = await _resolved(linked_to={"address": FIX, "namespace": "side"})
+    of_scope, widened = request.input._links.plans
+    assert of_scope is not widened
+    plan = ReadPlan(ORG, marked=True)
+    await knowledge_search.run_checked_search(request, plan)
+    widened.failed = True
+    await knowledge_search.run_checked_search(request, plan)
+    assert seen == [(False, False, 0.0), (True, False, 0.0)]
+
+
+async def test_a_search_run_waits_what_its_link_filters_left(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The asks of a search's plan wait what its filter's plan left: that plan waited 2 s,
+    so the search's plan starts its run at 2 s, and a second run under the same plan
+    leaves it there."""
+    seen = _runs(monkeypatch)
+    world.asked_s = 2.0
+    _mirrored(world, ONE)
+    _fix_in_team(world, ONE)
+
+    request = await _resolved(not_linked=NO_FIX)
+    plan = ReadPlan(ORG, marked=True)
+    await knowledge_search.run_checked_search(request, plan)
+    await knowledge_search.run_checked_search(request, plan)
+    assert seen == [(False, False, 2.0), (False, False, 2.0)]
+    assert plan._asked_s == 2.0
+
+
+async def test_a_search_plan_that_reads_no_mirror_stays_as_prepared(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search plan that reads no mirror is left as prepared under terms whose plan
+    failed: it serves the namespaces' own documents, which that plan does not decide."""
+    seen = _runs(monkeypatch)
+    world.plan_state = "failed"
+    _mirrored(world, ONE)
+    _fix_in_team(world, ONE)
+
+    request = await _resolved(not_linked=NO_FIX)
+    await knowledge_search.run_checked_search(request, ReadPlan(ORG))
+    assert seen == [(False, False, 0.0)]
+
+
+async def test_terms_with_no_link_filter_carry_no_plan(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The terms of a search with no link filter carry no plan, and its run takes the
+    plan it was given as it is, here one that can continue nothing."""
+    ran: list[Any] = []
+    _runs(monkeypatch)
+
+    async def run(request: SearchRequest, plan: Any) -> None:
+        ran.append(plan)
+
+    monkeypatch.setattr(knowledge_search, "_run_search", run)
+    request = await _resolved()
+    assert request.input._links.plans == ()
+    plan = SimpleNamespace(org=ORG, marked=False, counting=nullcontext)
+    await knowledge_search.run_checked_search(request, plan)  # type: ignore[arg-type]
+    assert ran == [plan]
+
+
+def test_terms_compare_by_the_documents_they_name() -> None:
+    """The plans the terms carry are no part of their value: terms with a plan equal and
+    hash as terms without one, and their repr names no plan."""
+    with_plan = LinkFilterTerms(None, (("pub", ISSUE),), (ReadPlan(ORG),))
+    assert with_plan == LinkFilterTerms(None, (("pub", ISSUE),))
+    assert hash(with_plan) == hash(LinkFilterTerms(None, (("pub", ISSUE),)))
+    assert "plans" not in repr(with_plan)
 
 
 def test_the_feature_page_names_each_bound_and_its_narrowing() -> None:

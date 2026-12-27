@@ -65,6 +65,7 @@ from server.knowledge.app.knowledge_search import (
     compile_links,
     docset_of,
     dressed_hits,
+    follow_link_plans,
     link_filtered,
     query_words,
     resolve_scope,
@@ -420,6 +421,7 @@ async def written_since(
     )
     if await ch.query_all(sql, params=bound):
         return True
+    follow_link_plans(input, plan)
     copies = await collect_leg(plan, query, "recent", limit=1, written_after=listed_at)
     if plan.failed or plan.unread:
         degradations.partial("search.query", "set_changed_unread", "mirror_unread")
