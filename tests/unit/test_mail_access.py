@@ -1,0 +1,721 @@
+"""A mail source is read per thread by its mailbox's delegates or members, every reader of
+its namespace reads it only once its preview confirms that, and it keeps of each message
+what its provider's terms allow: the member check a thread's list is held to, the list a
+later upload is stored with, the sender rules, the terms' `outside_bodies`, the Terms line
+and the gate each new field waits for. The registry, the turns and the documents are the
+worker ops' in memory."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from server.core import instances, ttl_cache
+from server.core.errors import LoomServerError, OverloadedError
+from server.knowledge.api.models_contract import TermsInput
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCommitInput
+from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignPreviewInput
+from server.knowledge.app import assigned_sources as assigned
+from server.knowledge.app import mail_access, mail_guard
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import access_list, email_thread, rolling
+from server.knowledge.domain import mail_guard as rules
+from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.contract_choice import ContractChange
+from server.knowledge.domain.email_thread import SenderRules
+from server.knowledge.domain.mail_guard import MailConfig
+from server.knowledge.domain.source_contract import Terms, looser_terms, tighter_terms
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, mirror_uri_suffix
+from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import sources as source_store
+from server.settings import settings
+from tests.unit import test_source_worker_ops as ops
+from tests.unit.source_claims_fake import claims as claims  # the fixture
+from tests.unit.test_assigned_source import _Registry
+from tests.unit.test_assigned_source import registry as registry  # the fixture
+from tests.unit.test_contract_choice import EVERY, _change, _contract, _refused
+from tests.unit.test_email_thread_put import HELP, RECORD, _Mail, _message, _thread
+from tests.unit.test_email_thread_put import heads as heads  # the fixture
+from tests.unit.test_email_thread_put import maps as maps  # the fixture
+from tests.unit.test_mail_guard import _caller, _mail_body, _person_facts, _Writes
+from tests.unit.test_mail_guard import writes as writes  # the fixture
+from tests.unit.test_source_worker_mirrored import _Mirrors
+from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
+from tests.unit.test_source_worker_ops import library as library  # the fixture
+from tests.unit.test_source_worker_ops import world as world  # the fixture
+
+_FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "source_worker"
+    / "tests"
+    / "fixtures"
+    / "members_sha256_cases.json"
+)
+A, B, C = "ana@example.com", "ben@example.com", "cy@example.com"
+OUTSIDER = {"name": "Vic Vendor", "email": "vic@vendor.example"}
+
+
+def _mirrored_src() -> Any:
+    return SimpleNamespace(access=MIRRORED_ACCESS)
+
+
+def _entries(*emails: str, complete: bool = True) -> dict[str, dict[str, Any]]:
+    """The sync state's entry of HELP after a commit reported `emails` as its members."""
+    entry = {
+        "members_sha256": mail_access.members_sha256(emails) if complete else "",
+        "members_n": len(emails),
+        "complete": complete,
+    }
+    return {HELP: entry}
+
+
+# ---- the member check ----
+
+
+def test_the_members_hash_is_the_workers_on_the_shared_fixture() -> None:
+    """Fails when the server hashes a member list otherwise than the worker: every thread
+    of every mailbox would then answer `access_mismatch`."""
+    cases = json.loads(_FIXTURE.read_text())["cases"]
+    assert cases
+    for case in cases:
+        assert mail_access.members_sha256(case["emails"]) == case["members_sha256"], case
+
+
+@pytest.mark.parametrize(
+    ("entries", "access", "status"),
+    [
+        (_entries(A, B), AccessList(emails=(A, B)), ""),
+        (_entries(A, B), AccessList(emails=(B.upper(), A)), ""),
+        (_entries(A, B), AccessList(emails=(A, B, C)), "access_mismatch"),
+        (_entries(A, B), AccessList(emails=(A,)), "access_mismatch"),
+        (_entries(A, B), AccessList(emails=(A, B), groups=("eng@example.com",)), "access_mismatch"),
+        (_entries(A, B), AccessList(emails=(A, B), anyone=True), "access_mismatch"),
+        (_entries(A, B), None, "access_missing"),
+        (_entries(A, B, complete=False), AccessList(emails=(A, B)), "mailbox_members_unknown"),
+        ({}, AccessList(emails=(A, B)), "mailbox_members_unknown"),
+    ],
+)
+def test_a_threads_list_is_admitted_only_when_it_hashes_to_its_mailboxs_report(
+    entries: dict[str, Any], access: AccessList | None, status: str
+) -> None:
+    """Fails when a thread is written with a list other than its mailbox's delegates or
+    members as the last complete report has them, or with a group, a domain or anyone."""
+    assert mail_access.check_access(_mirrored_src(), entries, HELP, access) == status
+
+
+def test_a_list_past_the_entry_cap_is_refused_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a list longer than the deployment's cap is written, or cut to fit."""
+    monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 1)
+    access = AccessList(emails=(A, B))
+    assert mail_access.check_access(_mirrored_src(), _entries(A, B), HELP, access) == (
+        "acl_too_large"
+    )
+
+
+def test_a_source_every_reader_reads_holds_no_list_to_a_report() -> None:
+    src = SimpleNamespace(access=NAMESPACE_ACCESS)
+    assert mail_access.check_access(src, {}, HELP, None) == ""  # type: ignore[arg-type]
+
+
+async def test_the_list_for_an_upload_is_the_newest_threads_while_the_report_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an upload is stored with a list its mailbox's report no longer names,
+    or when the list is read with more than one row."""
+    reads: list[tuple[str, ...]] = []
+    held = {"access_json": access_list.to_json(AccessList(emails=(A, B)))}
+
+    async def mailbox_access(org: str, home: str, source_id: str, mailbox: str) -> Any:
+        reads.append((home, source_id, mailbox))
+        return held["access_json"]
+
+    monkeypatch.setattr(mail_access.store, "mailbox_access", mailbox_access)
+    src = cast(Any, SimpleNamespace(org=ops.ORG, source_id="s-1", access=MIRRORED_ACCESS))
+    found = await mail_access.list_for(src, "mirror", _entries(A, B), HELP)
+    assert found is not None and found.emails == (A, B)
+    assert reads == [("mirror", "s-1", HELP)]
+    # The report changed: none until a thread with the new list is stored.
+    assert await mail_access.list_for(src, "mirror", _entries(A), HELP) is None
+    held["access_json"] = access_list.to_json(AccessList(emails=(A,)))
+    assert (await mail_access.list_for(src, "mirror", _entries(A), HELP)) is not None
+    # No report: none, and nothing is read.
+    reads.clear()
+    assert await mail_access.list_for(src, "mirror", {}, HELP) is None
+    assert reads == []
+
+
+async def test_the_newest_threads_list_is_one_row() -> None:
+    seen: dict[str, Any] = {}
+
+    class _Client:
+        async def query_one(self, sql: str, *, params: Any) -> Any:
+            seen.update(sql=sql, params=params)
+            return None
+
+    found = await source_store.mailbox_access(ops.ORG, "mirror", "s-1", HELP, ch=_Client())
+    assert found is None
+    assert seen["sql"].endswith("ORDER BY ingested_at DESC, version DESC LIMIT 1")
+    assert "sha256" not in seen["sql"].lower()
+    assert seen["params"]["mailbox"] == HELP
+
+
+# ---- what a thread keeps of each message ----
+
+
+def _composed(rules_: SenderRules, *messages: dict[str, Any]) -> email_thread.Thread:
+    record = email_thread.parse(json.dumps({**RECORD, "messages": list(messages)}))
+    return email_thread.compose(
+        record, "conv-1", window_days=30, per_thread_max=100, senders=rules_
+    )
+
+
+_INSIDE = frozenset({"example.com"})
+_ASK = {"name": "Ana Ruiz", "email": A}
+
+
+@pytest.mark.parametrize(
+    ("external", "kept", "omitted", "left_out"),
+    [
+        ("include", True, 0, 0),
+        ("omit_bodies", False, 1, 0),
+        ("exclude", False, 0, 1),
+    ],
+)
+def test_an_outside_senders_message_is_kept_as_the_rule_says(
+    external: Any, kept: bool, omitted: int, left_out: int
+) -> None:
+    """Fails when an outside sender's body is kept under `omit_bodies`, its turn kept under
+    `exclude`, or an inside sender's message changed by either."""
+    thread = _composed(
+        SenderRules(inside=_INSIDE, external=external),
+        _message(0, _ASK, "Shall we launch on Monday?"),
+        _message(1, OUTSIDER, "Our quote is attached."),
+    )
+    text = thread.parts[0].composed.text
+    assert "Shall we launch on Monday?" in text
+    assert ("Our quote is attached." in text) is kept
+    assert ("Vic Vendor" in text) is (external != "exclude")
+    assert thread.parts[0].composed.omitted_n == omitted
+    assert thread.external_left_out == left_out
+
+
+def test_an_exclusion_drops_by_address_or_domain() -> None:
+    thread = _composed(
+        SenderRules(inside=_INSIDE, exclusions=frozenset({"@vendor.example", B})),
+        _message(0, _ASK, "Shall we launch on Monday?"),
+        _message(1, OUTSIDER, "Our quote is attached."),
+        _message(2, {"name": "Ben Ode", "email": B}, "Monday works."),
+    )
+    text = thread.parts[0].composed.text
+    assert "Our quote" not in text and "Monday works." not in text
+    assert thread.excluded_left_out == 2 and thread.external_left_out == 0
+
+
+def test_attachment_names_off_lists_no_attachment() -> None:
+    message = _message(0, _ASK, "The plan.", attachments=[{"name": "plan.pdf", "bytes": 2048}])
+    shown = _composed(SenderRules(inside=_INSIDE), message).parts[0].composed.text
+    hidden = _composed(SenderRules(inside=_INSIDE, attachment_names=False), message)
+    assert "plan.pdf" in shown and "plan.pdf" not in hidden.parts[0].composed.text
+
+
+@pytest.mark.parametrize(
+    ("declared", "admin", "effective"),
+    [
+        (Terms("allowed", outside_bodies="deny"), None, "omit_bodies"),
+        (Terms("allowed"), None, "omit_bodies"),
+        (None, None, "omit_bodies"),
+        (Terms("allowed", outside_bodies="allow"), None, "include"),
+        (
+            Terms("allowed", outside_bodies="allow"),
+            Terms("allowed", outside_bodies="deny"),
+            "omit_bodies",
+        ),
+        (Terms("allowed", outside_bodies="allow"), Terms("bounded", 7), "include"),
+    ],
+)
+async def test_include_keeps_outside_bodies_only_where_the_terms_allow_them(
+    monkeypatch: pytest.MonkeyPatch, declared: Terms | None, admin: Terms | None, effective: str
+) -> None:
+    """Fails when `include` keeps an outside sender's body under terms that deny it or do
+    not say, or before the declared terms are stored, or when the answer's
+    `external_senders_effective` says otherwise than the rule applied."""
+
+    async def inside_domains(org: str) -> frozenset[str]:
+        return _INSIDE
+
+    monkeypatch.setattr(mail_access, "inside_domains", inside_domains)
+    config = MailConfig(rules.SHAPE, (HELP,))
+    terms = mail_access.effective_terms(declared, admin)
+    senders = await mail_access.sender_rules(ops.ORG, config, terms)
+    assert senders.external == effective
+    thread = _composed(senders, _message(0, OUTSIDER, "Our quote is attached."))
+    assert ("Our quote is attached." in thread.parts[0].composed.text) is (effective == "include")
+    answer = mail_access.terms_answer(config, declared, admin)
+    assert answer["external_senders_effective"] == effective
+
+
+async def test_unread_org_domains_read_every_sender_as_outside(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing(org: str) -> Any:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(mail_access.identity_index, "on", lambda: True)
+    monkeypatch.setattr(mail_access.identity_index, "domains", failing)
+    ttl_cache.clear_all()
+    assert await mail_access.inside_domains(ops.ORG) == frozenset()
+
+
+# ---- the terms' outside_bodies ----
+
+
+@pytest.mark.parametrize(
+    ("spec", "admin", "tighter"),
+    [
+        ("deny", None, "deny"),
+        ("allow", "deny", "deny"),
+        ("deny", "allow", "deny"),
+        (None, "allow", None),
+        ("allow", None, "allow"),
+        (None, None, None),
+    ],
+)
+def test_outside_bodies_tighten_to_deny_and_allow_comes_from_the_spec(
+    spec: Any, admin: Any, tighter: Any
+) -> None:
+    merged = tighter_terms(
+        Terms("allowed", outside_bodies=spec), Terms("allowed", outside_bodies=admin)
+    )
+    assert merged.outside_bodies == tighter
+
+
+def test_an_admin_may_deny_outside_bodies_and_never_allow_them() -> None:
+    """Fails when an admin's `allow` over a spec that denies outside bodies, or leaves
+    them unstated, is kept, or an admin's deny, or terms that leave them out, refused."""
+    for spec in ("deny", None):
+        contract = _contract(EVERY, terms=Terms("allowed", outside_bodies=spec))
+        refused = _refused(contract, ContractChange(terms=Terms("allowed", outside_bodies="allow")))
+        assert refused.reason == "terms_looser"
+        assert "outside senders' bodies" in str(refused)
+    allows = _contract(EVERY, terms=Terms("allowed", outside_bodies="allow"))
+    kept = _change(allows, ContractChange(terms=Terms("allowed", outside_bodies="deny")))
+    assert kept.terms is not None and kept.terms.outside_bodies == "deny"
+    denies = _contract(EVERY, terms=Terms("bounded", 30, outside_bodies="deny"))
+    kept = _change(denies, ContractChange(terms=Terms("bounded", 7)))
+    assert kept.terms is not None
+    assert tighter_terms(denies.terms, kept.terms).outside_bodies == "deny"
+    assert not looser_terms(denies.terms, Terms("bounded", 7))
+
+
+def test_the_wire_terms_carry_outside_bodies() -> None:
+    sent = TermsInput(storage="bounded", bounded_days=7, outside_bodies="deny")
+    assert sent.terms() == Terms("bounded", 7, outside_bodies="deny")
+
+
+# ---- the rolling window of a worker-fed source ----
+
+
+def test_terms_that_bound_copies_make_a_worker_fed_source_roll(world: ops._World) -> None:
+    """Fails when a worker-fed source under terms bounded to 7 days keeps its copies past
+    them, or one under terms with no bound is rolling."""
+    src = world.assign()
+    assert rolling.rolling_of(src) is None
+    assert rolling.rolling_of(src, Terms("bounded", 7)) == rolling.Rolling(7, True)
+    assert rolling.rolling_of(src, Terms("allowed")) is None
+
+
+# ---- the Terms line ----
+
+
+@pytest.mark.parametrize(
+    ("declared", "admin", "line"),
+    [
+        (None, None, "Terms: known after the worker's first pass"),
+        (
+            None,
+            Terms("bounded", 7),
+            "At most 7 days (your limit); the provider's terms are known after the worker's "
+            "first pass",
+        ),
+        (
+            Terms("bounded", 7, outside_bodies="allow"),
+            None,
+            "Copies kept 7 days under the provider's terms; mined decisions purge with them",
+        ),
+        (
+            Terms("bounded", 30, outside_bodies="allow"),
+            Terms("bounded", 7),
+            "Copies kept 7 days (your limit); mined decisions purge with them",
+        ),
+        (Terms("allowed", outside_bodies="allow"), None, "No terms limit"),
+        (
+            Terms("bounded", 7, outside_bodies="deny"),
+            None,
+            "Copies kept 7 days under the provider's terms; mined decisions purge with them. "
+            "Outside senders' bodies are not stored under the provider's terms",
+        ),
+        (
+            Terms("allowed", outside_bodies="allow"),
+            Terms("allowed", outside_bodies="deny"),
+            "No terms limit. Outside senders' bodies are not stored (your limit)",
+        ),
+        (
+            Terms("allowed"),
+            None,
+            "No terms limit. Outside senders' bodies are not stored: the worker's spec does "
+            "not say the provider's terms allow them",
+        ),
+    ],
+)
+def test_the_terms_line_names_whose_limit_it_is(
+    declared: Terms | None, admin: Terms | None, line: str
+) -> None:
+    assert rules.terms_line(declared, admin) == line
+
+
+async def test_the_preview_answers_the_terms_line_and_a_new_mail_source_reads_per_thread(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the preview leaves out the Terms line or words it under other terms than
+    the call sends, or a new mail source sent with no `access` is read by every reader."""
+    _person_facts(monkeypatch)
+    body = _mail_body(mailboxes=[HELP]).model_dump(exclude_unset=True)
+    with _caller(person=False):
+        out = await assigned.handle_knowledge_source_worker_assign_preview(
+            KnowledgeSourceWorkerAssignPreviewInput(**body)
+        )
+        assert out.mail_terms_line == "Terms: known after the worker's first pass"
+        limited = await assigned.handle_knowledge_source_worker_assign_preview(
+            KnowledgeSourceWorkerAssignPreviewInput(
+                **body, terms={"storage": "bounded", "bounded_days": 7}
+            )
+        )
+        assert limited.mail_terms_line == rules.TERMS_ADMIN_ONLY.format(days=7)
+        assert limited.external_senders_effective == "omit_bodies"
+        saved = await assigned.handle_knowledge_source_worker_assign(_mail_body(mailboxes=[HELP]))
+    assert saved.mail_terms_line == "Terms: known after the worker's first pass"
+    assert registry.rows["notes"].access == MIRRORED_ACCESS
+
+
+async def test_every_reader_reads_a_new_mail_source_only_once_its_preview_confirms_it(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a new mail source is made readable by every reader of the namespace
+    without the hash of the preview that showed who that is, or with a stale one."""
+    _person_facts(monkeypatch)
+    grants = [("ada@example.com", "reader")]
+
+    async def namespace_grants(org: str, namespace: str) -> list[tuple[str, str]]:
+        return list(grants)
+
+    monkeypatch.setattr(assigned.direct_roles, "namespace_grants", namespace_grants)
+    wide = _mail_body(mailboxes=[HELP], access="namespace")
+    with _caller(person=False):
+        with pytest.raises(LoomServerError) as refused:
+            await assigned.handle_knowledge_source_worker_assign(wide)
+        assert refused.value.to_detail()["reason"] == "preview_required"
+        assert registry.written == []
+        preview = await assigned.handle_knowledge_source_worker_assign_preview(
+            KnowledgeSourceWorkerAssignPreviewInput(**wide.model_dump(exclude_unset=True))
+        )
+        assert preview.readers == 1 and preview.preview_sha256
+        grants.append(("bo@example.com", "reader"))
+        stale = wide.model_copy(update={"preview_sha256": preview.preview_sha256})
+        with pytest.raises(LoomServerError) as changed:
+            await assigned.handle_knowledge_source_worker_assign(stale)
+        assert changed.value.to_detail()["reason"] == "preview_changed"
+        again = await assigned.handle_knowledge_source_worker_assign_preview(
+            KnowledgeSourceWorkerAssignPreviewInput(**wide.model_dump(exclude_unset=True))
+        )
+        confirmed = wide.model_copy(update={"preview_sha256": again.preview_sha256})
+        assert (await assigned.handle_knowledge_source_worker_assign(confirmed)).created
+    assert registry.rows["notes"].access == NAMESPACE_ACCESS
+
+
+async def test_a_deployment_with_no_mirrored_source_refuses_a_mail_source_sent_without_access(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _person_facts(monkeypatch)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    with _caller(person=False), pytest.raises(LoomServerError) as refused:
+        await assigned.handle_knowledge_source_worker_assign(_mail_body(mailboxes=[HELP]))
+    assert refused.value.to_detail()["reason"] == "mirrored_disabled"
+    assert registry.written == []
+
+
+async def test_the_entry_carries_the_terms_line_to_an_admin(
+    world: ops._World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+
+    class _Admin:
+        async def admin(self, _src: Any) -> bool:
+            return True
+
+    entry = SimpleNamespace(mailboxes=None, mail_terms_line=None, external_senders_effective=None)
+    await source_ops._fill_mailboxes(
+        [src],
+        [entry],  # type: ignore[list-item]
+        {},
+        _Admin(),  # type: ignore[arg-type]
+        {},
+        op="knowledge.source.list",
+    )
+    assert entry.mail_terms_line == "Terms: known after the worker's first pass"
+    assert entry.external_senders_effective == "omit_bodies"
+
+
+# ---- the gate ----
+
+
+@pytest.mark.parametrize(("fleet", "open_"), [(None, False), (False, False), (True, True)])
+async def test_mail_terms_open_only_once_every_process_runs_the_gate(
+    monkeypatch: pytest.MonkeyPatch, fleet: bool | None, open_: bool
+) -> None:
+    """Fails when an unread fleet, or one with a process below the gate, reads as open."""
+    asked: list[int] = []
+
+    async def fleet_state(_ch: Any, migration: int) -> bool | None:
+        asked.append(migration)
+        return fleet
+
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    ttl_cache.clear_all()
+    assert await mail_access.mail_terms_open() is open_
+    assert asked == [rules.MAIL_TERMS_MIGRATION]
+
+
+def test_the_claim_lists_mail_terms_only_past_the_gate(world: ops._World) -> None:
+    world.assign()
+    world.fleet.update({rules.MAIL_SOURCES_MIGRATION, email_thread.EMAIL_THREAD_SHAPE_MIGRATION})
+    ttl_cache.clear_all()
+    claim = ops._claim()
+    assert mail_access.FEATURE not in claim.server_features
+    ops._done(claim.claim)
+    world.fleet.add(rules.MAIL_TERMS_MIGRATION)
+    ttl_cache.clear_all()
+    world.now += timedelta(days=1)
+    assert mail_access.FEATURE in ops._claim().server_features
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"external_senders": "exclude"},
+        {"sender_exclusions": ["@example.org"]},
+        {"automated_senders": "include"},
+        {"attachment_names": "off"},
+    ],
+)
+async def test_each_sender_field_waits_for_every_process_to_read_it(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any]
+) -> None:
+    _person_facts(monkeypatch)
+    registry.fleet_behind = {rules.MAIL_TERMS_MIGRATION}
+    with _caller(person=False), pytest.raises(OverloadedError) as refused:
+        await assigned.handle_knowledge_source_worker_assign(_mail_body(mailboxes=[HELP], **sent))
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert registry.written == [] and writes.order == []
+    # The mail fields alone are taken below the gate.
+    with _caller(person=False):
+        assert (
+            await assigned.handle_knowledge_source_worker_assign(_mail_body(mailboxes=[HELP]))
+        ).created
+
+
+async def test_terms_that_state_outside_bodies_wait_for_every_process(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry.fleet_behind = {rules.MAIL_TERMS_MIGRATION}
+    await mail_guard.require_terms_fleet(TermsInput(storage="allowed"))
+    with pytest.raises(OverloadedError) as refused:
+        await mail_guard.require_terms_fleet(TermsInput(storage="allowed", outside_bodies="deny"))
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+
+
+def test_the_commit_takes_a_member_report_of_hashes_only() -> None:
+    commit = KnowledgeSourceWorkerCommitInput(
+        org=ops.ORG,
+        namespace=ops.HOME,
+        name="notes",
+        claim="c",
+        seq=1,
+        mailbox_members=[
+            {"address": HELP, "members_sha256": "a" * 64, "members_n": 2, "complete": True}
+        ],
+    )
+    assert commit.mailbox_members is not None
+    assert set(commit.mailbox_members[0].model_dump()) == {
+        "address",
+        "members_sha256",
+        "members_n",
+        "complete",
+    }
+
+
+# ---- two passes over a removed delegate, on the server ----
+
+
+def _open(world: ops._World) -> None:
+    world.fleet.update(
+        {
+            rules.MAIL_SOURCES_MIGRATION,
+            email_thread.EMAIL_THREAD_SHAPE_MIGRATION,
+            rules.MAIL_TERMS_MIGRATION,
+        }
+    )
+    instances._fleet.clear()
+    ttl_cache.clear_all()
+
+
+def _reported(world: ops._World, *members: str, complete: bool = True, claim: str = "") -> str:
+    """The claim of the turn after `claim` (a new turn's when '') whose last commit
+    reported HELP's evidence and its members as `members`."""
+    evidence = [{"address": HELP, "type": "shared", "credential_scope": "mailboxes"}]
+    report = {
+        "address": HELP,
+        "members_sha256": mail_access.members_sha256(members) if complete else "",
+        "members_n": len(members),
+        "complete": complete,
+    }
+    ops._done(claim or ops._claim().claim, mailbox_evidence=evidence, mailbox_members=[report])
+    world.now += timedelta(days=1)
+    return ops._claim().claim
+
+
+def _access(world: ops._World, *emails: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "emails": list(emails),
+        "checked_at": (world.now - timedelta(minutes=1)).isoformat(),
+        **fields,
+    }
+
+
+@pytest.fixture
+def inside(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def inside_domains(org: str) -> frozenset[str]:
+        return _INSIDE
+
+    monkeypatch.setattr(mail_access, "inside_domains", inside_domains)
+
+
+def test_a_removed_delegate_stops_reading_a_thread_once_the_next_report_names_the_list(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    heads: None,
+    maps: Any,
+    inside: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread is written with a list its mailbox's report does not name, when
+    a refused put changes the stored list, or when the list the next report names is not
+    taken: b must stop reading T once the worker reported [a]."""
+    src = world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    uri = assigned_uri(src.source_id, "conv-1") + mirror_uri_suffix(src.source_id)
+    claim = _reported(world, A, B)
+    assert ops._put(claim, _thread(access=_access(world, A, B))).status == "stored"
+    assert access_list.from_json(library.docs[uri]["access_json"]).emails == (A, B)
+    longer = {
+        **RECORD,
+        "messages": [*RECORD["messages"], _message(3, {"name": "Ana", "email": A}, "Done.")],
+    }
+    # Pass N: the worker lists [a] and sends T with it, checked against the [a, b] report.
+    answer = ops._put(claim, _thread(longer, revision="r2", access=_access(world, A)))
+    assert answer.status == "access_mismatch"
+    assert access_list.from_json(library.docs[uri]["access_json"]).emails == (A, B)
+    for refused, status in (
+        (_access(world, A, B, C), "access_mismatch"),
+        (_access(world, A, B, groups=["eng@example.com"]), "access_mismatch"),
+        (None, "access_missing"),
+    ):
+        fields = {} if refused is None else {"access": refused}
+        assert ops._put(claim, _thread(longer, revision="r2", **fields)).status == status
+    # Pass N+1: the commit of pass N reported [a]; the same put is written.
+    claim = _reported(world, A, claim=claim)
+    answer = ops._put(claim, _thread(longer, revision="r2", access=_access(world, A)))
+    assert answer.status == "stored"
+    assert access_list.from_json(library.docs[uri]["access_json"]).emails == (A,)
+    # No member address is in the source's sync state.
+    state = json.dumps(world.states["notes"])
+    assert A not in state and B not in state
+
+
+def test_an_incomplete_listing_writes_no_thread(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    heads: None,
+    maps: Any,
+    inside: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _reported(world, A, B, complete=False)
+    answer = ops._put(claim, _thread(access=_access(world, A, B)))
+    assert answer.status == "mailbox_members_unknown"
+    assert not [u for u in library.docs if src.source_id in u]
+
+
+def test_a_list_past_the_cap_answers_acl_too_large(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    heads: None,
+    maps: Any,
+    inside: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _reported(world, A, B)
+    monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 1)
+    assert ops._put(claim, _thread(access=_access(world, A, B))).status == "acl_too_large"
+
+
+def test_a_put_unchanged_past_the_rederive_age_is_written_again(
+    world: ops._World,
+    library: ops._Library,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worker-fed copy under terms bounded to 7 days is answered `unchanged`
+    once it is past its re-derive age, so the leg would purge a copy the worker still
+    sends, or when its copy does not name when it was derived."""
+    src = world.assign()
+    card = (src.namespace, src.name, src.source_id)
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        terms = json.dumps({"storage": "bounded", "bounded_days": 7})
+        return {card: {"terms_override": terms}} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(catalog_store, "read_cards", read_cards)
+    uri = assigned_uri(src.source_id, "page-1")
+    claim = ops._claim().claim
+    assert ops._put(claim).status == "stored"
+    metadata = json.loads(library.docs[uri]["metadata"])
+    assert metadata["source_terms"] == rolling.TERMS
+    assert metadata["derived_at"] == world.now.replace(microsecond=0).isoformat()
+    assert ops._put(claim).status == "unchanged"
+    ops._done(claim)
+    world.now += timedelta(days=6)
+    ttl_cache.clear_all()
+    claim = ops._claim().claim
+    assert ops._put(claim).status == "stored"
+    assert json.loads(library.docs[uri]["metadata"])["derived_at"] > metadata["derived_at"]

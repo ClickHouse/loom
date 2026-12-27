@@ -87,6 +87,9 @@ _UNSENT = (
     "acl_stale",
     "withheld_n1",
     "mailbox_refused",
+    "access_mismatch",
+    "mailbox_members_unknown",
+    "acl_too_large",
     "profile_refused",
 )
 # The counts a reader's field profile adds to a turn's, as the sync block names them.

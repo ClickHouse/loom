@@ -7,7 +7,11 @@ that is or was a person's. Each mailbox is decided again at registration, at eve
 of the source's mail fields and at every pass. At a pass the claim names each mailbox the
 guard does not admit as withheld and counts each refused one, such as the mailbox of a
 person found after the source was registered, and no thread of it is stored: the mailbox
-stops syncing and keeps the threads it holds ([Threads](#threads)).
+stops syncing and keeps the threads it holds ([Threads](#threads)). Each thread is read
+by its mailbox's delegates or members ([Who reads a thread](#who-reads-a-thread)), a
+message from outside the organization keeps its body only where the provider's terms allow
+it ([Senders](#senders)), and the source's card says how long copies are kept
+([Terms](#terms)).
 
 ## Register a mail source
 
@@ -106,9 +110,18 @@ unreported scope only with the acknowledgement (`credential_too_wide`). A conver
   "converted_path": "$.converted_from",
   "converted_from_user": ["person"],
   "scope_path": "$.credential_reach",
-  "scopes": {"named": "mailboxes", "tenant": "wider", "none": "unscoped"}
+  "scopes": {"named": "mailboxes", "tenant": "wider", "none": "unscoped"},
+  "members_path": "$.delegates",
+  "member_address_path": "$.email"
 }
 ```
+
+`members_path` names where the same result lists the mailbox's delegates (a shared
+mailbox) or members (a group or a list), and `member_address_path` where each entry holds
+its address, the entry itself when left out. A listing with an entry that is no address,
+such as a nested group, and a mapping with no `members_path`, are incomplete: the worker
+reports the mailbox's members as unknown and none of its threads is written to a mirrored
+source ([Who reads a thread](#who-reads-a-thread)).
 
 A claim names each mailbox with why it is withheld (`withheld`: `""` for one the pass
 reads, `mailbox_pending`, `mailbox_unmapped` or `mailbox_refused:<rule>`), once the server
@@ -170,6 +183,98 @@ entry of one, by `outcome`: `written`, `unchanged`, `mailbox_refused`, `invalid_
 or another put status. A put answered with an error, such as the 503 before every live
 process composes email threads, counts none, nor does an entry that answers `failed` or
 `not_attempted`. It names no mailbox, org or namespace.
+
+## Who reads a thread
+
+A new mail source assigned with no `access` is mirrored: each thread is read by its mailbox's
+delegates or members, as its access list names them, and by nobody else in the namespace.
+A deployment that stores no mirrored source refuses such an assignment 422 `BAD_CONFIG`
+(`mirrored_disabled`). One assigned `access: namespace` is read by every reader of the
+namespace, and since that widens who reads it, it is confirmed as a switch to the namespace
+is: the assignment is refused 412 `PRECONDITION_FAILED` (`preview_required`) until it sends
+the `preview_sha256` its preview answered with the namespace's `readers`. `loom knowledge
+source assign` shows that preview and the command that confirms it; the dashboard's review
+says so and its save sends the hash.
+
+The worker lists each mailbox's members at every pass, from the same call that reads its
+evidence, and sends the list with every put of one of its threads, as the thread's access
+list. The pass's last commit reports, for each mailbox, only the list's SHA-256 (over the
+addresses lower-cased, distinct and sorted, joined by newlines), its size and whether the
+listing was complete (`mailbox_members`); the source's sync state keeps those and the time,
+never an address. The server writes a thread only when its list hashes to its mailbox's
+latest complete report, so every thread of a mailbox carries the same list. A put is
+otherwise answered, and writes nothing:
+
+| Put status                | When                                                                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `mailbox_members_unknown` | The mailbox has no report yet, or its last listing was not complete                                                    |
+| `access_missing`          | The put carries no list                                                                                                |
+| `access_mismatch`         | The list names a group, a domain or anyone, or its addresses hash otherwise than the report                            |
+| `acl_too_large`           | The list holds more than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` entries; make the source read by every reader instead |
+
+Nothing is truncated. When a delegate is removed upstream, the next pass reports the new
+list and sends each changed thread with it; a thread checked against the report before the
+change answers `access_mismatch`, keeps its stored list and is sent again at the pass
+after, since a mirrored source's turns list every thread. These checks hold once every
+live process runs the release that added them: until then the claim does not list
+`mail_terms` among its `server_features`, and the worker sends no member report.
+
+## Senders
+
+Four card fields say what a thread keeps of each message by its sender. `assign` and
+`update` take them, and each is taken only once every live process reads them: until then
+a call that sends one answers 503 `OVERLOADED` (`rollout_incomplete`).
+
+| Field               | Values                              | Default   | What it does                                                                                |
+| ------------------- | ----------------------------------- | --------- | ------------------------------------------------------------------------------------------- |
+| `external_senders`  | `include`, `omit_bodies`, `exclude` | `include` | A sender outside the org's verified domains: kept, kept as a turn with no body, or left out |
+| `sender_exclusions` | up to 500 addresses or `@domain`s   | none      | Their messages are left out; a list replaces the stored one and `[]` clears it              |
+| `automated_senders` | `include`, `exclude`                | `exclude` | Auto-replies, delivery reports, mail from a no-reply address and bulk mail nobody answered  |
+| `attachment_names`  | `on`, `off`                         | `on`      | List attachment names and sizes in each message's turn; content is never read.              |
+
+An outside sender's body is kept only when the terms in force say `outside_bodies: allow`
+([Terms](#terms)): under `include`, a message of theirs otherwise keeps its sender, time
+and link with no body, and `external_senders_effective` on the source's answers says
+`omit_bodies`. A worker's spec states `outside_bodies: allow` in its contract's terms for
+outside senders' bodies to be stored. Until the worker's first done commit stores its
+declared contract, no outside body is stored. Where the org's verified domains cannot be
+read, every sender is outside. A thread's first part counts the messages left out for an
+outside sender (`external_left_out`) and for an exclusion (`excluded_left_out`).
+Attachment content is never read or stored, so it is never searchable.
+
+```bash
+loom knowledge source update --namespace support --name help-desk \
+  --external-senders omit_bodies --sender-exclusion @example.org --attachment-names off
+```
+
+## Terms
+
+A worker's spec declares the provider's terms in its contract
+([source contracts](../architecture/source-contract.md)), and an admin's `terms` on the
+card can only tighten them. For a mail source, terms that bound copies make the source
+rolling: each copy is derived again before the window ends, and a copy not derived again
+is purged with the decisions mined from it, with no call to the provider. A thread put
+unchanged once its copy is past the window's re-derive age is written again.
+
+`knowledge.source.list`, `knowledge.source.inspect`, the assignment and its preview answer
+the line the card shows for the terms, `mail_terms_line`; the dashboard, the card and
+`loom knowledge source inspect` print it unchanged:
+
+| Declared terms | The admin's terms | Line                                                                                      |
+| -------------- | ----------------- | ----------------------------------------------------------------------------------------- |
+| not yet stored | none              | Terms: known after the worker's first pass                                                |
+| not yet stored | 7 days            | At most 7 days (your limit); the provider's terms are known after the worker's first pass |
+| 7 days         | none              | Copies kept 7 days under the provider's terms; mined decisions purge with them            |
+| 30 days        | 7 days            | Copies kept 7 days (your limit); mined decisions purge with them                          |
+| copies allowed | none              | No terms limit                                                                            |
+
+Terms that allow no copy read "No copies kept under the provider's terms", or "No copies
+kept (your limit)". Once declared terms are stored, a second sentence follows unless the
+terms in force allow outside senders' bodies: "Outside senders' bodies are not stored under
+the provider's terms" when the spec says `outside_bodies: deny`, "Outside senders' bodies
+are not stored (your limit)" when the admin's terms deny what the spec allows, and a
+sentence that the spec does not say the provider's terms allow them when it states
+neither.
 
 ## Attestations and the acknowledgement
 

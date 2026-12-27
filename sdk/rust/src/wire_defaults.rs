@@ -10558,6 +10558,9 @@ fn default_terms_view_bounded_days() -> Option<Integer> {
 fn default_terms_view_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_terms_view_outside_bodies() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_contract_view_data_sets() -> Vec<DataSetView> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -14441,6 +14444,12 @@ fn default_knowledge_source_mailbox_owner() -> String {
 fn default_knowledge_source_inspect_output_mailboxes() -> Option<Vec<KnowledgeSourceMailbox>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_mail_terms_line() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_external_senders_effective() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_knowledge_source_rate_budget_declared_rps() -> Option<f64>
 {
     serde_json::from_str("null").expect("schema default")
@@ -15059,6 +15068,12 @@ fn default_knowledge_source_entry_table_contract() -> Option<KnowledgeSourceTabl
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_mailboxes() -> Option<Vec<KnowledgeSourceMailbox>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_mail_terms_line() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_external_senders_effective() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_rate() -> Option<KnowledgeSourceRate> {
@@ -16141,6 +16156,12 @@ fn default_knowledge_source_worker_assign_output_mailboxes() -> Option<Vec<Knowl
 {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_worker_assign_output_mail_terms_line() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_output_external_senders_effective() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_assign_output_switch() -> KnowledgeSourceWorkerAssignOutputSwitch
 {
     serde_json::from_str("\"\"").expect("schema default")
@@ -16198,6 +16219,13 @@ fn default_knowledge_source_worker_assign_preview_output_decisions() -> Option<D
 }
 fn default_knowledge_source_worker_assign_preview_output_mailboxes(
 ) -> Option<Vec<KnowledgeSourceMailbox>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_mail_terms_line() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_external_senders_effective(
+) -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_preview_sha256() -> String {

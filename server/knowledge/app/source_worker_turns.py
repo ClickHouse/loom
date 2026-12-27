@@ -132,7 +132,7 @@ from server.auth.context import current_auth, current_caller
 from server.core import ch_params, instances, leases, naming, request_work, source_context
 from server.core.background import create_deferred_task
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
-from server.core.datetimes import iso_utc_ms, utc_now
+from server.core.datetimes import iso_utc_ms, parse_iso_aware, utc_now
 from server.core.errors import (
     ChecksRequiredError,
     ClaimLostError,
@@ -184,6 +184,7 @@ from server.knowledge.app import (
     catalog_probe,
     catalog_tags,
     conformance,
+    contract_view,
     copy_freshness,
     coverage_sources,
     document_effects,
@@ -194,6 +195,7 @@ from server.knowledge.app import (
     item_links_write,
     leak_probe,
     legal_holds,
+    mail_access,
     mail_guard,
     mirror_access_sets,
     mirrors,
@@ -222,12 +224,14 @@ from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudge
 from server.knowledge.domain import (
     access_list,
     card_tags,
+    contract_choice,
     convert,
     email_thread,
     entry_links,
     hidden_text,
     issue_thread,
     media,
+    rolling,
 )
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_passes as passes
@@ -277,9 +281,11 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_fields import (
     BYTES_KEY,
     DATE_KEY,
+    DERIVED_AT_KEY,
     DOCUMENT_ID_KEY,
     ITEM_TYPE_KEY,
     PARTITION_KEY,
+    TERMS_KEY,
     stamped,
     stored_date,
     stored_link,
@@ -295,6 +301,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.domain.unfurl import Sections, UnfurlConfig
 from server.knowledge.domain.worker_originals import ORIGINALS, WORKER_ORIGINALS_MIGRATION
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
@@ -393,6 +400,11 @@ def copy_bound_s(src: KnowledgeSource, config: AssignedSourceConfig) -> int:
 # controls at most 30 s old.
 _turn_controls: TtlCache[tuple[str, str, str, str, str], TurnControls] = TtlCache(
     30, name="knowledge.worker_turn_controls"
+)
+# A turn's rolling window, by source and holder (`turn_window`): its puts read the terms
+# in force once, and a change of the card's terms reaches them within 30 s.
+_turn_windows: TtlCache[tuple[str, str, str, str, str], tuple[rolling.Rolling | None]] = TtlCache(
+    30, name="knowledge.worker_turn_windows"
 )
 # A turn's profile reads, by source and holder (`turn_profiles`): its puts' derives read
 # the source's stored profile once, and a profile change reaches them within 30 s.
@@ -628,6 +640,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(email_thread.PUT_FEATURE)
     if await instances.fleet_at_cached(conformance.PERSON_LISTING_MIGRATION):
         features.append(PERSON_LISTING)
+    if await mail_access.mail_terms_open():
+        features.append(mail_access.FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -2047,14 +2061,14 @@ def _api_version_noted(
 async def _mailboxes_reported(
     src: KnowledgeSource, detail: Mapping[str, Any], input: KnowledgeSourceWorkerCommitInput
 ) -> dict[str, Any]:
-    """The sync state's mailbox entries of a mail source, decided on the evidence a turn's
-    last commit reports (`mail_guard.reported`); {} for another commit or source. A card
-    a later build wrote answers 503 `rollout_incomplete`, so `_commit` reads it before
-    any write: the refused commit leaves the turn, its lease and its copies as they
-    were."""
-    if not input.done or input.mailbox_evidence is None:
+    """The sync state's mailbox entries of a mail source, decided on the evidence and the
+    member report a turn's last commit carries (`mail_guard.reported`); {} for another
+    commit or source. A card a later build wrote answers 503 `rollout_incomplete`, so
+    `_commit` reads it before any write: the refused commit leaves the turn, its lease and
+    its copies as they were."""
+    if not input.done or (input.mailbox_evidence is None and input.mailbox_members is None):
         return {}
-    entries = await mail_guard.reported(src, detail, input.mailbox_evidence)
+    entries = await mail_guard.reported(src, detail, input.mailbox_evidence, input.mailbox_members)
     return {} if entries is None else {mail_guard.STATE_KEY: entries}
 
 
@@ -3810,6 +3824,29 @@ class CopyWriter(NamedTuple):
     op: str = WORKER_PUT
     # The `monotonic()` time the batch's fetches start by, taken at its first fetch.
     unfurl_by: Callable[[], float] | None = None
+    # Of a source under a rolling window (`turn_window`): a held copy derived before this
+    # time, or naming no derivation, is written anew even when unchanged, and every copy
+    # written says when it was derived. None for a source under no window.
+    rederive_before: datetime | None = None
+
+
+async def turn_window(turn: Turn) -> rolling.Rolling | None:
+    """The rolling window of the turn's source (`rolling.rolling_of`): from the terms in
+    force, its spec's declared contract the turn's state holds tightened by its card's
+    terms, read once a turn for 30 s. A card that cannot be read raises, so no copy is
+    written as if its terms kept it longer."""
+    src = turn.src
+    key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
+    cached = _turn_windows.get(key, MISS)
+    if cached is MISS:
+        card = (src.namespace, src.name, src.source_id)
+        with decision_reads():
+            row = (await catalog_store.read_cards(src.org, [card])).get(card)
+        declared = contract_view.contract_of(src, turn.detail).terms
+        terms = contract_choice.effective_terms(declared, contract_choice.card_contract(row))
+        cached = (rolling.rolling_of(src, terms),)
+        _turn_windows.put(key, cached)
+    return cached[0]
 
 
 async def turn_writer(
@@ -3836,7 +3873,40 @@ async def turn_writer(
         unfurl=controls.unfurl,
         op=op,
         unfurl_by=unfurl_by,
+        rederive_before=await rederive_before(turn, now),
     )
+
+
+async def rederive_before(turn: Turn, now: datetime) -> datetime | None:
+    """For a source under a rolling window (`turn_window`), the time before which a held
+    copy was derived too long ago to be left as it is: its window's re-derive age before
+    `now`. None for a source under no window."""
+    window = await turn_window(turn)
+    if window is None:
+        return None
+    margin = timedelta(hours=int(settings.knowledge_source_rolling_margin_hours))
+    return now - window.rederive_age(margin)
+
+
+def rederive_due(before: datetime | None, held: Mapping[str, Any]) -> bool:
+    """Whether `held`, a copy of a source under a rolling window, is to be derived anew:
+    derived before `before` (`rederive_before`), or naming no derivation. A worker holds
+    the content, so the next put of it is the only way to derive it again."""
+    if before is None:
+        return False
+    derived = parse_iso_aware(held.get("derived_at"))
+    return derived is None or derived < before
+
+
+def rolling_stamped(
+    before: datetime | None, metadata: Mapping[str, Any], derived_at: str
+) -> dict[str, Any]:
+    """`metadata` of a copy of a source under a rolling window (`before` set) with the
+    stamp that says so and when the copy was derived (`derived_at`), from which the window
+    counts; as it is for any other source."""
+    if before is None or not derived_at:
+        return dict(metadata)
+    return {**metadata, TERMS_KEY: rolling.TERMS, DERIVED_AT_KEY: derived_at}
 
 
 CopyStatus = Literal["stored", "unchanged", "over_cap", "over_budget"]
@@ -3914,7 +3984,12 @@ async def write_copy(
             held is not None
             and same_content(held, seen)
             and (read_from is None or read_from == held["bytes_sha256"])
+            and not rederive_due(w.rederive_before, held)
         ):
+            # A row rewritten in place keeps the derivation its chunks hold.
+            kept = rolling_stamped(
+                w.rederive_before, copy.metadata, str(held.get("derived_at") or "")
+            )
             partition = copy.metadata.get(PARTITION_KEY, "")
             if (
                 not copy.row_stale
@@ -3928,7 +4003,7 @@ async def write_copy(
                     w.guard,
                     copy.uri,
                     (seen.title, seen.content, copy.tags),
-                    {**copy.metadata, "source_worker_subject": src.worker_subject},
+                    {**kept, "source_worker_subject": src.worker_subject},
                     access=copy.access,
                     item_sha256=item_digest(seen),
                     route=w.op,
@@ -3957,7 +4032,9 @@ async def write_copy(
         # the item's own text, not the pages it quotes
         description=convert.description_without_hidden(seen.content, seen.remapped(hidden)),
         tags=copy.tags,
-        metadata=copy.metadata,
+        metadata=rolling_stamped(
+            w.rederive_before, copy.metadata, w.now.replace(microsecond=0).isoformat()
+        ),
         source_class="imported",
     )
     request._label_columns = write_labels.label_columns(label)

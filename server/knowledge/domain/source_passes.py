@@ -146,6 +146,19 @@ def status_of_worker(error: str, listing: str, absent_held: int) -> Status:
     return "partial" if listing == "partial" else "ok"
 
 
+# The worker counts of documents not written for a reason of their own, not a failure.
+_WITHHELD = (
+    "over_cap",
+    "access_missing",
+    "acl_stale",
+    "withheld_n1",
+    "mailbox_refused",
+    "access_mismatch",
+    "mailbox_members_unknown",
+    "acl_too_large",
+)
+
+
 def worker_counts(counts: Mapping[str, Any], retired: int) -> dict[str, int]:
     """A worker, table or push turn's record counts, from the counts its commits carried
     and the copies they retired."""
@@ -156,10 +169,7 @@ def worker_counts(counts: Mapping[str, Any], retired: int) -> dict[str, int]:
         "unchanged": n.get("unchanged", 0),
         "retired": retired,
         "failed": n.get("failed", 0) + n.get("too_large", 0) + n.get("over_budget", 0),
-        "withheld": sum(
-            n.get(k, 0)
-            for k in ("over_cap", "access_missing", "acl_stale", "withheld_n1", "mailbox_refused")
-        ),
+        "withheld": sum(n.get(k, 0) for k in _WITHHELD),
     }
 
 

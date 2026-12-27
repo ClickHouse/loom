@@ -830,7 +830,8 @@ async def update_card(
         # First: the mail migration is later than both migrations the card gate waits for,
         # so a fleet behind either is behind it too, and this refusal says the call stored
         # nothing.
-        await mail_guard.require_fleet()
+        await mail_guard.require_fleet(mail)
+    await mail_guard.require_terms_fleet(input.terms)
     await require_cards_fleet(sent)
     advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
     async with sources_lease(input.org, input.namespace):

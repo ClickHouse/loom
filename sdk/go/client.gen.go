@@ -3812,6 +3812,9 @@ type KnowledgeSourceWorkerMailbox = wire.KnowledgeSourceWorkerMailbox
 // KnowledgeSourceWorkerMailboxEvidence is a model used by Loom operations.
 type KnowledgeSourceWorkerMailboxEvidence = wire.KnowledgeSourceWorkerMailboxEvidence
 
+// KnowledgeSourceWorkerMailboxMembers is a model used by Loom operations.
+type KnowledgeSourceWorkerMailboxMembers = wire.KnowledgeSourceWorkerMailboxMembers
+
 // KnowledgeSourceWorkerObservation is a model used by Loom operations.
 type KnowledgeSourceWorkerObservation = wire.KnowledgeSourceWorkerObservation
 

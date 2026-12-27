@@ -41,9 +41,10 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
 )
-from server.knowledge.app import document_state, mail_guard, worker_originals
+from server.knowledge.app import document_state, mail_access, mail_guard, worker_originals
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import email_thread
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.email_thread import (
@@ -96,21 +97,40 @@ async def put(
 
 
 async def thread_of(
-    gate: mail_guard.ThreadGate, text: str, document_id: str
+    gate: mail_guard.ThreadGate, text: str, document_id: str, access: AccessList | None
 ) -> email_thread.Thread | Answer:
     """The record `text` holds, the thread `document_id`, read and composed off the event
-    loop once `gate` admits its mailbox; else the answer: `invalid_format` naming the first
-    field the format refuses, or `mailbox_refused` with the rule, before anything of it is
-    composed, then `too_large` for a thread of more than `email_thread.MAX_PARTS` parts,
-    none of which is composed."""
+    loop under the source's sender rules once `gate` admits its mailbox and the list
+    `access` it carries; else the answer, before anything of it is composed:
+    `invalid_format` naming the first field the format refuses, `mailbox_refused` with
+    the rule, or the member check's status (`mailbox_members_unknown`, `access_missing`,
+    `access_mismatch`, `acl_too_large`), then `too_large` for a thread of more than
+    `email_thread.MAX_PARTS` parts, none of which is composed."""
     try:
         record = await asyncio.to_thread(email_thread.parse, text)
     except RecordInvalid as e:
         return Answer(status="invalid_format", reason=e.location)
-    if rule := await gate.rule(email_thread.mailbox_of(record)):
+    mailbox = email_thread.mailbox_of(record)
+    if rule := await gate.rule(mailbox):
         return Answer(status="mailbox_refused", reason=rule)
-    thread = await _composed(record, document_id)
+    if status := await gate.access_status(mailbox, access):
+        return Answer(status=status)
+    thread = await _composed(record, document_id, await gate.senders())
     return Answer(status="too_large") if thread is None else thread
+
+
+async def over_cap(answer: Answer) -> Answer:
+    """A thread's answer before its record is read: a list past the deployment's entry cap
+    is `acl_too_large` once the claim lists `mail_terms` (`mail_access.mail_terms_open`),
+    so the card asks for the source to be read collection-wide; any other answer as it
+    is."""
+    if (
+        answer.status == "access_missing"
+        and answer.reason == "too_many_entries"
+        and await mail_access.mail_terms_open()
+    ):
+        return Answer(status=mail_access.TOO_LARGE)
+    return answer
 
 
 async def _admitted(
@@ -125,13 +145,13 @@ async def _admitted(
     the private scope of a mirror (`write`)."""
     admitted = await worker_originals.admit(turn, input, checked, now, fmt="")
     if isinstance(admitted, Answer):
-        return admitted
+        return await over_cap(admitted)
     inflated = turns.upload_text(input)
     if inflated is None:
         return Answer(status="too_large")
     turn = admitted.turn
     gate = mail_guard.ThreadGate(turn.src, turn.detail)
-    thread = await thread_of(gate, inflated[0], input.document_id)
+    thread = await thread_of(gate, inflated[0], input.document_id, admitted.access)
     if isinstance(thread, Answer):
         return thread
     filled = upload_of(checked, thread)
@@ -144,17 +164,21 @@ async def _admitted(
 
 
 async def _composed(
-    record: email_thread.EmailThreadRecord, document_id: str
+    record: email_thread.EmailThreadRecord,
+    document_id: str,
+    senders: email_thread.SenderRules,
 ) -> email_thread.Thread | None:
-    """`record`, the thread `document_id`, composed off the event loop under the thread
-    window and message bound in force: a thread of thousands of messages is many turns.
-    None for one of more than `email_thread.MAX_PARTS` parts (`email_thread.compose`)."""
+    """`record`, the thread `document_id`, composed off the event loop under the source's
+    sender rules (`senders`) and the thread window and message bound in force: a thread of
+    thousands of messages is many turns. None for one of more than
+    `email_thread.MAX_PARTS` parts (`email_thread.compose`)."""
     compose = functools.partial(
         email_thread.compose,
         record,
         document_id,
         window_days=settings.knowledge_mail_thread_window_days,
         per_thread_max=settings.knowledge_mail_messages_per_thread_max,
+        senders=senders,
     )
     return await asyncio.to_thread(compose)
 
@@ -262,6 +286,9 @@ async def _write_part(
     title, metadata, tags = copy.title, dict(copy.metadata), copy.tags
     if n == 0:
         metadata[PARTS_KEY] = len(thread.parts)
+        # The thread's messages the sender rules left out, counted once, on its first part.
+        metadata["external_left_out"] = thread.external_left_out
+        metadata["excluded_left_out"] = thread.excluded_left_out
     else:
         metadata, tags = email_thread.later_part_fields(part, metadata, tags)
         # A later part declares only the part it continues; the upload's own links stay
@@ -276,6 +303,7 @@ async def _write_part(
         "automated_left_out": composed.automated_left_out,
         "stripped_quotes": composed.stripped_quotes,
         "encrypted_messages": composed.encrypted_n,
+        "omitted_bodies": composed.omitted_n,
     }
     if part.names(thread.mailbox):
         # Only on a part that names its owner: a person erasure finds a copy by its turn
@@ -295,4 +323,4 @@ async def _write_part(
     return await discussion(turn, part_copy, item)
 
 
-__all__ = ["EMAIL_THREAD_SHAPE", "put", "thread_of", "upload_of", "write"]
+__all__ = ["EMAIL_THREAD_SHAPE", "over_cap", "put", "thread_of", "upload_of", "write"]

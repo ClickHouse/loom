@@ -115,6 +115,7 @@ from server.core.hashing import sha256_text
 from server.core.principals import GROUP
 from server.knowledge.domain import rate_budget
 from server.knowledge.domain.audience_admission import CONVERSATION_RE
+from server.knowledge.domain.mail_guard import EXTERNAL_SENDERS
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -1838,6 +1839,40 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         help="A person admin's acknowledgement that the credential's reach cannot be checked "
         "against the named mailboxes; never admits one that reaches more",
     )
+    p.add_argument(
+        "--external-senders",
+        choices=EXTERNAL_SENDERS,
+        default=None,
+        help="Messages from senders outside the organization: include them, keep each turn "
+        "without its body (omit_bodies), or leave them out (exclude). Unless the provider's "
+        "terms allow outside senders' bodies, include keeps no body",
+    )
+    excluding = p.add_mutually_exclusive_group()
+    excluding.add_argument(
+        "--sender-exclusion",
+        action="append",
+        default=None,
+        metavar="ADDRESS_OR_@DOMAIN",
+        help="A sender whose messages are left out, an address or an @domain; repeatable. "
+        "The exclusions given replace the stored list",
+    )
+    excluding.add_argument(
+        "--clear-sender-exclusions",
+        action="store_true",
+        help="Clear the stored sender exclusions",
+    )
+    p.add_argument(
+        "--automated-senders",
+        choices=("include", "exclude"),
+        default=None,
+        help="Messages from automated senders: exclude (the default) leaves them out",
+    )
+    p.add_argument(
+        "--attachment-names",
+        choices=("on", "off"),
+        default=None,
+        help="List attachment names and sizes in each message's turn; content is never read",
+    )
 
 
 def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
@@ -1853,6 +1888,11 @@ def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
         body["mailbox_attestations"] = acts
     if args.acknowledge_wide_credential is not None:
         body["mailbox_credential_ack"] = args.acknowledge_wide_credential
+    for field in ("external_senders", "automated_senders", "attachment_names"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
+    if args.sender_exclusion is not None or args.clear_sender_exclusions:
+        body["sender_exclusions"] = list(dict.fromkeys(args.sender_exclusion or []))
     return body
 
 
@@ -1911,7 +1951,8 @@ def _agreed(prompt: str) -> bool:
 
 
 def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
-    """Each mailbox an answer names, with its line, and the refusal of a refused one."""
+    """Each mailbox an answer names, with its line, and the refusal of a refused one; then
+    the server's terms line and what it keeps of outside senders' messages, as answered."""
     lines = []
     for m in out.get("mailboxes") or []:
         lines.append(f"mailbox {m.get('address')}: {m.get('text')}")
@@ -1919,6 +1960,10 @@ def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
             lines.append(f"  {m.get('scope_text')}")
         if m.get("refusal"):
             lines.append(f"  {m.get('refusal')}")
+    if text := out.get("mail_terms_line"):
+        lines.append(str(text))
+    if rule := out.get("external_senders_effective"):
+        lines.append(f"external senders in force: {rule}")
     return lines
 
 
@@ -4529,6 +4574,11 @@ _CARD_OPTIONS = (
     "attest_mailbox",
     "withdraw_attestation",
     "acknowledge_wide_credential",
+    "external_senders",
+    "sender_exclusion",
+    "clear_sender_exclusions",
+    "automated_senders",
+    "attachment_names",
 )
 
 

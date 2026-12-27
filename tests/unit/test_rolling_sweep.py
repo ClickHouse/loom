@@ -36,12 +36,19 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import rolling
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    assigned_uri,
+    encode_assigned_source,
+)
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     ROLLING_MINING_MIGRATION,
     KnowledgeSource,
+    copy_tag,
     home,
 )
 from server.knowledge.store import document_purge, documents
@@ -424,6 +431,66 @@ async def test_a_copy_not_derived_again_is_removed_at_its_expire_age(world: Worl
     assert state[rolling.EXPIRY_SWEPT_KEY] == NOW.isoformat()
     # A copy that derives again records no removed revision: its next turn fetches it.
     assert state[rolling.EXPIRED_KEY] == {}
+
+
+def _fed(name: str = "threads") -> KnowledgeSource:
+    """A source a worker feeds, in the namespace every reader of it reads."""
+    config = AssignedSourceConfig(
+        version=1,
+        reader="mail_threads",
+        ref="mail-1",
+        generation=1,
+        profile_digest="d" * 64,
+        selection="selected",
+        changed_since=False,
+        max_documents=2000,
+        paused=False,
+    )
+    return encode_assigned_source(
+        org="acme",
+        namespace="docs",
+        name=name,
+        source_id="11111111-2222-4333-8444-000000000001",
+        worker_subject="sa:mail-worker",
+        registrant="ada",
+        access="namespace",
+        config=config,
+        items=(AssignedItem(id="inbox"),),
+    )
+
+
+async def test_a_worker_fed_source_under_bounded_terms_is_purged_and_never_fetched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source a worker feeds keeps a copy past the window its terms set, or
+    when its sweep records a revision for a turn not to fetch: Loom cannot derive such a
+    copy again, and the worker's next put of it writes it anew. A source a worker feeds
+    under terms with no bound is not swept."""
+    src = _fed()
+    world = World(monkeypatch, src)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src)
+    tag = copy_tag(src)
+    expire = rolling.Rolling(7, True).expire_age
+    old, young = (assigned_uri(src.source_id, d) for d in ("conv-1", "conv-2"))
+    world.copy(old, expire + timedelta(minutes=1), tag=tag)
+    world.copy(young, timedelta(days=1), tag=tag)
+    tally = await world.sweep()
+    assert world.calls["remove"] == [([old], "rolling_expired", "retention")]
+    assert tally.sources == 1 and tally.purged_unrederived == 1
+    assert world.state(src)[rolling.EXPIRED_KEY] == {}
+    # Terms with no bound: no window, and its clock is cleared.
+    terms["terms_override"] = json.dumps({"storage": "allowed"})
+    world.now += timedelta(days=2)
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["remove"] == [] and not world.state(src).get(rolling.SINCE_KEY)
 
 
 async def test_a_strict_copy_is_removed_and_its_revision_recorded(

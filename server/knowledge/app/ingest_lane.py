@@ -101,6 +101,7 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.app import (
     catalog_tags,
     extractors,
+    mail_access,
     mail_guard,
     screening,
     source_push_turns,
@@ -537,6 +538,14 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         )
     except AccessRefused as e:
         lane.withheld.append((i, e.reason))
+        if (
+            entry.mime_type == email_thread.MEDIA_TYPE
+            and e.reason == "too_many_entries"
+            and await mail_access.mail_terms_open()
+        ):
+            # A thread's list is never truncated: the card asks for the source to be read
+            # collection-wide. A worker knows the status once the claim lists `mail_terms`.
+            raise Answered(mail_access.TOO_LARGE) from None
         raise Answered("access_missing", reason=e.reason) from None
     lane.latched = lane.latched or permissions is not None
     if turn.home != lane.home:
@@ -566,7 +575,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     if textual:
         fmt = observations.MIME_TYPES[entry.mime_type]
         # Composed, and a mailbox decided, only once the entry is let in.
-        thread, upload = await _shaped(lane, entry, text, upload)
+        thread, upload = await _shaped(lane, entry, text, upload, permissions)
     else:
         held = lane.held.get(uri)
         if await _holds_bytes(lane, held, entry, upload.title, permissions):
@@ -614,17 +623,22 @@ async def _shape_gate(entry: KnowledgeSourceWorkerBatchEntry) -> None:
 
 
 async def _shaped(
-    lane: _Lane, entry: KnowledgeSourceWorkerBatchEntry, text: str, upload: turns.Upload
+    lane: _Lane,
+    entry: KnowledgeSourceWorkerBatchEntry,
+    text: str,
+    upload: turns.Upload,
+    permissions: access_list.AccessList | None,
 ) -> tuple[issue_thread.Thread | email_thread.Thread | None, turns.Upload]:
     """The thread the entry's record holds, composed, with `upload` taking what it leaves
     empty from it; no thread for a text. Answered `invalid_format` for a record the format
-    refuses, and `mailbox_refused` for an email thread from a mailbox the source's guard
-    does not admit, before anything of it is composed."""
+    refuses, `mailbox_refused` for an email thread from a mailbox the source's guard does
+    not admit, and the member check's status for one whose list `permissions` its
+    mailbox's report does not admit, before anything of it is composed."""
     if entry.mime_type == issue_thread.MEDIA_TYPE:
         thread = await _thread_of(text)
         return thread, worker_threads.upload_of(upload, thread, entry.document_id)
     if entry.mime_type == email_thread.MEDIA_TYPE:
-        mail = await worker_mail.thread_of(lane.mail(), text, entry.document_id)
+        mail = await worker_mail.thread_of(lane.mail(), text, entry.document_id, permissions)
         if not isinstance(mail, email_thread.Thread):
             raise Answered(mail.status, reason=mail.reason)
         return mail, worker_mail.upload_of(upload, mail)
@@ -772,6 +786,11 @@ async def _decided(
     # Counted after the keep-out read, whose retirements leave fewer live copies.
     room = turns.CopyRoom.of(turn, lane.home)
     out: list[_ToWrite] = []
+    try:
+        before = await turns.rederive_before(turn, lane.now)
+    except Exception as failure:  # noqa: BLE001 — an unread card ends the batch at its first entry, as a put's would
+        lane.fail(planned[0].place, failure)
+        return out
     with write_labels.one_call():
         for p, seen in zip(planned, screens, strict=False):
             held = lane.held.get(p.uri)
@@ -781,6 +800,7 @@ async def _decided(
                     continue
                 # A document type's copy also names the bytes it was read from: new bytes
                 # with the same text are written once, so the next batch skips extraction.
+                # A rolling copy derived past its re-derive age is written anew.
                 if (
                     held is not None
                     and turns.same_content(held, seen)
@@ -793,6 +813,7 @@ async def _decided(
                         partition=p.metadata.get(PARTITION_KEY, ""),
                     )
                     and held["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
+                    and not turns.rederive_due(before, held)
                 ):
                     lane.results[p.place] = Result(status="unchanged", source_uri=p.uri)
                     lane.admitted.append(p.uri)
@@ -806,7 +827,9 @@ async def _decided(
             except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
                 lane.fail(p.place, failure)
                 break
-            out.append(_ToWrite(p, seen, label))
+            derived_at = lane.now.replace(microsecond=0).isoformat()
+            stamped = turns.rolling_stamped(before, p.metadata, derived_at)
+            out.append(_ToWrite(dataclasses.replace(p, metadata=stamped), seen, label))
     return out
 
 

@@ -347,6 +347,10 @@ class TermsView(BaseModel):
     bounded_days: int | None = None
     # Why, as the spec or the admin wrote it; '' when a card's lint refuses it now.
     note: Annotated[str, CONTENT] = ""
+    # Whether a mail source may store the bodies of messages from senders outside the
+    # org's verified domains: allow or deny; null when the terms do not say, which stores
+    # none.
+    outside_bodies: str | None = None
 
 
 class QualificationView(BaseModel):

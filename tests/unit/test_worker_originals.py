@@ -50,6 +50,7 @@ from server.knowledge.app import (
     extractors,
     ingest_jobs,
     item_links_write,
+    mail_access,
     media_sources,
     suppression,
     upload_routes,
@@ -222,7 +223,10 @@ def test_a_stored_original_beside_bytes_the_request_sends_is_refused() -> None:
 # sent one is answered the six after `access_missing`; likewise an issue thread's record
 # only once it lists `issue_thread_put`, and only such a put, or an email thread's, is
 # answered `invalid_format`; an email thread's only once it lists `email_thread_put`, and
-# only such a put is answered the last.
+# only such a put is answered `mailbox_refused`; and only an email thread's put, once the
+# claim lists `mail_terms`, is answered the three after it. A worker that does not know
+# those sends no member list, so none of a mirrored mail source's threads could be
+# written from it anyway.
 PUT_STATUSES = (
     "stored",
     "unchanged",
@@ -238,6 +242,9 @@ PUT_STATUSES = (
     "extractor_unavailable",
     "invalid_format",
     "mailbox_refused",
+    "mailbox_members_unknown",
+    "access_mismatch",
+    "acl_too_large",
 )
 
 
@@ -262,6 +269,9 @@ def test_the_status_list_names_every_status_a_put_answers() -> None:
             else:
                 continue
             answered |= {v.value for v in sent if isinstance(v, ast.Constant)}
+    # The member check's statuses, which an email thread's put answers by name
+    # (`mail_guard.ThreadGate.access_status`, `worker_mail.over_cap`).
+    answered |= {mail_access.MEMBERS_UNKNOWN, mail_access.MISMATCH, mail_access.TOO_LARGE}
     assert answered == set(PUT_STATUSES)
 
 

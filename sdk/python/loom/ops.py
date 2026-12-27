@@ -24668,6 +24668,7 @@ class TermsView(TypedDict, total=False):
     storage: Required[str]
     bounded_days: NotRequired[Optional[int]]
     note: NotRequired[str]
+    outside_bodies: NotRequired[Optional[str]]
 
 
 class QualificationView(TypedDict, total=False):
@@ -30822,6 +30823,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    mail_terms_line: NotRequired[Optional[str]]
+    external_senders_effective: NotRequired[Optional[str]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
@@ -31680,6 +31683,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    mail_terms_line: NotRequired[Optional[str]]
+    external_senders_effective: NotRequired[Optional[str]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
@@ -32455,6 +32460,10 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
@@ -32486,6 +32495,7 @@ class TermsInput(TypedDict, total=False):
     storage: Required[Literal["allowed", "bounded", "forbidden"]]
     bounded_days: NotRequired[Optional[int]]
     note: NotRequired[str]
+    outside_bodies: NotRequired[Optional[Literal["allow", "deny"]]]
 
 
 class KnowledgeSourceGroupEvidence(TypedDict, total=False):
@@ -32590,6 +32600,10 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
@@ -33012,6 +33026,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
     mailbox_evidence: NotRequired[Optional[list["KnowledgeSourceWorkerMailboxEvidence"]]]
+    mailbox_members: NotRequired[Optional[list["KnowledgeSourceWorkerMailboxMembers"]]]
     total_estimate: NotRequired[Optional[int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
@@ -33034,6 +33049,9 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
     mailbox_refused: NotRequired[int]
+    access_mismatch: NotRequired[int]
+    mailbox_members_unknown: NotRequired[int]
+    acl_too_large: NotRequired[int]
     fields_dropped: NotRequired[int]
     redactions_domain: NotRequired[int]
     redactions_mask: NotRequired[int]
@@ -33164,6 +33182,15 @@ class KnowledgeSourceWorkerMailboxEvidence(TypedDict, total=False):
     failed: NotRequired[bool]
 
 
+class KnowledgeSourceWorkerMailboxMembers(TypedDict, total=False):
+    "What the worker's own listing of one mailbox's delegates or members found: the"
+
+    address: Required[str]
+    members_sha256: NotRequired[str]
+    members_n: NotRequired[int]
+    complete: NotRequired[bool]
+
+
 class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
     "One upstream answer that limited the turn's calls: its status and its rate-limit"
 
@@ -33206,6 +33233,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
     mailbox_evidence: NotRequired[Optional[list["KnowledgeSourceWorkerMailboxEvidence"]]]
+    mailbox_members: NotRequired[Optional[list["KnowledgeSourceWorkerMailboxMembers"]]]
     total_estimate: NotRequired[Optional[int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
@@ -33637,6 +33665,10 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     collection_wide_ack: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33680,6 +33712,10 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     collection_wide_ack: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33695,6 +33731,8 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     created: NotRequired[bool]
     changed: NotRequired[bool]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    mail_terms_line: NotRequired[Optional[str]]
+    external_senders_effective: NotRequired[Optional[str]]
     switch: NotRequired[Literal["", "narrow", "widen"]]
     contract: NotRequired[Optional["ContractView"]]
     applied: NotRequired[list["Applied"]]
@@ -33732,6 +33770,10 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     collection_wide_ack: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33771,6 +33813,10 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     collection_wide_ack: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33800,6 +33846,8 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     losing_reach_truncated: NotRequired[bool]
     decisions: NotRequired[Optional["DecisionSwitchPreview"]]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    mail_terms_line: NotRequired[Optional[str]]
+    external_senders_effective: NotRequired[Optional[str]]
     preview_sha256: NotRequired[str]
     paths: NotRequired[list["KnowledgeSourcePathOffer"]]
     exposure: NotRequired[Optional["KnowledgeSourceExposure"]]

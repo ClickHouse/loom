@@ -92,7 +92,14 @@ from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND_MIN_S,
 )
 from server.knowledge.domain.link_checks import REPORT_GROUPS
-from server.knowledge.domain.mail_guard import ADDRESS_MAX, ATTESTATION_TEXT_MAX
+from server.knowledge.domain.mail_guard import (
+    ADDRESS_MAX,
+    ATTESTATION_TEXT_MAX,
+    SENDER_EXCLUSIONS_MAX,
+    AttachmentNames,
+    AutomatedSenders,
+    ExternalSenders,
+)
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
@@ -3169,6 +3176,8 @@ _DERIVATION = (
 
 
 MAILBOXES_MAX = 500  # not a setting: the wire bound; the deployment's is lower
+# An address or an `@domain` whose messages a mail source leaves out.
+SenderExclusion = Annotated[str, StringConstraints(min_length=3, max_length=ADDRESS_MAX)]
 _ATTESTATIONS = (
     "A person admin's attestations to add or replace, by address; others are kept. "
     "{address, withdraw: true} withdraws one, [] withdraws all. Each answers only a "
@@ -3182,6 +3191,41 @@ _CREDENTIAL_ACK = (
     "read and shown as `credential_scope_verified: false`. It never admits a credential "
     "that reaches more than the named mailboxes. Sent only by a person holding admin on the "
     "namespace, over HTTP; null keeps it."
+)
+_SENDERS_GATED = (
+    " Taken only once every live process reads the sender fields (503 OVERLOADED "
+    "`rollout_incomplete`)."
+)
+_EXTERNAL_SENDERS = (
+    "How a mail source treats a sender outside the org's verified domains: `include` keeps "
+    "the message, `omit_bodies` keeps its turn (sender, time and link) with no body, "
+    "`exclude` leaves it out and counts it. Unless the terms in force say "
+    "`outside_bodies: allow`, `include` reads as `omit_bodies`, which "
+    "`external_senders_effective` shows. null keeps it (`include` for a new source)."
+    + _SENDERS_GATED
+)
+_SENDER_EXCLUSIONS = (
+    "Addresses or @domains whose messages a mail source leaves out, at most 500; a list "
+    "replaces the stored one, [] clears it, null keeps it." + _SENDERS_GATED
+)
+_AUTOMATED_SENDERS = (
+    "Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from "
+    "a no-reply address, bulk mail nobody answered): `exclude` leaves it out and counts it. "
+    "null keeps it (`exclude` for a new source)." + _SENDERS_GATED
+)
+_ATTACHMENT_NAMES = (
+    "List attachment names and sizes in each message's turn; content is never read. null "
+    "keeps it (`on` for a new source)." + _SENDERS_GATED
+)
+_MAIL_TERMS_LINE = (
+    "Of a mail source: the line its card shows for its terms, how long copies are kept and "
+    "whether outside senders' bodies are stored, as the server words it; clients print it "
+    "unchanged."
+)
+_EXTERNAL_EFFECTIVE = (
+    "Of a mail source: the rule its outside senders are kept under, its `external_senders` "
+    "raised to `omit_bodies` from `include` unless the terms in force say "
+    "`outside_bodies: allow`."
 )
 _MAILBOXES = (
     "The mailboxes or list archives a mail source reads, 1 to the deployment's "
@@ -3569,6 +3613,13 @@ class KnowledgeSourceEntry(BaseModel):
         default=None,
         description="Of a mail source, to a namespace admin: each mailbox it names with the "
         "guard's verdict as of the last check; absent otherwise.",
+    )
+    mail_terms_line: str | None = Field(
+        default=None, description=_MAIL_TERMS_LINE + " To a namespace admin; absent otherwise."
+    )
+    external_senders_effective: str | None = Field(
+        default=None,
+        description=_EXTERNAL_EFFECTIVE + " To a namespace admin; absent otherwise.",
     )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
@@ -4796,6 +4847,20 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     mailbox_credential_ack: bool | None = Field(
         None, description="Of a mail source, a card field: " + _CREDENTIAL_ACK
     )
+    external_senders: ExternalSenders | None = Field(
+        None, description="Of a mail source, a card field: " + _EXTERNAL_SENDERS
+    )
+    sender_exclusions: list[SenderExclusion] | None = Field(
+        None,
+        max_length=SENDER_EXCLUSIONS_MAX,
+        description="Of a mail source, a card field: " + _SENDER_EXCLUSIONS,
+    )
+    automated_senders: AutomatedSenders | None = Field(
+        None, description="Of a mail source, a card field: " + _AUTOMATED_SENDERS
+    )
+    attachment_names: AttachmentNames | None = Field(
+        None, description="Of a mail source, a card field: " + _ATTACHMENT_NAMES
+    )
     derivation: Literal["cancel", "resume"] | None = Field(
         None,
         description="Cancel the re-derivation of the source's stored items that a profile "
@@ -5544,6 +5609,13 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         description="Of a mail source, to a namespace admin: each mailbox it names with the "
         "guard's verdict as of the last check; absent otherwise.",
     )
+    mail_terms_line: str | None = Field(
+        default=None, description=_MAIL_TERMS_LINE + " To a namespace admin; absent otherwise."
+    )
+    external_senders_effective: str | None = Field(
+        default=None,
+        description=_EXTERNAL_EFFECTIVE + " To a namespace admin; absent otherwise.",
+    )
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,
         description="The source's declared upstream rate as stored, with nulls for none, "
@@ -6070,6 +6142,12 @@ class WorkerAssignFields(BaseModel):
     upstream_rights: Literal["per_item", "none"] | None = Field(
         default=None, description=_UPSTREAM_RIGHTS + " Left out, a held source keeps its own."
     )
+    external_senders: ExternalSenders | None = Field(None, description=_EXTERNAL_SENDERS)
+    sender_exclusions: list[SenderExclusion] | None = Field(
+        None, max_length=SENDER_EXCLUSIONS_MAX, description=_SENDER_EXCLUSIONS
+    )
+    automated_senders: AutomatedSenders | None = Field(None, description=_AUTOMATED_SENDERS)
+    attachment_names: AttachmentNames | None = Field(None, description=_ATTACHMENT_NAMES)
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -6156,6 +6234,16 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="Of a call that sends a mail field: each mailbox with the verdict decided "
         "now; left out otherwise.",
+    )
+    mail_terms_line: str | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description=_MAIL_TERMS_LINE + " Left out for any other source.",
+    )
+    external_senders_effective: str | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description=_EXTERNAL_EFFECTIVE + " Left out for any other source.",
     )
     switch: AccessSwitch = Field(
         "",
@@ -6268,6 +6356,17 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="Of a call that sends a mail field: each mailbox with the verdict decided "
         "now, as the assignment would answer it; left out otherwise.",
+    )
+    mail_terms_line: str | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description=_MAIL_TERMS_LINE + " Under the terms the call sends, or else the card's; "
+        "left out for any other source.",
+    )
+    external_senders_effective: str | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description=_EXTERNAL_EFFECTIVE + " Left out for any other source.",
     )
     preview_sha256: str = Field(
         "",

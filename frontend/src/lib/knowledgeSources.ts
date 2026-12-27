@@ -948,6 +948,9 @@ export interface KnowledgeSource {
    *  verdict, decided on the worker's last report. Absent to anyone else and for any other
    *  source. */
   mailboxes?: MailboxVerdict[];
+  /** Of a mail source, to a namespace admin alone: the line its card shows for its terms,
+   *  in the server's words, printed unchanged. */
+  mail_terms_line?: string | null;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -7151,6 +7154,7 @@ export const ASSIGNED_ROWS = {
   derived: "Derived",
   ownerWebhook: "Erasure notice",
   mailboxes: "Mailboxes",
+  terms: "Terms",
 } as const;
 /** What the Derived row says of a source whose card says its documents are derived. */
 export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";

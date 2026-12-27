@@ -437,7 +437,7 @@ async def test_list_and_inspect_show_the_mailboxes_to_an_admin_alone(
     viewer: Any = _Viewer(admin)
     # Shown the source's sync block, a reader's page reads the cards for its mining view.
     cards = await source_ops._mail_cards([src], viewer, {src.name}, op="knowledge.source.list")
-    await source_ops._fill_mailboxes([src], [entry], states, viewer, cards)
+    await source_ops._fill_mailboxes([src], [entry], states, viewer, cards, {})
     if not admin:
         assert entry.mailboxes is None
         return
@@ -492,7 +492,7 @@ def test_a_mailbox_refused_at_a_later_pass_stops_syncing_and_keeps_its_threads(
     states = {src.name: world.states[src.name]}
     viewer: Any = _Viewer(True)
     cards = asyncio.run(source_ops._mail_cards([src], viewer, set(), op="knowledge.source.list"))
-    asyncio.run(source_ops._fill_mailboxes([src], [entry], states, viewer, cards))
+    asyncio.run(source_ops._fill_mailboxes([src], [entry], states, viewer, cards, {}))
     assert [(m.verdict, m.rule, m.text) for m in entry.mailboxes or []] == [
         ("refused", "person_address", rules.CARD_TEXT["person_address"])
     ]
