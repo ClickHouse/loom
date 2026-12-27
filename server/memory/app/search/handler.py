@@ -7,9 +7,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.auth.context import current_auth
-from server.core import scan_slots, tenant_slots
+from server.core import naming, scan_slots, tenant_slots
 from server.core.ch import sequential_reads
 from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
 from server.embedding import get_embedder
@@ -228,7 +228,8 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too.
     The caller's own private notes about the namespace come beside its hits (`private`), and
     an answer that found nothing says where it looked (`_where`). Each hit names its
-    audience label (`hit_labels`), a parked page's too."""
+    audience label (`hit_labels`), a parked page's too; the addressed namespace's and its
+    shadow's labels are looked up as its search starts (`audience_label.looking_up`)."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
@@ -239,7 +240,12 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     # The memories the search withheld for the audience (`audience_count`), the label scope
     # its hits are labelled from included, and how its fact statement ranked each
     # namespace (`memory_vector_leg.record`).
-    with coverage_tally.collect() as tally, vector_index_read.reporting() as vectors:
+    with (
+        coverage_tally.collect() as tally,
+        vector_index_read.reporting() as vectors,
+        # Also warms the org's label caches for hits stored in other namespaces.
+        audience_label.looking_up(input.org, [input.namespace, naming.shadow_of(input.namespace)]),
+    ):
         out = await handle_memory_search(input)
         hits = served_hits(out)
         await hit_labels.label_memory_hits(input.org, input.namespace, hits)

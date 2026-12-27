@@ -4207,11 +4207,14 @@ namespace it looks up `unknown`, never a wider audience; a namespace an earlier 
 of the request labelled keeps that label. `degraded` names
 `audience_label: labels_unknown`.
 
-One lookup labels the memory hits an answer serves, one a `search.query` answer's
-conversation and profile hits together, one its tracker issues, and one its catalogue
-cards; each asks whether the public and everyone read only the namespaces it labels. A
-search run inside another read (a fallback pass, a `memory.ask` pool, a write path's
-duplicate check) serves no hit and makes no lookup. Besides the document hits:
+A `memory.search` looks up the namespace it addresses and that namespace's derived shadow as
+its search starts, so those labels can be older by the search's length, and once it has
+answered looks up together every other namespace a hit is labelled by. One lookup labels the
+memory hits any other answer serves, one a `search.query` answer's conversation and profile
+hits together, one its tracker issues, and one its catalogue cards. Each lookup asks whether
+the public and everyone read only the namespaces it labels. A search run inside another read
+(a fallback pass, a `memory.ask` pool, a write path's duplicate check) serves no hit and
+makes no lookup. Besides the document hits:
 
 - a memory hit is labelled by the namespace that stores its row. A memory search does not
   keep which of a target and its shadow stored a row, so a hit reads its shadow's label
