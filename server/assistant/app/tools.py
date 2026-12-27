@@ -825,9 +825,14 @@ class Tools:
         return record
 
     def _late(self, p: Prepared) -> CallRecord:
-        """A live request the sends before it left less than `LIVE_MIN_DEADLINE_MS` before
-        the answer's wrap-up threshold: refused unsent as a check before sending refuses it
-        (`_live_checked`), so it counts as one call and is held by what it sent."""
+        """Refuse `p` unsent with `NO_TIME_LEFT`: a live request that, once the sends ahead
+        of it in its turn ended, has less than `LIVE_MIN_DEADLINE_MS` left before the
+        answer's wrap-up threshold. It ends as `_live_checked` ends a request it refuses:
+        `prepare` counted one call per call of the request, and all but one are given back,
+        so it counts as one tool call; the repeat key it was checked under is freed and its
+        arguments as sent hold it, so only an identical resend repeats the refusal; and
+        `loom.assistant.recoverable` counts it here, since the answer counts only the
+        refusals made before sending (`agent._send_checked`)."""
         record = p.record
         metrics.record_assistant_recoverable(_NO_TIME_LEFT.code)
         self.calls_used -= _counted(record.arguments) - 1

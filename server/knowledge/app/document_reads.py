@@ -2045,7 +2045,8 @@ async def document_copy(
     in: '' for the namespace's own, else a mirrored copy's `<mirror>/<source id>`. With
     `copy`, that copy alone is read, so another document that later appears at the same
     address never stands in for it. `publish` retains a mirrored copy's proof for a
-    response that serves what the read found, as a get does."""
+    response that serves what the read found, as a get does. Its callers check the
+    document's revision and hash and serve no text, so a mirrored copy is not noted as served."""
     from server.knowledge.app import source_access, source_documents
 
     plan = await source_access.prepare(org, [namespace])
@@ -2060,7 +2061,7 @@ async def document_copy(
     if not plan.marked:
         return None
     pair = _copy_pair(source_uri, copy) if copy else None
-    checked = await source_documents.get(plan, namespace, source_uri, copy=pair)
+    checked = await source_documents.get(plan, namespace, source_uri, copy=pair, serves=False)
     if checked is None:
         return None
     if publish:
@@ -2169,7 +2170,7 @@ async def readable_heads(
         plan = await source_access.prepare(org, [namespace])
         if plan.marked:
             for uri in missing:
-                checked = await source_documents.get(plan, namespace, uri)
+                checked = await source_documents.get(plan, namespace, uri, serves=False)
                 if checked is None and (plan.failed or plan.unread):
                     raise LabelStateUnavailable("A mirrored copy's access check could not be read.")
                 if checked is not None:

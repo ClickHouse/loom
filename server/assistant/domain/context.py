@@ -118,6 +118,16 @@ _DOCUMENT_READ = (
     "with the `revision` a document citation names; `links` also lists the items linked to "
     "it in `graph`, each cited only once it is read."
 )
+_MEMORY_READ = "its value, version, identity, provenance and verification."
+_HISTORY_READ = (
+    "newest first, deleted and redacted versions included, for what a memory held before; "
+    "a decision's also lists its versions oldest said first, each current or superseded."
+)
+_CHAIN_READ = (
+    "`direction` why for what it rests on, impact for what rests on it, both for each; "
+    "from a decision, why reaches the decisions it restates or revises and its versions, "
+    "impact the decisions that restate or revise it, each node naming its `memory_key`."
+)
 _SQL_READ = "Run one read-only SQL SELECT over the cataloged tables and any named document sets"
 _SQL_CITED = (
     "show the statement its result returns, comment lines included, else the SQL as sent, "
@@ -131,14 +141,9 @@ DESCRIPTIONS = {
         "Search this namespace's memories by meaning and keywords; each hit carries "
         f"{_MEMORY_CITED}."
     ),
-    "memory.get": (
-        "Read one memory by its exact `memory_key`: its value, version, identity, "
-        "provenance and verification."
-    ),
-    "memory.history": (
-        "List every recorded version of one `memory_key`, newest first, deleted and "
-        "redacted versions included, for what a memory held before."
-    ),
+    "memory.get": f"Read one memory by its exact `memory_key`: {_MEMORY_READ}",
+    "memory.history": f"List every recorded version of one `memory_key`, {_HISTORY_READ}",
+    "memory.chain": f"Follow the links of one `memory_key`: {_CHAIN_READ}",
     "namespace.inventory": (
         "Count what this namespace holds (memories, records, documents, runs and "
         "integrations) and who appears in it, with what was not counted and why."
@@ -230,6 +235,18 @@ _OVER_A_SET = {
     ),
     "knowledge.get": (
         f"Read one document by its `source_uri` in the `namespace` its hit names, {_DOCUMENT_READ}"
+    ),
+    "memory.get": (
+        "Read one memory by its exact `memory_key` in the `namespace` its hit or chain node "
+        f"names: {_MEMORY_READ}"
+    ),
+    "memory.history": (
+        "List every recorded version of one `memory_key` in the `namespace` its hit or chain "
+        f"node names, {_HISTORY_READ}"
+    ),
+    "memory.chain": (
+        f"Follow the links of one `memory_key` in the `namespace` its hit names: {_CHAIN_READ} "
+        "A node of another namespace of this answer's set names its `namespace`."
     ),
     "insights.query": (
         f"{_SQL_READ}, held to the namespace of this answer's set that `namespace` names; "

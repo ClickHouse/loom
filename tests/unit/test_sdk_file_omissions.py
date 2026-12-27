@@ -153,6 +153,86 @@ def test_requested_roles_must_agree(q):
     _select(q)
 
 
+@pytest.mark.parametrize(
+    "q",
+    [
+        "Where is the record constructed without the stamp suffix? Where is the suffix validated?",
+        "Which function checks a stamp suffix but leaves it out of the returned record?",
+        "Where is the stamp suffix validated and then dropped from the returned record?",
+        "Where does the parser check the stamp suffix without storing it in the record?",
+        "Where does the parser validate a stamp suffix before dropping it from the record?",
+        "A record with a stamp suffix parses. The resulting record doesn't contain stamp details. Where is the suffix checked and the record built without it?",
+        "I can parse a record with a stamp suffix, but the record doesn’t include stamp details. Where is the record built without it and where is the suffix checked?",
+        "The parser accepts a stamp suffix on a record. Where is it checked and omitted from the result?",
+    ],
+)
+def test_check_and_omission_refer_to_the_same_suffix_in_either_order(q):
+    _select(q, answer=True)
+
+
+_VALID = "A record with a valid stamp suffix parses successfully, but the returned value lacks stamp details."
+_VERIFY = "Where is that suffix validated?"
+_BUILD = "Where is the record constructed without it?"
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        f"{_VALID} {_VERIFY} {_BUILD}",
+        f"{_VALID} {_BUILD} {_VERIFY}",
+        _VALID + " Where does the parser verify that suffix and construct the object without it?",
+        _VALID.replace("returned value", "resulting record")
+        + " Where is that suffix checked and where is the result built without it?",
+    ],
+)
+def test_a_valid_suffix_may_be_checked_and_omitted_at_two_locations(q):
+    _select(q, answer=True)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("valid stamp", "invalid stamp"),
+        ("valid stamp", "valid header"),
+        ("stamp details", "stamp counts"),
+        ("returned value", "returned message"),
+        ("that suffix", "that prefix"),
+        ("validated", "not validated"),
+        ("record constructed", "entry constructed"),
+        ("without it", "with it"),
+    ],
+)
+def test_the_checked_suffix_and_missing_output_must_match_the_question(old, new):
+    query = f"{_VALID} {_VERIFY} {_BUILD}"
+    assert old in query
+    _select(query.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "Where is the record constructed without the stamp suffix? Where is the header validated?",
+        "Where is the record constructed with the stamp suffix? Where is the suffix validated?",
+        "Where is the record constructed without the stamp suffix? Where is the token suffix validated?",
+        "Where is the record constructed without the stamp suffix? Where is the suffix never validated?",
+        "Which function checks a stamp suffix but leaves the record out of the returned stamp?",
+        "Which function checks a stamp suffix but leaves it out of the returned packet?",
+        "Which function checks a stamp suffix but leaves it out of the returned record for errors?",
+        "Where is the stamp suffix validated and then kept in the returned record?",
+        "Where does the parser drop the stamp suffix from the record and then check it?",
+        "Which function checks a stamp suffix but leaves it out of the returned RECORD?",
+        "Where does the parser validate a stamp suffix after dropping it from the record?",
+        "Where does the parser check the stamp suffix without storing the header in the record?",
+        "The parser accepts a stamp suffix on a packet. Where is it checked and omitted from the record?",
+        "A record with a stamp suffix parses. The resulting record doesn't contain stamp keys. Where is the suffix checked and the record built without it?",
+        "A record with a stamp suffix parses. The resulting record contains stamp details. Where is the suffix checked and the record built without it?",
+        "The parser accepts a stamp suffix on a record. Where is it checked and omitted from the result? Which tests cover this?",
+    ],
+)
+def test_reversing_a_request_does_not_change_which_value_is_absent(q):
+    _select(q)
+
+
 def test_competing_code_and_unknown_modules_do_not_select(monkeypatch):
     _select(edits={"src/lib.rs": _ROOT.replace("mod scan;", "#[cfg(old)]\nmod scan;")})
     _select(edits={"src/codec.rs": _READ})
@@ -345,3 +425,39 @@ def test_rival_parsers_cannot_disappear_behind_a_different_spelling(variant):
 def test_an_unrelated_trait_output_is_not_a_parser_alias():
     codec = "use crate::Record;\nimpl Codec for Output { type Value = Record; }\n"
     _select(edits={"src/codec.rs": codec}, answer=True)
+
+
+_SUCCESS = "My record parses fine with a stamp suffix, yet the returned record lacks stamp details."
+_OMITTED = "Where is that suffix validated, and where is the record constructed without it?"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        _SUCCESS,
+        _SUCCESS.replace("My", "Our"),
+        _SUCCESS.replace("fine", "successfully").replace("yet", "but"),
+        _SUCCESS.replace("fine", "correctly"),
+        _SUCCESS.replace("My", "A").replace("fine", "successfully"),
+    ],
+)
+def test_possessive_keeps_the_owner_of_a_contrasting_parser_result(report):
+    _select(report + " " + _OMITTED, answer=True)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("fine", "incorrectly"),
+        ("fine", "only"),
+        ("fine", "when tested"),
+        ("yet", "or"),
+        ("stamp details", "stamp flag"),
+        ("My record", "My other record"),
+        ("the returned record", "the returned view"),
+        ("constructed without", "constructed with"),
+        ("that suffix", "that prefix"),
+    ],
+)
+def test_possessive_contrast_cannot_change_the_parser_result(a, b):
+    _select((_SUCCESS + " " + _OMITTED).replace(a, b))

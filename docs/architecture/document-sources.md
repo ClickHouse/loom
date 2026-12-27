@@ -5633,17 +5633,16 @@ deployment's operator creates and installs:
   `repositories` (how many answer), `private_repositories` (none private, `Attested`,
   or `attention` naming each private one no attestation covers), `issues` (how many the
   sample's first page listed) and `mode`, the mode the source reads at as its kind's
-  proven words and its terms allow and, on a check, the terms and rung its card holds,
-  `index` for a read-only installation. Each line is
-  `passed`, `refused` or `attention` with a short detail that names no key, token,
-  title or issue text. A refusal carries the lines it reached in its `detail.checks`.
-  One a step refuses ends at the refused line: `permissions` for `permission_refused`
-  and `permission_missing`, `repositories` for `repository_unreadable`,
-  `private_repositories` for `private_not_attested` (an add or update without the
-  attestation, where a dry run answers `attention`), and `credential` for a credential
-  in another form or one GitHub refuses. A rate limit, or a GitHub failure that is no
-  refusal, carries only the lines that passed before it, none when it met the token's
-  mint. A check answers the reached lines with `reachable: false`.
+  proven words, its terms and, on a check, its card's terms and rung allow, `index` for
+  a read-only installation. Each line is `passed`, `refused` or `attention` with a short
+  detail that names no key, token, title or issue text. A refusal carries the lines it
+  reached in its `detail.checks`. One a step refuses ends at the refused line:
+  `permissions` for `permission_refused` and `permission_missing`, `repositories` for
+  `repository_unreadable`, `private_repositories` for `private_not_attested` (an add or
+  update without the attestation, where a dry run answers `attention`), and `credential`
+  for a credential in another form or one GitHub refuses. A rate limit, or a GitHub
+  failure that is no refusal, carries only the lines that passed before it, none when it
+  met the token's mint. A check answers the reached lines with `reachable: false`.
 - **Documents.** Each issue is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
   issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its

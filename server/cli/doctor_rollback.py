@@ -89,6 +89,20 @@ Bots = Callable[[], list[dict[str, Any]]]
 
 # Names a line prints before it says how many more there are.
 NAMES_SHOWN = 20
+# Each release the check covers, by its migration, with what holds from it: the target line
+# names them all, and the upgrade guide's rollback section names the same migrations.
+RELEASES: tuple[tuple[int, str], ...] = (
+    (LABEL_READER_MIGRATION, "labels are read"),
+    (WRITE_LABELS_MIGRATION, "labels are written"),
+    (LABELLED_BLOCKS_MIGRATION, "working-memory blocks are read in a shadow"),
+    (DERIVED_LABEL_MIGRATION, "derived rows carry removals"),
+    (PER_ITEM_LABEL_MIGRATION, "a label's per-item entries are checked"),
+    (PER_ITEM_MIGRATION, "per-item reads are recorded"),
+    (PER_ITEM_WRITE_MIGRATION, "writes keep a row's per-item entries"),
+    (LINE_PER_ITEM_MIGRATION, "task and run board lines carry items"),
+    (QUESTION_READERS_MIGRATION, "a question's line and readers are read"),
+    (LINK_CHECK_LABELS_MIGRATION, "link target checks carry removals"),
+)
 # The flags' help and the upgrade guide state these defaults.
 QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
 WINDOW_S = 86_400  # not a setting: `--writers-window-s` sets each run's value
@@ -388,17 +402,12 @@ def _target_line(target_schema: int) -> Line:
             f"schema version {target_schema} is above this build's {current}: not a "
             "rollback; run the check on the build you roll back from",
         )
+    *rest, last = [f"{what} from migration {m}" for m, what in RELEASES]
     return (
         "rollback_target",
         PASS,
-        f"rolling back to schema version {target_schema} from {current}; labels are read "
-        f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}, "
-        f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, derived rows carry "
-        f"removals from {DERIVED_LABEL_MIGRATION}, a label's per-item entries are checked "
-        f"from {PER_ITEM_LABEL_MIGRATION}, per-item reads are recorded from "
-        f"{PER_ITEM_MIGRATION}, task and run board lines carry items from "
-        f"{LINE_PER_ITEM_MIGRATION}, and link target checks carry removals from "
-        f"{LINK_CHECK_LABELS_MIGRATION}",
+        f"rolling back to schema version {target_schema} from {current}; "
+        f"{', '.join(rest)}, and {last}",
     )
 
 

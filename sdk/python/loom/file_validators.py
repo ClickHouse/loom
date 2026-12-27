@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import sentences
 from loom.file_links import _OTHER_INTENT, Link
 from loom.file_selection import _EXCLUSION, _locations, _parts
 
@@ -73,119 +74,245 @@ class Validation(NamedTuple):
     subject: frozenset[bytes]
     literals: frozenset[bytes]
     terms: frozenset[bytes]
+    split: bool
 
 
 _LITERAL = re.compile(r"""(?<![\w.])(?:(['"`])([\w-]+)\1|([@#~:!$%][\w-]+))(?![\w-]|\.\w)""")
-_RELATIVE = re.compile(r"\b(?:before|ahead of)\b")
-_FRONT = re.compile(r"\b(?:first|at the front)\b")
-_QUEUE = re.compile(r" (?:my |(?:the )?(?:(?:custom|user(?:-provided)?) )?)([a-z]{3,})[?.]?")
-_INTERNAL = re.compile(r"\b(?:built-in|internal|default|automatic|standard)\b")
-_SCHEDULE = re.compile(
-    r"where does (?:(?:an?|the) )?(?P<owner>[a-z]+)(?: (?P<kind>[a-z]{3,}))? "
-    rf"(?P<verb>arrange for|schedule) (?:(?:its|the|an?) )?{_INTERNAL.pattern} "
-    r"[a-z]{3,} to run (?:before|ahead of) "
-    r"(?:my|custom|user(?:-provided)?) [a-z]{3,}[?.]?"
+_PATTERN = re.compile(r"\b(?:pattern|regex|regexp|regular expression)\b", re.I)
+_INTERNAL = re.compile(
+    r"\b(?:built[- ]?in|internal|default|automatic|standard|its own)\b|#'s own\b"
 )
-_EXEMPT = re.compile(r"\b(?:skip|bypass|avoid|exempt)(?:s|es|ed)?\b")
-_PATTERN = re.compile(r"\b(?:pattern|regex|regexp|regular expression)\b")
-_PROSE = _parts(
-    "the and its this that for what which where why how does can lets gets "
-    "accepts allows ending with insert "
-    "check built internal default automatic standard puts runs inserted placed added registered "
-    "before ahead first front custom user provided skip skips bypass bypasses avoid exempt from "
-    "usual normal pattern regex regexp regular expression"
+_RELATIVE = re.compile(r" (?:before|ahead of|first in|in front of|at the front of|prior to) ")
+_FRONT = re.compile(r" (?:first|at the front),?$")
+_QUEUE = re.compile(
+    r"(?:(?:my(?: own| custom)?|(?:the )?(?:user(?:[- ](?:provided|supplied|defined))?"
+    r"|custom)|the) )?([a-z]{3,})"
+    r"(?: (?:that )?i(?:'ve)? (?:provide|supply|pass|add|provided|supplied|passed|added)(?: in)?)?"
 )
+_LOCATION = re.compile(r"(?:where(?:'s| is| does)|(?:which|what) (?:method|function|line|code)) ")
+_PLACE = re.compile(
+    r"(?:^| )(?:(?:insert|put|place|add|schedule|register|make|run)s?|arrange for)$"
+)
+_PLACED = re.compile(
+    r"(?:inserted|put|placed|added|registered|scheduled|set|made)?(?: ?(?:to )?(?:run|execute)s?)?"
+)
+_OWNER = re.compile(r"(?:(?:the|an?|my) )?#(?: ([a-z]{3,}))?|the ([a-z]{3,})|it")
+_TARGET = re.compile(
+    r"(?:(?:the|its|an?) )?(?:(?:usual|normal|default|standard) )?(?:([a-z]{3,}) )?"
+    r"(?:pattern|regex|regexp|regular expression)(?: check)?"
+)
+
+
+def _precedence(clause: str) -> tuple[str, str] | None:
+    """Bind the built-in operation to the sequence *after* the ordering relation."""
+    location = _LOCATION.match(clause)
+    if not location:
+        return None
+    left, *right = _RELATIVE.split(clause[location.end() :])
+    if len(right) > 1 or not (right or _FRONT.search(left)):
+        return None
+    left = _FRONT.sub("", left)
+    internal = _INTERNAL.search(left)
+    if not internal or re.search(r"\b(?:user|custom|provided)\b", left):
+        return None
+    actor = re.sub(r"(?:^| )(?:its|the|an?|#'s) $", "", left[: internal.start()]).strip()
+    verb = _PLACE.search(actor)
+    if verb:
+        actor = actor[: verb.start()]
+    kind = ""
+    if actor:
+        if not verb or not (owner := _OWNER.fullmatch(actor)):
+            return None
+        kind = owner[1] or owner[2] or ""
+    operation, _, action = left[internal.end() :].strip().partition(" ")
+    if (
+        not re.fullmatch("[a-z]{3,}", operation)
+        or not (verb or action)
+        or not _PLACED.fullmatch(action)
+    ):
+        return None
+    if not right:
+        return operation, kind
+    target = _QUEUE.fullmatch(right[0])
+    if not target or (
+        operation not in ("check", "validation") and _parts(operation) != _parts(target[1])
+    ):
+        return None
+    return target[1], kind
+
+
+# The auxiliary changes the direction of the predicate. "Doesn't match"
+# says nothing about whether the check runs.
+_BYPASS = re.compile(
+    r" (?P<active>(?:to )?(?:skip|bypass|avoid)) | (?P<exempt>exempt from) |"
+    r" (?P<get>get (?:skipped|bypassed) for) |"
+    r" (?P<passive>skipped for|bypassed for) | (?P<from>from) |"
+    r" (?P<unneeded>(?:have|need) to match) | (?P<unchecked>checked against) "
+)
+_AUX = {
+    "active": {"can", "does", "could", "lets", "allows", "enables"},
+    "exempt": {"is", "makes"},
+    "passive": {"is"},
+    "get": {"does", "can"},
+    "from": {"exempts"},
+    "unneeded": {"doesn't", "does not"},
+    "unchecked": {"isn't", "is not"},
+}
+_VALUE = re.compile(
+    r"(?:(?:an?|the|this|that|my|its) )?([a-z]{3,})"
+    r"(?: (ending (?:in|with)|that ends (?:in|with)))?(?: @)?"
+)
+
+
+def _value(phrase: str) -> tuple[str, str] | None:
+    """An input ending in a literal can have a different name from its checked part."""
+    if phrase in ("@", "it"):
+        return "", ""
+    if not (value := _VALUE.fullmatch(phrase)):
+        return None
+    if value[2]:
+        return ("", value[1]) if phrase.endswith(" @") else None
+    return value[1], ""
+
+
+def _predicate(subject: str, pattern: str) -> tuple[str, str] | None:
+    value = _value(subject)
+    target = _TARGET.fullmatch(pattern)
+    if not value or not target or (target[1] and value[0] and target[1] != value[0]):
+        return None
+    return target[1] or value[0], value[1]
+
+
+def _exception(clause: str) -> tuple[str, str] | None:
+    question, _, rest = clause.partition(" ")
+    if question not in ("why", "what", "how", "where") or not (verb := _BYPASS.search(rest)):
+        return None
+    left, right = rest[: verb.start()], rest[verb.end() :]
+    aux, _, subject = left.partition(" ")
+    if subject.startswith("not "):
+        aux, subject = aux + " not", subject[4:]
+    if not verb.lastgroup or aux not in _AUX[verb.lastgroup]:
+        return None
+    if verb.lastgroup in ("passive", "get"):
+        subject, right = right, subject
+    return _predicate(subject, right)
+
+
+_GOAL = re.compile(
+    r"^(?:i(?:'m| am) also (?:trying|looking) to )?"
+    r"(?:understand|see|know|find out) (?=(?:why|how) )"
+)
+_CONTRAST = re.compile(r",? (?:even (?:when|if|though)|although) ")
+_MISMATCH = re.compile(r" (?:does(?:n't| not) match|fails to match) ")
+
+
+def _accepted(clause: str) -> tuple[str, str, str] | None:
+    """Keep the receiver, the checked part and the complete input distinct."""
+    parts = re.split(r" accepts? ", clause)
+    if len(parts) != 2 or "@" not in parts[1]:
+        return None
+    owner = _OWNER.fullmatch(parts[0])
+    value = _value(parts[1])
+    if not owner or not value:
+        return None
+    return owner[1] or owner[2] or "", value[0], value[1]
+
+
+class _Request(NamedTuple):
+    queue: str
+    subject: str
+    terms: set[str]
+    reverse: bool
+    ending: bool
+
+
+def _request(query: str, owner: str) -> _Request | None:
+    """The literal and its owner can be stated once, in either a report or a request."""
+    report = None
+    contrast = None
+    clauses: list[str] = []
+    terms: set[str] = set()
+    for sentence in sentences(query):
+        text = re.sub(rf"\b{re.escape(owner)}\b", "#", sentence.action).lower()
+        text = re.sub(r"^(?:for|in) #,? | (?:in|for) #$", "", " ".join(text.split()))
+        for clause in re.split(r",? and ", text):
+            clause = _GOAL.sub("", clause)
+            if not re.search(r" accepts? ", clause):
+                clauses.append(clause)
+                continue
+            # Only an acceptance tied to a failed match implies a bypass.
+            if link := _CONTRAST.search(clause):
+                failed = _MISMATCH.split(clause[link.end() :])
+                why = re.match(r"(?:why|how) (?:(?:does|can) )?", clause)
+                if not why or len(failed) != 2 or not (contrast := _predicate(*failed)):
+                    return None
+                clauses.append(clause)
+                clause = clause[why.end() : link.start()]
+            elif sentence.asked:
+                return None
+            if report or not (report := _accepted(clause)):
+                return None
+            terms.update(_parts(report[0]))
+    if len(clauses) != 2:
+        return None
+    reverse = bool(_RELATIVE.search(clauses[1]) or _FRONT.search(clauses[1]))
+    order, bypass = clauses[::-1] if reverse else clauses
+    priority = _precedence(order)
+    exempt = contrast or _exception(bypass)
+    if not priority or not exempt:
+        return None
+    subjects = {s for s in (exempt[0], report[1] if report else "") if s}
+    if len(subjects) != 1:
+        return None
+    terms.update(_parts(priority[1]))
+    ending = exempt[1] or (report[2] if report else "")
+    if ending not in ("input", "inputs", "value", "values"):
+        terms.update(_parts(ending))
+    return _Request(priority[0], subjects.pop(), terms, reverse, bool(ending))
 
 
 def validation_paths(
     catalog: FileCatalog, query: str, evidence: Mapping[Link, Validation] | None = None
 ) -> tuple[str, ...]:
-    """Require two explicit questions about precedence and a specific exception."""
+    """Require a known constructor and both the precedence and exception roles."""
     if (
         not catalog._links
         or len(query) > 256
-        or not query.isascii()
-        or not _PATTERN.search(query.lower())
+        or not _PATTERN.search(query)
         or any(not m.path.endswith(".py") for m in catalog._modules)
     ):
         return ()
     markers = list(_LITERAL.finditer(query))
-    if len(markers) != 1:
+    if len(markers) != 1 or not markers[0][0].isascii():
         return ()
     marker = markers[0]
-    text = query[: marker.start()] + " " + query[marker.end() :]
-    lower = text.lower()
+    text = query[: marker.start()] + "@" + query[marker.end() :]
     if (
-        not re.fullmatch("[a-z ,.?-]+", lower)
+        not re.fullmatch("[a-zA-Z ,.?@'’-]+", text)
+        or text.count("@") != 1
         or _OTHER_INTENT.search(text)
         or _EXCLUSION.search(text)
-        or re.search(r"\b(?:no|not|or|never|instead|if|after|without)\b", lower)
-    ):
-        return ()
-    questions = list(re.finditer(r"\b(?:where|how|which|why|what)\b", lower))
-    if len(questions) != 2 or not (
-        join := re.search(r"(?:\band|\?) +$", lower[: questions[1].start()])
-    ):
-        return ()
-    left = lower[questions[0].start() : join.start()].rstrip(", ")
-    right = lower[questions[1].start() :]
-    reverse = right.startswith("where ")
-    order, exception = (right, left) if reverse else (left, right)
-    # "First, before X" still asks about X. The internal check cannot
-    # supply a missing or contradictory queue name.
-    relative = _RELATIVE.search(order)
-    pos = relative or _FRONT.search(order)
-    if (
-        not order.startswith("where ")
-        or not pos
-        or not (internal := _INTERNAL.search(order[: pos.start()]))
-        or re.search(r"\band\b", order)
-        or re.search(r"\b(?:custom|my|user)\b", order[: pos.start()])
-        or re.search(r"\b(?:my|user|custom|provided|and)\b", exception)
-        or not _EXEMPT.search(exception)
-        or not _PATTERN.search(exception)
+        or re.search(r"\b(?:or|never|instead|after|without)\b", text, re.I)
     ):
         return ()
     names = set(re.findall(r"\b[A-Z]\w+\b", text)) & catalog._owners.keys()
     found = [s.link for s in _sites(catalog) if names == {s.owner.name}]
-    if len(found) != 1:
+    if len(found) != 1 or not (request := _request(text, found[0].target.name)):
         return ()
     link = found[0]
     paths = (link.caller.path, link.target.path)
     if evidence is not None:
         proof = evidence.get(link)
-        if not proof:
-            return ()
-        topic = _parts(link.target.name)
-        context = _parts(text[: questions[0].start()]) - _PROSE - topic
-        sequence = _parts(order)
-        if relative:
-            queue = _QUEUE.fullmatch(order, relative.end())
-            if not queue:
-                return ()
-            sequence = _parts(queue[1])
-            check = order[internal.end() : pos.start()].split()
-            if not check or _parts(check[0]) - {"check"} - sequence:
-                return ()
-        if scheduled := _SCHEDULE.fullmatch(order):
-            if scheduled["owner"] != link.target.name.lower() or not all(
-                _digest(t) in proof.terms for t in _parts(scheduled["kind"] or "")
-            ):
-                return ()
-            offset = questions[1 if reverse else 0].start()
-            start, end = scheduled.span("verb")
-            text = text[: offset + start] + text[offset + end :]
         if (
-            _digest(marker[2] or marker[3]) not in proof.literals
-            or not all(_digest(t) in proof.terms for t in context)
-            or proof.sequence.isdisjoint(map(_digest, sequence))
-            or proof.subject.isdisjoint(map(_digest, _parts(exception)))
-            or not (proof.terms | proof.sequence | proof.subject).issuperset(
-                map(_digest, _parts(text) - _PROSE - topic)
-            )
+            not proof
+            or _digest(marker[2] or marker[3]) not in proof.literals
+            or (request.ending and not proof.split)
+            or proof.sequence.isdisjoint(map(_digest, _parts(request.queue)))
+            or proof.subject.isdisjoint(map(_digest, _parts(request.subject)))
+            or not proof.terms.issuperset(map(_digest, request.terms - _parts(link.target.name)))
         ):
             return ()
-    return _locations(query, paths[::-1] if reverse else paths)
+    return _locations(query, paths[::-1] if request.reverse else paths)
 
 
 def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str]:
@@ -538,6 +665,7 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
         frozenset(map(_digest, subjects)),
         literals,
         frozenset(map(_digest, docs)),
+        bool(marker),
     )
 
 

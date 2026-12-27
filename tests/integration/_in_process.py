@@ -10,9 +10,10 @@ suite closes the pool a test left on the shared loop at its teardown (conftest),
 `served` is the server itself in this process, inside `stores`: the real operations,
 gates, handlers and request tail over HTTP and MCP. `application` is that server's app, for
 a client that reaches it through a transport of its own, such as an answer's tools
-(`server.assistant.app.tools.set_app`). `listening` is that server on a port,
-for a client that is another process; such a test starts the client with
-`asyncio.create_subprocess_exec`, since a call that blocks the loop blocks the server.
+(`server.assistant.app.tools.set_app`), or a test that attaches a route of its own.
+`listening` is that server on a port, for a client that is another process; such a test
+starts the client with `asyncio.create_subprocess_exec`, since a call that blocks the loop
+blocks the server.
 """
 
 from __future__ import annotations
