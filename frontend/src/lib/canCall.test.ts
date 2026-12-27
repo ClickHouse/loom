@@ -19,7 +19,7 @@ vi.mock("../api", async (importOriginal) => ({
 
 const user = (roles: string[]): WhoAmI => ({ authenticated: true, subject: "u@example.com", org: "dev", roles });
 
-describe("canCall", () => {
+describe("canCall, and canCallPage for an op only a page asks about", () => {
   it("a writer reaches proposal decisions: in its own namespace it decides its session memories", () => {
     expect(canCall("memory.proposal_decide", "admin")).toBe(true);
     expect(canCall("memory.proposal_decide", "writer")).toBe(true);
@@ -32,8 +32,10 @@ describe("canCall", () => {
   });
 
   it("a known role at or above the registry minimum may call", () => {
-    expect(canCallPage("conflicts.list", "viewer")).toBe(true);
+    expect(canCall("agents.connected", "viewer")).toBe(true);
     expect(canCall("cost.budget_status", "writer")).toBe(true);
+    expect(canCall("memory.health", "admin")).toBe(true);
+    expect(canCallPage("conflicts.list", "viewer")).toBe(true);
     expect(canCallPage("audit.list", "admin")).toBe(true);
   });
 
@@ -48,7 +50,7 @@ describe("canCall", () => {
     expect(canCallPage(op, null)).toBe(false);
   });
 
-  // The role read is the one place a claim becomes a role: canCall itself reads no claim.
+  // The role read is the one place a claim becomes a role: neither gate reads a claim.
   it("an admin claim the server admits past its claim, or auth off, opens everything through the role read", () => {
     const star: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true };
     const orgAdmin: WhoAmI = { ...user(["org_admin"]), reads_org: true };
@@ -90,7 +92,7 @@ describe("canCall", () => {
     const mine = Object.assign([{ namespace: "sealed", role: "jwt", token_role: null }] as MyNamespaceEntry[], {
       token_roles_read: true,
     });
-    expect(canCallPage("memory.list", roleOnNamespace(platform, mine, "sealed"))).toBe(false);
+    expect(canCall("memory.health", roleOnNamespace(platform, mine, "sealed"))).toBe(false);
   });
 
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
@@ -251,10 +253,15 @@ describe("canCallCodeRepos", () => {
 describe("OP_MIN_ROLE mirrors the registry", () => {
   // The reads a view makes when it opens, and the ones Setup's panels make in the background,
   // are pinned in callReason.test.ts, on the map that loads with the pages.
-  it("carries the ops the shell asks about", () => {
-    for (const op of ["cost.budget_status", "agents.connected", "memory.health", "memory.proposal_decide"]) {
-      expect(OP_MIN_ROLE, `${op} missing`).toHaveProperty(op);
-    }
+  // The boot chunk holds this table. An op only a page asks about goes in callReason.ts's
+  // table, which loads with the pages: one that lands here fails this case.
+  it("holds the ops the shell asks about, and no other", () => {
+    expect(Object.keys(OP_MIN_ROLE).sort()).toEqual([
+      "agents.connected",
+      "cost.budget_status",
+      "memory.health",
+      "memory.proposal_decide",
+    ]);
   });
 
   // scripts/codegen/sdk_ts_gen.py writes every op's `required_role` into the TS

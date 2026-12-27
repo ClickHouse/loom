@@ -32,8 +32,8 @@ export function useGrantRows(org: string, enabled: boolean): { rows: MyNamespace
  *  it is read from, as `useNamespaceRoleRead` answers a namespace's. The rows are read under
  *  an admin claim too: an org or platform admin's own reach covers no repository, so they
  *  decide its role there, beside a platform admin's read of one. Auth off checks nothing,
- *  and reads none; nor does a caller that
- *  is not `enabled` (its namespace is no repository). */
+ *  and reads none; nor does a caller that is not `enabled` (its namespace is no
+ *  repository). */
 export function useRepositoryRoleRead(org: string, namespace: string, enabled = true): NamespaceRoleRead {
   const whoami = useStore((s) => s.whoami);
   const read = useGrantRows(org, enabled && whoami?.authenticated !== false);

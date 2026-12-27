@@ -11,7 +11,7 @@ import {
   needsLine,
   roleGap,
 } from "./callReason";
-import { OP_MIN_ROLE } from "./canCall";
+import { type GatedOp, OP_MIN_ROLE, canCall } from "./canCall";
 import { roleOnNamespace } from "./namespaceRole";
 import { generatedOpsText } from "../test/opNames";
 
@@ -401,7 +401,12 @@ describe("canCallPage", () => {
       expect(canCallPage(op, "none"), op).toBe(false);
       expect(canCallPage(op, "admin"), op).toBe(true);
     }
-    // canCall.ts's table, which the boot chunk holds.
+    // An op of canCall.ts's table, which the boot chunk holds, answers as `canCall` does.
+    for (const op of Object.keys(OP_MIN_ROLE) as GatedOp[]) {
+      for (const role of [null, "none", "viewer", "writer", "admin"] as const) {
+        expect(canCallPage(op, role), `${op} at ${role}`).toBe(canCall(op, role));
+      }
+    }
     expect(canCallPage("memory.proposal_decide", "viewer")).toBe(false);
     expect(canCallPage("memory.proposal_decide", "writer")).toBe(true);
     // The page's own.

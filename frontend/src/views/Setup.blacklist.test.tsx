@@ -11,7 +11,7 @@ import { Setup } from "./Setup";
 // Setup's "Never save" panel must not list the blacklist for every visitor: a
 // viewer token that reads only code-clickhouse + tracker-clickhouse (no memory namespace)
 // would draw a `blacklist.list` AUTH_INSUFFICIENT on every dashboard load. The panel asks
-// `canCall` first: an unknown role sends nothing and reads one sentence; a granted viewer
+// `canCallPage` first: an unknown role sends nothing and reads one sentence; a granted viewer
 // lists read-only; an admin lists and gets the add form and the remove buttons.
 
 vi.mock("../api", async (importOriginal) => {

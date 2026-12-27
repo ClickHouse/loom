@@ -176,7 +176,7 @@ describe("roleOnNamespace", () => {
     // holds viewer where the rows, once read, say nothing of it. Unread rows stay unknown.
     expect(roleOnRepository(platform, none, "code-app", "dev")).toBe("viewer");
     expect(roleOnRepository(platform, null, "code-app", "dev")).toBeNull();
-    // The gate's answer to that read on a row wins: a restricted repository it refuses.
+    // The gate's answer to that read on a row wins.
     const refused = listed([{ ...row("code-app", "jwt"), token_role: null }], true);
     expect(roleOnRepository(platform, refused, "code-app", "dev")).toBe("none");
     expect(roleOnRepository(orgAdmin, refused, "code-app", "dev")).toBe("none");
@@ -412,7 +412,7 @@ describe("useNamespaceRoleRead", () => {
 
   // Pins the skip that stays: a claim that reads the same on every namespace needs no row;
   // passes before this change.
-  it("reads no list_mine for an admin claim on a token that names no namespace", async () => {
+  it("reads no list_mine for an admin claim with auth off or on a token that names no namespace", async () => {
     signIn();
     const settled: WhoAmI[] = [
       { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true },

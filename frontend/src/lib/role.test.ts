@@ -445,8 +445,8 @@ describe("adminOn on a collection (reached only through grants)", () => {
 });
 
 describe("the role read with no rows (an admin claim's role where none are read)", () => {
-  // Pins what a page with no rows for a namespace passes to `canCall`; passes before this
-  // change.
+  // Pins what a page with no rows for a namespace passes to `canCall` or `canCallPage`;
+  // passes before this change.
   it("is admin for a claim that reaches the namespace, and unknown otherwise", () => {
     expect(roleOnNamespace(starAdmin, null, "team-b")).toBe("admin");
     expect(roleOnNamespace(orgAdmin, null, "team-b")).toBe("admin");
