@@ -463,6 +463,31 @@ def test_a_label_source_failure_is_refused_after_the_judgments_are_read(
     assert capsys.readouterr().err.startswith("no trust snapshot: 401 Unauthorized")
 
 
+@pytest.mark.parametrize(
+    "page",
+    [{"error": "x"}, [], {"items": [{"run_id": "a1"}], "next_cursor": ""}],
+    ids=["error-object", "list", "item-without-labels"],
+)
+def test_a_label_page_of_another_shape_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: object,
+) -> None:
+    real = httpx.Client
+    answer = httpx.MockTransport(lambda _: httpx.Response(200, json=page))
+    monkeypatch.setattr(jc.httpx, "Client", lambda *a, **k: real(*a, transport=answer, **k))
+    monkeypatch.setenv("LOOM_BASE_URL", "http://loom.invalid")
+    monkeypatch.setenv("LOOM_ORG", "acme")
+    out = tmp_path / "snapshot.json"
+    argv = ["--mode", "snapshot", "--labels-from", "loom", "--namespace", "support"]
+    argv += ["--out", str(out), "--judgments", str(FIXTURES / "judgments.jsonl")]
+    assert jc.main(argv) == 2 and not out.exists()
+    assert capsys.readouterr().err.startswith(
+        "no trust snapshot: assistant.feedback.list answered a page with no labels to read"
+    )
+
+
 # ------------------------------------------------------------------ abstention thresholds
 
 
@@ -643,6 +668,18 @@ def test_a_confidence_claim_it_cannot_read_refuses_before_choosing(
         "no thresholds: bad.jsonl:4: a row has a string answer_id, its repeat_labels and its "
         "claims, each with its repeat, role and tier outcomes"
     )
+
+
+def test_a_confidence_line_that_is_not_json_is_named_by_file_and_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, _, confidences = _confidence_judge(tmp_path)
+    lines = confidences.read_text().splitlines()
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("\n".join([lines[0], "{not json", *lines[2:]]) + "\n")
+    code, out = _thresholds(tmp_path, "--alpha", "0.1", judgments=bad)
+    assert code == 2 and not out.exists()
+    assert capsys.readouterr().err.startswith("no thresholds: bad.jsonl:2: ")
 
 
 def test_an_answer_whose_first_repeat_erred_gives_no_point(

@@ -125,6 +125,7 @@ from .table_contract import (
     OBJECT_COLUMNS,
     access_of,
     answered_ms,
+    content_revision,
     declared_refusal,
     iso_time,
     refusal_in,
@@ -1572,6 +1573,11 @@ class TableReader:
             seen,
         )
         return False
+
+    def content_revision(self, revision: str) -> str:
+        """The part of a listed revision that names the row's content, without when a
+        per-document row's list was read (`sync_types.RevisionCarriesAccess`)."""
+        return revision if self._lag_s is None else content_revision(revision)
 
     def _listed_revision(self, row: dict[str, Any], at: int) -> str:
         """What names the row's content (`_revision`), with when a per-document row's

@@ -133,6 +133,9 @@ CODED_TABLES: dict[str, tuple[tuple[str, ...], str | None]] = {
     "conversation_embeddings": (("embedding",), None),
     # the narrow copy of each chunk vector, which a codes-first scan reads
     "chunk_ivf": (("embedding",), None),
+    # the narrow copies of the vectors of memory's `ivf` scopes
+    "memory_ivf": (("embedding",), None),
+    "memory_chunk_ivf": (("embedding",), None),
     "entity_summaries": (("summary_embedding",), None),
     "code_answers": (("question_embedding",), None),
     "categories": (("embedding",), None),

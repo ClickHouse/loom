@@ -177,6 +177,7 @@ async def test_the_open_counts_of_runs_take_one_statement(sent: _Sent) -> None:
             "oldest": AWARE,
             "oldest_id": "0b6c3a52-7f0a-4b5c-8a6e-2f1d9c3e4a5b",
             "oldest_inbox": "questions-ops",
+            "line_set": 0,
         }
     ]
     rows = await store.open_counts_by_run(ORG, ["run-1", "run-1", "x\x00"], ch=_NoClickHouse())  # type: ignore[arg-type]
@@ -191,6 +192,7 @@ async def test_the_open_counts_of_runs_take_one_statement(sent: _Sent) -> None:
             "n": 2,
             "oldest": NAIVE,
             "oldest_q": ("0b6c3a52-7f0a-4b5c-8a6e-2f1d9c3e4a5b", "questions-ops"),
+            "line_set": 0,
         }
     ]
     sent.clear()
@@ -208,6 +210,8 @@ async def test_a_namespaces_open_questions_and_their_counts_are_for_me_or_anyone
             "from_agent": "bot",
             "q_addressed_to": "",
             "created_at": AWARE,
+            "item_set_id": 0,
+            "kept_person": "",
         }
     ]
     (row,) = await store.open_for_namespace(ORG, "team", me, limit=11, ch=_NoClickHouse())  # type: ignore[arg-type]

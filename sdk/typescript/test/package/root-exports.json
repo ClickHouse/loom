@@ -39,6 +39,7 @@
   "OPS",
   "OP_BY_NAME",
   "OlderReplicaError",
+  "PER_ITEM_WARNING",
   "PUSH_CONTRACT",
   "PUSH_PROFILE_DIGEST",
   "PUSH_READER",

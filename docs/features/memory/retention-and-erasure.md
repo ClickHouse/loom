@@ -332,6 +332,14 @@ redaction, a decision purge or a label erasure that deletes chunks asks the chun
 to be built again without them
 ([the memory chunk index](../../architecture/clickhouse.md#the-memory-chunk-index)).
 
+The coded copies of memory's `ivf` scopes follow the same rule: `memory_ivf` takes the
+window of `memory_embeddings`, with its overrides and no warm tier, and `memory_chunk_ivf`
+keeps none, as `memory_chunks`. An erasure of a user or a namespace deletes every copy row
+and memory centroid of the namespaces it reaches in the step `memory_copies.delete`, and a
+redaction, a decision purge or a label erasure has the namespace's `ivf` build delete its
+centroids and begin again, deleting the rows of the removed versions
+([the memory coded copies](../../architecture/clickhouse.md#the-memory-coded-copies)).
+
 Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
 takes its expiry from its type, as the table's first row says, reads the type there whatever
 the type, since only that read tells whether the namespace declares a `retention_days` for
