@@ -2904,6 +2904,18 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry delay changed from 4ms on node 2 to 1ms on node 2 on March 12.",
         ),
         (
+            "The retry delay was 2ms for March 12, now 1ms.",
+            "The retry delay changed from 4ms to 1ms for March 12.",
+        ),
+        (
+            "The retry delay changed from 2ms for Monday to 1ms.",
+            "The retry delay changed from 4ms to 1ms for Monday.",
+        ),
+        (
+            "The retry delay was 2ms for two weeks, now 1ms.",
+            "The retry delay was 4ms, now 1ms for two weeks.",
+        ),
+        (
             "The retry delay is 1ms. It was 2ms for March 12.",
             "The retry delay changed from 4ms to 1ms for March 12.",
         ),
@@ -3254,7 +3266,28 @@ async def test_a_date_on_a_repeated_site_qualifies_the_current_amount(
 
 
 @pytest.mark.parametrize("reverse", [True, False])
-@pytest.mark.parametrize("day", ["2025-03-12", "March 12 2025", "12 March 2025"])
+@pytest.mark.parametrize(
+    "day",
+    [
+        "2025-03-12",
+        "March 12 2025",
+        "12 March 2025",
+        "March 12th, 2025",
+        "3/12/2025",
+        "03/12",
+        "March 12th",
+        "12th March 2025",
+        "12th of March",
+        "Mar. 12, 2025",
+        "2025/03/12",
+        "12-03-2025",
+        "2025.03.12",
+        "Wednesday",
+        "Wednesday, March 12, 2025",
+        "the 12th",
+        "March 2025",
+    ],
+)
 @pytest.mark.parametrize("service", ["billing", "shipping"])
 @pytest.mark.parametrize("site", ["", " in production"])
 async def test_a_date_on_a_service_does_not_change_its_name(

@@ -296,15 +296,21 @@ _MONTH = (
 _CALENDAR_DAY = (
     rf"(?:\d{{4}}-\d\d-\d\d|(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH})(?:,?\s+\d{{4}})?)"
 )
+_WEEKDAY = r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
 _HISTORY_PERIOD = re.compile(
-    rf"\b(?:{_MONTH}|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    rf"\b(?:{_MONTH}|{_WEEKDAY}|"
     r"today|yesterday|tomorrow|tonight|noon|midnight|now|q[1-4]|"
     r"(?:morning|afternoon|evening|night|millisecond|second|minute|hour|day|"
     r"weekend|week|month|quarter|year)s?)\b",
     re.I,
 )
 _ON_DAY = re.compile(rf"\bon\s+{_CALENDAR_DAY}\b", re.I)
-_SERVICE_DAY = re.compile(rf"\s+{_ON_DAY.pattern}", re.I)
+# Identifying a service does not require knowing which day “3/12” denotes.
+_DATE_PART = rf"(?:{_MONTH}|{_WEEKDAY}|(?:the\s+)?\d{{1,2}}(?:st|nd|rd|th)?|\d{{4}})"
+_SERVICE_DAY = re.compile(
+    rf"\s+on\s+{_DATE_PART}\b(?:(?:\s+(?:of\s+)?|,\s*|\.\s+|[./-]){_DATE_PART}\b){{0,3}}",
+    re.I,
+)
 _CHANGE_PREFIX = (
     r"\b(?:(?P<actor>we|i|they)\s+)?(?:(?:was|were|has been|have been|has|have)\s+)?"
     r"(?:changed|updated|switched|increased|decreased|raised|lowered|reduced|"
@@ -797,6 +803,14 @@ def _located_reading(sentence: str) -> str:
 def _qualified_history(text: str) -> bool:
     """Only a known site or service can carry over from an earlier amount.
     A time or other qualifier can describe just the previous reading."""
+    # A period on the first amount in “was …, now …” or “from … to …”
+    # belongs to that amount just as it does in a trailing “It was …”.
+    if _FOR_WORD.search(text):
+        for amount in _VALUE_SERVICE.finditer(text):
+            if _HISTORY_PERIOD.search(amount["scope"]) and (
+                _TO.match(text, amount.end()) or _NOW.match(text, amount.end())
+            ):
+                return True
     for history in _QUALIFIED_HISTORY.finditer(text):
         if history["alternative"] and _TIME.search(history["previous"]):
             # “10:00 instead of 09:00 on Tuesday” still refers to Tuesday.

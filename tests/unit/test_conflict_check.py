@@ -1173,6 +1173,30 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize("period", ["March 12", "two weeks", "Monday", "the first month"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "was 2ms for {period}, now 1ms",
+        "was 2ms for {period}. It is now 1ms",
+        "used to be 2ms for {period}, but is now 1ms",
+        "changed from 2ms for {period} to 1ms",
+        "changed from 2ms in production for {period} to 1ms",
+        "was 2ms for {period} in production, now 1ms",
+    ],
+)
+@pytest.mark.parametrize("peer", ["is 1ms", "changed from 4ms to 1ms", "was 4ms, now 1ms"])
+async def test_a_period_on_the_first_amount_does_not_move_with_a_change(
+    env: NS, reverse: bool, threshold: float, period: str, change: str, peer: str
+) -> None:
+    changed = "The retry delay " + change.format(period=period) + "."
+    site = " in production" if "in production" in change else ""
+    note = f"The retry delay {peer}{site} for {period}."
+    await _expect_dispute(env, reverse, threshold, changed, note)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
 @pytest.mark.parametrize("when", ["until Monday", "before launch", "on Monday", "at 10:00"])
 @pytest.mark.parametrize(
     "change",
