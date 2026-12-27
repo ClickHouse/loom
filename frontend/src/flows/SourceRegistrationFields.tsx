@@ -49,7 +49,6 @@ import {
   MAX_GDRIVE_ITEMS,
   MAX_RECORDING_PEOPLE,
   mediaKindsNotice,
-  MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   NO_FILE_TYPE,
   NOTION_WORKSPACE_WORDS,
@@ -77,6 +76,7 @@ import {
   type RecordingTranscripts,
   type SourceForm,
 } from "../lib/knowledgeSources";
+import { MINING_CHOICE_HELP, MINING_CHOICES, type MiningChoice } from "../lib/decisionMining";
 import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
@@ -1086,20 +1086,29 @@ export function SourceRegistrationFields({
               <SourceFields form={form} set={set} restricted={restricted} teamMembers={teamMembers} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
-            {/* A connected account's copies are mirrored, which are never mined: no switch.
-                A rolling source is never mined either: the switch stays off. */}
+            {/* A connected account's copies are mirrored, which are never mined: no control.
+                A rolling source is never mined either: the reason alone. The default sends
+                nothing, as the form cannot know the origin's default before the answer. */}
             {form.credentialMode === "shared" && (
               <div>
-                <Switch
-                  label={MINE_DECISIONS_LABEL}
-                  checked={!rolling && form.mineDecisions}
-                  disabled={rolling}
-                  onCheckedChange={(on) => set("mineDecisions", on === true)}
-                  aria-describedby="ksrc-mining-help"
-                />
-                <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
-                  {rolling ? ROLLING_NOT_MINED : MINE_DECISIONS_HELP}
-                </p>
+                {rolling ? (
+                  <p className="text-sm">
+                    {MINE_DECISIONS_LABEL}: {ROLLING_NOT_MINED}
+                  </p>
+                ) : (
+                  <>
+                    <Select
+                      label={MINE_DECISIONS_LABEL}
+                      value={form.mineDecisions}
+                      onSelect={(v) => set("mineDecisions", v as MiningChoice)}
+                      options={[...MINING_CHOICES]}
+                      aria-describedby="ksrc-mining-help"
+                    />
+                    <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
+                      {MINING_CHOICE_HELP}
+                    </p>
+                  </>
+                )}
               </div>
             )}
             {/* Only a source whose copies live here takes retention. */}

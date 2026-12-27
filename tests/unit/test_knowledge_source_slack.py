@@ -59,6 +59,14 @@ from tests.unit.test_knowledge_sources import NS, ORG, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
 
+
+@pytest.fixture(autouse=True)
+def _chat_mined_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment whose chat origin passed its decision quality check: a new slack source
+    mines unless its add says otherwise, so the notices these cases hold name mining."""
+    monkeypatch.setattr(settings, "knowledge_mine_decisions_default_origins", "chat")
+
+
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 DESIGN, LEADERSHIP, RANDOM = "C0123ABCD", "C0123ABCE", "C0123ABCF"
 LINK = f"https://acme.slack.com/archives/{DESIGN}"

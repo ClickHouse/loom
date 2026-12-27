@@ -122,6 +122,7 @@ import {
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
+import { miningAppliedLine } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
@@ -323,12 +324,14 @@ type AddSourceProps = DialogProps & {
   /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
    *  answer says everyone who can see that place reads the copies. `complete`: false when
    *  the server stored the source without a field the form sent, which the dialog says,
-   *  so the caller shows no success. */
+   *  so the caller shows no success. `mining`: the line for the mining switch the server
+   *  chose by default (`miningAppliedLine`), "" when the form sent one or none was taken. */
   onAdded: (
     name: string,
     to: { namespace: string; title: string } | undefined,
     shared: boolean,
     complete: boolean,
+    mining: string,
   ) => void;
   /** A source was assigned to a worker subject. `answered`: the server answered the save;
    *  false when its answer was lost, so the source may or may not be stored. */
@@ -695,7 +698,7 @@ function SourceRegistration({
         // A server a release behind adds the source without the fields it does not read.
         const missed = notApplied(out, sourceAddSent(form));
         const to = destination ? { namespace, title: destination.title } : undefined;
-        onAdded(out.name, to, shared, missed.length === 0);
+        onAdded(out.name, to, shared, missed.length === 0, miningAppliedLine(out));
         // It also drops `retention.follow_store` without naming it (the key is nested): the
         // reloaded source says whether it follows Zoom's deletions.
         if (!missed.includes("retention") && formFollowStore(form)) void followStoreRead(out.name);

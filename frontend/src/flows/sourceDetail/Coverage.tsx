@@ -335,7 +335,8 @@ export function Coverage({
   /** The source's details are withheld from this caller. */
   hidden: boolean;
   channels: ChannelControls;
-  /** The waiting list starts on the page of the channels waiting for the mining notice. */
+  /** The waiting list starts on the page of the channels waiting for the mining notice,
+   *  again each time this turns true. */
   waitingAtMining?: boolean;
   /** Channels waiting for their notice were confirmed: the details are read again. */
   onWaitingChanged: () => void;
@@ -378,6 +379,8 @@ export function Coverage({
       {controls ? (
         <>
           <WaitingChannels
+            // Asked for the mining group: the list starts again on its page.
+            key={waitingAtMining ? "at-mining" : "start"}
             org={org}
             namespace={namespace}
             detail={detail}

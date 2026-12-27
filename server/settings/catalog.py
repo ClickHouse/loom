@@ -43,6 +43,7 @@ from pydantic import (
 )
 
 from server.core import claim_conditions, star_patterns
+from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
 from server.core.document_formats import route_key
 from server.core.embedding_space import configured_provider
 from server.core.mcp_revisions import check_revisions
@@ -4418,6 +4419,11 @@ class KnowledgeSettings(BaseModel):
     # Days a source's oldest document queued for its spent mining budget may wait before
     # LoomDecisionMiningBudgetSpent fires.
     knowledge_mining_queue_alert_days: Annotated[int, LIVE] = Field(default=3, ge=1, le=30)
+    # The origins (meeting, chat, email, issue, document; comma-separated) whose new sources
+    # mine decisions when the add, or a worker source's first assignment, sends no switch:
+    # the origins whose decision quality check passed. "" mines no new source by default. A
+    # stored source keeps its switch.
+    knowledge_mine_decisions_default_origins: str = ",".join(RELEASED_DEFAULT_ORIGINS)
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
@@ -4607,6 +4613,20 @@ class KnowledgeSettings(BaseModel):
 
     def knowledge_unfurl_private_host_set(self) -> frozenset[str]:
         return ascii_host_set(self.knowledge_unfurl_private_hosts)
+
+    def knowledge_mine_decisions_default_origin_set(self) -> frozenset[str]:
+        """`knowledge_mine_decisions_default_origins` as a set."""
+        return frozenset(_comma_list(self.knowledge_mine_decisions_default_origins))
+
+    @field_validator("knowledge_mine_decisions_default_origins")
+    @classmethod
+    def _check_default_origins(cls, value: str) -> str:
+        if unknown := [o for o in _comma_list(value) if o not in STRATUM_ORIGINS]:
+            raise ValueError(
+                f"LOOM_KNOWLEDGE_MINE_DECISIONS_DEFAULT_ORIGINS names {', '.join(unknown)}: "
+                f"it takes {', '.join(STRATUM_ORIGINS)}"
+            )
+        return value
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;

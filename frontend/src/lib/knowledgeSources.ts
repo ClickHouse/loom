@@ -16,11 +16,13 @@ import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict } from "../api/knowledgeSources";
+import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
+import { type MiningChoice, miningChoiceBody, type MiningView } from "./decisionMining";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -932,6 +934,9 @@ export interface KnowledgeSource {
    *  rolling Drive source, which is never mined. An assigned source reads its controls'
    *  switch. Absent from an older server. */
   mine_decisions?: boolean;
+  /** The source's decision mining, to a caller shown its sync block: the one view the
+   *  card's Decision mining block prints. Absent from an older server. */
+  mining?: MiningView | null;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -1035,7 +1040,7 @@ export function extractorListing(
   return { extractors: entry?.extractors ?? null, defaults: list.extractor_defaults ?? null };
 }
 
-/** The mining switch's label, on the add form and the item editor. */
+/** The mining switch's label, on the card's Decision mining block. */
 export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
 /** What the switch does, under it. */
 export const MINE_DECISIONS_HELP =
@@ -1134,15 +1139,6 @@ export const COMMENTS_HELP =
 export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">): boolean | null {
   const stored = s.kind === "gdrive" ? s.kind_options?.include_comments : undefined;
   return typeof stored === "boolean" ? stored : null;
-}
-
-/** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored or rolling source is never mined; an assigned
- *  source's switch is set by `mine_decisions` sent alone. */
-export function hasMiningSwitch(
-  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
-): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
 }
 
 /** The least and most days of a rolling Drive source's window, and the window of one that
@@ -1890,6 +1886,10 @@ export interface KnowledgeSourceAddResult {
   recording_links?: boolean;
   /** The added source's tier check (a dry run's, as the add would store it). */
   tier_check?: TierCheck | null;
+  /** What the server chose for a field the add left out: the mining switch's default for
+   *  the source's origin (`mining_origin`). Absent from an older server. */
+  applied?: AppliedOption[];
+  mining_origin?: string;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -3973,8 +3973,9 @@ export interface SourceForm {
   linearCredential: LinearCredential;
   clientId: string;
   clientSecret: string;
-  /** Shared credential only: whether decisions are mined from the documents. */
-  mineDecisions: boolean;
+  /** Shared credential only: whether decisions are mined from the documents; the default
+   *  for the source's origin sends nothing. */
+  mineDecisions: MiningChoice;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
@@ -4161,7 +4162,7 @@ export function emptySourceForm(): SourceForm {
     linearCredential: "key",
     clientId: "",
     clientSecret: "",
-    mineDecisions: true,
+    mineDecisions: "default",
     repo: "",
     authorTags: "default",
     comments: false,
@@ -5322,7 +5323,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
       members_notified: f.membersNotified,
-      ...(f.mineDecisions ? {} : { mine_decisions: false }),
+      ...miningChoiceBody(f.mineDecisions),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
@@ -5347,10 +5348,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
             : { config: sentConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : // On is the server's default, so only off is sent; no repository is its default too.
+      : // A rolling source is never mined, so it sends no switch; no repository is the default.
         {
           credential: sourceCredential(f),
-          ...(f.mineDecisions ? {} : { mine_decisions: false }),
+          ...(isRolling({ kind: f.kind }) ? {} : miningChoiceBody(f.mineDecisions)),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
@@ -5921,11 +5922,8 @@ export function nonBlankLines(text: string): string[] {
     .filter(Boolean);
 }
 
-/** An add's words: it sends the mining switch only to turn mining off. */
-export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
-  ...SOURCE_FIELD_LABELS,
-  mine_decisions: "decision mining off",
-};
+/** An add's words for the fields it sends. */
+export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = SOURCE_FIELD_LABELS;
 
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the

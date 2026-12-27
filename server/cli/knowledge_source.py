@@ -281,6 +281,7 @@ def _register_assign(ssub: Any) -> None:
         "own",
     )
     _mailing(p_assign, shape=True)
+    _mining(p_assign, default=True)
     p_assign.add_argument(
         "--preview-sha256",
         default="",
@@ -464,7 +465,8 @@ def _register_add(ssub: Any) -> None:
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
     p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
-    p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
+    _mining(p_add, default=True)
+    _mining_options(p_add)
     p_add.add_argument(
         "--backfill-days",
         type=_backfill_days,
@@ -757,6 +759,7 @@ def _register_update(ssub: Any) -> None:
         "replaces the stored one",
     )
     _mining(p_update)
+    _mining_options(p_update)
     _pausing(p_update)
     _attesting(p_update)
     _carding(p_update)
@@ -1179,20 +1182,194 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
     )
 
 
-def _mining(p: argparse.ArgumentParser) -> None:
+def _mining(p: argparse.ArgumentParser, *, default: bool = False) -> None:
     """`--mining` and `--no-mining`; with neither, `mining` is None and the op keeps the
-    stored value."""
+    stored value, or with `default` (a new source) takes the default for its origin."""
+    then = " Left out: the default for the source's origin." if default else ""
     group = p.add_mutually_exclusive_group()
     group.add_argument(
         "--mining",
         dest="mining",
         action="store_true",
         default=None,
-        help="Mine decisions from this source's documents.",
+        help=f"Mine decisions from this source's documents.{then}",
     )
     group.add_argument(
         "--no-mining", dest="mining", action="store_false", default=None, help=_NO_MINING
     )
+
+
+# The word a mining option flag takes to go back to the deployment's value, and the words
+# that reset the selection and the exclusions.
+_DEFAULT = "default"
+_SELECT_ALL = "all"
+_EXCLUDE_NONE = "none"
+# The bounds of the options `knowledge.source.update` takes (`KnowledgeSourceMiningOptions`).
+_MINING_BUDGET_MAX = 100_000
+_QUIET_PERIOD_MAX = 604_800
+# The dests of the mining option flags, each None or [] when not given.
+_MINING_OPTIONS = ("mining_budget", "quiet_period", "mining_select", "mining_exclude")
+
+
+def _mining_options(p: argparse.ArgumentParser) -> None:
+    """The decision mining option flags of `add` and `update`; only those given change."""
+    p.add_argument(
+        "--mining-budget",
+        type=_mining_budget,
+        default=None,
+        metavar="USD|default",
+        help="USD the source's decision mining may spend in a UTC day, 0 to "
+        f"{_MINING_BUDGET_MAX:,} (0 pauses it); default takes the deployment's",
+    )
+    p.add_argument(
+        "--quiet-period",
+        type=_quiet_period,
+        default=None,
+        metavar="SECONDS|default",
+        help="Seconds a chat, issue or email thread waits after its last message before it is "
+        f"mined, 0 to {_QUIET_PERIOD_MAX:,}; default takes the deployment's",
+    )
+    p.add_argument(
+        "--mining-select",
+        action="append",
+        default=[],
+        metavar="FIELD=VALUE[,VALUE...]|all",
+        help="Mine only the documents of these containers, one flag per field: channels=ID "
+        "(a Slack channel's id, C024BE91L), projects=NAME (a Linear project's name or a "
+        "GitHub repository's owner/name) or labels=NAME; the flags given replace the stored "
+        "selection, and all mines every container",
+    )
+    p.add_argument(
+        "--mining-exclude",
+        action="append",
+        default=[],
+        metavar="FACET=VALUE[,VALUE...]|none",
+        help="Do not mine a document holding one of these values of a facet, one flag per "
+        "rule; the flags given replace the stored rules, and none excludes nothing",
+    )
+
+
+def _mining_budget(value: str) -> float | str:
+    """`--mining-budget`: USD from 0 to `_MINING_BUDGET_MAX`, or `default`."""
+    if value == _DEFAULT:
+        return value
+    usd = _finite(value, 0)
+    if usd is None or usd > _MINING_BUDGET_MAX:
+        raise argparse.ArgumentTypeError(
+            f"expected USD from 0 to {_MINING_BUDGET_MAX:,}, for example 50, or default"
+        )
+    return usd
+
+
+def _quiet_period(value: str) -> int | str:
+    """`--quiet-period`: whole seconds from 0 to `_QUIET_PERIOD_MAX`, or `default`."""
+    if value == _DEFAULT:
+        return value
+    if not value.isdigit() or int(value) > _QUIET_PERIOD_MAX:
+        raise argparse.ArgumentTypeError(
+            f"expected seconds from 0 to {_QUIET_PERIOD_MAX:,}, for example 3600, or default"
+        )
+    return int(value)
+
+
+def _named_values(values: list[str], flag: str, reset: str) -> dict[str, list[str]] | None:
+    """`flag`'s NAME=VALUE[,VALUE...] values by name, {} for `reset` given alone; None with
+    the reason printed for a value of another form, a name given twice, or `reset` beside
+    a value."""
+    if reset in values:
+        if len(values) > 1:
+            print(f"{flag} {reset} is given alone", file=sys.stderr)
+            return None
+        return {}
+    named: dict[str, list[str]] = {}
+    for value in values:
+        name, eq, listed = value.partition("=")
+        picked = [v.strip() for v in listed.split(",") if v.strip()]
+        if not eq or not name.strip() or not picked:
+            print(
+                f"{flag}: expected NAME=VALUE[,VALUE...] or {reset}, not {value!r}", file=sys.stderr
+            )
+            return None
+        if name.strip() in named:
+            print(f"{flag}: give {name.strip()} once, with all its values", file=sys.stderr)
+            return None
+        named[name.strip()] = list(dict.fromkeys(picked))
+    return named
+
+
+def _mining_body(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The `mining` a run sends for its mining option flags: each option given, and in
+    `reset` those given as `default`, `all` or `none`; {} for none given; None with the
+    reason printed."""
+    body: dict[str, Any] = {}
+    reset: list[str] = []
+    for dest, field in (("mining_budget", "daily_budget_usd"), ("quiet_period", "quiet_period_s")):
+        value = getattr(args, dest)
+        if value == _DEFAULT:
+            reset.append(field)
+        elif value is not None:
+            body[field] = value
+    if args.mining_select:
+        select = _named_values(args.mining_select, "--mining-select", _SELECT_ALL)
+        if select is None:
+            return None
+        if select:
+            body["select"] = select
+        else:
+            reset.append("select")
+    if args.mining_exclude:
+        exclude = _named_values(args.mining_exclude, "--mining-exclude", _EXCLUDE_NONE)
+        if exclude is None:
+            return None
+        if exclude:
+            body["exclude"] = [{"facet": f, "values": v} for f, v in exclude.items()]
+        else:
+            reset.append("exclude")
+    return {**body, "reset": reset} if reset else body
+
+
+def _mining_flags(args: argparse.Namespace) -> list[str]:
+    """The run's mining flags, for a command that runs it again."""
+    flags = [] if args.mining is None else ["--mining" if args.mining else "--no-mining"]
+    for dest in ("mining_budget", "quiet_period"):
+        if (value := getattr(args, dest)) is not None:
+            flags += option(
+                f"--{dest.replace('_', '-')}",
+                f"{value:g}" if isinstance(value, float) else str(value),
+            )
+    for dest in ("mining_select", "mining_exclude"):
+        flags += [
+            w for value in getattr(args, dest) for w in option(f"--{dest.replace('_', '-')}", value)
+        ]
+    return flags
+
+
+def _mining_default_line(
+    args: argparse.Namespace, sent: bool | None, out: Mapping[str, Any]
+) -> str:
+    """The line an add or the assignment that makes a source prints for the switch it
+    stored: the one the run `sent`, else the default its answer's `applied` reports, with
+    its origin and the update that changes it; '' for neither (a source whose documents
+    are never mined, or an older server's answer)."""
+    if sent is not None:
+        return f"Decision mining: {'on' if sent else 'off'} (set by you)"
+    taken = next(
+        (
+            a
+            for a in out.get("applied") or ()
+            if isinstance(a, dict) and a.get("field") == "mine_decisions"
+        ),
+        None,
+    )
+    if taken is None:
+        return ""
+    on = taken.get("served") is True
+    origin = _one_line(str(out.get("mining_origin") or "")) or "these"
+    command = _again(
+        args, "update", ["--name", args.name, "--no-mining" if on else "--mining"], notified=False
+    )
+    state, then = ("on", "off") if on else ("off", "on")
+    return f"Decision mining: {state} (default for {origin} sources; {command} turns it {then})"
 
 
 def _attesting(p: argparse.ArgumentParser) -> None:
@@ -2801,8 +2978,13 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         "dry_run": args.dry_run,
         **fields,
     }
-    if args.no_mining:
-        body["mine_decisions"] = False
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
+    mining = _mining_body(args)
+    if mining is None:
+        return None
+    if mining:
+        body["mining"] = mining
     # Off is the default, so it is never sent.
     if args.recording_links:
         body["recording_links"] = True
@@ -2884,6 +3066,8 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     code = check.exit_code(
         _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
     )
+    if code == 0 and (line := _mining_default_line(args, args.mining, check.answer)):
+        print(line, file=sys.stderr)
     if code == 0 and check.stored and "profile" in after and check.answer.get("profile") is None:
         # A server that runs profiles answers one with every add it stored with one.
         print(_PROFILE_NOT_STORED, after["profile"], sep="\n", file=sys.stderr)
@@ -3096,8 +3280,7 @@ def _replayed_flags(
     flags += _credential_flags(args)
     for kind in args.include or []:
         flags += option("--include", kind)
-    if args.no_mining:
-        flags.append("--no-mining")
+    flags += _mining_flags(args)
     if args.recording_links:
         flags.append("--recording-links")
     flags += _retention_flags(args) + ["--follow-store"] * bool(args.follow_store)
@@ -3549,6 +3732,8 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     if args.derived is not None:
         body["derived"] = args.derived == "true"
     body.update(_mail_body(args))
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -3571,7 +3756,12 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         )
         if reasons == ["preview_required"]:
             return _widening_preview(args, body)
-        return 2 if reasons == ["preview_changed"] else check.exit_code(code)
+        if reasons == ["preview_changed"]:
+            return 2
+        made = code == 0 and check.answer.get("created") is True
+        if made and (line := _mining_default_line(args, args.mining, check.answer)):
+            print(line, file=sys.stderr)
+        return check.exit_code(code)
 
     def show(out: dict[str, Any]) -> None:
         _show_assign_preview(out, args)
@@ -3674,6 +3864,7 @@ _UPDATE_CHANGES = (
     "confirm_channel",
     "notice_sha256",
     "mining",
+    *_MINING_OPTIONS,
     "members_notified",
     "private_repositories_attested",
     "kind_option",
@@ -4072,6 +4263,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         return _rate_update(args)
     if args.paused is not None:
         return _pause(args)
+    if any(getattr(args, d) not in (None, []) for d in _MINING_OPTIONS):
+        return _mining_update(args)
     # Each refusal stops the command, so only the first one is printed.
     added = _all_items(args)
     if added is None:
@@ -4137,6 +4330,27 @@ def _cmd_update(args: argparse.Namespace) -> int:
         args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _mining_update(args: argparse.Namespace) -> int:
+    """`update` with mining option flags: they go alone, beside `--mining` or `--no-mining`
+    only, which a source assigned to a worker takes with them; only the options given
+    change."""
+    others = [d for d in _UPDATE_CHANGES if d != "mining" and d not in _MINING_OPTIONS]
+    if any(getattr(args, d) not in (None, []) for d in others):
+        print(
+            "the mining option flags are given alone, beside --mining or --no-mining only",
+            file=sys.stderr,
+        )
+        return 2
+    mining = _mining_body(args)
+    if mining is None:
+        return 2
+    body: dict[str, Any] = {"name": args.name, "mining": mining}
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
 def _channel_label(channel: Mapping[str, Any]) -> str:

@@ -24530,6 +24530,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.
 
+989. **A new source mines by default only for an origin the deployment lists**
+     (`knowledge_mine_decisions_default_origins`; no migration). N stores the switch an
+     add or the assignment that makes a worker source sends, and with none the default
+     for the source's origin, off unless the setting lists it, and names the default in
+     the answer's `applied` and `mining_origin`. N-1 registers an added source that
+     sends no switch as mining (rule 110) and names `mine_decisions` in `ignored_args`
+     on `knowledge.source.worker_assign`, storing no switch, so that source reads off.
+     While both serve, a source added through N-1 with no switch mines whatever its
+     origin: an operator who wants such a source off reads `mine_decisions` from
+     `knowledge.source.list` after the rollout and turns it off. N stores the reason the
+     switch holds (`default_reason` in the source's mining options) only once every live
+     process runs migration 488
+     (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), since a write of the
+     controls by an older build drops the options; before then the source card and
+     `inspect` give no reason. A default for a worker source waits for the same fleet
+     and stores nothing before it, and a sent switch answers 503 `OVERLOADED`, reason
+     `rollout_incomplete`, as rule 973's update does. `knowledge.source.list` and
+     `knowledge.source.inspect` answer `mining` on N and not on N-1, and N's dashboard
+     shows no mining card for an answer without it.
+     **Rollback**: N-1 reads the switch N stored, so a source N added with its default
+     off stays off, and keeps `default_reason` in a controls write as it keeps the other
+     options. `tests/unit/test_mining_defaults.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

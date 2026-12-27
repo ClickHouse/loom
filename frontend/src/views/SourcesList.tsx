@@ -790,7 +790,7 @@ function ScopedSourcesList({
   // from "Read a channel again…", on the Channels heading; `waiting`, opened from the
   // mining switch's answer, on the channels waiting for the mining notice.
   const [details, setDetails] = useState<string | null>(null);
-  const [detailsFocus, setDetailsFocus] = useState<"" | "channels" | "waiting">("");
+  const [detailsFocus, setDetailsFocus] = useState<"" | "channels">("");
   // The person's own worker accounts, in the Library's section: the entry shows once the
   // server answered `ok` to a one-row read, whatever the caller may add here, since the
   // server decides who may hold an account. A refusal, a deployment with no source worker,
@@ -1050,7 +1050,9 @@ function ScopedSourcesList({
   // sooner, so the toast offers one. With sync off nothing runs, and the list says so. One
   // stored without a field the form sent (`complete` false) gets no toast: the dialog says
   // what it lacks.
-  const added = (name: string, shared: boolean, complete: boolean) => {
+  /** A source added here: the list is read again and, for one stored whole, a toast says
+   *  so, with the mining switch the server chose by default (`mining`, "" for none). */
+  const added = (name: string, shared: boolean, complete: boolean, mining = "") => {
     reload();
     if (!complete) return;
     const syncs = state.kind === "ready" && state.enabled;
@@ -1063,8 +1065,11 @@ function ScopedSourcesList({
         (e: unknown) => toastError(`Couldn't request a sync of ${name}`, e),
       );
     };
+    const then = mining ? ` ${mining}.` : "";
     toast(
-      syncs ? `Added ${name}. The first sync runs at the next scheduled pass.` : `Added ${name}`,
+      syncs
+        ? `Added ${name}. The first sync runs at the next scheduled pass.${then}`
+        : `Added ${name}${mining ? `.${then}` : ""}`,
       "ok",
       syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
     );
@@ -1290,7 +1295,6 @@ function ScopedSourcesList({
             }}
             onShowDocuments={onShowDocuments}
             focusChannels={detailsFocus === "channels"}
-            focusWaiting={detailsFocus === "waiting"}
             siblings={state.kind === "ready" ? state.sources.map((s) => s.name) : []}
             listed={
               state.kind === "ready"
@@ -1316,15 +1320,15 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to, shared, complete) => {
+            onAdded={(name, to, shared, complete, mining) => {
               if (to.namespace === namespace) {
-                added(name, shared, complete);
+                added(name, shared, complete, mining);
                 return;
               }
               // It landed elsewhere: the list in view holds nothing new to read, and Open
               // is the toast's one action. Sync now is on the source's row there. One stored
               // without a field keeps Open in a toast that is no success.
-              toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
+              toast(`Added ${name} to ${to.title}${mining ? `. ${mining}.` : ""}`, complete ? "ok" : "info", {
                 action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
               });
             }}
@@ -1347,7 +1351,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, _to, shared, complete) => added(name, shared, complete)}
+            onAdded={(name, _to, shared, complete, mining) => added(name, shared, complete, mining)}
             onAssigned={assigned}
           />
         </Suspense>
@@ -1381,11 +1385,6 @@ function ScopedSourcesList({
               onClose={closeEdit}
               onUpdated={() => {
                 toast(`Updated ${acting.source.name}`, "ok");
-              }}
-              onShowWaiting={() => {
-                closeEdit();
-                setDetailsFocus("waiting");
-                setDetails(acting.source.name);
               }}
             />
           )}

@@ -66,7 +66,8 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  Every reader of its place sees Overview (its settings, last sync and the documents it
  *  wrote) and Coverage (how much of it Loom has read); the place's administrator also sees
  *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
- *  (the files a required regression suite holds, with the cases of their text) and Jobs
+ *  (its decision mining, and the files a required regression suite holds, with the cases
+ *  of their text) and Jobs
  *  (the backfill a profile change started, which it cancels and resumes, and a chat
  *  source's history imports, which it stops and undoes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
@@ -87,7 +88,6 @@ export function SourceDetailsDialog({
   onShowDocuments,
   onClose,
   focusChannels = false,
-  focusWaiting = false,
   siblings = [],
   listed,
 }: {
@@ -101,9 +101,6 @@ export function SourceDetailsDialog({
   siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
   focusChannels?: boolean;
-  /** Opened from the mining switch's answer: the waiting list's group of channels waiting
-   *  for the mining notice takes the focus, else the Channels heading. */
-  focusWaiting?: boolean;
   /** What the copy calls the place the source lives on. */
   noun: PlaceNoun;
   /** Who looks at the source: decides which sections show and which exclusion buttons
@@ -169,9 +166,14 @@ export function SourceDetailsDialog({
   // else the Channels heading).
   const [readAgain, setReadAgain] = useState<KnowledgeSourceChannel | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
-  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(
-    focusChannels || focusWaiting ? { row: focusWaiting ? MINING_GROUP_ID : null } : null,
-  );
+  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(focusChannels ? { row: null } : null);
+  // The mining switch's answer named the channels waiting for the mining notice: the
+  // waiting list starts on their page, and their group takes the focus.
+  const [waitingAtMining, setWaitingAtMining] = useState(false);
+  const showWaiting = () => {
+    setWaitingAtMining(true);
+    setChannelFocus({ row: MINING_GROUP_ID });
+  };
   const channelsId = useId();
   const channelRows = useRef(new Map<string, HTMLLIElement>());
   const channelRow = (id: string, el: HTMLLIElement | null) => {
@@ -345,7 +347,7 @@ export function SourceDetailsDialog({
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
-                  waitingAtMining={focusWaiting}
+                  waitingAtMining={waitingAtMining}
                   onWaitingChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();
@@ -403,7 +405,18 @@ export function SourceDetailsDialog({
                 />
               )}
               {section === "content" && (
-                <Content org={org} namespace={namespace} detail={detail} listed={listed} onChanged={onChanged} />
+                <Content
+                  org={org}
+                  namespace={namespace}
+                  detail={detail}
+                  listed={listed}
+                  onChanged={onChanged}
+                  onMiningChanged={() => {
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
+                  onShowWaiting={showWaiting}
+                />
               )}
               {section === "jobs" && (
                 <Jobs

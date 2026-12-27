@@ -83,7 +83,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import kinds, slack_follow
+from server.knowledge.domain import kinds, mining_defaults, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.mining import served_mines
@@ -231,10 +231,18 @@ async def require_attested(
 
 
 def add_mining(input: KnowledgeSourceAddInput) -> bool:
-    """Whether a slack add's notice names decision mining: the switch as sent, and never
-    for member access, which keeps the copies in the mirror, where nothing is mined."""
+    """Whether a slack add's notice names decision mining: the switch the add stores, as
+    sent or by default for the chat origin (`mining_defaults.choose`), and never for member
+    access, which keeps the copies in the mirror, where nothing is mined."""
     audience = audience_of(source_ops.sent_options(input.kind_options))
-    return input.mine_decisions and audience != "members"
+    if audience == "members":
+        return False
+    return mining_defaults.choose(
+        mining_defaults.source_origin(domain.CHAT_KIND),
+        input.mine_decisions,
+        refused=False,
+        listed=settings.knowledge_mine_decisions_default_origin_set(),
+    ).on
 
 
 def audience_of(options: Mapping[str, Any]) -> str:

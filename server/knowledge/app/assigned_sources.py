@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import logging
 import uuid
 from collections.abc import Mapping
@@ -83,6 +84,7 @@ from server.core.errors import (
     SourceWorkerNamespaceSharedError,
     ValidationError,
 )
+from server.core.read_envelope import Applied
 from server.identity.app import direct_roles
 from server.identity.domain import widening
 from server.knowledge.api.models_sources import (
@@ -110,7 +112,8 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.catalog_admin import CardContext
 from server.knowledge.app.worker_spec import spec_summaries
-from server.knowledge.domain import contract_choice
+from server.knowledge.domain import contract_choice, mining, mining_defaults
+from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
@@ -139,6 +142,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
+from server.memory.app.provenance import writer_actor
 from server.observability.invocation import call_transport
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 
@@ -724,8 +728,10 @@ async def handle_knowledge_source_worker_assign(
         plan = await _planned(request, over_mcp=call_transport() == "mcp")
         await _require_confirmed(plan, input.preview_sha256)
         stored = await _owner_card(plan, {**owner, **sent})
-        # Before any write: a refused mailbox writes nothing.
+        # Before any write: a refused mailbox, or a switch the fleet cannot store yet,
+        # writes nothing.
         mail = await _mail(plan, stored, sent, write=True)
+        mined = await _mining_of(input, plan)
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
             # source of this name left; reset before the row goes active.
@@ -739,6 +745,9 @@ async def handle_knowledge_source_worker_assign(
             )
         if plan.switch is not None:
             await _switch_from(plan.switch.held, plan.row)
+        # Before the registry row: a controls row of a source id the registry never held
+        # is read as no row.
+        await _write_mining(plan, mined.keys)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
         detail = plan.detail
@@ -790,6 +799,83 @@ async def handle_knowledge_source_worker_assign(
         mailboxes=mail.mailboxes,
         switch=plan.switch.way if plan.switch is not None else "",
         contract=contract,
+        applied=mined.applied,
+        mining_origin=mined.origin,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class _Mining:
+    """What an assignment stores of its source's mining: the keys it sets in the source's
+    mining options (None sets none), the answer's `applied` and the origin of a source it
+    made."""
+
+    keys: dict[str, Any] | None = None
+    applied: list[Applied] = dataclasses.field(default_factory=list)
+    origin: str = ""
+
+
+def _require_minable(input: WorkerAssignFields, plan: _Plan) -> None:
+    """Refuse `mine_decisions: true` for a source whose documents are never mined, a
+    mirrored one (BAD_CONFIG with `mining.refusal`'s sentence)."""
+    if input.mine_decisions and (why := mining.refusal(plan.row)):
+        raise BadConfigError(why, reason="mine_decisions")
+
+
+async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _Mining:
+    """The switch the assignment stores in its source's controls, checked before any
+    write. The call that makes the source stores the switch sent, else the default for the
+    origin of the shape it declares (`mining_defaults.choose`), with the reason; a later
+    call stores only a switch it sends. A sent switch waits for every live process to mine
+    assigned sources (503 `rollout_incomplete`); a default is stored once this process last
+    saw every live one do so (`fleet_at_cached`) and before then stores nothing, so the
+    source reads off. A source whose documents are never mined stores none."""
+    _require_minable(input, plan)
+    sent = input.mine_decisions
+    if mining.refusal(plan.row) or (sent is None and not plan.created):
+        return _Mining()
+    origin = mining_defaults.source_origin(plan.row.kind, input.shape)
+    if sent is not None:
+        await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
+    elif not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
+        return _Mining(origin=origin)
+    if not plan.created:
+        return _Mining({"mine_decisions": sent})
+    choice = mining_defaults.choose(
+        origin,
+        sent,
+        refused=False,
+        listed=settings.knowledge_mine_decisions_default_origin_set(),
+    )
+    keys = source_ops._mining_json(choice, switch=True)
+    return _Mining(keys, source_ops._mining_applied(choice), origin)
+
+
+async def _write_mining(plan: _Plan, keys: Mapping[str, Any] | None) -> None:
+    """Set `keys` in the mining options of `plan`'s source under the sources lease: a new
+    controls row of the defaults for a source the assignment makes, else the stored row
+    with every other control and mining key kept; a row that already holds them writes
+    nothing."""
+    if keys is None:
+        return
+    row = plan.row
+    if plan.created:
+        defaults = controls_domain.defaults(row.kind, row.source_id)
+        mining_json = json.dumps(dict(keys), sort_keys=True)
+        await source_ops._insert_add_controls(
+            row, (dataclasses.replace(defaults, mining_json=mining_json), "")
+        )
+        return
+    stored = await source_controls.stored_controls(row)
+    before = controls_domain.mining_options(stored.controls.mining_json)
+    after = {**before, **keys}
+    if after == before:
+        return
+    await source_controls.write_controls(
+        row,
+        dataclasses.replace(stored.controls, mining_json=json.dumps(after, sort_keys=True)),
+        actor=writer_actor(),
+        raw_scope=stored.raw_scope,
     )
 
 
@@ -843,6 +929,7 @@ async def handle_knowledge_source_worker_assign_preview(
     await _mail_gates(sent, person=False)
     owner = await source_push_turns.card_fields(input)
     plan = await _planned(request)
+    _require_minable(input, plan)
     stored = await _owner_card(plan, {**owner, **sent})
     mail = await _mail(plan, stored, sent, write=False)
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
@@ -1047,10 +1134,11 @@ def worker_assign_audit_subject(
 ) -> dict[str, Any]:
     """Which source was assigned to whom and whether a row was written; the items and
     the connection stay in the registry. `access`, `permission_lag_bound_s`,
-    `discover_org_wide`, `identity_stream`, `identity_kind` and `derived` are named only
-    when the call sent them: a call that leaves one out keeps the held source's value,
-    which the registry or the card holds; of a sent `owner_webhook`, whether it names a
-    webhook; of the mail fields, the shape, how many mailboxes, attestations and
+    `discover_org_wide`, `identity_stream`, `identity_kind`, `derived` and `mine_decisions`
+    are named only when the call sent them: a call that leaves one out keeps the held
+    source's value, which the registry, the card or the controls hold, but a new source's
+    `mine_decisions` is named as its default stored it; of a sent `owner_webhook`, whether
+    it names a webhook; of the mail fields, the shape, how many mailboxes, attestations and
     withdrawals were sent, whether `[]` withdrew them all and the acknowledgement, never an
     address (the journal holds each act). A switch of the source's access is named, and
     whether a `preview_sha256` was sent, never its value."""
@@ -1063,6 +1151,7 @@ def worker_assign_audit_subject(
             "identity_stream",
             "identity_kind",
             "derived",
+            "mine_decisions",
         )
         if (value := getattr(input, field)) is not None
     }
@@ -1070,6 +1159,9 @@ def worker_assign_audit_subject(
     sent |= contract_admin.audited(
         catalog_admin.card_fields_sent(input, contract_admin.CONTRACT_FIELDS)
     )
+    for taken in response.get("applied") or ():
+        if taken.get("field") == "mine_decisions":
+            sent["mine_decisions"] = taken.get("served")
     if input.owner_webhook is not None:
         sent["owner_webhook_set"] = bool(input.owner_webhook)
     if input.shape is not None:

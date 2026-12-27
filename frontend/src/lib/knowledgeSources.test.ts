@@ -44,7 +44,6 @@ import {
   NO_IDENTITY_SOURCE_LINE,
   noIdentitySource,
   hasExclusionList,
-  hasMiningSwitch,
   isRolling,
   rollingChoice,
   rollingDaysValid,
@@ -1244,14 +1243,12 @@ describe("the comments choice", () => {
 });
 
 describe("a rolling Drive source", () => {
-  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" } as const;
 
-  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+  it("is every Drive source but one assigned to a worker subject", () => {
     expect(isRolling({ kind: "gdrive" })).toBe(true);
     expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
     expect(isRolling({ kind: "notion" })).toBe(false);
-    expect(hasMiningSwitch(shared)).toBe(false);
-    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
   });
 
   it("answers its window only where the server states it", () => {
