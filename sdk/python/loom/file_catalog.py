@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from loom.file_links import Link, connected, read_links
+from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _complete,
     _is_package_reference,
@@ -90,6 +91,8 @@ class FileCatalog:
 
     _links: tuple[Link, ...] = field(default=(), repr=False)
     _contracts: frozenset[_Declaration] = field(default_factory=frozenset, repr=False)
+
+    _locals: tuple[LocalFunction, ...] = field(default=(), repr=False)
 
     def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
@@ -174,7 +177,21 @@ class FileCatalog:
         # Root packages and hyphenated modules can only match their stored spelling.
         stored = _is_package_reference(name)
         if stored or looks_named(name):
-            matches = self._matches(name.replace("::", "."), stored=stored)
+            normalized = name.replace("::", ".")
+            if self._locals and "." in normalized:
+                scoped = [
+                    d
+                    for d in self._locals
+                    if ("." + d.qualified.replace("::", ".")).endswith("." + normalized)
+                ]
+                if scoped:
+                    # A quoted method can have the same address under a different key.
+                    if len(scoped) != 1 or (stored and scoped[0].qualified != name):
+                        return ()
+                    if self._matches(normalized, stored=True):
+                        return ()
+                    return (scoped[0].path,)
+            matches = self._matches(normalized, stored=stored)
             if stored and not any(d.qualified == name for d in matches):
                 return ()
             # A contract and the code implementing it can live in different files.
@@ -369,4 +386,5 @@ def from_files(
         tuple(modules),
         read_links(files, by_file) if include_links else (),
         frozenset(contracts),
+        read_scopes(files, _ROWS - count) if include_links else (),
     )

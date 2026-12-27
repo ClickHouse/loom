@@ -10,13 +10,14 @@ from starlette.exceptions import HTTPException
 from server.auth import reach
 from server.code.api.models_common import _safe_path
 from server.code.api.models_grep import CodeFilesOutput
-from server.code.app import file_links
+from server.code.app import file_links, file_scopes
 from server.code.app.index import declaration_digest
 from server.code.app.index.denylist import under_prefixes
 from server.code.app.symbol.coverage import repair_state
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.units import reply_chars, text_block_chars
 from server.code.store.index import CodeRepo
+from server.core.ch_errors import TOO_MANY_BYTES_CODE, TOO_MANY_ROWS_CODE, error_code
 from server.core.read_envelope import PAGE_MARGIN_CHARS, current_budget
 from server.observability import degradations
 
@@ -32,6 +33,7 @@ class Listing(NamedTuple):
     plain: list[Row]
     head: str
     linked: list[Row] | None
+    scoped: list[Row] | None
 
 
 async def generation(repo: CodeRepo, org: str, ns: str) -> int:
@@ -90,6 +92,32 @@ def _declarations(file: Row, rows: list[Row]) -> list[Row] | None:
     return list(spans.values())
 
 
+async def _outline(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], *, with_scopes: bool
+) -> tuple[file_scopes.Rows, str]:
+    async def read(kinds: tuple[str, ...]) -> tuple[file_scopes.Rows, str]:
+        return await repo.outline_rows_for_paths(
+            org,
+            ns,
+            paths,
+            kinds=kinds,
+            max_rows=declaration_digest.MAX_ROWS + 1,
+            with_revision=True,
+        )
+
+    if with_scopes:
+        try:
+            rows, capped = await read((*declaration_digest.KINDS, "local_function"))
+            if not capped:
+                return rows, ""
+        except (PermissionError, HTTPException):
+            raise
+        except Exception as exc:  # Retry only when the extra rows can crowd out the listing.
+            if error_code(exc) not in (TOO_MANY_BYTES_CODE, TOO_MANY_ROWS_CODE):
+                raise
+    return await read(declaration_digest.KINDS)
+
+
 async def _listing(
     repo: CodeRepo,
     org: str,
@@ -104,16 +132,11 @@ async def _listing(
     paths = [f["path"] for f in files]
     if any(not _safe_path(p) or "\0" in p or not under_prefixes(prefixes, p) for p in paths):
         return None
-    rows, capped = await repo.outline_rows_for_paths(
-        org,
-        ns,
-        paths,
-        kinds=declaration_digest.KINDS,
-        max_rows=declaration_digest.MAX_ROWS + 1,
-        with_revision=True,
-    )
+    with_scopes = include_links and any(file_scopes.eligible(file) for file in files)
+    rows, capped = await _outline(repo, org, ns, paths, with_scopes=with_scopes)
     if capped or not rows.keys() <= set(paths):
         return None
+    rows, nested = file_scopes.partition(rows) if with_scopes else (rows, {})
     compiler = [p for p, group in rows.items() if any(r["tier"] == "scip" for r in group)]
     if compiler and await repo.scip_stale_paths(org, ns, compiler):
         return None
@@ -139,7 +162,8 @@ async def _listing(
     head, gap = await repair_state(repo, org, ns, with_head=True)
     if gap or not _COMMIT.fullmatch(head) or before != await repo.state_generation(org, ns):
         return None
-    return Listing(result, head, linked)
+    scoped = file_scopes.with_scopes(linked or result, rows, nested)
+    return Listing(result, head, linked, scoped)
 
 
 async def listing(
