@@ -13,11 +13,11 @@ import asyncio
 import json
 from dataclasses import replace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.api.models_search import CodeSearchOutput
 from server.code.app import search as cs
 from server.code.app.search import pipeline as cs_pipeline
 from server.code.app.search import rerank as cs_rerank
@@ -459,23 +459,35 @@ def test_a_reply_that_abstains_makes_no_cause_call() -> None:
     assert "cause_failed" not in result.retrieval_work and not result.partial
 
 
-def test_a_later_page_searched_again_carries_no_sentence(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("offset", "reason", "ids"),
+    [
+        (0, "search_scope_unrecorded", ["a3", "a2", "b1"]),
+        (1, "expired", ["a2", "b1", "a1"]),
+        (3, "pool_not_found", ["a1"]),
+    ],
+)
+def test_a_page_searched_again_keeps_the_pick_but_only_the_first_asks_for_a_cause(
+    monkeypatch: pytest.MonkeyPatch, offset: int, reason: str, ids: list[str]
 ) -> None:
     from server.code.app.search import handler
 
-    async def searched(request: CodeSearchInput) -> CodeSearchOutput:
-        units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", body="b") for i in range(4)]
-        return CodeSearchOutput(
-            results=units, route="hybrid", pick_confidence="high", pick_cause=_SENTENCE
-        )
-
-    monkeypatch.setattr(handler, "handle_code_search", searched)
-    request = CodeSearchInput(org="o", namespace="n", query=ISSUE, top_k=2, rerank="builtin:pick")
-    page = asyncio.run(handler._page_by_research(request, offset=2, reason="pool_not_found"))
-    assert (page.pick_confidence, page.pick_cause) == ("", "")
-    first = asyncio.run(handler._page_by_research(request, offset=0, reason="pool_not_found"))
-    assert (first.pick_confidence, first.pick_cause) == ("high", _SENTENCE)
+    monkeypatch.setattr(
+        handler, "_serve_search_page", AsyncMock(return_value=(None, reason, offset))
+    )
+    model = _high(_SENTENCE)
+    degradations.begin()
+    page, puts = _handle(monkeypatch, model, rerank="builtin:pick", cursor="cursor", noted=True)
+    assert page["as_of"]["page_fallback"] == reason and page["as_of"]["page_offset"] == offset
+    assert [unit["unit_id"] for unit in page["results"]] == ids
+    assert len(model.calls) == 1 and puts == []
+    assert degradations.current() == ["code_index: lexical_leg_dropped (DatabaseError)"]
+    if offset:
+        assert "pick_confidence" not in page and "pick_cause" not in page
+        assert model.cause_calls == []
+    else:
+        assert page["pick_confidence"] == "high" and page["pick_cause"] == _SENTENCE
+        assert len(model.cause_calls) == 1
 
 
 def test_an_empty_sentence_is_off_the_wire() -> None:

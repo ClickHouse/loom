@@ -770,9 +770,12 @@ def _refused(code: str, retry_after_s: float | None = None) -> JSONResponse:
     )
 
 
-def _through_mcp(monkeypatch: pytest.MonkeyPatch, raised: LoomServerError) -> tools.Tools:
+def _through_mcp(
+    monkeypatch: pytest.MonkeyPatch, raised: LoomServerError, *, at: str = "handled"
+) -> tools.Tools:
     """An answer's tools whose `live.query` handler raises `raised`, each call answered
-    by the MCP transport's own tool call on the assistant toolset."""
+    by the MCP transport's own tool call on the assistant toolset. `at`: the step of the
+    call that raises it, the handler's, or `authorize` for the gate before any handler."""
     from server.transport import gates, mcp_call
     from tests.unit.test_loom_search_mcp_render import ORG, _make_harness, _principal
 
@@ -791,7 +794,7 @@ def _through_mcp(monkeypatch: pytest.MonkeyPatch, raised: LoomServerError) -> to
 
         return httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url=kw["base_url"])
 
-    monkeypatch.setattr(gates, "handled", handled)
+    monkeypatch.setattr(gates, at, handled)
     monkeypatch.setattr(tools, "new_client", client)
     return tools.Tools(ORG, "team", "token", "run")
 
@@ -853,6 +856,27 @@ def test_any_other_refusal_is_no_live_refusal(body: dict[str, Any] | None) -> No
 
 def test_a_503_on_another_tool_still_ends_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     tool = _through_mcp(monkeypatch, OverloadedError("busy", retry_after_s=2))
+    with pytest.raises(AssistantUpstreamError) as failed:
+        asyncio.run(tool_call(tool, "loom_knowledge_search", {"query": "tickets"}, origin="m"))
+    assert failed.value.extra["reason"] == "tool_failed"
+
+
+def test_a_gate_read_that_fails_marks_the_live_leg_and_ends_any_other_tools_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate's read fails before any handler, which MCP answers as a JSON-RPC error
+    with the read's code. Fails when a live request so refused ends the answer, where its
+    handler's 503 marks the live leg and the answer goes on, or when any other tool's
+    answer goes on."""
+    raised = BackendUnavailableError("the grants could not be read", retry_after_s=5)
+    tool = _through_mcp(monkeypatch, raised, at="authorize")
+    record = asyncio.run(
+        tool_call(tool, LIVE, {"calls": [{"op": "team/tickets/status"}]}, origin="model_tool")
+    )
+    assert _refused_unsent(record) and record.code == "BACKEND_UNAVAILABLE"
+    leg = record.leg
+    assert leg is not None
+    assert (leg.leg, leg.state, leg.retry_after_s) == ("live", "unavailable", 5)
     with pytest.raises(AssistantUpstreamError) as failed:
         asyncio.run(tool_call(tool, "loom_knowledge_search", {"query": "tickets"}, origin="m"))
     assert failed.value.extra["reason"] == "tool_failed"
