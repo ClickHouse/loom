@@ -1959,8 +1959,8 @@ begin at once, past the bound in flight
 
 The build's state read carries each namespace's graph slot (`IndexState.placed`): on
 ClickHouse as one more column of the one statement, and under the Postgres authority as
-the slot rows of the namespaces that hold a `method` row, each found by its primary key
-from a row of the partial index, so no pass reads the slot on its own.
+the slot rows of the namespaces that hold a `method` or a `build` row, each found by its
+primary key from a row of the partial index, so no pass reads the slot on its own.
 
 ### A search through the index
 

@@ -23657,10 +23657,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      in the others, and an index already placed, with or without a slot row, keeps its
      table. Once none is live, N also holds a first build before it starts while every
      table offered is at the part budget, and refuses `hnsw` with the part budget's
-     sentence. N-1 does neither. While a process below 479 is live, N holds no such build
-     either: N-1 reads a `held` row as a build that holds partitions, and with no model
-     in it would begin it at once as stale, past `vector_index_builds_in_flight`. N names
-     `table` and `part_budget` in the vector search status, which N-1 does not answer.
+     sentence. N-1 does neither. While a process below migration 479 is live, N holds no
+     such build either: N-1 reads a `held` row as a build that holds partitions, and with
+     no model in it would begin it at once as stale, past `vector_index_builds_in_flight`.
+     N names `table` and `part_budget` in the vector search status, which N-1 does not
+     answer.
      Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
      `brute_force` every namespace whose status names another table than
      `chunk_vectors`, which a move off a graph names while that graph serves, and every
