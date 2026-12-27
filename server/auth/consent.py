@@ -2111,10 +2111,10 @@ async def redeem_public_code(
         if m is None or machines.subject(m["name"]) != act:
             raise _counted_refusal("this client is no longer registered for the bot approved")
         consent = _still_live(await _by_key(org, ConsentKey(m["name"], person, cid)))
-        ns_roles = await _checked_roles(m, consent, since)
+        ns_roles, working_roles = await _checked_roles(m, consent, since)
         if not await _spend_once(f"delegation-code:{jti}", int(code_claims["exp"]), "code"):
             raise _counted_refusal("this code was used already")
-        return await _mint(m, consent, ns_roles, since)
+        return await _mint(m, consent, ns_roles, since, working=working_roles)
 
 
 async def exchange(

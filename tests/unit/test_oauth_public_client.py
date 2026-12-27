@@ -31,6 +31,7 @@ from server.auth import (
     tenancy,
 )
 from server.auth.jwt import AuthInfo, verify_token
+from server.core import instances
 from server.core.errors import BackendUnavailableError, OrgSuspendedError, WrongCellError
 from server.observability import metrics
 from server.operations.base import Role
@@ -116,7 +117,9 @@ def site(monkeypatch: pytest.MonkeyPatch, store: Store) -> Site:
     async def live_roles(m: Any) -> list[tuple[str, str]]:
         return list(m["ns_roles"])
 
-    async def admits(self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role) -> bool:
+    async def admits(
+        self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role, **_: bool
+    ) -> bool:
         if s.unreadable:
             fail_closed.note_unreadable()
             return False
@@ -139,7 +142,7 @@ def site(monkeypatch: pytest.MonkeyPatch, store: Store) -> Site:
     monkeypatch.setattr(client_metadata, "_fetch", fetch)
     monkeypatch.setattr(machines, "by_client_id_url", by_client_id_url)
     monkeypatch.setattr(machines, "client_id_url_registered", registered)
-    monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(return_value=True))
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
     monkeypatch.setattr(machines, "live_roles", live_roles)
     monkeypatch.setattr(authz.CachedGate, "_admits", admits)
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())

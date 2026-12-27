@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 def register_bot_cli(sub: Any) -> None:
-    from server.auth import machines, oauth
+    from server.auth import machines
     from server.core.principals import READS_AS_MAX_LABELS
 
     p_bot = sub.add_parser(
@@ -132,35 +132,7 @@ def register_bot_cli(sub: Any) -> None:
         action="store_true",
         help="Answer audience: refuse this bot's calls that answer content and name no audience",
     )
-    p_create.add_argument(
-        "--delegation",
-        choices=["consented"],
-        default="",
-        help="It may ask people for consent to read as them, through a link it sends each; "
-        "it needs a key and at least one --redirect-uri",
-    )
-    p_create.add_argument(
-        "--redirect-uri",
-        action="append",
-        default=[],
-        metavar="URL",
-        help="With --delegation: where a person who answers is sent back, an https URL "
-        f"(repeatable, at most {oauth.MAX_REDIRECT_URIS}); a consent link names one of them "
-        "exactly",
-    )
-    p_create.add_argument(
-        "--public-client",
-        action="store_true",
-        help="A client on a person's device that holds no key: it reads as each person who "
-        "signs in and approves it; needs --client-id-url, and takes no key or CI trust",
-    )
-    p_create.add_argument(
-        "--client-id-url",
-        default="",
-        metavar="URL",
-        help="With --public-client: the https URL of its client ID metadata document, "
-        "fetched only from a host in outbound_hosts_allowlist and compared as given",
-    )
+    _add_delegation_args(p_create)
     p_create.add_argument(
         "--reads-as",
         action="append",
@@ -221,6 +193,42 @@ def register_bot_cli(sub: Any) -> None:
     )
     p_disable.add_argument("--name", required=True)
     p_disable.set_defaults(func=_cmd_disable)
+
+
+def _add_delegation_args(p_create: Any) -> None:
+    """The flags of a bot that reads as the people who approve it: a delegating bot's
+    and a public client's."""
+    from server.auth import oauth
+
+    p_create.add_argument(
+        "--delegation",
+        choices=["consented"],
+        default="",
+        help="It may ask people for consent to read as them, through a link it sends each; "
+        "it needs a key and at least one --redirect-uri",
+    )
+    p_create.add_argument(
+        "--redirect-uri",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="With --delegation: where a person who answers is sent back, an https URL "
+        f"(repeatable, at most {oauth.MAX_REDIRECT_URIS}); a consent link names one of them "
+        "exactly",
+    )
+    p_create.add_argument(
+        "--public-client",
+        action="store_true",
+        help="A client on a person's device that holds no key: it reads as each person who "
+        "signs in and approves it; needs --client-id-url, and takes no key or CI trust",
+    )
+    p_create.add_argument(
+        "--client-id-url",
+        default="",
+        metavar="URL",
+        help="With --public-client: the https URL of its client ID metadata document, "
+        "fetched only from a host in outbound_hosts_allowlist and compared as given",
+    )
 
 
 # What `--isolates-contexts` costs, printed when a bot is created with it.
