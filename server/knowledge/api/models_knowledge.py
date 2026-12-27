@@ -2105,7 +2105,8 @@ class DocumentAnswer(FetchEvidence):
     # unknown.
     evidence_class: str | None = None
     # The row's label, to a reader of the row: the namespaces it is hidden from readers
-    # without, and the removals that lapsed. Absent for an unlabelled document.
+    # without, and the removals that lapsed. Absent for an unlabelled document. A
+    # projection keeps it whatever `fields` names (`read_projection.FETCH_ALWAYS`).
     label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None

@@ -13,10 +13,11 @@ and what marks a private note when set, on a get row, and with a time field also
 fields, what marks a private note, a labelled row's `label`, the code state and a copied
 row's `source_class` on a list entry, and on a list at another time also `verdict`,
 `withheld`, `since` and `source_class`; the address, what says which answer it is, the
-span, the class and `audience` on a document read). The class is what the prompt
-fence reads to tell copied text (`prompt_fence.fence_untrusted`), and so is the basis a
-decision's maker or owner keeps beside it wherever a projection keeps them (`with_bases`).
-The `label` is what says a row is hidden from readers without the namespaces it names.
+span, the class, a labelled document's `label` and `audience` on a document read). The
+class is what the prompt fence reads to tell copied text (`prompt_fence.fence_untrusted`),
+and so is the basis a decision's maker or owner keeps beside it wherever a projection
+keeps them (`with_bases`). The `label` is what says a row or a document is hidden from
+readers without the namespaces it names.
 Unset, `_projection` is None and the payload is byte-identical to what every existing client
 sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
@@ -110,10 +111,11 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 # holds and how the read continues (`cut` holds the one continuation); its
 # `source_class`, by which the prompt fence tells the text of a document copied from
 # outside Loom (`prompt_fence.fence_untrusted`), and the rest of the document's
-# information-flow label (`audience_label`, `machine_authored`, `_meta`); with `fresh`,
-# what the source read now; with `links`, the graph and what says how it was read
-# (`applied`, `ignored_args`, `namespaces_unread_count`); and the audience the answer was
-# served for (`AudienceEcho`), which an item does not carry, as it carries no links.
+# information-flow label (`audience_label`, `machine_authored`, `_meta`); a labelled
+# document's `label`, for the reason `GET_ALWAYS` keeps a row's; with `fresh`, what the
+# source read now; with `links`, the graph and what says how it was read (`applied`,
+# `ignored_args`, `namespaces_unread_count`); and the audience the answer was served for
+# (`AudienceEcho`), which an item does not carry, as it carries no links.
 FETCH_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
@@ -124,6 +126,7 @@ FETCH_ALWAYS: frozenset[str] = frozenset(
         "audience_label",
         "machine_authored",
         "_meta",
+        "label",
         "replaced_by",
         "your_draft",
         "draft",
