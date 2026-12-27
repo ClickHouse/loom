@@ -1335,6 +1335,8 @@ async def test_each_refusing_helper_answers_unavailable_where_a_role_could_not_b
         assert (refused.status_code, refused.extra["retry_after_s"]) == (503, 5)
         assert refused.extra["reason"] == "field_classes_unavailable"
         assert sli.status_class(False, refused.code, refused) == "server"
+    assert all(r.extra == refusals[0].extra for r in refusals)
+    assert "field" not in refusals[1].extra
     assert not fail_closed.unreadable()
 
 
@@ -1401,6 +1403,25 @@ async def test_a_read_that_masks_is_served_where_a_role_could_not_be_read(
     assert item is not None and item.unverified
     assert item.text(f"Call {VALUE}") == f"Call {MASKED}"
     assert not fail_closed.unreadable()
+
+
+async def test_an_item_whose_values_meet_one_reads_bound_carries_the_mark_of_its_namespace(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an item whose values meet one read's bound loses the mark of a namespace
+    whose classes were read while a role they rest on could not be: its texts read masked
+    whole, and a read that refuses answers 503 for it as for an item under the bound."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None and item.unverified
+    assert item.text("Nothing here names a value") == MASKED
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+    assert isinstance(field_masking.original_refused(item), field_masking.FieldClassesUnavailable)
 
 
 async def test_a_failure_noted_earlier_in_the_request_leaves_a_refusal_as_it_is(

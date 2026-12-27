@@ -133,8 +133,8 @@ class FieldClassesUnavailable(BackendUnavailableError):
     takes, or a mirror's owner, the caller's grants or the values a read's items hold
     under a hidden field could not be read; nothing was served. (Values past one read's
     bound mask the items' texts whole.) A read that masks nothing also answers it where a
-    class is hidden from the request only by a role that could not be read (`_refused`).
-    Resend after `retry_after_s`."""
+    class is hidden from the request only in a namespace whose classes were read while a
+    role could not be (`_refused`). Resend after `retry_after_s`."""
 
     def __init__(self) -> None:
         super().__init__(

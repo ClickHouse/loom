@@ -64,8 +64,10 @@ async def read_scope(cfg: TrackerNamespace, *, counts: bool = False) -> ReadScop
     """What the current caller reads of `cfg`'s binding. Raises `TrackerUnavailable` with
     no signed-in caller where auth is required (a worker never reads one), when a read
     namespace's grant could not be verified, and when a field class is hidden from the
-    request in a read namespace it views. With `counts` the scope is for statements that
-    select counts and no value, and is built for such a request too."""
+    request in a read namespace it views; where it is hidden only in namespaces whose
+    classes were read while a role could not be, the 503 `field_classes_unavailable` of
+    `field_masking.refuse_hidden` passes through instead. With `counts` the scope is for
+    statements that select counts and no value, and is built for such a request too."""
     from server.identity.app import namespace_classification
 
     if current_auth() is None and settings.auth_required:
@@ -161,7 +163,9 @@ async def _refuse_hidden_class(org: str, readable: list[str]) -> None:
     up to a note's bound. The refusal is raised outside the handler, so it carries no
     cause: a reader that classifies a tracker error by its chain reads a tracker that
     cannot serve, not a connection that failed. A 403 of `field_masking.refuse_hidden`
-    refuses the read whatever its text."""
+    refuses the read whatever its text. Its 503 passes through and leaves no note: the
+    reader of the scope raises it on as the cause of a read scope that cannot be read
+    (`SourceBase.read_scope`)."""
     try:
         await field_masking.refuse_hidden(org, readable, "a tracker read")
     except AuthInsufficientError as e:

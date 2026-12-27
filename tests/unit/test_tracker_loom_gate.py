@@ -573,8 +573,9 @@ async def test_a_class_hidden_where_a_role_could_not_be_read_makes_the_read_unav
     world.unverified.add("vault")
     gate = tl.install(monkeypatch, tl.LoomGate())
     degradations.begin()
-    with pytest.raises(TrackerUnavailable, match="read scope: "):
+    with pytest.raises(TrackerUnavailable, match="read scope: ") as refused:
         await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
+    assert isinstance(refused.value.__cause__, field_masking.FieldClassesUnavailable)
     assert gate.statements == []
     noted = degradations.current()
     assert not [n for n in noted if n.startswith("tracker: field_class_not_granted")]
