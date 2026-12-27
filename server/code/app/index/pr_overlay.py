@@ -1245,6 +1245,10 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
             from server.code.domain.extract.ts_call_sites import script_calls
 
             edges, misses = script_calls(pf, edges, misses)
+        if pf.lang == "go":
+            from server.code.domain.extract.lang_go import go_type_uses
+
+            edges = go_type_uses(pf, edges)
         edges = [*edges, *lane_call_edges(pf, table)]
         declined = declined_sites(pf, misses)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
