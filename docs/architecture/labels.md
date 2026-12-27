@@ -277,7 +277,9 @@ dry run's too: the dashboard's Governance tab and `loom namespace set` carry the
 settings are read back: each `default_label` list, before and after, holds the namespaces
 the caller reads, in stored order, and `default_label_hidden` beside it counts the others
 (`label_settings_audit.scoped_label_subject`, with one viewer check for each name of an
-answer). A caller who reads every name gets the row as stored.
+answer). The preview hash covers every name of the label, so a row that leaves a name out
+carries it as its length alone, `{"chars": 64}`, the form an op's audit row keeps a field
+named for a SHA-256 in. A caller who reads every name gets the row as stored.
 
 ### Reading a labelled namespace
 

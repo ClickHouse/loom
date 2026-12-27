@@ -561,8 +561,9 @@ that `code.repos` lists to the caller and counts the others in `hidden_branches`
 ([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
 A `namespace.label_settings` row names in `default_label`, before and after, only the
 label namespaces the caller reads, in stored order, and counts the others beside each
-list in `default_label_hidden`, as the settings read does
-([default label](../../architecture/labels.md#setting-it)); `erasure.export` and the
+list in `default_label_hidden`, as the settings read does; a row that leaves a name out
+carries its `preview_sha256`, which covers the names, as `{"chars": 64}`
+([default label](../../architecture/labels.md#setting-it)). `erasure.export` and the
 audit tail of `namespace.snapshot` answer the same way.
 A row that names a labelled row, one stored apart because a bot wrote it from a restricted
 read, is listed only to a caller who reads that row, by `audit.list`, `erasure.export`,

@@ -105,7 +105,8 @@ def caller_audit_subject(
     and a run's counts are withheld (`scoped_run_subject`); a run subject that is not a
     JSON object is withheld whole, since its source cannot be read from it. A label
     settings change's subject names in its default label, before and after, only the
-    namespaces in `readable_sources` and counts the others beside each list
+    namespaces in `readable_sources` and counts the others beside each list, and with a
+    name left out carries the hash that confirmed the change as its length alone
     (`scoped_label_subject`). A group edit's subject, and a trunk access change's, names
     only the namespaces in `listed_namespaces` and counts the others
     (`scoped_audit_subject`). Each default withholds."""
