@@ -1619,7 +1619,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A read's items are served either way; this picks whether the caller reads every
         # field class unmasked as the namespace's admin. An admin check that cannot be
         # verified reads the classes the caller's grants list, which masks more and never
-        # less; a grant that cannot be read refuses 503 `field_classes_unavailable`.
+        # less; a read that refuses a hidden class then answers 503
+        # `field_classes_unavailable`, the server's on its own, and a grant that cannot be
+        # read refuses the same way.
         ("server/auth/field_access.py", "held", never),
         # Each namespace a legal hold listing names: an unverified verdict marks.
         ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
@@ -1761,7 +1763,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
-        ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        ("server/identity/app/namespace_ontology.py", "_list_answer", never),
+        # An org term's reach is served either way; this picks which namespaces it names
+        # link, and an unverified verdict links none and is named in `degraded`
+        # (`identity: reach_links_unverified`).
+        ("server/identity/app/org_ontology.py", "_readable", never),
         # An ontology file's plan is served either way; this picks whether it checks the
         # live bindings its rows set, which only an admin is told and the apply checks again.
         ("server/identity/app/ontology_plan_apply.py", "_first", never),

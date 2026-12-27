@@ -373,6 +373,9 @@ def _extract_copy(
         )
         return doc, head
 
+    async def row(body: Any) -> Any:
+        return (await read(body))[1]
+
     async def chunks(org: str, namespace: str, uri: str) -> list[Any]:
         chunk_reads.append(uri)
         return []
@@ -390,6 +393,7 @@ def _extract_copy(
     monkeypatch.setattr(decision_extract, "_may", may)
     monkeypatch.setattr(repo_scope, "repo_trunk", lambda org, repo: (TRUNK, "repo:abc"))
     monkeypatch.setattr(document_reads, "ordinary_read", read)
+    monkeypatch.setattr(document_reads, "ordinary_row", row)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     monkeypatch.setattr(source_store, "get_source", get_source)
     monkeypatch.setattr(speaker_saga, "after_mined", no_saga)

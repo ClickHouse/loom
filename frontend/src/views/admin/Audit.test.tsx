@@ -1650,6 +1650,28 @@ describe("Audit previews and passes", () => {
   });
 });
 
+describe("Audit: the org layer's vocabulary rows", () => {
+  // Fails when a row of the org's vocabulary, which every namespace inherits and the
+  // namespace's read merges, reads as one of the namespace's own changes.
+  it("marks an org row Org and words it for the org", async () => {
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        {
+          ...row(
+            "human:ann@acme.com",
+            JSON.stringify({ kind: "relation_verb", name: "blocks", action: "hide", namespace: "_org", layer: "org" }),
+            "org.set_inherited_ontology",
+          ),
+          namespace: "-",
+        },
+      ],
+    });
+    render(<Audit />);
+    const summary = await screen.findByText("Org dev: Hid blocks in every namespace");
+    expect(within(summary).getByText("Org")).toBeInTheDocument();
+  });
+});
+
 describe("Audit: a term's history", () => {
   const SAVED =
     '{"kind":"entity_type","name":"customer","before":{"status":"accepted"},"after":{"status":"tombstoned"}}';

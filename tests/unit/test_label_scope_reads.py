@@ -465,6 +465,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
+            "server.memory.store.review_queue:_other_ctes",
+            "server.memory.store.review_queue:_unconfirmed_ctes",
             "server.memory.store.review_queue:queue_keys_sql",
             "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:_listing_sql",
@@ -508,7 +510,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
             "server.memory.store.past_time:before_retained_history",
+            "server.memory.store.pg_memory:kept_head_count",
             "server.memory.store.profile_sources:sources_digest",
+            "server.memory.store.reads:kept_row_count",
             "server.memory.store.reads:namespace_version",
             "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
@@ -644,6 +648,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
             "server.memory.store.term_freq:rebuild",
+            "server.memory.store.vector_copy:counts",
+            "server.memory.store.vector_copy:dead_keys",
+            "server.memory.store.vector_copy:fill",
+            "server.memory.store.vector_copy:missing",
+            "server.memory.store.vector_copy:recall_sample",
             "server.memory.store.vector_index:_missing_rows",
             "server.memory.store.vector_index:batch_end",
             "server.memory.store.webhooks:keys_with_history",
@@ -858,6 +867,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.declassify:write_heads": (
         "the rows a declared list's writes stored, read by the ids their audit rows name: "
         "the caller gives a title only for a row its own scope admits"
+    ),
+    "server.memory.store.history:_target_sql": (
+        "the read of a version by (memory_id, version): a redaction's of the version it "
+        "scrubs, and a restore's match of a payload row, whose stored label the restore "
+        "takes only where its caller administers the version's namespace; neither serves "
+        "the row"
     ),
     "server.memory.store.declassify:target_counts": _STATISTICS,
     "server.memory.store.declassify:waiting_runs": _STATISTICS,
@@ -1096,7 +1111,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.memory.store.history:_delivered_target",
             "server.memory.store.history:_delivered_traces",
             "server.memory.store.pg_memory:text_left",
             "server.memory.store.redaction:_live_texts",
@@ -1552,5 +1566,52 @@ def test_the_check_reads_through_a_tuple_or_dict_of_statement_names() -> None:
         "through_a_tuple": {"documents", "chunks"},
         "through_a_list": {"chunks"},
         "through_a_dict": {"documents", "chunks"},
+    }
+    assert not any(fn.guarded for fn in reads.values())
+
+
+_FIELD_FIXTURE = """
+from typing import NamedTuple
+
+
+class Copy(NamedTuple):
+    count: str
+    sample: str
+
+
+_LIVE = "SELECT key FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+FACTS = Copy(
+    count=f"SELECT count() FROM loom.memory_ivf WHERE key NOT IN ({_LIVE})",
+    sample="SELECT v FROM loom.memory_ivf WHERE org = {org:String}",
+)
+CHUNKS = Copy(
+    count="SELECT count() FROM loom.memory_ivf WHERE org = {org:String}",
+    sample="SELECT v FROM loom.memory_chunks WHERE org = {org:String}",
+)
+
+
+async def counted(ch, copy: Copy, org):
+    return await ch.query_all(copy.count, {"org": org})
+
+
+async def sampled(ch, copy: Copy, org):
+    return await ch.query_all(f"{copy.sample} LIMIT 10", {"org": org})
+
+
+async def untyped(ch, copy, org):
+    return await ch.query_all(copy.count, {"org": org})
+"""
+
+
+def test_the_check_reads_a_field_of_a_typed_parameter_as_every_instance_gives_it() -> None:
+    """Fails when a read of a statement held in a field of a module-level instance, through
+    a parameter annotated with its class, is not seen as a read of what each instance's
+    field reads, so a read with no condition would pass."""
+    module = label_reads.parse("server.fixture", "server/fixture.py", _FIELD_FIXTURE)
+    index = label_reads.analyse([module])
+    reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
+    assert {name: fn.tables for name, fn in reads.items()} == {
+        "counted": {"memory_embeddings"},
+        "sampled": {"memory_chunks"},
     }
     assert not any(fn.guarded for fn in reads.values())

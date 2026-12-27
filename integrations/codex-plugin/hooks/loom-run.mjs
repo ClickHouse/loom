@@ -3,7 +3,10 @@
 //
 //   UserPromptSubmit  → on the FIRST prompt of a session, run.begin with the
 //                       prompt as the goal (run_id = cc-<session_id>, or
-//                       the id the server answers instead). Under Claude
+//                       the id the server answers instead); a fork's names
+//                       the run of the session it was made from as
+//                       `parent_run`, so the reads that run recorded are
+//                       this run's too. Under Claude
 //                       Code loom-record's hook keeps the begin in the run
 //                       state and its detached process asks it here, so the
 //                       prompt does not wait for the answer.
@@ -70,6 +73,7 @@ import {
   keepRunBegin,
   lastAssistantText,
   markedBegin,
+  parentRunOf,
   readRecalledStash,
   readRunState,
   runLedgerEnabled,
@@ -285,6 +289,13 @@ function withoutRefused(body, res) {
   return rest;
 }
 
+/** Whether run.begin refused `parent_run` alone: a parent it does not find (not
+ *  begun, out of the caller's run family or past retention), or a link to itself
+ *  or past the longest chain. The begin goes again without it. */
+const parentRefused = (res) =>
+  res.status === 404 ||
+  (res.status === 422 && /parent_is_self|parent_chain_too_long/.test(JSON.stringify(res.body ?? "")));
+
 /** Ask the begin `kept` holds for the session of `payload`, the checkout's facts
  *  added unless the session is off (`view`); false when a later hook has written
  *  the run state meanwhile. */
@@ -294,8 +305,14 @@ async function begin(kept, payload, view, opts) {
   const sp = sessionStatePath("run", sessionId);
   const { at } = kept;
   const facts = view.off ? null : checkoutFacts(payload.cwd);
-  const body = { ...markedBegin(kept.body, view), ...facts };
-  const res = await postBoundedResult("run.begin", body, opts);
+  const parentRun = parentRunOf(sessionId);
+  let body = { ...markedBegin(kept.body, view), ...facts, ...(parentRun && { parent_run: parentRun }) };
+  let res = await postBoundedResult("run.begin", body, opts);
+  if (body.parent_run && parentRefused(res)) {
+    const { parent_run: _refused, ...alone } = body;
+    body = alone;
+    res = await postBoundedResult("run.begin", body, opts);
+  }
   const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
   const begun = typeof runId === "string" && runId;
   // 408, 429 and a 2xx with no usable id may still have opened the run.

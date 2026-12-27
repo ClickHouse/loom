@@ -366,6 +366,7 @@ DERIVED = {
 # no freshness-bearing answer reads them as index rows
 UNREAD = {
     "code_index_state": "the state itself, read before and after (`shipments.Round`)",
+    "code_ingest_refusals": "the files an entry indexed here refused, read by its next reconciliation",
     "code_repos": "the registry of entries",
     "code_repo_groups": "the registry of repository groups",
     "code_repo_audience": "the audiences each repository is served to, an access setting",

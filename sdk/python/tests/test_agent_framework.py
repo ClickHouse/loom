@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _automatic_fake import RECALL_PINS, automatic_read, recorded
 from agent_framework import (
     Agent,
     AgentLoopMiddleware,
@@ -54,6 +55,8 @@ class _TransportState:
 
 
 class _Loom:
+    automatic_read = automatic_read
+
     def __init__(self, memory: _FakeMemory) -> None:
         self.memory = memory
         self.transport = _TransportState()
@@ -122,13 +125,7 @@ def test_the_memories_reach_the_model_before_the_run() -> None:
     _run(_provider(fake, top_k=3), client, "Where should I sit?")
     (search,) = [c for c in fake.calls if c[0] == "search"]
     assert search[1] == ("Where should I sit?",)
-    assert search[2] == {
-        "top_k": 3,
-        "user_id": "alice",
-        "namespace_scope": "this",
-        "bodies": "full",
-        "explain": False,
-    }
+    assert search[2] == {**RECALL_PINS, "top_k": 3, "namespace_scope": "this", "user_id": "alice"}
     text = _instructions(client.sent[0])
     assert "Be brief." in text
     assert "1. Alice prefers aisle seats" in text and "2. Alice is vegetarian" in text
@@ -246,23 +243,18 @@ def test_without_agent_framework_the_import_names_the_extra(
 
 
 def test_a_real_agent_posts_the_provider_calls() -> None:
-    posts: list[tuple[str, dict[str, Any]]] = []
-
-    async def post(path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        posts.append((path, dict(payload)))
-        return {"results": []}
-
     loom = LoomAgent(org="acme", namespace="travel", agent="bot", base_url="http://x", api_key="k")
-    loom.transport.post = post  # type: ignore[method-assign]
+    posts = recorded(loom.transport)
     session = _run(LoomContextProvider(loom, user_id="alice", top_k=3), _Client(), "seat")
-    assert [p for p, _ in posts] == ["/v1/memory.search", "/v1/memory.set_from_messages"]
-    search, extract = (body for _, body in posts)
+    assert [p for p, _, _ in posts] == ["/v1/memory.search", "/v1/memory.set_from_messages"]
+    search, extract = (body for _, body, _ in posts)
+    # The search is the client's own read: its per-item setting and the mark.
+    assert (search["include_per_item"], posts[0][2]["X-Loom-Read"]) == ("own", "automatic")
+    assert "X-Loom-Read" not in posts[1][2]
     assert (search["query"], search["top_k"], search["user_id"]) == ("seat", 3, "alice")
-    assert (search["namespace_scope"], search["bodies"], search["explain"]) == (
-        "this",
-        "full",
-        False,
-    )
+    assert search["namespace_scope"] == "this"
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: search[k] for k in RECALL_PINS} == RECALL_PINS
     assert (extract["user_id"], extract["session_id"]) == (
         "alice",
         _loom_session("alice", session.session_id),

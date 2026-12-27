@@ -479,11 +479,20 @@ class SymbolsMixin(CodeRepoBase):
         # span, and the caller serves the first rows.
         # A parser can key mod::Outer.Inner.run by run. Keep the dotted key
         # for SQL objects too. The qualified predicate still checks the scope.
+        names = {bare, written.rsplit("::", 1)[-1]}
+        local_clause = ""
+        if "::" in name:
+            # A quoted property can spell the same key without the lexical owner.
+            names.add("::".join(name.rsplit("::", 2)[-2:]))
+            local_clause = (
+                "AND (name != {full:String} OR qualified_name = {full:String}"
+                " OR kind = 'local_function')"
+            )
         key_limit = 4000
         params: dict[str, Any] = {
             "org": org,
             "ns": ns,
-            "names": sorted({bare, written.rsplit("::", 1)[-1]}),
+            "names": sorted(names),
             "bare": bare,
             "full": name,
             "suffix": "::" + name,
@@ -504,6 +513,7 @@ class SymbolsMixin(CodeRepoBase):
                 FROM {table}
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND name IN {{names:Array(String)}}
+                  {local_clause}
                   {condition}
                   AND (qualified_name = {{full:String}}
                        OR endsWith(qualified_name, {{suffix:String}})

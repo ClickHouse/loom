@@ -11,7 +11,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
@@ -459,7 +459,14 @@ class ValidationError(LoomServerError):
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
-    be written alone for their labels, which another call writes."""
+    be written alone for their labels, which another call writes.
+    `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
+    `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
+    its `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom
+    writes, as does the check of a correction plan's `procedure` item; nothing was
+    written. The row's writer writes it again in Loom's shape: with `procedure.add` when
+    a name makes its key, with `memory.set` of the value otherwise, and a copied row by
+    the import that copied it."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -527,22 +534,35 @@ PER_ITEM_OVER_KEPT_LIMIT_NEXT: Final = (
     "this token's writes for labels_token_run_window_s seconds after each one. Start a new "
     "run only for work unrelated to those items."
 )
+# The refusal of a write a person must read (a question) from a writer with no person,
+# drawn from more per-item reads than a labelled row carries (`write_label_max_items`): it
+# could be kept only for the writer itself, which no person reads as.
+PER_ITEM_OVER_LABEL_LIMIT_TEXT: Final = (
+    "This write draws on more restricted items than a labelled row can carry, and its "
+    "writer has no person it could be kept for, so no person could read it. Nothing was "
+    "stored."
+)
+PER_ITEM_OVER_LABEL_LIMIT_NEXT: Final = (
+    "Write it from a run that read fewer restricted items, or from an agent that acts for "
+    "a person, which keeps it for that person."
+)
+_OVER_LIMIT: Final = {
+    "kept_limit": (PER_ITEM_OVER_KEPT_LIMIT_TEXT, PER_ITEM_OVER_KEPT_LIMIT_NEXT),
+    "label_limit": (PER_ITEM_OVER_LABEL_LIMIT_TEXT, PER_ITEM_OVER_LABEL_LIMIT_NEXT),
+}
 
 
 class PerItemLabelOverLimitError(ValidationError):
     """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
-    per-item reads than one row carries, and nothing was stored. `cause` says which bound
-    (`kept_limit`, `kept_label_max_items`) and `next_step` what to do. Every write that
-    takes per-item reads names a key (a memory key, a document's address, a block), whose
-    current version the refusal leaves as it was."""
+    per-item reads than one row carries, and nothing was stored. `cause` says which bound:
+    `kept_limit` (`kept_label_max_items`), or `label_limit` (`write_label_max_items`) for a
+    write a person must read from a writer with no person; `next_step` says what to do.
+    Every write that takes per-item reads names a key (a memory key, a document's address,
+    a block, a question), whose current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit"]) -> None:
-        super().__init__(
-            PER_ITEM_OVER_KEPT_LIMIT_TEXT,
-            reason="per_item_label_over_limit",
-            cause=cause,
-            next_step=PER_ITEM_OVER_KEPT_LIMIT_NEXT,
-        )
+    def __init__(self, *, cause: Literal["kept_limit", "label_limit"]) -> None:
+        text, next_step = _OVER_LIMIT[cause]
+        super().__init__(text, reason="per_item_label_over_limit", cause=cause, next_step=next_step)
 
 
 class LabelTooWideError(ValidationError):
@@ -1111,9 +1131,9 @@ class NamespaceNotFoundError(LoomServerError):
 
 
 class UnknownBranchError(LoomServerError):
-    """404 — a code call named `<repository>@<branch>` and the repository indexes no such
-    branch the caller can read. `branches` lists the ones the caller can read; retry
-    with one of them."""
+    """404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status`
+    named `<repository>@<branch>` and the repository indexes no such branch the caller can
+    read. `branches` lists the ones the caller can read; retry with one of them."""
 
     code = "UNKNOWN_BRANCH"
     status_code = 404
@@ -1199,7 +1219,8 @@ class NotAQuestionInboxError(LoomServerError):
 
 class QuestionAnsweredError(LoomServerError):
     """409 — the question was already answered, or an earlier decision settled it; the
-    answer is the decision `decision_key` in `decision_namespace`. A second answer is not
+    answer is the decision `decision_key` in `decision_namespace`, empty when none was
+    recorded. An answer kept on its question records none. A second answer is not
     recorded: revise that decision instead."""
 
     code = "QUESTION_ANSWERED"
@@ -1582,7 +1603,8 @@ class ChecksRequiredError(LoomServerError):
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
     key's newest version with `memory.history`, or, when a namespace rollback is refused,
     the key's newest version at or before the rollback's instant with `memory.history`
-    (`until`). Resending the write alone changes nothing.
+    (`until`). Resending the write alone changes nothing. A held row the caller's label
+    scope leaves out is counted in `held_total` and named nowhere (`withhold`).
 
     A document write answers it the same way for new text under an address a required
     suite covers: each `held` entry carries `source_uri` in place of `memory_key`, and
@@ -1592,7 +1614,8 @@ class ChecksRequiredError(LoomServerError):
 
     code = "CHECKS_REQUIRED"
     status_code = 409
-    # The entries `detail.held` serves; the error keeps every one in `held`.
+    # The entries `detail.held` serves; `held` keeps every entry the caller may be told of,
+    # and `unnamed` counts the rest.
     WIRE_MAX = 50
     # The read the message names for the hash of a `high` row the request did not carry.
     # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
@@ -1613,7 +1636,19 @@ class ChecksRequiredError(LoomServerError):
         self.narrowed = narrowed
         self.value_carried = False
         self.hash_read = self.LIVE_ROW_READ
+        # Held rows the caller may not read: counted in `held_total`, named nowhere.
+        self.unnamed = 0
         self._render()
+
+    def withhold(self, shown: Callable[[Any], bool]) -> ChecksRequiredError:
+        """Name only the held entries `shown` keeps, and count the others in `held_total`
+        alone: rows the caller's label scope leaves out, whose key and hash the refusal
+        would otherwise tell. Returns the error, to raise."""
+        kept = [entry for entry in self.held if shown(entry)]
+        self.unnamed += len(self.held) - len(kept)
+        self.held = kept
+        self._render()
+        return self
 
     def mark_value_carried(self, carried: bool = True) -> ChecksRequiredError:
         """Say whether the request carried the held values, which decides whether the
@@ -1637,8 +1672,8 @@ class ChecksRequiredError(LoomServerError):
             else entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
             for entry in self.held
         ]
-        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
-        self.message = _checks_required_message(wire, self.hash_read)
+        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire) + self.unnamed}
+        self.message = _checks_required_message(wire, self.hash_read, self.unnamed)
         self.args = (self.message,)
 
 
@@ -1667,10 +1702,19 @@ def suite_repin_remedy(suite: str, drifted: int) -> str:
     )
 
 
-def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
+def _checks_required_message(wire: list[dict[str, Any]], hash_read: str, unnamed: int) -> str:
     """The one sentence of the refusal, worded from its first entry: a memory key's, or
     a document's when the entry names a `source_uri`. An entry with drifted cases names
-    the re-pin first: the publish writes a revision, and results count only at it."""
+    the re-pin first: the publish writes a revision, and results count only at it. With
+    no entry, the count of the `unnamed` keys the caller may not read."""
+    if not wire:
+        keys = "key is" if unnamed == 1 else "keys are"
+        return (
+            f"{unnamed} {keys} held by a required regression suite in rows the caller may "
+            "not read: the same call by a caller who reads them names each key and the "
+            "content hash an administrator of the namespace records passing results for "
+            "with knowledge.suites.submit_results"
+        )
     first = wire[0]
     document = "source_uri" in first
     state = f", {first['state']}" if first["state"] else ""
@@ -1700,7 +1744,7 @@ def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
         )
     if drifted:
         act = f"{_cases_drifted(drifted)}; {act}"
-    more = len(wire) - 1
+    more = len(wire) - 1 + unnamed
     one, many = ("document is", "documents are") if document else ("key is", "keys are")
     rest = f"; {more} more {one if more == 1 else many} held" if more else ""
     name = first["source_uri"] if document else first["memory_key"]
@@ -2708,12 +2752,16 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait when the org's field class declarations could not be read or are more
     than one read takes, or a mirror's owner, the caller's grants or the values the items
     hold under a classed field could not be read (docs/architecture/sharing.md, Field
-    classes): nothing was served, so resend the call. Values past one read's bound are
-    served: the items' texts read `masked` whole. A write that is stored (a metadata
-    update, a dataset approval, a draft decision, each corrections op but
-    `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
-    answers it: its answer's texts, for a hold each document title, read `masked` whole
-    and `degraded` names `field_classes_unread`.
+    classes): nothing was served, so resend the call. A read that refuses the values it
+    cannot mask also answers it where a class is hidden from the request only in a
+    namespace whose classes were read while a role could not be (the caller's as an admin
+    of the namespace, a bot's, a trusted caller's or a person audience's) or while the
+    creator a service account inherits from could not be read, as the request may read the
+    class there. Values past one read's bound are served: the items' texts read `masked`
+    whole. A write that is stored (a metadata update, a dataset approval, a draft decision,
+    each corrections op but `knowledge.corrections.get`, a legal hold's `place`, `update`
+    and `release`) never answers it: its answer's texts, for a hold each document title,
+    read `masked` whole and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record

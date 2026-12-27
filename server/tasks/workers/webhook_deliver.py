@@ -175,8 +175,9 @@ async def _deliver_inbox(
         warning_scope=WHOLE_NAMESPACE,
         inbox=inbox,
         limit=settings.task_webhook_batch_limit,
-        # A receiver is checked against no item's list, so no labelled line, and no event
-        # of a task whose line is labelled, reaches it.
+        # A receiver is checked against no item's list and is no identity a question's
+        # readers name, so no labelled line, no event of a task whose line is labelled and
+        # no kept question reaches it.
         keep=functools.partial(per_item.unlabelled, org),
     )
     if not rows:

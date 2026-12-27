@@ -9689,7 +9689,12 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ]
     rows = snapshot_rows.checked_rows(
         snapshot_rows.restore_rows(
-            memories, org=org, target_namespace=ns, rebind_agent=None, version_base=1, actor="t"
+            [snapshot_rows.RestoredRow.as_sent(m) for m in memories],
+            org=org,
+            target_namespace=ns,
+            rebind_agent=None,
+            version_base=1,
+            actor="t",
         )
     )
     publish = pg_publish.publish
@@ -9707,7 +9712,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ch = get_client()
     await ch.connect()
     try:
-        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, 0)
+        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, [])
     finally:
         await ch.disconnect()
         await pg.close_pool()
@@ -10215,7 +10220,26 @@ async def test_a_delayed_copy_holds_the_queue_only_for_readers_of_its_shadow(
     assert ("parked" if parked else repr(ns)) in str(refused.value)
 
 
-async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
+async def test_the_duplicate_list_sees_a_move_before_the_next_read(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    write = await call("memory.set", _set(ns, "old", "The support rotation is weekly"))
+    assert write.status_code == 200, write.text
+    await _published(pg_conn, org, ns)
+    moved = await call(
+        "memory.move", {"namespace": ns, "agent": "a", "from_key": "old", "to_key": "new"}
+    )
+    assert moved.status_code == 200, moved.text
+    # No intervening read or drain gives the publisher time to catch up.
+    response = await call("memory.dedup_list", {"namespace": ns})
+    assert response.status_code == 200, response.text
+    (group,) = response.json()["clusters"]
+    assert group["canonical_key"] == "new"
+    assert [row["memory_key"] for row in group["duplicates"]] == ["old"]
+
+
+async def test_a_parked_delivery_stops_only_its_namespaces_review_queues(
     call: Any, pg_conn: Any, org: str
 ) -> None:
     from server.memory.store.pg_memory import MEMORY_ROW
@@ -10244,8 +10268,15 @@ async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
             assert result.json()["detail"]["code"] == "PROJECTION_BEHIND", result.text
         other = await call("memory.proposals", {"namespace": ns + "-other"})
         assert other.status_code == 200 and not other.json()["proposals"]
+        duplicates = await call("memory.dedup_list", {"namespace": ns})
+        assert duplicates.status_code == 503, duplicates.text
+        assert duplicates.json()["detail"]["code"] == "PROJECTION_BEHIND", duplicates.text
+        other = await call("memory.dedup_list", {"namespace": ns + "-other"})
+        assert other.status_code == 200 and not other.json()["clusters"]
     finally:
         await pg_conn.execute(delivery, org, ns, seq, 0, "-infinity")
+    retry = await call("memory.dedup_list", {"namespace": ns})
+    assert retry.status_code == 200 and not retry.json()["clusters"]
     for count_only in (True, False):
         result = await call("memory.proposals", {"namespace": ns, "count_only": count_only})
         assert result.status_code == 200 and result.json()["total"] == 1

@@ -276,10 +276,13 @@ function spoken(words) {
  *  server, org, namespace and cause (onceNotice), naming what the session's hooks did not
  *  store there and why: {systemMessage} where the hook's answer shows the person a
  *  systemMessage (`systemMessage`), else {line: "Tell the user once: …"} for the agent to
- *  relay. Null when none is due. */
-export function derivationNotice(sessionId, { systemMessage, tmp = os.tmpdir(), durable } = {}) {
+ *  relay. Null when none is due. Told in a client other than Claude Code (`client`), the
+ *  cause is that the client sends no run: a writer the generic wiring runs with no client
+ *  name takes itself for Claude Code and notes Claude Code's causes. */
+export function derivationNotice(sessionId, { systemMessage, tmp = os.tmpdir(), durable, client = hookClient() } = {}) {
   const due = new Map();
-  for (const r of derivationState(sessionId, tmp).refused) {
+  for (const noted of derivationState(sessionId, tmp).refused) {
+    const r = client === "claude-code" ? noted : { ...noted, cause: "no_run_client", why: "" };
     const key = `derivation-refused:${r.server}|${r.org}|${r.namespace}:${r.cause}`;
     const group = due.get(key) ?? { ...r, words: new Set() };
     group.words.add(WRITE_WORDS[r.op] ?? "writes");

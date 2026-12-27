@@ -297,17 +297,18 @@ does not count it.
 
 The fingerprint covers the models in tier order, the prompt files under
 `bench/rubrics/claim_verifier/`, the rubric, every budget and `decision_repeats`, the
-scoring file (its risk level, thresholds, checker windows and held-out half) with the reply
-schemas, the tools' digest, and the identity the grounding checker reports. It also covers
-the code and constants the `claim_verifier` entry of `SPEC_JUDGES` in
-`bench/judge_configs.py` names: every function from filling the prompts and sending the
-requests (`bench/judges.py`'s request and the tool loop's) to reading the replies, running
-the cascade and labelling the answer, the result cut that makes the text an excerpt is
-checked against included, with the effort, the retry counts, the refusal rules and the
-patterns they read, and the grounding checker's calls with the page limit of a gold
-document read, the checker's timeout and the word pattern that picks a citation. The
-spec's `reach`, the two families `second_family` declares (only the preflight reads them)
-and where the files sit do not count. `bench/fixtures/judge_fingerprints.json` pins the
+scoring file (its risk level, thresholds, checker windows and held-out half, the defaults
+of what it leaves out included) with the reply schemas, the tools' digest, and the identity
+the grounding checker reports. It also covers the code and constants the `claim_verifier`
+entry of `SPEC_JUDGES` in `bench/judge_configs.py` names: every function from filling the
+prompts and sending the requests (`bench/judges.py`'s request and the tool loop's, with
+the text a call past the tool budget gets) to reading the replies, running the cascade and
+labelling the answer. Those include the cut of a tool result, whose text is what an excerpt
+is checked against; the effort, the retry counts, the refusal rules and the patterns they
+read; and the grounding checker's calls, with the page limit of a gold document read, the
+checker's timeout and the word pattern that picks a citation. The spec's `reach`, the two
+families `second_family` declares (only the preflight reads them) and where the files sit
+do not count. `bench/fixtures/judge_fingerprints.json` pins the
 example spec's fingerprint as `claim_verifier`; a run writes its own on every row.
 
 The gate prints each arm's mean answer length and cost, the judge's spend, its errors by

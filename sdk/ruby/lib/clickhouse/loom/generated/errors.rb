@@ -1150,7 +1150,7 @@ module ClickHouse
       CODE = "PUSH_UNVERIFIED"
     end
 
-    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
+    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`, empty when none was recorded.
     class QuestionAnswered < Error
       CODE = "QUESTION_ANSWERED"
     end
@@ -1615,7 +1615,7 @@ module ClickHouse
       CODE = "UNKNOWN_ARGUMENT"
     end
 
-    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
+    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status` named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
     class UnknownBranch < Error
       CODE = "UNKNOWN_BRANCH"
     end

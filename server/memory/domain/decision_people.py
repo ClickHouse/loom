@@ -32,6 +32,9 @@ PEOPLE_FIELDS: Final = ("decision_maker", "owner", "due")
 MINING_PROCESS: Final = EXTRACTOR_AGENT
 # The bases of a people field a source gave: quoted from it, or read from its own field.
 SOURCE_BASES: Final = ("stated", "field")
+# The bases of a people field no person confirmed: read from a source's own field, or sent
+# with no support.
+UNCONFIRMED_BASES: Final = ("field", "asserted")
 # The record keys of each people field: its value and the keys beside it.
 FIELD_KEYS: Final = {
     "decision_maker": ("decision_maker", "decision_maker_ref", "decision_maker_basis"),
@@ -196,14 +199,21 @@ def to_record(people: People) -> dict[str, Any]:
     return out
 
 
+def _fields_with(people: People, bases: Collection[str]) -> tuple[str, ...]:
+    """The people fields of `people` whose basis is one of `bases`, in field order."""
+    held = (people.decision_maker_basis, people.owner_basis, people.due_basis)
+    return tuple(f for f, basis in zip(PEOPLE_FIELDS, held, strict=True) if basis in bases)
+
+
 def sourced_fields(people: People) -> tuple[str, ...]:
     """The people fields of `people` a source gave (`SOURCE_BASES`), in field order."""
-    bases = {
-        "decision_maker": people.decision_maker_basis,
-        "owner": people.owner_basis,
-        "due": people.due_basis,
-    }
-    return tuple(f for f in PEOPLE_FIELDS if bases[f] in SOURCE_BASES)
+    return _fields_with(people, SOURCE_BASES)
+
+
+def unconfirmed(people: People) -> tuple[str, ...]:
+    """The people fields a person has yet to confirm (`UNCONFIRMED_BASES`). A `self` or
+    `reviewed` field is never one."""
+    return _fields_with(people, UNCONFIRMED_BASES)
 
 
 def _refs(people: People, fields: Collection[str]) -> list[PersonRef]:

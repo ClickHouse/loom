@@ -299,13 +299,24 @@ NOT_STORING: dict[str, str] = {
         "runs failed projections of stored rows again; what they write takes each row's "
         "label columns"
     ),
+    "org.apply_ontology": (
+        "stores an ontology file's terms in the org layer and its applied version, no "
+        "labelled table"
+    ),
     "org.domain.add": _ORG,
     "org.domain.remove": _ORG,
     "org.domain.verify": _ORG,
+    "org.export_ontology": _READS,
     "org.issuers.delete": _ORG,
     "org.issuers.set": _ORG,
     "org.list": _READS,
+    "org.list_ontology": _READS,
     "org.model_calls": _READS,
+    "org.plan_ontology": _READS,
+    "org.register_ontology": "stores an org layer's term in loom.namespace_ontology",
+    "org.set_inherited_ontology": (
+        "stores the org layer's choices over seed terms in loom.namespace_ontology"
+    ),
     "org.set_model_calls": _ORG,
     "org.sso.set": _ORG,
     "org.update": _ORG,
@@ -315,7 +326,7 @@ NOT_STORING: dict[str, str] = {
     "policy.set": "stores a history policy in loom.namespace_policies",
     "procedure.record_run": "records a procedure's run in loom.procedure_runs, unlabelled",
     "profile_schema.set": "stores a profile schema, no labelled table",
-    "question.ask": "stores a question as a task in loom.tasks, an unlabelled table",
+    "question.ask": "stores a question as a task in loom.tasks, under the line of its reads",
     "run.begin": "opens a run in the run tables, which hold no labelled row",
     "run.complete": "closes a run in the run tables",
     "run.grade": (
@@ -399,8 +410,9 @@ UNLABELLED: dict[str, str] = {
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
     "namespace.restore": (
-        "restores a snapshot's memories with the labels they were stored with, a labelled "
-        "row in the namespace's derived shadow; it adds no label of the restorer's reads"
+        "restores a snapshot's memories with the labels of the stored versions or seals "
+        "they match, a labelled row in the namespace's derived shadow; a row neither "
+        "verifies takes only the per-item labels of the restorer's reads"
     ),
     "observe.record": (
         "stores a tool call's input and output as an episodic memory in the namespace"
@@ -411,7 +423,10 @@ UNLABELLED: dict[str, str] = {
     "profile.append": "stores a profile section as a memory in the namespace",
     "profile.replace": "stores a profile section as a memory in the namespace",
     "profile.set": "stores a profile section as a memory in the namespace",
-    "question.answer": "stores the answer's decision record in the namespace",
+    "question.answer": (
+        "stores the answer's decision record in the namespace; an answer that carries items "
+        "stays on its question's line instead"
+    ),
     "requirement.record": "stores a requirement's record and memory in the namespace",
     "session.brief_save": "stores a session brief in the namespace",
     "skill.decide": "rewrites a skill with the decision note it sends, under its row's label",

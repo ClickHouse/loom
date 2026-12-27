@@ -128,6 +128,26 @@ def test_a_deprecated_field_is_left_out() -> None:
     assert list(fields) == sorted(fields)
 
 
+@pytest.mark.parametrize("contract", [1, 0])
+def test_a_deprecated_field_in_an_explicit_row_is_refused(
+    monkeypatch: pytest.MonkeyPatch, contract: int
+) -> None:
+    """Every SDK checks a field of an explicit row, with a contract or without, so a
+    deprecated one, which a server may name while it goes, is taken out of the row."""
+
+    class Going(SearchInput):
+        old_option: int | None = Field(default=None, deprecated="use snippet_chars")
+
+    op = dataclasses.replace(
+        OPERATIONS_BY_NAME["search.query"], input_model=Going, contract=contract
+    )
+    monkeypatch.setitem(OPERATIONS_BY_NAME, "search.query", op)
+    row = {**APPLIED_FIELDS["search.query"], "old_option": ""}
+    monkeypatch.setattr(server_table, "APPLIED_FIELDS", {**APPLIED_FIELDS, "search.query": row})
+    with pytest.raises(ValueError, match="APPLIED_FIELDS: search.query old_option is "):
+        applied_fields()
+
+
 def test_a_field_is_classified_by_the_name_a_call_sends() -> None:
     """A field aliased to a carried key is left out, and one whose attribute name is a
     carried key is kept under its alias: the check and the row both use the wire name."""

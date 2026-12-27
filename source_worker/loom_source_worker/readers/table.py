@@ -34,12 +34,12 @@ reads the copies (`access`) and how a row's document goes (`deletion_mode`). A
 `per_document` source is assigned mirrored, with a bound on a list's age no longer than
 the profile's `permission_lag_s`: its listing's revision carries the time each row's
 list was read, so a list read again is sent again, and a row whose list is older than
-the shorter of the two, or was never read, is sent to nobody. A `column` table retires
-a copy only for a row it marks deleted, or private while the profile does not allow
-private rows. A `snapshot` table also retires the copy of a row no longer in it, after a
-listing that one call read whole while the count of the scope's rows stayed the one it
-named: a row added or removed while it was read leaves the listing incomplete, and the
-next full listing tries again.
+the shorter of the two, or was never read, is sent to nobody, its body not read when the
+listing already showed it. A `column` table retires a copy only for a row it marks
+deleted, or private while the profile does not allow private rows. A `snapshot` table
+also retires the copy of a row no longer in it, after a listing that one call read whole
+while the count of the scope's rows stayed the one it named: a row added or removed
+while it was read leaves the listing incomplete, and the next full listing tries again.
 
 A row's `body_format`, when the profile maps one, says what its body is: `text`,
 `markdown` or `html`, which is sent as Markdown. A row that names any other format is
@@ -116,6 +116,7 @@ from ..sync_types import (
     ReaderError,
     SourceReader,
     SyncDocument,
+    Withheld,
 )
 from ..upstream_http import REQUEST_TIMEOUT_S, Address, Resolver, SiteTransport, loop_time
 from .grants import ENABLED_ROLES
@@ -125,11 +126,13 @@ from .table_contract import (
     OBJECT_COLUMNS,
     access_of,
     answered_ms,
+    content_revision,
     declared_refusal,
     iso_time,
     refusal_in,
     revision_with_access,
     row_mime,
+    withheld_at,
 )
 from .table_kit import (
     CLOCK_SKEW_S,
@@ -1282,6 +1285,11 @@ class TableReader:
         self._lag_s, self._wall = lag_s, wall
         # A per-document row's revision names when its list was read (`_listed_revision`).
         self.revision_carries_access = lag_s is not None
+        # The per-document rows this turn listed with no list, or one older than the lag,
+        # and why: nothing of such a row is sent, so its fetch reads no body. Its copy is
+        # never at the listed revision, so it is fetched on every turn until its list is
+        # read again within the lag.
+        self._withheld: dict[str, Withheld] = {}
         # Whether a row with a body format the contract does not name was logged.
         self._format_logged = False
         # Whether this reader's listing read a page: without one, nothing shows that
@@ -1501,6 +1509,8 @@ class TableReader:
                 when = answered_ms(row.get("date")) if "date" in row else at
                 items.append(Listed(key, revision, iso_time(when), "", ""))
                 places.append(last)
+                if self._lag_s is not None:
+                    self._withhold(key, answered_ms(row.get("acl_at")))
         ended = len(found) < self._config.page_rows
         if not ended and last == after:
             # A page of rows the cursor does not pass: the leg would not end.
@@ -1573,6 +1583,11 @@ class TableReader:
         )
         return False
 
+    def content_revision(self, revision: str) -> str:
+        """The part of a listed revision that names the row's content, without when a
+        per-document row's list was read (`sync_types.RevisionCarriesAccess`)."""
+        return revision if self._lag_s is None else content_revision(revision)
+
     def _listed_revision(self, row: dict[str, Any], at: int) -> str:
         """What names the row's content (`_revision`), with when a per-document row's
         list was read."""
@@ -1582,7 +1597,21 @@ class TableReader:
             return revision
         return revision_with_access(revision, answered_ms(row.get("acl_at")))
 
+    def _withhold(self, key: str, checked: int | None) -> None:
+        """Note the listed row `key` when its list, read at `checked`, keeps it from being
+        sent (`withheld_at`)."""
+        assert self._lag_s is not None  # only a per-document reader withholds
+        now_ms = int(self._wall() * 1000)
+        if (why := withheld_at(checked, now_ms=now_ms, lag_s=self._lag_s)) is not None:
+            self._withheld[key] = why
+        else:
+            self._withheld.pop(key, None)
+
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        if (withheld := self._withheld.get(document_id)) is not None:
+            # Its list was missing or too old at the listing: one read since changes the
+            # row's listed revision, so the next listing names it again.
+            raise ReaderError(withheld)
         values = {"id": document_id, **self._item}
         if self._objects is None:
             values["text_bytes"] = str(MAX_TEXT_BYTES)

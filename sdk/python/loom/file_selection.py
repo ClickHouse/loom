@@ -11,6 +11,8 @@ from pathlib import PurePosixPath
 from textwrap import dedent
 from typing import Any
 
+from loom.file_annotations import names_annotation
+from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
 
@@ -239,8 +241,41 @@ def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     return bool(left and right - left)
 
 
-def _incidental_file(query: str, stem: str) -> bool:
+_DESCRIBED = re.compile(
+    r"\s*(?:please\s+)?(?:find|locate|identify|show(?:\s+me)?|where\s+is)\s+"
+    r"(?:(?:the|an?)\s+)?([a-z-]+(?:\s+[a-z-]+)*?)\s+(?:that|which)\b",
+    re.I,
+)
+_WALK = re.compile(
+    r"(?:find|locate|identify|where is|which) (?:the |a )?"
+    r"((?:recursive|depth[ -]first) (?:walk|traversal|search)) (?:that |which )?"
+    r"(?:tracks|carries|passes|maintains|keeps track of) (?:the )?([a-z]+) ([a-z]+)"
+    r"(?: (?:to|in|for|when|even for) (?:a |the )?(?:nested )?([a-z]+) "
+    r"(?:is )?used as (?:a |the )?([a-z]+))?[.?]?",
+    re.ASCII | re.I,
+)
+
+
+def _mentions_stem(text: str, stem: str) -> bool:
+    key = _root(stem)
+    return any(
+        _root(word) == key or (len(stem) >= 4 and word.startswith(stem.lower()))
+        for word in re.findall("[a-z]{3,}", text.lower())
+    )
+
+
+def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = frozenset()) -> bool:
     """A name only in the target of a later action may identify the wrong file."""
+    # In "find the batch exporter that writes to the ledger", a file named
+    # ledger needs some declaration evidence for the exporter itself.
+    if description := _DESCRIBED.match(query) or _WALK.fullmatch(query):
+        subject = _parts(description[1])
+        if (
+            len(subject) >= 2
+            and subject.isdisjoint(names)
+            and not _mentions_stem(description[1], stem)
+        ):
+            return True
     first, *later = re.split(r"\b(?:and|or|then)\b", query, flags=re.I)
     if not later:
         return False
@@ -251,11 +286,7 @@ def _incidental_file(query: str, stem: str) -> bool:
         subjects.append(
             re.split(r"\b(?:in|into|to|for|from|on|with)\b", part, maxsplit=1, flags=re.I)[0]
         )
-    key = _root(stem)
-    return not any(
-        _root(word) == key or (len(stem) >= 4 and word.startswith(stem.lower()))
-        for word in re.findall("[a-z]{3,}", " ".join(subjects).lower())
-    )
+    return not _mentions_stem(" ".join(subjects), stem)
 
 
 def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
@@ -269,7 +300,7 @@ def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
         len(stem) >= 4 and any(word.startswith(stem.lower()) for word in words)
     ):
         return ()
-    if _incidental_file(query, stem):
+    if _incidental_file(query, stem, _parts(candidates[first].rsplit(".", 1)[-1])):
         return ()
     root = set(PurePosixPath(first).parent.parts)
     for other in candidates:
@@ -762,7 +793,47 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     return ()
 
 
-def _package_owner(
+def _answers_member(query: str, row: Mapping[str, Any]) -> bool:
+    """Only an exact, explicitly scoped question can rely on this single hit."""
+    name, implementation = definition_reference(query)
+    if name == query or (
+        "::" not in name and ("." not in name or (name.islower() and "()" not in query))
+    ):
+        return False
+    scoped = name if "::" in name else name.replace(".", "::")
+    symbol = row["symbol"]
+    if not ("::" + symbol).endswith("::" + scoped):
+        return False
+    if not implementation:
+        return True
+    # A signature on a type can have exactly the requested name. The exact
+    # implementation route answers only for a nested script function.
+    path = row["path"]
+    if (
+        row.get("tier") != "treesitter"
+        or symbol.count("::") < 2
+        or not script_source(path)
+        or symbol.partition("::")[0] != path.rsplit(".", 1)[0].replace("/", ".")
+    ):
+        return False
+    label, _, opening = row["body"].partition("\t")
+    # A clipped opening can end in a parameter list. A complete
+    # declaration must show a body.
+    complete = (
+        len(opening.removesuffix("\n").split("\n")) == row["end_line"] - row["start_line"] + 1
+    )
+    if complete and ("{" not in opening or "}" not in opening):
+        return False
+    leaf = re.escape(scoped.rsplit("::", 1)[-1])
+    return label == str(row["start_line"]) and bool(
+        re.match(
+            rf"^[ \t]*(?:async[ \t]+)?function(?:[ \t]+|[ \t]*\*[ \t]*){leaf}[ \t]*(?=[(<])",
+            opening,
+        )
+    )
+
+
+def _exact_owner(
     query: str, namespace: str, preview: Mapping[str, Any], files: dict[str, str]
 ) -> tuple[str, ...]:
     """One exact declaration in a complete preview can stand without a second lookup."""
@@ -773,16 +844,26 @@ def _package_owner(
         or preview.get("coverage")
         or preview.get("note")
         or preview.get("next_cursor")
+        or preview.get("has_more")
+        or preview.get("cut") is not None
+        or preview.get("ignored_args")
+        or preview.get("set_changed")
+        or preview.get("ambiguous")
+        or preview.get("resolved_by")
+        or preview.get("namespaces_unread_count")
+        or preview["as_of"]["commit"] == "0" * 40
         or preview.get("not_covered")
         or not isinstance(work, Mapping)
         or work.get("preview_omitted")
         or len(rows) != 1
         or rows[0].get("via") != "symbol"
         or rows[0].get("kind") != "symbol"
-        or rows[0]["symbol"] != query
     ):
         return ()
-    return tuple(files)
+    row = rows[0]
+    if _is_package_reference(query):
+        return tuple(files) if row["symbol"] == query else ()
+    return tuple(files) if _answers_member(query, row) else ()
 
 
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
@@ -794,11 +875,13 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         preview.get("route") == "symbol_exact"
         and query.isascii()
         and len(query) <= 256
-        and _is_package_reference(query)
+        and (_is_package_reference(query) or _DEFINITION_QUESTION.fullmatch(query))
     ):
-        return _package_owner(query, namespace, preview, files)
+        return _exact_owner(query, namespace, preview, files)
     rows = preview["results"]
     choices = _choices(query, rows, files)
+    if names_annotation(query, choices):
+        return ()
     if not query.isascii() or len(query) > 256:
         return choices
     if query.isidentifier():
@@ -819,7 +902,7 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         return ()
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices
-    return _locations(query, proposed or choices)
+    return () if names_annotation(query, proposed) else _locations(query, proposed or choices)
 
 
 def _first_file(

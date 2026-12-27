@@ -1,0 +1,241 @@
+"""Find returned mapping entries that a Python option copies unchanged."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections import Counter
+from collections.abc import Mapping
+from hashlib import sha256
+
+_SETTING = re.compile(r"\b(?i:with|when|for) +([a-z][a-z_]*) *= *([A-Z][A-Z_]+)\b")
+_ENTRY = r"(?:keys?|values?|items?|entries|entry)"
+_COPY = re.compile(
+    rf"where (?:is|are) (?:(?:an?|the) )?(?:(?:input|original) )?({_ENTRY}|it|they) "
+    r"(?:copied|passed through)(?: unchanged)? (?:in|to|into) (?:the )?(?:result|output)"
+    r"(?: (?:map|mapping|dictionary))?\??",
+    re.I,
+)
+
+
+_OBSERVATION = re.compile(
+    rf"(?:(?:an?|the|my) )?(?:(?:unknown|unrecognized|unexpected|extra|additional|original) )?"
+    rf"(?:input )?{_ENTRY}(?: in (?:my|the) input)? "
+    r"(?:appears?|arrives?|remains?|shows? up|turns? up|comes? through|is|are) unchanged"
+    r"(?: in (?:my|the|an?) (?:loaded |returned )?(?:mapping|data|object|result|output))?"
+)
+
+
+def _setting(name: str, value: str) -> bytes:
+    return sha256((name + "=" + value).encode()).digest()
+
+
+def copy_setting(query: str) -> bytes | None:
+    """A single assignment and a request about copying the entry to the result."""
+    if len(query) > 256 or query.count("=") != 1 or not query.isascii():
+        return None
+    match = _SETTING.search(query)
+    if not match or (match.start() and query[match.end() :] not in ("", "?")):
+        return None
+    prose = (query[: match.start()].rstrip(" ,") + query[match.end() :].lstrip(" ,")).strip()
+    parts = prose.split(". ")
+    action = _COPY.fullmatch(parts[-1])
+    if action is None:
+        return None
+    if len(parts) == 1:
+        if action[1].lower() in ("it", "they"):
+            return None
+    elif len(parts) != 2 or match.start() or not _OBSERVATION.fullmatch(parts[0]):
+        return None
+    return _setting(match[1], match[2])
+
+
+def _name(expr: ast.AST) -> str:
+    return expr.id if isinstance(expr, ast.Name) else ""
+
+
+def _assignment(stmt: ast.stmt) -> tuple[ast.expr, ast.expr] | None:
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+        return stmt.targets[0], stmt.value
+    return None
+
+
+def _copies(block: list[ast.stmt], value: ast.expr, result: str, key: str, args: set[str]) -> bool:
+    # Follow at most the preceding local binding in the same straight-line block.
+    if isinstance(value, ast.Name) and len(block) > 1:
+        prior = _assignment(block[-2])
+        if value.id in (key, result):
+            return False
+        if prior and _name(prior[0]) == value.id:
+            value = prior[1]
+    return (
+        isinstance(value, ast.Subscript)
+        and _name(value.value) in args
+        and _name(value.value) != result
+        and bool(key)
+        and _name(value.slice) == key
+    )
+
+
+def _guard(
+    branch: ast.If, block: list[ast.stmt], result: str, args: set[str]
+) -> tuple[str, str] | None:
+    test = branch.test
+    if not (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(branch.body) == 1
+    ):
+        return None
+    name, option = _name(test.left), _name(test.comparators[0])
+    if name.isupper():
+        name, option = option, name
+    write = _assignment(branch.body[0])
+    if name not in args or option in args or not option.isupper() or not write:
+        return None
+    dest, value = write
+    if not isinstance(dest, ast.Subscript) or _name(dest.value) != result:
+        return None
+    return (
+        (name, option) if _copies(block, value, result, _name(dest.slice), args - {name}) else None
+    )
+
+
+def _local_output(stmt: ast.stmt, result: str) -> bool:
+    target: ast.expr
+    if isinstance(stmt, ast.AnnAssign) and stmt.value:
+        target, value = stmt.target, stmt.value
+    elif assigned := _assignment(stmt):
+        target, value = assigned
+    else:
+        return False
+    return _name(target) == result and (
+        isinstance(value, ast.Dict)
+        and not value.keys
+        or isinstance(value, ast.Call)
+        and not value.args
+        and not value.keywords
+    )
+
+
+def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
+    if len(fn.body) < 2 or not isinstance(ret := fn.body[-1], ast.Return) or not ret.value:
+        return []
+    result = _name(ret.value)
+    if not result or not isinstance(fn.body[-2], (ast.If, ast.For)):
+        return []
+    args = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    # A local assignment can detach the condition or the input from its argument.
+    nodes = list(ast.walk(fn))
+    if any(
+        isinstance(
+            n,
+            (
+                ast.Global,
+                ast.Nonlocal,
+                ast.Import,
+                ast.ImportFrom,
+                ast.Match,
+                ast.ExceptHandler,
+                ast.NamedExpr,
+            ),
+        )
+        or (isinstance(n, ast.If) and isinstance(n.test, ast.Constant))
+        for n in nodes
+    ):
+        return []
+    uses = Counter(n.id for n in nodes if isinstance(n, ast.Name))
+    writes = Counter(
+        n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
+    )
+    # A nested definition binds its name without a Name(Store) node.
+    writes.update(
+        n.name
+        for n in nodes
+        if n is not fn and isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+    if (
+        writes[result] != 1
+        or result in args
+        or not any(_local_output(stmt, result) for stmt in fn.body[:-2])
+    ):
+        return []
+    args -= writes.keys()
+    if len(args) < 2:
+        return []
+    params = {n.arg for n in nodes if isinstance(n, ast.arg)}
+    keys = []
+    pending = [fn.body[:-1]]
+    while pending:
+        block = pending.pop()
+        if any(
+            isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break))
+            for stmt in block[:-1]
+        ):
+            continue
+        last = block[-1]
+        if isinstance(last, ast.If):
+            pair = _guard(last, block, result, args)
+            if pair and pair[1] not in params and not writes[pair[1]] and uses[pair[1]] == 1:
+                keys.append(_setting(*pair))
+            pending.append(last.body)
+            if last.orelse:
+                pending.append(last.orelse)
+        elif isinstance(last, ast.For) and not last.orelse:
+            pending.append(last.body)
+    return keys
+
+
+def _file_copies(source: str, names: set[str], tree: ast.Module | None) -> list[bytes] | None:
+    """A parse failure could hide a competing copy. Drop this shortcut for the listing."""
+    # Keep the filter necessary even for a multiline or parenthesized rival.
+    if "==" not in source or source.count("[") < 2 or "return" not in source:
+        return []
+    try:
+        if tree is None:
+            tree = ast.parse(source)
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return None
+    # Only module functions and direct methods qualify on their own. Other
+    # indexed definitions can still compete with an otherwise unique site.
+    direct = set(tree.body)
+    for cls in tree.body:
+        if isinstance(cls, ast.ClassDef):
+            direct.update(cls.body)
+    keys = []
+    pending: list[ast.AST] = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
+            found = _tail(node)
+            if node not in direct and found:
+                return None
+            keys.extend(found)
+        # Functions cannot be declared inside Python expressions.
+        pending.extend(n for n in ast.iter_child_nodes(node) if not isinstance(n, ast.expr))
+    return keys
+
+
+# Gate the whole pass, never a competing file. If one direct write looks plausible,
+# check every possible rival including parenthesized and multiline comparisons.
+_WRITE = re.compile(
+    r"(?:if|elif)[ \t]+(?:\([ \t]*)?"
+    r"(?:[a-z][a-z_]*[ \t]*==[ \t]*[A-Z][A-Z_]+|[A-Z][A-Z_]+[ \t]*==[ \t]*[a-z][a-z_]*)"
+    r"[ \t]*(?:\)[ \t]*)?:[ \t]*(?:\r?\n[ \t]*)?\w+[ \t]*\["
+)
+
+
+def returned_copies(
+    sources: Mapping[str, str], names: Mapping[str, set[str]], trees: Mapping[str, ast.Module]
+) -> dict[bytes, str]:
+    matches: dict[bytes, str] = {}
+    if not any(_WRITE.search(source) for source in sources.values()):
+        return matches
+    for path, source in sources.items():
+        keys = _file_copies(source, names[path], trees.get(path))
+        if keys is None:
+            return {}
+        for key in keys:
+            matches[key] = path if key not in matches else ""
+    return matches

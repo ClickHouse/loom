@@ -214,6 +214,148 @@ def test_package_read_never_replaces_a_requested_ranking(options: dict[str, Any]
     assert "lexical" in repo.calls and "vector" in repo.calls
 
 
+class _QuestionRepo(_Repo):
+    def __init__(self, *kinds: str) -> None:
+        super().__init__(files_mentioning=0)
+        self.kinds = kinds
+
+    async def symbols_by_name(self, org, ns, name, limit=10, *, path_prefix=""):
+        self.symbol_names.append(name)
+        self.calls.append("symbols")
+        return [
+            {
+                "symbol_id": f"def-{i}",
+                "path": f"src/lib{i}.ts",
+                "qualified_name": f"src.lib{i}::factory::readFrame",
+                "name": "factory::readFrame" if kind == "local_function" else "readFrame",
+                "kind": kind,
+                "start_line": 2,
+                "end_line": 6,
+                "signature": "(io)",
+                "tier": "treesitter",
+            }
+            for i, kind in enumerate(self.kinds)
+        ]
+
+
+@pytest.mark.parametrize(
+    ("query", "name", "kind"),
+    [
+        ("Where is factory.readFrame implemented?", "factory.readFrame", "local_function"),
+        (
+            "Show the implementation of `factory::readFrame()`.",
+            "factory::readFrame",
+            "local_function",
+        ),
+        ("Which file declares factory.readFrame?", "factory.readFrame", "function"),
+        (
+            "Where is src.lib0::factory::readFrame defined?",
+            "src.lib0::factory::readFrame",
+            "function",
+        ),
+    ],
+)
+def test_a_qualified_definition_question_can_end_after_one_read(
+    query: str, name: str, kind: str
+) -> None:
+    repo = _QuestionRepo(kind)
+    result = _search(repo, query, bodies="none")
+    assert repo.symbol_names == [name] and repo.calls == ["symbols"]
+    assert result.route == "symbol_exact" and not result.abstain
+    assert result.retrieval_work["embedding_calls"] == 0
+    assert [r.symbol for r in result.units] == ["src.lib0::factory::readFrame"]
+
+
+@pytest.mark.parametrize(
+    "kinds",
+    [
+        (),
+        ("local_function", "local_function"),
+        ("local_function", "function"),
+        ("function",),
+        ("interface",),
+        ("section",),
+    ],
+)
+def test_partial_implementation_evidence_keeps_the_original_search(kinds: tuple[str, ...]) -> None:
+    repo = _QuestionRepo(*kinds)
+    result = _search(repo, "Where is factory.readFrame implemented?", bodies="none", top_k=1)
+    assert repo.symbol_names == ["factory.readFrame"]
+    assert result.route.startswith("hybrid") and not result.constrained
+    assert "probe" not in repo.calls and "lexical" in repo.calls and "vector" in repo.calls
+    assert result.retrieval_work["embedding_calls"] == 1
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is readFrame implemented?",
+        "Which file defines app.py?",
+        "Where is factory.readFrame called?",
+        "Which file implements factory.readFrame and why?",
+        "Where is `factory.readFrame implemented?",
+        "Which file defines factory.readFrame except tests?",
+        "Which file defines factory.readFrame if decoded?",
+        "Where is factory.readFrame defined? Include tests.",
+    ],
+)
+def test_a_definition_hint_in_a_larger_request_does_not_start_an_exact_read(query: str) -> None:
+    repo = _QuestionRepo("local_function")
+    result = _search(repo, query, bodies="none")
+    assert not repo.symbol_names and result.route.startswith("hybrid")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"exclude_unit_ids": ["def-0"]},
+        {"page_offset": 1},
+        {"focus_paths": ["src/lib0.ts"]},
+        {"sort_by": "fan_in"},
+        {"kind_prior": "functions_first"},
+        {"extra_terms": ["decode"]},
+        {"report": "An exception in the parser"},
+        {"legs": "vector"},
+        {"allow_source_pick": True},
+        {"connectivity": "support"},
+        {"path_prefix": "lib/"},
+    ],
+)
+def test_a_definition_question_honors_search_options(options: dict[str, Any]) -> None:
+    repo = _QuestionRepo("local_function")
+    result = _search(repo, "Which file defines factory.readFrame?", bodies="none", **options)
+    assert not repo.symbol_names and result.route != "symbol_exact"
+
+
+@pytest.mark.parametrize("kind", ["type", "interface", "class", "struct", "enum"])
+def test_only_a_callable_can_answer_a_call_spelling(kind: str) -> None:
+    for token, exact in [("factory.readFrame()", False), ("factory.readFrame", True)]:
+        repo = _QuestionRepo(kind)
+        result = _search(repo, f"Which file declares {token}?", bodies="none")
+        assert (result.route == "symbol_exact") is exact
+
+
+def test_a_suffix_from_the_wrong_scope_does_not_end_a_question() -> None:
+    repo = _QuestionRepo("local_function")
+    result = _search(repo, "Where is socket.readFrame implemented?", bodies="none")
+    assert repo.symbol_names == ["socket.readFrame"]
+    assert "probe" not in repo.calls and result.route.startswith("hybrid")
+
+
+def test_a_quoted_method_is_not_a_scope() -> None:
+    class Literal(_QuestionRepo):
+        async def symbols_by_name(self, *args, **kwargs):
+            rows = await super().symbols_by_name(*args, **kwargs)
+            rows[0].update(
+                name="factory::readFrame", qualified_name="lib::Thing::factory::readFrame"
+            )
+            return rows
+
+    repo = Literal("function")
+    result = _search(repo, "Which file declares factory.readFrame?", bodies="none")
+    assert result.route.startswith("hybrid")
+
+
 def test_symbol_miss_with_a_mentioning_file_runs_the_hybrid_legs() -> None:
     repo = _Repo(files_mentioning=3)
     res = _search(repo, "_CITrendsService_GetFailingTests_Handler")

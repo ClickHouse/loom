@@ -28,13 +28,13 @@ import asyncio
 import json
 import math
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import pydantic
 import yaml
@@ -76,6 +76,7 @@ from server.identity.domain import (
     ontology_doc,
     ontology_layers,
     ontology_plan,
+    ontology_reach,
     ontology_starters,
     relations,
     type_tree,
@@ -83,8 +84,11 @@ from server.identity.domain import (
 from server.identity.domain.code_refs import split_stored
 from server.identity.domain.ontology_doc import DocumentInvalid, FileTerm, Key, TermEntry
 from server.identity.domain.ontology_layers import (
+    ORG_FIELD_REFUSED,
+    ORG_LAYER,
     RESERVED,
     SEED_BY_NAME,
+    Layer,
     Term,
     counts_live,
     is_hidden,
@@ -120,6 +124,7 @@ _RESOLVE_CONCURRENCY: Final = 4
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _REF_ROWS_CONCURRENCY: Final = 4
 _EVENT: Final = "namespace.apply_ontology"
+_ORG_EVENT: Final = "org.apply_ontology"
 # What an apply's record of its file version moves past the stored one.
 _MS: Final = timedelta(milliseconds=1)
 
@@ -159,6 +164,10 @@ _TEXT: Final = {
     "unreadable": (
         "Not applied: {namespace} stores {name} in a form this server cannot read; apply the "
         "file from a server that reads it."
+    ),
+    "not_inherited": (
+        "Not applied: {namespace} inherits no term {name} from the org; write it without "
+        "{layer}: org, as {namespace}'s own term."
     ),
     "kind_not_used": (
         "Not applied: {namespace} is a tracker namespace and reads relation verbs only; apply "
@@ -380,7 +389,13 @@ def _stored_status(entry: TermEntry | FileTerm) -> str:
     if isinstance(entry, TermEntry):
         return entry.stored_status()
     return TermEntry(
-        entry.kind, entry.name, entry.layer, "", entry.status, entry.memory_facts, {}
+        entry.kind,
+        entry.name,
+        entry.layer,
+        entry.layer_of,
+        entry.status,
+        entry.memory_facts,
+        entry.values,
     ).stored_status()
 
 
@@ -423,9 +438,14 @@ def file_entry(
         row = onto.stated_row(inp, _stored_status(term), [ids[t] for t in texts if t in ids])
     except ValidationError as e:
         raise term.fault(applied_text(e.message), e.extra.get("field") or None) from None
-    entry = ontology_doc.entry_of(row, row["code_refs"])
-    if entry is None:  # every value the model takes forms a row this build reads
-        raise term.fault("the term does not form a row this server reads")
+    if term.layer_of == "org":
+        # a row over an org term reads by the org's row, which the file does not hold
+        entry = ontology_doc.stated_entry(row, row["code_refs"], term.layer, term.status)
+    else:
+        read = ontology_doc.entry_of(row, row["code_refs"])
+        if read is None:  # every value the model takes forms a row this build reads
+            raise term.fault("the term does not form a row this server reads")
+        entry = read
     if term.layer == "follow" and entry.layer == "copy_of":
         raise term.fault(
             "follow: seed sets no relation field of its own; write copy_of: seed to keep a copy",
@@ -452,14 +472,14 @@ def _refusal(e: ValidationError, field: str = "") -> Refusal:
     )
 
 
-def _row_refusal(e: ValidationError, namespace: str) -> Refusal:
-    """A register check's refusal of a planned row. A row past the namespace's live terms
+def _row_refusal(e: ValidationError, scope: str) -> Refusal:
+    """A register check's refusal of a planned row. A row past the scope's live terms
     names the limit the rows before it reach, not the setting the register's text names:
     the CLI and the dashboard word that refusal from its count, which a row's refusal does
-    not carry, so they show this text as it is."""
+    not carry, so they show this text as it is. `scope` names the scope (`scope_words`)."""
     if e.extra.get("reason") != "ontology_entries_max":
         return _refusal(e)
-    text = _TEXT["entries_max_row"].format(namespace=namespace, limit=f"{e.extra['limit']:,}")
+    text = _TEXT["entries_max_row"].format(namespace=scope, limit=f"{e.extra['limit']:,}")
     return Refusal("ontology_entries_max", "", text)
 
 
@@ -516,7 +536,7 @@ class PlanView(onto.LayersView):
     def by_key(self) -> dict[Key, Term]:
         """The merged terms by key, in a map of the view's own that `put` writes each term
         into: what `terms` reads."""
-        return dict(ontology_layers.merge(self.rows).by_key)
+        return dict(self._merged().by_key)
 
     @cached_property
     def terms(self) -> ontology_layers.Terms:
@@ -528,8 +548,16 @@ class PlanView(onto.LayersView):
         )
         return ontology_layers.Terms(MappingProxyType(self.by_key), unreadable)
 
+    @cached_property
+    def own_words(self) -> ontology_layers.OwnWords:
+        """The spellings the namespace holds as its own, which shadow an inherited term's
+        (`ontology_layers.place`)."""
+        return ontology_layers.own_spellings(self.by_key.values())
+
     def put(self, row: dict[str, Any]) -> None:
         key = (row["kind"], row["name"])
+        # the terms first, before `rows` changes: over a base, `_merged` reads the rows
+        by_key, term = self.by_key, term_of(row, self.org.get(key))
         at = self.at.get(key)
         old = None if at is None else self.rows[at]
         if at is None:
@@ -540,25 +568,43 @@ class PlanView(onto.LayersView):
         if (live := self.__dict__.get("live")) is not None:
             was_live = old is not None and counts_live(old["status"])
             live[row["kind"]] += int(counts_live(row["status"])) - int(was_live)
-        types = self.__dict__.get("live_types") if row["kind"] == "entity_type" else None
-        if types is not None:
-            children = self.__dict__.get("type_children")
-            was, now = types.pop(row["name"], None), onto.live_type(row)
-            if was is not None and was.parent and children is not None:
-                children[was.parent].discard(was.name)
-            if now is not None:
-                types[now.name] = now
-                if children is not None and now.parent:
-                    children.setdefault(now.parent, set()).add(now.name)
-        for name in ("memory_fact_defs", "holders", "defs"):
+        for name in ("memory_fact_defs", "defs"):
             self.__dict__.pop(name, None)
-        if "by_key" not in self.__dict__:  # read from `rows` when first asked
+        if self.base is not None and self.base.org_base is not None:
+            # a namespace's spellings shadow the org's: the put moves what they take
+            placed = ontology_layers.place(
+                by_key, self.base.org_base, self.own_words, self._row, key, term
+            )
+        else:
+            # no org term to shadow: a scope with no org rows, or the org layer's own
+            assert not self.org  # a namespace's view over the org's rows has their base
+            placed, by_key[key] = [(key, by_key.get(key), term)], term
+            self.__dict__.pop("own_words", None)
+        for k, was, now in placed:
+            self._move_type(k, now)
+            self._move_words(k, now)
+            if k[0] == "relation_verb":
+                self._move_relation(k[1], was, now)
+
+    def _row(self, key: Key) -> dict[str, Any] | None:
+        """The scope's row of the key, none when it stores none."""
+        at = self.at.get(key)
+        return None if at is None else self.rows[at]
+
+    def _move_type(self, key: Key, term: Term) -> None:
+        """An entity type leaves the live types and the parent types' children, and enters
+        them again as the term now has it."""
+        types = self.__dict__.get("live_types") if key[0] == "entity_type" else None
+        if types is None:
             return
-        was, term = self.by_key.get(key), term_of(row)
-        self.by_key[key] = term
-        self._move_words(key, term)
-        if row["kind"] == "relation_verb":
-            self._move_relation(row["name"], was, term)
+        children = self.__dict__.get("type_children")
+        gone, now = types.pop(key[1], None), onto.term_type(term)
+        if gone is not None and gone.parent and children is not None:
+            children[gone.parent].discard(gone.name)
+        if now is not None:
+            types[now.name] = now
+            if children is not None and now.parent:
+                children.setdefault(now.parent, set()).add(now.name)
 
     def _move_words(self, key: Key, term: Term) -> None:
         """The term's old words leave the word index and its new ones enter it."""
@@ -612,10 +658,19 @@ class _Write:
     refs: onto.Refs
 
 
+class _Rows(NamedTuple):
+    """The scope's rows, and the org layer's by key where the scope inherits them
+    (`namespace_ontology.scope_rows`)."""
+
+    own: list[dict[str, Any]]
+    org: dict[Key, Mapping[str, Any]]
+
+
 @dataclass(frozen=True, slots=True)
 class _Plan:
     rows: list[Planned]
     stored: dict[Key, dict[str, Any]]
+    org: Mapping[Key, Mapping[str, Any]]
     writes: list[_Write]
     refs: onto.RefView
     shown: dict[str, str]  # id form → display form of every ref the plan names
@@ -642,9 +697,9 @@ class _Read:
     forms: dict[str, str] = field(default_factory=dict)
     # the repositories a ref that names none is read in (`code_refs.ref_defaults`)
     defaults: list[Repository] = field(default_factory=list)
-    # the namespace's rows, read for the refs it already stores; None when neither the
-    # file nor its base names a code ref
-    rows: list[dict[str, Any]] | None = None
+    # the namespace's rows and the org layer's, read for the refs it already stores; None
+    # when neither the file nor its base names a code ref
+    rows: _Rows | None = None
 
 
 @dataclass(slots=True)
@@ -723,6 +778,8 @@ async def _read(input: OntologyFileInput) -> _Read:
     assert input.document is not None  # `_check_input`: a document or a starter
     file = await parse(input.document, input.format)
     _check_ref_counts(file)
+    if input.namespace == ORG_LAYER:
+        _refuse_org_fields(file)
     base = None
     if input.base is not None:
         base = await parse(input.base, input.format, base=True)
@@ -735,10 +792,11 @@ async def _read(input: OntologyFileInput) -> _Read:
     if not texts:
         return read
     rows = await _rows(input.org, input.namespace)
-    view = await onto.ref_view(input.org, [r for row in rows for r in row.get("code_refs") or ()])
+    refs = [r for row in rows.own for r in row.get("code_refs") or ()]
+    view = await onto.ref_view(input.org, refs)
     defaults = await code_refs.ref_defaults(input.org, input.namespace, texts)
     read = replace(read, rows=rows, defaults=defaults)
-    return await _resolve_unknown(input, read, _display_ids(rows, view))
+    return await _resolve_unknown(input, read, _display_ids(rows.own, view))
 
 
 def _projects(fields: Mapping[str, Any]) -> bool:
@@ -755,6 +813,21 @@ def _check_ref_counts(doc: ontology_doc.ParsedDocument, *, base: bool = False) -
         if isinstance(refs, list) and len(refs) > CODE_REFS_MAX:
             text = f"code_refs lists {len(refs)} refs; a term holds at most {CODE_REFS_MAX}"
             raise invalid(term.fault(text, "code_refs"), base=base)
+
+
+def _refuse_org_fields(doc: ontology_doc.ParsedDocument) -> None:
+    """422 `org_field_not_allowed` at the first org term that sets code refs or an entity
+    spec, at its line."""
+    for term in doc.terms.values():
+        for key, text in ORG_FIELD_REFUSED.items():
+            if term.values.get(key):
+                e = term.fault(text.format(name=term.name), key)
+                raise ValidationError(
+                    f"Not applied: {e.place}: {e.text}",
+                    reason="org_field_not_allowed",
+                    field=key,
+                    line=e.line or None,
+                )
 
 
 def _ref_texts(doc: ontology_doc.ParsedDocument | None) -> dict[Key, list[str]]:
@@ -816,15 +889,16 @@ def _check_refs_terms(input: OntologyFileInput, n: int) -> None:
     limit = settings.namespace_ontology_entries_max
     if n <= limit:
         return
-    text = _TEXT["refs_terms_max"].format(n=f"{n:,}", namespace=input.namespace, limit=f"{limit:,}")
+    scope = onto.scope_words(input.org, input.namespace)
+    text = _TEXT["refs_terms_max"].format(n=f"{n:,}", namespace=scope, limit=f"{limit:,}")
     raise ValidationError(
         text, reason="ontology_entries_max", field="code_refs", count=n, limit=limit
     )
 
 
-async def _rows(org: str, namespace: str) -> list[dict[str, Any]]:
+async def _rows(org: str, namespace: str) -> _Rows:
     with sequential_reads(), query_step_tag("ontology.layers"):
-        return await store.read_entries(org, namespace, kind=None, status=None)
+        return _Rows(*await onto.scope_rows(org, namespace))
 
 
 def _display_ids(rows: Iterable[Mapping[str, Any]], view: onto.RefView) -> dict[str, str]:
@@ -851,8 +925,8 @@ async def _plan(
     ref removed since `read` ran) is resolved here."""
     org, ns = input.org, input.namespace
     rows = read.rows if read.rows is not None and not fresh else await _rows(org, ns)
-    view = await onto.ref_view(org, [r for row in rows for r in row.get("code_refs") or ()])
-    known = _display_ids(rows, view)
+    view = await onto.ref_view(org, [r for row in rows.own for r in row.get("code_refs") or ()])
+    known = _display_ids(rows.own, view)
     read = await _resolve_unknown(input, read, known)
     stored_ids = set(known.values())
     written = {t for texts in _ref_texts(read.file).values() for t in texts}
@@ -869,10 +943,11 @@ async def _plan(
     stored: dict[Key, dict[str, Any]] = {}
     loom: dict[Key, TermEntry] = {}
     unreadable: set[Key] = set()
-    for row in rows:
+    for row in rows.own:
         key = (str(row["kind"]), str(row["name"]))
         stored[key] = row
-        entry = ontology_doc.entry_of(row, onto.shown_refs(row.get("code_refs") or (), view)[1])
+        readable = onto.shown_refs(row.get("code_refs") or (), view)[1]
+        entry = ontology_doc.entry_of(row, readable, rows.org.get(key))
         if entry is None:
             unreadable.add(key)
         else:
@@ -897,17 +972,17 @@ async def _plan(
     )
     planned = ontology_plan.plan(base, loom, file, opts)
     planned = _created_status(planned, input.status, loom)
-    refused = {**read.refused, **await _refusals(input, read, planned, unreadable)}
+    refused = {**read.refused, **await _refusals(input, read, planned, unreadable, rows.org)}
     planned = [
         _refused(p, refused[p.key]) if p.key in refused and p.action != "untouched" else p
         for p in planned
     ]
     planned = ontology_plan.apply_expect(planned, expect)
-    terms = ontology_layers.merge(rows)
+    terms = ontology_layers.merge(rows.own, rows.org)
     types_accepted = sum(1 for _ in terms.accepted("entity_type"))
     bindings = _Bindings(org, ns, claim)
     writes, planned = await _checked(input, planned, rows, stored, view, read, actor, bindings)
-    return _Plan(planned, stored, writes, view, shown, types_accepted, mismatch, opts)
+    return _Plan(planned, stored, rows.org, writes, view, shown, types_accepted, mismatch, opts)
 
 
 def _entry(
@@ -942,6 +1017,10 @@ def _created_status(
     return out
 
 
+def _inherited(org_row: Mapping[str, Any] | None) -> bool:
+    return org_row is not None and onto.inherited_org_term(org_row)
+
+
 def _refused(p: Planned, why: Refusal) -> Planned:
     return replace(p, action="refused", refusal=why, result=p.result or p.file)
 
@@ -951,19 +1030,27 @@ async def _refusals(
     read: _Read,
     planned: Sequence[Planned],
     unreadable: set[Key],
+    org_rows: Mapping[Key, Mapping[str, Any]],
 ) -> dict[Key, Refusal]:
     """The terms a plan refuses before any check of their rows: memory-facts use stated on
-    an own term, a row this build cannot read, and in a tracker namespace any entity type
-    or attribute it would change."""
+    an own term, a follow, copy or hide of an org term the scope does not inherit (none,
+    retired, or a scope that inherits no org layer) that the plan writes, a row this build
+    cannot read, and in a tracker namespace any entity type or attribute it would change."""
     org, ns = input.org, input.namespace
+    scope = onto.scope_words(org, ns)
     out: dict[Key, Refusal] = {}
+    writing = {p.key for p in planned if p.action not in ontology_plan.UNWRITTEN}
     for key, term in read.file.terms.items():
         if term.layer == "own" and term.memory_facts is not None:
-            text = _TEXT["memory_facts_seed_only"].format(name=term.name, namespace=ns)
+            text = _TEXT["memory_facts_seed_only"].format(name=term.name, namespace=scope)
             out[key] = Refusal("memory_facts_seed_only", "memory_facts", text)
+        org_row = org_rows.get(key)
+        if term.layer_of == "org" and key in writing and not _inherited(org_row):
+            text = _TEXT["not_inherited"].format(layer=term.layer, namespace=scope, name=term.name)
+            out[key] = Refusal("not_inherited", term.layer, text)
     for key in unreadable & set(read.file.terms):
         out[key] = Refusal(
-            "unreadable", "name", _TEXT["unreadable"].format(name=key[1], namespace=ns)
+            "unreadable", "name", _TEXT["unreadable"].format(name=key[1], namespace=scope)
         )
     changing = [
         p
@@ -980,7 +1067,7 @@ async def _refusals(
 async def _checked(
     input: OntologyFileInput,
     planned: list[Planned],
-    rows: list[dict[str, Any]],
+    rows: _Rows,
     stored: Mapping[Key, dict[str, Any]],
     view: onto.RefView,
     read: _Read,
@@ -994,7 +1081,11 @@ async def _checked(
     added = frozenset(
         p.key[1] for p in planned if p.key[0] == "entity_type" and p.action == "add" and p.writes
     )
-    working = PlanView([dict(r) for r in rows], types_added=added)
+    layer: Layer = "org" if input.namespace == ORG_LAYER else "namespace"
+    base = await onto.base_of(input.org, rows.own, rows.org, layer=layer)
+    working = PlanView(
+        [dict(r) for r in rows.own], types_added=added, org=rows.org, layer=layer, base=base
+    )
     label = _source_label(input)
     writes: list[_Write] = []
     refused: dict[Key, Refusal] = {}
@@ -1008,7 +1099,7 @@ async def _checked(
         try:
             write = await _write(input, p, held, working, view, read, actor, label, bindings)
         except ValidationError as e:
-            refused[p.key] = _row_refusal(e, input.namespace)
+            refused[p.key] = _row_refusal(e, onto.scope_words(input.org, input.namespace))
             continue
         working.put(write.row)
         writes.append(write)
@@ -1054,6 +1145,15 @@ async def _write(
         )
         raise ValidationError(text, reason="code_refs_max", field="code_refs")
     values = {k: v for k, v in result.fields.items() if k != "code_refs"}
+    # under the org layer, above which is only the seed's default, a follow is `unused`
+    status = ontology_layers.at_layer(result.stored_status(), working.layer)
+    # the org's row of an org term the row follows, hidden or not; a copy stores its own
+    # fields, as an own term does
+    followed = None
+    if result.layer_of == "org" and status in ("follows", "tombstoned_follows"):
+        followed = working.org_row(*p.key)
+    if followed is not None:
+        values = _followed(followed, values)
     try:
         inp = register_input(org, ns, result, values, None)
     except pydantic.ValidationError as e:
@@ -1062,7 +1162,12 @@ async def _write(
         text = f"Not applied: {p.key[1]}'s {field} is one a register refuses: {first['msg']}."
         raise ValidationError(text, reason="field_invalid", field=field) from None
     declared = read.declared or {}
-    row = onto.checked_row(inp, result.stored_status(), stored, working, final, actor, declared)
+    if followed is not None:
+        row = onto.checked_follow_row(
+            inp, status, stored, working, followed, final, actor, declared
+        )
+    else:
+        row = onto.checked_row(inp, status, stored, working, final, actor, declared)
     row["source"] = str((stored or {}).get("source") or "") if label is None else label
     _check_seed_move(input, p, stored, row, working)
     # checked last, as a register checks it
@@ -1075,6 +1180,14 @@ async def _write(
         if t in read.resolved and read.resolved[t].stored in final
     ]
     return _Write(p, stored, row, onto.Refs(final, view, resolved))
+
+
+def _followed(org_row: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """A follow's `values` as the namespace reads the term: the org's fields, with the
+    follow's own (an entity spec) and its aliases after the org's."""
+    shared = ontology_doc.entry_fields(org_row)
+    aliases = list(dict.fromkeys([*shared.get("aliases", ()), *values.get("aliases", ())]))
+    return {**shared, **values, "aliases": aliases}
 
 
 def _check_seed_move(
@@ -1092,7 +1205,8 @@ def _check_seed_move(
         return
     was_hidden = stored is not None and is_hidden(str(stored["status"]))
     if is_hidden(str(row["status"])) and not was_hidden and relations.is_reserved(name):
-        text = _TEXT["relation_reserved"].format(name=name, namespace=input.namespace)
+        scope = onto.scope_words(input.org, input.namespace)
+        text = _TEXT["relation_reserved"].format(name=name, namespace=scope)
         raise ValidationError(text, reason="relation_reserved", field="hide")
     before = working.terms.get(kind, name)
     after = term_of(row)
@@ -1139,7 +1253,8 @@ async def _counts(input: OntologyFileInput, rows: Sequence[Planned]) -> dict[str
             input.org, input.namespace, scope=request_scope(), forms=forms
         )
     except Exception as e:  # noqa: BLE001 — a count never blocks a plan
-        degradations.partial("namespace.plan_ontology", "verb_counts_unread", error_summary(e))
+        op = onto.scope_op(input.namespace, "plan_ontology")
+        degradations.partial(op, "verb_counts_unread", error_summary(e))
         return None
 
 
@@ -1149,7 +1264,8 @@ def _shown(field: str, value: Any, shown: Mapping[str, str]) -> Any:
     return value
 
 
-def _row_out(p: Planned, plan: _Plan, namespace: str, counts: Mapping[str, int] | None) -> PlanRow:
+def _row_out(p: Planned, plan: _Plan, scope: str, counts: Mapping[str, int] | None) -> PlanRow:
+    """The wire row of `p`, its consequence naming the scope as `scope` (`scope_words`)."""
     stored = plan.stored.get(p.key) or {}
     layer_move: LayerMove | None = None
     if p.action in ("follow", "hide", "show"):
@@ -1160,7 +1276,7 @@ def _row_out(p: Planned, plan: _Plan, namespace: str, counts: Mapping[str, int] 
     layer = p.result or p.loom or p.file
     inherited = None
     if layer is not None and layer.layer in ("follow", "copy_of"):
-        inherited = ontology_layers.inherited_fields(*p.key)
+        inherited = ontology_layers.inherited_fields(*p.key, plan.org.get(p.key))
     fields = [
         PlanField(
             field=f.field,
@@ -1185,7 +1301,7 @@ def _row_out(p: Planned, plan: _Plan, namespace: str, counts: Mapping[str, int] 
         fields=fields,
         consequence=ontology_consequences.consequence(
             p,
-            namespace,
+            scope,
             counts=counts,
             create_only=plan.opts.mode == "create_only",
             keep_loom=p.key in plan.opts.keep_loom,
@@ -1201,12 +1317,14 @@ def _row_out(p: Planned, plan: _Plan, namespace: str, counts: Mapping[str, int] 
 def _answer(
     input: OntologyFileInput, plan: _Plan, counts: Mapping[str, int] | None
 ) -> dict[str, Any]:
-    rows = [_row_out(p, plan, input.namespace, counts) for p in plan.rows]
+    scope = onto.scope_words(input.org, input.namespace)
+    rows = [_row_out(p, plan, scope, counts) for p in plan.rows]
     adds_type = any(
         r.type_delta == 1 for r in rows if r.action not in ("refused", "untouched", "same", "kept")
     )
     first_types = None
-    if plan.types_accepted == 0 and adds_type:
+    # an org plan's reach says where a type is a namespace's first (`first_type_in`)
+    if plan.types_accepted == 0 and adds_type and input.namespace != ORG_LAYER:
         first_types = _TEXT["first_types"].format(namespace=input.namespace)
     return {
         "org": input.org,
@@ -1231,7 +1349,9 @@ async def _last_applied(org: str, namespace: str, source: str | None) -> Applied
     when the read fails, which the answer notes (`files_unread`)."""
     if source is None:
         return None
-    files = await onto.listed_files(org, namespace, source, "namespace.plan_ontology")
+    files = await onto.listed_files(
+        org, namespace, source, onto.scope_op(namespace, "plan_ontology")
+    )
     return files[0][0] if files and files[0] else None
 
 
@@ -1248,19 +1368,76 @@ def _actor() -> str:
 async def handle_namespace_plan_ontology(
     input: NamespacePlanOntologyInput,
 ) -> NamespacePlanOntologyOutput:
+    onto.refuse_org_layer(input.namespace)
+    return (await plan_with_candidates(input))[0]
+
+
+async def plan_with_candidates(
+    input: NamespacePlanOntologyInput,
+) -> tuple[NamespacePlanOntologyOutput, dict[Key, ontology_reach.Candidate]]:
+    """The plan of `input`, and each row's term once applied as an org plan's reach reads
+    it (`_candidates`)."""
     input = _check_input(input)
     read = await _read(input)
-    plan, last = await asyncio.gather(
+    planned, last = await asyncio.gather(
         _plan(input, read, _actor()),
         _last_applied(input.org, input.namespace, input.source),
     )
-    answer = _answer(input, plan, await _counts(input, plan.rows))
-    return NamespacePlanOntologyOutput(**answer, last_applied=last)
+    answer = _answer(input, planned, await _counts(input, planned.rows))
+    return NamespacePlanOntologyOutput(**answer, last_applied=last), _candidates(planned)
+
+
+def _candidates(plan: _Plan) -> dict[Key, ontology_reach.Candidate]:
+    """Each row's term as it stands once applied (a conflict as the file's, a row that
+    stores nothing as it is now): its name, aliases and inverse, which a namespace term
+    may shadow, whether it is accepted and has usage notes, which agents are told, and
+    whether extraction offers it; a follow's with the inherited term's shared fields,
+    which its own row does not store. The reach sets the change each row makes
+    (`org_ontology._plan_reach`)."""
+    out: dict[Key, ontology_reach.Candidate] = {}
+    for p in plan.rows:
+        term = p.result or p.loom or p.file
+        if term is None:
+            continue
+        fields = term.fields
+        if term.layer == "follow":
+            shared = ontology_layers.inherited_fields(*p.key, plan.org.get(p.key)) or {}
+            aliases = [*shared.get("aliases", ()), *fields.get("aliases", ())]
+            fields = {**shared, **fields, "aliases": aliases}
+        kind, name = p.key
+        out[p.key] = ontology_reach.Candidate(
+            kind,
+            name,
+            "change",
+            spellings=ontology_reach.spellings(name, fields),
+            accepted=term.status == "accepted",
+            usage_notes=bool(fields.get("usage_notes")),
+            offered=ontology_reach.offers(kind, name, fields, term.memory_facts),
+        )
+    return out
 
 
 async def handle_namespace_apply_ontology(
     input: NamespaceApplyOntologyInput,
 ) -> NamespaceApplyOntologyOutput:
+    onto.refuse_org_layer(input.namespace)
+    return await apply(input)
+
+
+# Awaited by an org apply before it writes: the plan's answer and its rows' terms once
+# applied (`_candidates`).
+BeforeWrite = Callable[[Mapping[str, Any], Mapping[Key, ontology_reach.Candidate]], Awaitable[None]]
+
+
+async def apply(
+    input: NamespaceApplyOntologyInput,
+    *,
+    before_write: BeforeWrite | None = None,
+) -> NamespaceApplyOntologyOutput:
+    """The apply of `input`; `before_write` is awaited with the plan's answer and its rows'
+    terms once applied under the scope's claim, once nothing refuses it and before any row
+    is stored, so an org apply reads where it reaches before it changes that (a failure
+    there writes nothing)."""
     input = _check_input(input)
     # Every row stores `source` and `parent_type`: an older build's write would drop them.
     await machines.require_fleet(get_client(), type_tree.ONTOLOGY_TYPES_MIGRATION)
@@ -1276,6 +1453,8 @@ async def handle_namespace_apply_ontology(
             plan = await _plan(input, read, actor, expect=expect, fresh=True, claim=claim)
             _refuse_unresolved(input, plan)
             await _gates(plan.writes)
+            if before_write is not None:
+                await before_write(_answer(input, plan, None), _candidates(plan))
             written = [
                 w for w in plan.writes if w.stored is None or not onto.same_row(w.stored, w.row)
             ]
@@ -1283,10 +1462,12 @@ async def handle_namespace_apply_ontology(
                 await store.insert_entries([w.row for w in written])
                 onto.forget_rows(input.org, input.namespace, [w.row for w in written])
                 metrics.record_ontology_apply_terms_written(len(written))
+        org_layer = input.namespace == ORG_LAYER
+        # the org layer's terms are filed as the org ops' rows are: under no namespace
         await audit.emit_many(
-            _EVENT,
+            _ORG_EVENT if org_layer else _EVENT,
             org=input.org,
-            namespace=input.namespace,
+            namespace="-" if org_layer else input.namespace,
             actor=actor,
             subjects=[_term_subject(input, w) for w in written],
         )
@@ -1347,7 +1528,8 @@ def _refuse_unresolved(input: NamespaceApplyOntologyInput, plan: _Plan) -> None:
         said.append(f"{len(refused)} refused")
     if conflicts:
         said.append(_counted(len(conflicts), "conflict unresolved", "conflicts unresolved"))
-    rows = [_row_out(p, plan, input.namespace, None) for p in [*conflicts, *refused]]
+    scope = onto.scope_words(input.org, input.namespace)
+    rows = [_row_out(p, plan, scope, None) for p in [*conflicts, *refused]]
     raise ValidationError(
         _TEXT["plan_refused"].format(said=", ".join(said)),
         reason="plan_refused",
@@ -1360,11 +1542,21 @@ def _counted(n: int, one: str, many: str) -> str:
 
 
 async def _gates(writes: Sequence[_Write]) -> None:
-    """The fleet gates of what the rows store: a reserved status, and code refs."""
+    """The fleet gates of what the rows store: a reserved status, a row of the org layer or
+    a follow of an org term, and code refs."""
     if any(w.row["status"] in RESERVED for w in writes):
         await onto.require_layer_fleet()
+    if any(w.row["namespace"] == ORG_LAYER or _follows_org(w.row) for w in writes):
+        await onto.require_org_fleet()
     if any(set(w.row["code_refs"]) != set((w.stored or {}).get("code_refs") or ()) for w in writes):
         await code_refs.require_code_refs_writable()
+
+
+def _follows_org(row: Mapping[str, Any]) -> bool:
+    """Whether a row follows an org term, hidden or not: a status an older build, which
+    never reads the org layer, would read as a term the namespace does not hold."""
+    follows = row["status"] in ("follows", "tombstoned_follows")
+    return follows and not onto.seed_name(str(row["kind"]), str(row["name"]))
 
 
 async def _record(
@@ -1444,7 +1636,7 @@ def term_audit_subject(
         "action": action,
         "status_before": before,
         "status_after": after,
-        "layer": "namespace",
+        "layer": "org" if input.namespace == ORG_LAYER else "namespace",
         "source_class": _source_class(input),
         "commit": input.commit or "",
         "starter": input.starter or "",

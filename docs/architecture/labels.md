@@ -1430,13 +1430,14 @@ for every live build to store labelled rows, and a removal for every build to ap
 (503 `rollout_incomplete`). Once the rows are in, the live version of each restored key
 under the other name (the shadow for a row restored into the target, the target for one
 restored into the shadow) is tombstoned (`snapshot_rows.supersede_other_names`), so the
-key has one current version. A restored row keeps the payload's label: the restore adds
-no entry of what its caller read, and writes no incarnation. The payload of a build that
-does not run migration 420 has no label fields, and its rows restore plain. Such a build
-ignores the label fields and restores every row into the target unlabelled. So a snapshot
-holds labelled rows only once every live build runs the migration, and one taken since is
-restored only by a build that runs it, after a rollback too: no check sees a payload its
-client keeps ([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
+key has one current version. The restore writes no incarnation. The payload of a build
+that does not run migration 420 has no label fields: a row of it takes the label of the
+stored version it matches, and any other row is written as the caller's content, as for
+any row no version or seal verifies (below). Such a build ignores the label fields and
+restores every row into the target unlabelled. So a snapshot holds labelled rows only once
+every live build runs the migration, and one taken since is restored only by a build that
+runs it, after a rollback too: no check sees a payload its client keeps
+([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
 
 `loom instance export` exports the memories of each namespace and of its shadow, and in
 its `labels` section each namespace their entries and removals name, with its incarnation
@@ -1467,11 +1468,57 @@ destination user the plan maps the person to, and keeps the bot's form only wher
 maps the bot too; a row whose label names a person the plan drops or never planned is left
 behind (`memories_of_dropped_users`), as that person's own rows are.
 
-Neither carries a row whose label carries [per-item entries](#per-item-entries): a payload
-and a bundle carry a label as its entries alone, and the restore or import would serve the
-row by them. A snapshot reads its rows under `per_item_ceiling(Rows.NONE)`, and
-`loom instance export` leaves behind every shadow row whose label set it did not read,
-before the rows, as one that carries no items (`memories_with_items` in the manifest).
+`loom instance export` carries no row whose label carries [per-item
+entries](#per-item-entries): a bundle carries a label as its entries alone, and the import
+would serve the row by them. It leaves behind every shadow row whose label set it did not
+read, before the rows, as one that carries no items (`memories_with_items` in the
+manifest).
+
+A namespace snapshot is a bulk read (`per_item_scope`). It reads the namespace under the
+caller's own item check with no collection limit, and holds apart, in `labelled_memories`,
+each per-item row (one whose label set carries items, or whose label holds a person's kept
+entry) that the request's scope serves: by default the caller's own (its writer actor
+wrote it), with `include_per_item: true` every one read, less another writer's row that
+carries an item of a collection whose `bulk_per_item` refuses the caller, and with `false`
+none (`snapshot_rows.read_namespace`). Each such row carries its items. Every row read and
+not served is counted in the answer's `applied` entry, and `kept_left_out` counts the
+shadow's live kept rows the payload does not hold. The snapshot leaves rows out after a
+read with no clamp, rather than passing the scope's `rows` as the read's `per_item` mode,
+because it counts each row it leaves out, and a read in that mode never sees them. The
+item memo of a request is keyed by the per-item scope a check runs under
+(`namespace_labels.item_view`), so the snapshot's unclamped read neither takes nor leaves
+an answer for the request's own reads. The audit tail drops the `knowledge:` references of
+the subjects it serves (`audit_label.without_items`).
+
+Each payload row carries `seal`, an HMAC under a key derived from the deployment's
+sealing root (`secrets_at_rest.mac`), over the row as served, less `seal` and the version
+number, with the payload's org and source namespace (`snapshot_rows.seal_text`).
+`version_text` carries the version exactly, since a JavaScript client rounds a number
+above 2^53. A deployment with no sealing root seals nothing. A restore decides each row's
+label before its first write (`snapshot_rows.restore_plan`):
+
+1. A row whose memory id, version and text match a stored version of the org, in a
+   namespace or shadow whose target the caller administers, takes that version's entries,
+   removals, label set's items and item set id (`store.find_history_targets`). A row with
+   no `version_text`, from a payload an earlier build took and a JavaScript client may
+   have saved with each version rounded to a double, matches the stored version of its
+   text nearest the number it sends, within two units in the last place of that double
+   (`snapshot_rows._version_span`). A grant that cannot be read answers 503.
+2. Otherwise a row whose seal verifies under the current or previous root takes its own
+   entries and items, its item set stored before its label set.
+3. Any other row is written as the caller's content, under `labels.one_call`: its
+   namespace entries and removals, its items dropped, joined with the label the caller's
+   reads give a write of content into the target that declares nothing, as an ingest
+   write's implicit `labels: []` (`labels.restore_reads`), and settled by the caller's
+   per-item reads as a write's label is (`labels.restored_label`). A person entry of the
+   caller's own, plain or kept, stays and files the row under that person. A row with a
+   person entry that names anyone else (`labels.held_by_writer`) is not written, since it
+   would be stored in that person's scope. A kept or labelled row is tagged
+   `restored:<snapshot_id>`.
+
+`namespace.rollback` plans and applies the namespace and its shadow, each by its own
+history and within one `max_keys` bound, so a reinstated version carries the label it was
+stored with and nothing of the caller's reads.
 
 ## Storing a labelled write
 
@@ -2255,8 +2302,9 @@ is whole while its items still give its id at the generation it was stored under
 (`labels.whole_item_sets`): a set that an erasure of a mirror emptied or cut short, or
 that holds the retired row a whole purge adds, lost items, and no set holds them beside
 the write's, so the write is refused 409 `reason: "items_gone"`; a stored set that cannot
-be read refuses it 503. A question's rows carry no line: a write that would store one on a
-question is refused 422, and a reassign posts its replacement with no line.
+be read refuses it 503. A question's line is written by `question.ask` and
+`question.answer` alone (below): a task write that would store one on a question is
+refused 422, and a reassign posts its replacement with no line.
 
 The other task texts are stored with no line of their own: the title and brief of
 `task.create` and `task.update`, the constraints of `task.accept`, the notes of
@@ -2359,6 +2407,88 @@ authority `pg:loom.tasks` also counts the events kept for the user that the outb
 not sent, for which `pg_tasks.delete` waits the insert bound, so that `tasks.delete`
 blanks them in `loom.task_events`. A line withheld for a bot's or a token's writer
 identity names no person, and goes with its namespace.
+
+### Questions
+
+`question.ask` and `question.answer` store lines too (`stores_lines`), settled for the
+readers of the namespace that owns the question's inbox. That namespace's readers are the
+question's addressees: `to` names a question inbox, never a person, and every reader of
+the inbox's owner namespace is served the question and every writer there may answer it,
+whoever the run's person is. The ask is settled by the table above with those people as
+the target's readers, so a person's question that its items would hide from one of them
+is kept unless it asks for `labelled`, and a labelled one reaches those of them its items
+admit.
+
+- **Asking.** A question asked after a per-item read takes the ask's line. A kept
+  question also names its `readers` (a third column, `Array(String)` in ClickHouse and
+  `text[]` in Postgres): its person and the token subject that asked it, spelled
+  `sub:<subject>` (`per_item.poster_reader`). A row or event whose `readers` is set is
+  served, listed and counted only to a request whose identities it names: the identities
+  it holds a kept line by (`labels.line_holders`) and its token subject
+  (`per_item.identities`). A labelled question names no reader and is left out by its
+  items, as a labelled line is. A question is for a person to read, so the ask settles
+  its line with `for_person`: a withheld outcome, which a writer with no person reaches
+  past `write_label_max_items` and only that writer's own identity would read, is refused
+  422 `per_item_label_over_limit`, `cause: label_limit`, before anything is stored. Every
+  event of a question carries the question's readers, and an event with no line of its own
+  takes the question's.
+- **Answering.** An answer that carries items, the question's or the answerer's own,
+  records no decision, since a decision carries no line. Its words meet the blacklist of
+  the question's namespace first, as a decision's do, and it closes the question with its
+  choice, text and note in the outcome (`questions.HELD_OUTCOME_KEYS`). The row keeps its
+  line and readers, so the question, and its `done` event, stay served to every reader
+  they were: a kept question's row takes the items of an answer kept for its own holder,
+  whose readers read it whole. Any other answer whose line is not the row's, kept for
+  another identity or carrying items the question does not, names its item set in the
+  outcome (`answer_set`) and, when kept, that identity (`kept_for`). A reader that holds
+  no line by the identity it is kept for (`labels.holds_line`: one that does not act for
+  the answerer), or whose check refuses `answer_set`, reads the outcome as
+  `{"answered_privately": true}` (`per_item.question_outcome`, with the sets
+  `per_item.admitted_answers` admits), and the poll's answer as `answered_privately` with
+  no choice, text, note or time; a reader it serves reads the outcome without
+  `answer_set`, and the rollback check matches `answer_set`. An answer that carries no
+  item records its decision as before. An answer that drew on no item of the answerer's
+  keeps the question's line, and answers `withheld` for it as a task line write over a
+  stored line does (`per_item.line_answer`): `kept_in` for a holder answering their own
+  kept question. `question.answer` takes `dry_run`
+  (hidden on MCP), which answers `withheld` and stores nothing; the dashboard's answer
+  dialog sends it once when it opens. A task read answers `kept_for_you` on a task whose
+  line is kept for the caller, so the Tasks page and `loom questions` say where a kept
+  question is kept.
+- **Reads.** Every question statement that serves or counts questions
+  (`server/tasks/store/questions.py` and its Postgres twins) leaves out the rows whose
+  readers leave the caller out, in the statement (`LeftOut.readers`). The one exception is
+  the sixth-question limit's read (`open_for_run`), which counts every open question of
+  the run; its refusal names only those the caller is served. `task.counts`' question
+  counts first read the item sets of the open labelled questions (`question_line_sets`)
+  and bind those the caller's check refuses (`LeftOut.sets`, or `every` past
+  `LINE_SETS_MAX`), so each group stays one row. The run board's open questions are
+  grouped by item set (`line_set`; a run holds at most six), and `per_item.counted_groups`
+  drops the refused sets. The worklist lists through `per_item.listed`. The inbox counts
+  subtract the hidden rows with the refused labelled lines, and a webhook notice drops
+  every event that names readers.
+- **Served text.** A question's title and brief are its line's text: a read that serves
+  them (`task.get`, `task.list`, a run's questions) notes the row's item set
+  (`per_item.task_text`, `per_item.note_read`), so the reader's later writes carry its
+  items. An answer served whole notes the set it names (`answer_set`), or the row's, whose
+  line it is held under (`per_item.question_outcome`), on every path that serves it: a
+  task read, the asker's poll, a retry of the ask's key and a run's questions. The
+  worklist names no question text, and notes nothing.
+- **Retries.** Only the call that stores a question or an answer answers `withheld`,
+  `withheld_from_readers` and `applied`; the stored row does not keep the outcome's
+  reason, ways forward or items, so a retry of the ask's idempotency key and a poll answer
+  the question as stored.
+- **Erasure.** `readers` names a kept question's person, and a user erasure deletes every
+  version of a question whose readers name the user, as it deletes one addressed to them
+  or posted by their token (`predicates.QUESTION_PEOPLE` and its Postgres twin): a
+  personal agent's question kept for its person goes with that person. Its events, whose
+  `readers` name the person too, go with the user's own events
+  (`predicates.TASK_EVENT_PEOPLE`). An answer kept for its answerer on another's
+  question names them only in the answered version's `kept_for`
+  (`predicates.QUESTION_KEPT_FOR`): the step blanks it in place, as it blanks a line kept
+  for the user, and the outcome becomes `{"answered_privately": true}`, which every
+  reader but the answerer read before. The question stays answered and served to its
+  asker, and the census counts the answers it has not blanked yet.
 
 ## One current version per key
 
@@ -2638,7 +2768,10 @@ readers. The confirm writes one `governance.declassified` audit row (the id of e
 wrote, by kind, a digest of the selector, counts, never a title) and a widening governance
 journal record for the rows it wrote (counts alone: the ids, up to `declassify_rows_max`,
 are more than a journal record holds), also when a later row failed, each counting those
-rows, and only then lowers the estimates, a failure of which is logged. The selection and
+rows, and only then lowers the estimates, a failure of which is logged. A journal record
+that fails leaves the rows rewritten, logged and counted as any widening record written
+after its change is, so the confirm still answers what it wrote, or the refusal that
+stopped it. The selection and
 the reviewed confirm's read of the audit log decide what a confirm does, so they read with
 the decision settings and sequential consistency. The lists decide nothing and read with
 the default settings, but their reads of the label sets and of what waits for review (the

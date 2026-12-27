@@ -794,9 +794,17 @@ describe("the admin list on every width", () => {
     seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, null);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
+    // The token names the namespace, so its rows are read first (the read fails here) and
+    // the badge reads leave once the role settles: one paint for the rows, one for the count.
+    await painted();
     await painted();
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
     act(() => useStore.setState({ identity: { org: "other", namespace: "team-a", agent: "loom-ui" } }));
+    // The other org's rows are read first, and a role still being read lists no entry: the
+    // count of the org left behind is not drawn.
+    expect(screen.queryByRole("link", { name: /Review queue/ })).toBeNull();
+    await painted();
+    // The entry is back once the rows answer, before the other org's count is read.
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await painted();
     expect(readReviewWork).toHaveBeenLastCalledWith(

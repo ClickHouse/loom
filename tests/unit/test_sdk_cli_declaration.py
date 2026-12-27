@@ -568,6 +568,7 @@ _NO_SESSION = {
     "cli_namespace._set_previewed": _SUBJECT,
     "cli_pr_decisions.<module>": _SENTENCE,
     "cli_proposals._named": _SENTENCE,
+    "cli_review.<module>": _SENTENCE,
     "cli_review._review": _SENTENCE,
     "cli_skill._preview": _SENTENCE,
     "cli_skill._session": _SUBJECT,
