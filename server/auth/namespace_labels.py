@@ -1229,13 +1229,15 @@ async def holds_declassify_role(
 
 async def declassifies_namespace(org: str, namespace: str, *, subject: str, reach: ReachAt) -> bool:
     """Whether a caller reads `namespace` and holds its declassify role, with no refusal:
-    the one check `whoami`, the labelled lists and `governance.declassify` make. Raises
-    `LabelStateUnavailable` when the org's settings cannot be read."""
+    the one check `whoami`, the labelled lists and `governance.declassify` make. The role
+    is a stored setting, read from the org's cached settings (`settings_of`): no
+    incarnation is read. Raises `LabelStateUnavailable` when the org's settings cannot be
+    read."""
     from server.auth import authz
 
     if await reach(namespace, authz.Role.VIEWER) is not True:
         return False
-    role = (await facts(org, [namespace]))[namespace].declassify_role
+    role = (await settings_of(org, [namespace]))[namespace].declassify_role
     return await holds_declassify_role(org, namespace, role, subject=subject, reach=reach)
 
 

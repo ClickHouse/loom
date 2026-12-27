@@ -16,13 +16,20 @@ from typing import Any
 import httpx
 import pytest
 
+from server.clients import github_issues
+from server.core import instances
 from server.core.datetimes import parse_iso_aware
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import revalidation, source_sync
+from server.knowledge.app import revalidation, source_sync, source_sync_github
 from server.knowledge.domain import failures, kinds
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.kinds import github
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.kinds.issues import default_event_fields
+from server.knowledge.domain.sources import (
+    ISSUE_EVENTS_MIGRATION,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+)
 from server.settings import settings
 from tests.unit.github_issues_fake import (
     EPOCH,
@@ -42,6 +49,7 @@ from tests.unit.upstream_budget_fake import FakeBudgets
 API, WEB = "acme/api", "acme/web"
 # The time the revalidation pass reads (`revalidation._now`), a month past the fake's epoch.
 REVALIDATED_AT = EPOCH + timedelta(days=31)
+DEFAULT_FIELDS = default_event_fields("github")
 
 
 def _item(full_name: str, **kw: Any) -> dict[str, Any]:
@@ -215,17 +223,194 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World, hub: Fa
 def test_an_issue_without_comments_sends_no_comment_query(
     world: _World, hub: FakeGitHub, upstream_budgets: FakeBudgets
 ) -> None:
+    """With no history field to read; one that reads history asks it with the comments."""
+    world.sources = [dataclasses.replace(world.sources[0], kind_options={"issue_event_fields": []})]
     hub.issue(API, 1, updated=10)
     _sync()
     assert "github://acme/api/issues/1" in _upserted(world)
-    assert hub.graphql_numbers() == []
+    assert hub.graphql_numbers() == [] and hub.event_queries() == []
     assert not [k for k in upstream_budgets.rows if k.method_class == "graphql"]
+
+
+def test_a_changed_issue_reads_its_comments_and_its_history_in_one_query(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=20, state="closed", state_reason="completed")
+    hub.comment(API, 1, body="Ships Friday.", minute=11)
+    hub.event(API, 1, "AssignedEvent", at_minute=12, assignee={"login": "ben"})
+    hub.event(
+        API, 1, "ClosedEvent", at_minute=13, url="https://example.com/e", stateReason="COMPLETED"
+    )
+    hub.event(API, 1, "LabeledEvent", at_minute=14, label={"name": "bug"})
+    _sync()
+    assert hub.graphql_numbers() == [1]
+    (asked,) = hub.event_queries()
+    assert asked["types"] == [
+        "ASSIGNED_EVENT",
+        "CLOSED_EVENT",
+        "REOPENED_EVENT",
+        "UNASSIGNED_EVENT",
+    ]
+    text = _upserted(world)["github://acme/api/issues/1"].content
+    assert text.endswith(
+        "History\n\n"
+        "ana changed assignee at 2026-01-01T00:12:00Z: (none) → ben\n\n"
+        "ana changed status at 2026-01-01T00:13:00Z: open → closed (completed)"
+    )
+    # Unchanged since: nothing is read again.
+    hub.requests.clear()
+    _sync()
+    assert hub.event_queries() == []
+
+
+def test_the_first_change_and_the_newest_page_read_a_history_one_longer_than_a_page(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when the changes between the first and the newest page, none here, are asked
+    with one more query."""
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=1_000)
+    for n in range(github_issues.EVENT_PAGE + 1):
+        hub.event(API, 1, "ReopenedEvent" if n % 2 else "ClosedEvent", at_minute=n + 1)
+    _sync()
+    assert len(hub.event_queries()) == 1
+    text = _upserted(world)["github://acme/api/issues/1"].content
+    assert text.count(" changed status at ") == github_issues.EVENT_PAGE + 1
+    assert "not included" not in text
+
+
+def test_a_long_history_keeps_its_first_and_latest_changes_and_counts_the_rest(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    folded: list[int] = []
+    monkeypatch.setattr(source_sync_github, "record_issue_events_folded", folded.append)
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 500)
+    hub.issue(API, 1, updated=20_000)
+    for n in range(1000):
+        hub.event(API, 1, "ReopenedEvent" if n % 2 else "ClosedEvent", at_minute=(n + 1) * 10)
+    _sync()
+    # The comment query holds the first change and the latest page; four more pages, the
+    # last of 99, reach the latest 499.
+    asked = hub.event_queries()
+    assert len(asked) == 5
+    assert [q["last"] for q in asked[1:]] == [100, 100, 100, 99]
+    text = _upserted(world)["github://acme/api/issues/1"].content
+    assert text.count(" changed status at ") == 500
+    assert (
+        "ana changed status at 2026-01-01T00:10:00Z: open → closed\n\n"
+        "500 changes between 2026-01-01 and 2026-01-04 are not included.\n\n"
+        "ana changed status at 2026-01-04T11:40:00Z: closed → open"
+    ) in text
+    assert folded == [500]
+
+
+def test_folded_changes_are_counted_once_their_issue_is_written(
+    world: _World,
+    hub: FakeGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a write that failed adds its issue's folded changes to their metric or to
+    its repository's line, which the write that succeeds on a later turn adds again."""
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    folded: list[int] = []
+    monkeypatch.setattr(source_sync_github, "record_issue_events_folded", folded.append)
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 10)
+    hub.issue(API, 1, updated=100)
+    for n in range(12):
+        hub.event(API, 1, "ReopenedEvent" if n % 2 else "ClosedEvent", at_minute=n + 1)
+
+    async def _waits(src: Any, doc: Any, **_: Any) -> str:
+        raise RuntimeError("the store did not answer")
+
+    def lines() -> list[str]:
+        logged = [
+            r.getMessage() for r in caplog.records if " repository acme/api: " in r.getMessage()
+        ]
+        caplog.clear()
+        return logged
+
+    with monkeypatch.context() as m, caplog.at_level("INFO"):
+        m.setattr(source_sync_github.native_write, "write_native", _waits)
+        _sync()
+    assert folded == [] and not _upserted(world)
+    assert [line for line in lines() if "events" in line] == []
+    with caplog.at_level("INFO"):
+        _sync()
+    assert folded == [2]
+    (line,) = lines()
+    assert " events=12 events_folded=2 " in line
+
+
+def test_no_history_is_read_before_the_gate_or_for_no_fields(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.issue(API, 1, updated=20)
+    hub.comment(API, 1, body="Ships Friday.", minute=11)
+    hub.event(API, 1, "ClosedEvent", at_minute=12)
+    # Before every replica runs the migration that stores an event turn.
+    fleet_at = instances.fleet_at_cached
+
+    async def below(migration: int) -> bool:
+        return migration != ISSUE_EVENTS_MIGRATION and await fleet_at(migration)
+
+    with monkeypatch.context() as gated:
+        gated.setattr(instances, "fleet_at_cached", below)
+        _sync()
+    assert hub.graphql_numbers() == [1] and hub.event_queries() == []
+    assert "History" not in _upserted(world)["github://acme/api/issues/1"].content
+    # A source that names no field: no history, and an issue without comments no query.
+    world.sources = [dataclasses.replace(world.sources[0], kind_options={"issue_event_fields": []})]
+    world.upserts.clear()
+    hub.requests.clear()
+    hub.issue(API, 2, updated=30)
+    hub.event(API, 2, "ClosedEvent", at_minute=31)
+    _sync()
+    assert hub.graphql_numbers() == [1] and hub.event_queries() == []
+    assert "History" not in _upserted(world)["github://acme/api/issues/1"].content
+
+
+def test_a_rate_limit_on_a_history_page_pauses_the_source_and_retires_nothing(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    hub.issue(API, 2, updated=11)
+    _sync()
+    # Issue 2 changes 150 times: its second history page meets the limit.
+    for n in range(150):
+        hub.event(API, 2, "ClosedEvent", at_minute=20 + n)
+    hub.issue(API, 2, updated=200)
+    served = hub.answer
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql" and "IssueEvents" in json.loads(request.content)["query"]:
+            hub.requests.append(request)
+            return httpx.Response(429, headers={"retry-after": "30"})
+        return served(request)
+
+    monkeypatch.setattr(hub, "answer", answer)
+    world.upserts.clear()
+    hub.requests.clear()
+    _sync()
+    detail = _detail(world)
+    assert detail["status"] == "rate_limited" and detail["paused_until"]
+    assert _repositories(world)[API]["status"] == "rate_limited"
+    assert [q["number"] for q in hub.event_queries()] == [2, 2]
+    assert world.upserts == [] and _removals(world) == {}
+    assert {github.address(API, 1), github.address(API, 2)} <= set(world.docs)
 
 
 def test_the_stamp_follows_each_whole_page_and_a_cut_turn_resumes_from_it(
     world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    # No history read: each issue without comments costs no query of the GraphQL budget.
+    world.sources = [
+        dataclasses.replace(
+            world.sources[0], items=[_item(API)], kind_options={"issue_event_fields": []}
+        )
+    ]
     for n in range(1, 1051):
         hub.issue(API, n, updated=n)
     monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 400)
@@ -1493,7 +1678,7 @@ def test_an_ignore_list_change_another_build_took_up_drops_the_issues_kept_befor
     # issue again: its copy keeps the revision the entry holds.
     items = [_item(API, ignore_labels=["duplicate"]), _item(WEB)]
     world.sources = [dataclasses.replace(world.sources[0], items=items)]
-    digest = github.ignore_digest(items[0])
+    digest = github.revision_digest(items[0], DEFAULT_FIELDS)
     _set_repository_state(world, API, ignore_digest=digest, phase="list", full_since="")
     # This build's listing of changes reaches its end; its full listing is rate limited.
     served = hub.answer

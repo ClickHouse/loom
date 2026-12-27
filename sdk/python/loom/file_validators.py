@@ -10,8 +10,8 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import sentences
-from loom.file_links import _OTHER_INTENT, Link
-from loom.file_selection import _EXCLUSION, _locations, _parts
+from loom.file_links import Link
+from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _parts
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration

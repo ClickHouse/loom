@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 356 tables + 8 views + 29 materialized views.
+-- Counts: 357 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (356)
+-- Tables (357)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1631,7 +1631,11 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `ignore_file` Nullable(String) DEFAULT NULL,
     `indexer` LowCardinality(String) DEFAULT 'local',
     `name_stem` LowCardinality(String) DEFAULT '',
-    `inherits_trunk_access` UInt8 DEFAULT 2
+    `inherits_trunk_access` UInt8 DEFAULT 2,
+    `org_readable` UInt8 DEFAULT 0,
+    `git_extra_branches` String DEFAULT '',
+    `git_fetch_pr_heads` UInt8 DEFAULT 1,
+    `trunk` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
@@ -2828,6 +2832,7 @@ CREATE TABLE IF NOT EXISTS loom.discussion_turns
     `turn_char_end` Array(UInt32),
     `turn_permalink` Array(String),
     `turn_author_kind` Array(LowCardinality(String)) DEFAULT [],
+    `turn_kind` Array(LowCardinality(String)) DEFAULT [],
     `turn_confidence` Array(Float32),
     `low_confidence` Array(Tuple(
         UInt32,

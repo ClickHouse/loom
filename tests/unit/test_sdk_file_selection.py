@@ -1642,3 +1642,63 @@ async def test_the_module_may_repeat_the_first_word_of_a_joined_name(path, leaf,
     )
     result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == (target,)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find tests for read_frame and send_frame.",
+        "Who calls read_frame and send_frame?",
+        "Where are read_frame and send_frame used?",
+        "Find callers of read_frame and send_frame.",
+        "Locate the documentation for read_frame and send_frame.",
+    ],
+)
+async def test_the_implementation_pair_is_not_the_requested_artifact(question: str) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "The documentation is outdated. Where are read_frame and send_frame implemented?",
+        "Where are read_frame and send_frame defined? I saw them used together.",
+    ],
+)
+async def test_a_report_does_not_replace_the_two_requested_definitions(question: str) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview
+    assert result.shortlist == ("pkg/frames.py", "pkg/utils.py")
+
+
+@pytest.mark.parametrize(
+    "query,wants_files",
+    [
+        (
+            "The tests call read_frame and send_frame. Where are read_frame and send_frame implemented?",
+            True,
+        ),
+        ("I saw read_frame and send_frame. Where are their tests?", False),
+    ],
+)
+async def test_request_roles_in_a_report_also_apply_to_the_preview(
+    query: str, wants_files: bool
+) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview
+    expected = ("pkg/frames.py", "pkg/utils.py") if wants_files else ()
+    assert result.shortlist == expected

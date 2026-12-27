@@ -376,21 +376,29 @@ async def test_a_key_postgres_cannot_store_leaves_the_other_keys_read(
     assert ["vendor:acme"] in reads[0] and ["vendor:acme"] in reads[1]
 
 
-async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
+async def test_a_finding_s_record_read_answers_each_storable_keys_head_its_reader_may_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A finding's head read under the Postgres authority: one statement binds the keys
-    column by column, sorted and once each, leaving out a key Postgres cannot store, and
-    keeps the newest version of each key (DISTINCT ON the key, `version DESC`); its rows
-    come back as record heads, each with the class it stores ('' for a head an older build
-    wrote). The fake answers the statement as Postgres would over `stored`."""
+    """A finding's record read under the Postgres authority: one statement binds the keys
+    column by column, sorted and once each, leaving out a key Postgres cannot store, keeps
+    the newest version of each key (DISTINCT ON the key, `version DESC`) with its writer's
+    memory row label (`_WRITER_LABEL`), and serves a head only when the request's label
+    scope admits it by that label, as the record write judges the head it folds onto; a
+    finding's record write (`for_write`) keeps every head and loads no scope. The rows come
+    back as record heads, each with the class it stores ('' for a head an older build
+    wrote) and its writer row's removal entries. The fake answers the statement as
+    Postgres would over `stored`, `labels` holding each writer row's label fields."""
     other = "00000000-0000-0000-0000-0000000000a3"
+    hidden = "00000000-0000-0000-0000-0000000000a4"
+    lapsed, held = "ops#1:everyone", "hr#2:everyone"
     stored = [
         _record(PRIOR, version=1, source_class="imported"),
         _record(NEW, version=2, source_class="external"),
         _record(other, memory_key="vendor:globex", version=1, source_class=""),
+        _record(hidden, memory_key="vendor:initech", version=1),
         _record(other, namespace="ops", version=3),
     ]
+    labels = {NEW: [held], hidden: [lapsed]}
     reads: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -413,37 +421,62 @@ async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
                 "session_id": r["session_id"],
                 "record_json": r["record_json"],
                 "source_class": r["source_class"],
+                "input_namespaces": None,
+                "reach_removed": labels.get(str(r["record_id"])),
+                "label_set_id": None,
+                "derived_from_run": None,
             }
             for r in newest.values()
         ]
 
+    scopes: list[list[str]] = []
+
+    async def scope_of(org: str, targets: Any) -> LabelScope:
+        scopes.append(sorted(targets))
+        return LabelScope(targets=tuple(sorted(targets)), unheld={"team": (lapsed,)})
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(label_scope, "scope", scope_of)
     keys = [
         ("team", "vendor", "vendor:globex"),
         ("team", "vendor", "vendor:acme"),
         ("team", "vendor", "vendor:acme"),
+        ("team", "vendor", "vendor:initech"),
         ("team", "vendor", "k\x00"),
         ("team", "vendor", "vendor:none"),
     ]
-    heads = await records.key_heads("acme", keys)
+    heads = await records.target_records("acme", keys)
 
     ((sql, args),) = reads
-    assert "DISTINCT ON (namespace, schema_name, memory_key)" in sql
-    assert sql.endswith("ORDER BY namespace, schema_name, memory_key, version DESC")
+    assert "DISTINCT ON (r.namespace, r.schema_name, r.memory_key)" in sql
+    assert "LEFT JOIN LATERAL" in sql
+    assert sql.endswith("ORDER BY r.namespace, r.schema_name, r.memory_key, r.version DESC")
     assert args == (
         "acme",
-        ["team", "team", "team"],
-        ["vendor", "vendor", "vendor"],
-        ["vendor:acme", "vendor:globex", "vendor:none"],
+        ["team", "team", "team", "team"],
+        ["vendor", "vendor", "vendor", "vendor"],
+        ["vendor:acme", "vendor:globex", "vendor:initech", "vendor:none"],
     )
-    assert "source_class" in sql
-    assert {k: (h.record_id, h.agent, h.source_class) for k, h in heads.items()} == {
-        ("team", "vendor", "vendor:acme"): (NEW, "agent-1", "external"),
-        ("team", "vendor", "vendor:globex"): (other, "agent-1", ""),
+    assert scopes == [["team"]]
+    assert {
+        k: (h.record_id, h.agent, h.source_class, h.reach_removed) for k, h in heads.items()
+    } == {
+        ("team", "vendor", "vendor:acme"): (NEW, "agent-1", "external", (held,)),
+        ("team", "vendor", "vendor:globex"): (other, "agent-1", "", ()),
     }
-    assert await records.key_heads("acme", [("team", "vendor", "k\x00")]) == {}
+    assert await records.target_records("acme", [("team", "vendor", "k\x00")]) == {}
     assert len(reads) == 1
+
+    loaded = len(scopes)
+    written = await records.target_records("acme", keys, for_write=True)
+
+    assert len(reads) == 2 and len(scopes) == loaded
+    assert {k[2]: h.reach_removed for k, h in written.items()} == {
+        "vendor:acme": (held,),
+        "vendor:globex": (),
+        "vendor:initech": (lapsed,),
+    }
 
 
 async def test_a_record_read_by_id_names_the_class_its_postgres_head_stores(

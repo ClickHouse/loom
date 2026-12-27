@@ -1321,6 +1321,7 @@ def _rendered(
     arguments = {"query": "q", **arguments}
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
         input_obj=SearchInput(org="o", namespace="alice", **arguments),
         arguments=arguments,
         rl_ns="alice",
