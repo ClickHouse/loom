@@ -1573,8 +1573,8 @@ def _separate_readings(left: str, right: str) -> bool:
     a, b = _joined_readings(left), _joined_readings(right)
     if a is None or b is None:
         return True
-    disputed = {name for name in a.keys() & b.keys() if a[name] != b[name]}
-    return bool(disputed) and (len(disputed) > 1 or a.keys() != b.keys())
+    changed_fields = {name for name in a.keys() & b.keys() if a[name] != b[name]}
+    return bool(changed_fields) and (len(changed_fields) > 1 or a.keys() != b.keys())
 
 
 def _compound_site(text: str) -> bool:
