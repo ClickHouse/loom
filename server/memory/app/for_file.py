@@ -1174,10 +1174,10 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     stay live until the older's author or a maintainer removes it, or a verdict retires it. Two
     key-identified rows (decisions, definitions) never pair: such a row's key is its identity,
     so one cross-linked to another is a second row, not a newer version. Nor does a pinned
-    row under a newer one nobody pinned: a new key close to a pinned rule is flagged
-    conflicted with it after its answer (`set_after_answer`), and the pin keeps the rule
-    standing. A row's peer is looked up in its own namespace: a restored namespace keeps the
-    ids, so `rows` can hold the same pair once a namespace."""
+    row under a newer one nobody pinned: a write answered `pending` close to a pinned rule
+    is flagged conflicted with it after its answer (`set_after_answer`), and the pin keeps
+    the rule standing. A row's peer is looked up in its own namespace: a restored namespace
+    keeps the ids, so `rows` can hold the same pair once a namespace."""
     by_id = {(r.get("namespace"), str(r.get("memory_id"))): r for r in rows if r.get("memory_id")}
     newer_of: dict[int, list[dict[str, Any]]] = {}
     for r in rows:

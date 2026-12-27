@@ -82,8 +82,8 @@ async def remember_and_recall(a: Agent) -> None:
   fact is checked against it, and the response's `status` and `conflict_verdict` say what
   happened. With ClickHouse alone, a write answers `pending`: its check runs after the
   answer and its verdict lands on the row's `status` (one close to a pinned fact is flagged
-  `conflicted`), and a search finds its value once its search document lands, moments later,
-  and until then no value of a key it revised. A write that waits for its verdict
+  `conflicted`), and a search finds its value once its search document lands, moments later;
+  until then a search finds no value of a key it revised. A write that waits for its verdict
   (`wait_for_verdict=True`, as in the example, and every write under the Postgres authority)
   is searchable when it answers, and is refused with `PINNED_CONFLICT` when it conflicts
   with a pinned fact. [Conflicts and refusal](../features/memory/conflicts-and-refusal.md)

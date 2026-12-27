@@ -376,15 +376,18 @@ substitute a query vector when a document batch is malformed or unavailable.
 an embed failure fails the call and writes nothing; `memory.copy_to` and
 `memory.cross_promote` embed the copy the same way, from the texts `memory.set` embeds, and
 store it with its search document, so a search finds a copy once the call answers. A `high`
-copy and an `episodic` or `profile` one get no search document, as from `memory.set`. Writers
-that store a memory without its vector (`memory.promote` on an embed failure,
+copy and an `episodic` or `profile` one get no search document, as from `memory.set`.
+Writers that store a memory without its vector (`memory.promote` on an embed failure,
 `namespace.rollback`, a copy rule's run, `namespace.restore`) write a stub in the same call:
-`embedding_dim = 0` and a zero vector. A write answered `pending` whose step after the
-answer fails or is cancelled before its search document is stored queues the row the same way
-(`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch its request
-did not publish is queued by the delivery worker when it publishes the batch. The orphan scan
-of `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
-that stopped before its stub, once the memory is older than
+`embedding_dim = 0` and a zero vector. A write answered `pending` over a key's live value
+writes its stub in the same call, held from `embedding_worker` for
+`orphan_vector_reconcile_grace_seconds` (`embed_retry_at`) so the worker leaves it to the
+step after the answer. A step that fails or is cancelled before its search document is
+stored frees that stub, or queues the row when no held stub of its content is stored, as for
+a new key (`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch
+its request did not publish is queued by the delivery worker when it publishes the batch.
+The orphan scan of `embedding_worker` queues a memory whose key holds no live embedding row,
+such as a write that stopped before its stub, once the memory is older than
 `orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
 insert and its embedding insert, and a stub over that writer's vector would be filled
 without the write's conflict mark. Among the memories created in the last
