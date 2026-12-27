@@ -1053,6 +1053,40 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
   --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" --out /tmp/parity
 ```
 
+#### Vector width
+
+`--prefix-dims DIMS`, on `beir_knowledge.py` or `knowledge_retrieval.py`, asks whether
+document search at the first DIMS coordinates of the embedder's vectors, renormalised,
+answers as well as search at their full width. It asks no server:
+
+- each document is cut into the windows a write cuts plain text into;
+- each window and each judged query are embedded once, at the full width, by the embedder
+  the settings name (`LOOM_EMBEDDING_MODEL`);
+- each query ranks every window by an exact cosine scan twice, at the full width and at
+  the prefix, cut as the server cuts a `prefix:<dims>:<model>` vector.
+
+The two reports go beside `--out` (`scifact.3072.json` and `scifact.1024.json`) and differ
+in `params.dims` alone, so `retrieval_gate.py --arm-field dims` judges them. The harness
+prints that verdict and exits as the gate does. A fake embedder, a prefix not below the
+model's width and a BEIR corpus of discussions are refused. The vectors stay under
+`bench/datasets/vectors/` (git-ignored), named by model, width and texts, so a second run
+or another width embeds nothing. With the provider key in the environment:
+
+```bash
+export LOOM_EMBEDDING_MODEL=text-embedding-3-large
+for d in scifact nfcorpus arguana fiqa scidocs; do
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch $d
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/$d \
+    --prefix-dims 1024 --out /tmp/prefix_$d.json
+done
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
+  /tmp/prefix_scifact.3072.json /tmp/prefix_scifact.1024.json --arm-field dims
+```
+
+The scan measures the width alone, not the deployed search: no lexical leg, reranker or
+approximate index. The committed run is in
+[results](./results.md#document-search-at-a-1024-dimension-prefix).
+
 ### Windows per content class
 
 `bench/window_classes.py` chooses the default of each `knowledge_window_tokens_<class>`

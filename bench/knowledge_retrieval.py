@@ -82,6 +82,12 @@ product and the queries that share a gold chunk), and how many treatment scores
 are below the baseline's. The lower bound is what a change ships on. Reports pair
 by query `id`, only when their `instrument` names the same corpus, queries, chunk
 count, embedder and op (`PAIRED_BY`).
+
+`--prefix-dims DIMS` asks no server: it ranks the fixture's windows for each answerable
+query by an exact scan at the configured embedder's full width and at its renormalised
+DIMS-prefix, writes the two reports beside `--out`, which `--compare` pairs, and prints the
+prefix's verdict against the full width (`bench/prefix_dims.py`), unresolved on every kind
+of a fixture this small.
 """
 
 from __future__ import annotations
@@ -99,6 +105,7 @@ from typing import Any, Literal, NamedTuple, get_args
 
 import httpx
 
+from bench import prefix_dims
 from bench._http import post_json
 from bench.bench_namespaces import (
     SyncPost,
@@ -110,6 +117,7 @@ from bench.bench_namespaces import (
 from bench.bootstrap import paired_bootstrap
 from bench.quality import run_metadata
 from bench.retrieval_gate import QUERY_RERANK_SETTING, served_default_reranker
+from server.embedding.embedder import Embedder, get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_loom_search import SearchInput
 
@@ -608,6 +616,47 @@ def search(
     }
 
 
+def prefix_reports(
+    embedder: Embedder, docs: list[dict], queries: list[dict], dims: int, store: Path
+) -> tuple[dict, dict]:
+    """The reports of an exact scan at `embedder`'s full width and at its `dims`-prefix
+    (`prefix_dims.rank_both`) over the answerable queries, scored as `search` scores a
+    search's hits."""
+    answerable = [q for q in queries if q["gold"]]
+    asked = [q["query"] for q in answerable]
+    ranked = prefix_dims.rank_both(embedder, docs, asked, dims, TOP_K, store)
+    instrument = {
+        "embedding_model": ranked.model,
+        "embedding_dim": ranked.full,
+        "fixture": fixture_tag(docs),
+        "queries": digest(queries),
+        "chunks": ranked.windows,
+        "op": "exact",  # the scan, no op
+    }
+    reports = []
+    for width, hits in ranked.hits.items():
+        rows = [
+            {
+                "id": q["id"],
+                "cluster": q["cluster"],
+                "kind": q["kind"],
+                "metrics": score_query(found, q["gold"]),
+            }
+            for q, found in zip(answerable, hits, strict=True)
+        ]
+        reports.append(
+            {
+                "instrument": instrument,
+                "params": {prefix_dims.ARM: width},
+                "settings": {},
+                "metrics": mean_by_kind(rows),
+                "queries": rows,
+            }
+        )
+    full, prefix = reports
+    return full, prefix
+
+
 # What makes two reports one measurement: the corpus, the query set, the chunking, the
 # embedder and the op searched.
 PAIRED_BY = ("fixture", "queries", "chunks", "embedding_model", "embedding_dim", "op")
@@ -714,10 +763,27 @@ def main() -> int:
         help="offline: print the metrics of the --out reports named, the first as the "
         "baseline, and the paired interval of the others against it; no server is asked",
     )
+    ap.add_argument(
+        "--prefix-dims",
+        type=int,
+        metavar="DIMS",
+        help="offline: rank by an exact scan at the embedder's full width and at its "
+        "DIMS-prefix, write both reports beside --out and print the prefix's verdict",
+    )
+    ap.add_argument(
+        "--vectors",
+        type=Path,
+        default=prefix_dims.VECTORS,
+        help="where --prefix-dims keeps the vectors it embedded",
+    )
     args = ap.parse_args()
     if args.compare:
         print_comparison(args.compare)
         return 0
+    if args.prefix_dims is not None:
+        docs, queries = load_fixture(FIXTURE)
+        full, prefix = prefix_reports(get_embedder(), docs, queries, args.prefix_dims, args.vectors)
+        return prefix_dims.finish(full, prefix, args.out)
     if args.phase != "both" and not args.namespace:
         ap.error(f"--phase {args.phase} needs a --namespace (one ingest, many searches)")
 
