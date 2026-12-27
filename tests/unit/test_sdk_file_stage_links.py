@@ -945,3 +945,41 @@ pub(crate) fn prepare(text: &str) -> Criteria {
         sibling = "#[cfg(unix)]\n" + sibling
     sources[f"src/{module}.rs"] += "use crate::Criteria;\n" + sibling
     _observation(sources, case == "same")
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+def test_the_switch_must_read_the_parsed_type_even_for_an_associated_function(wrapper):
+    sources = dict(_FILTER)
+    sources[_LIB] = (
+        sources[_LIB]
+        .replace("group: u32, lane: Option<u32>", "group: u32, lane: u32")
+        .replace(
+            "struct Record { group: u32, lane: u32",
+            "struct Record { mode: Mode, group: u32, lane: Option<u32>",
+        )
+        .replace("matches(&self, record: &Record)", "matches(record: &Record, filter: &Filter)")
+        .replace("accept(self, record)", "accept(record, filter)")
+    )
+    sources["src/build.rs"] = sources["src/build.rs"].replace(
+        "text.parse().ok()", "text.parse().unwrap_or(0)"
+    )
+    matcher = sources["src/apply.rs"]
+    if wrapper:
+        matcher = matcher.replace(
+            "    match f.mode {",
+            "    inner(f, record)\n}\nfn inner(f: &Filter, record: &Record) -> bool {\n    match f.mode {",
+        )
+    sources["src/apply.rs"] = matcher.replace(
+        "(f: &Filter, record: &Record)", "(f: &Record, record: &Filter)"
+    )
+    _observation(sources, False)
+
+
+def test_an_associated_function_can_switch_on_the_first_parsed_argument():
+    sources = dict(_FILTER)
+    sources[_LIB] = (
+        sources[_LIB]
+        .replace("matches(&self, record: &Record)", "matches(value: &Filter, record: &Record)")
+        .replace("accept(self, record)", "accept(value, record)")
+    )
+    _observation(sources, True)

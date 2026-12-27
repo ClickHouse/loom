@@ -540,10 +540,14 @@ def _variant(value: str, field: str, digest: Callable[[str], bytes]) -> _Variant
     return digest(_root(word)), digest(enum), digest(field + ":" + word)
 
 
-def _switch(mod: _Module, key: str, seen: set[str]) -> tuple[str, Node, str, str] | None:
+def _switch(
+    mod: _Module, key: str, seen: set[str], owner: str
+) -> tuple[str, Node, str, str] | None:
     """Find a switch at the entry or one direct call on the original operands."""
     params = _text(mod.functions[key].child_by_field_name("parameters"))
-    args = re.fullmatch(r"\((\w+): &\w+, (\w+): &\w+\)", params)
+    # An associated function can take the parsed value second and
+    # switch on a same-named field of the first argument.
+    args = re.fullmatch(rf"\((\w+): &{re.escape(owner)}, (\w+): &\w+\)", params)
     if not args or args[1] == args[2]:
         return None
     left, right = args.groups()
@@ -572,10 +576,10 @@ def _switch(mod: _Module, key: str, seen: set[str]) -> tuple[str, Node, str, str
 
 
 def _decisions(
-    mod: _Module, key: str, seen: set[str], digest: Callable[[str], bytes]
+    mod: _Module, key: str, seen: set[str], owner: str, digest: Callable[[str], bytes]
 ) -> frozenset[tuple[_Variant, bytes]]:
-    """Bind a variant to its own comparison helper, not a sibling match arm."""
-    if not (switch := _switch(mod, key, seen)):
+    """Bind a variant to the comparison helper in its own match arm."""
+    if not (switch := _switch(mod, key, seen, owner)):
         return frozenset()
     name, branch, left, right = switch
     arms = branch.child_by_field_name("body")
@@ -790,7 +794,7 @@ def _evidence(
         "src/" + receiver + ".rs",
         frozenset(words),
         _stored(mod, key, seen, owner, digest) if has_variant else frozenset(),
-        _decisions(mod, key, seen, digest) if has_variant else frozenset(),
+        _decisions(mod, key, seen, owner, digest) if has_variant else frozenset(),
     )
 
 
