@@ -111,9 +111,9 @@ async def retire_held(src: KnowledgeSource, listed: tuple[Exclusion, ...]) -> in
     for page in itertools.batched(uris, source_retirements.ASSIGNED_PAGE):
         # An excluded thread is retired whole, as the worker reads none of it again.
         live = await source_retirements.copies_whole(src, item, page)
-        for held in itertools.batched(live, source_retirements.ASSIGNED_PAGE):
-            await source_retirements.retire_listed(item, list(held), decided=decided)
-            retired += len(held)
+        for chunk in itertools.batched(live, source_retirements.ASSIGNED_PAGE):
+            await source_retirements.retire_listed(item, list(chunk), decided=decided)
+            retired += len(chunk)
     return retired
 
 

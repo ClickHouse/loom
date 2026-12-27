@@ -14894,7 +14894,7 @@ export interface KnowledgeSourceSync {
   last_hint_at?: string;
   /** Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes w */
   hint_share?: number | null;
-  /** Only for a source assigned to a worker subject: how many copies its last full listing no longer named and did not retire, because they were more than the share  */
+  /** Only for a source assigned to a worker subject: how many documents its last full listing no longer named and did not retire, because they were more than the sha */
   absent_held?: number;
   /** With `absent_held` above 0: the documents the source held when that listing was measured, an email thread once whatever its parts. 0 otherwise. */
   copies?: number;

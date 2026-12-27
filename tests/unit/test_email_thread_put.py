@@ -30,6 +30,7 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
 from server.knowledge.app import discussion_writes, mail_guard, worker_mail
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.item_links_write import normalised
 from server.knowledge.domain import email_thread, issue_thread
 from server.knowledge.domain import mail_guard as rules
@@ -37,6 +38,7 @@ from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.kinds import mail
 from server.knowledge.domain.mail_guard import Attestation, Facts, MailConfig
+from server.knowledge.domain.thread_records import RecordInvalid
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents as documents_repo
 from server.settings import settings
@@ -506,6 +508,40 @@ def test_a_record_the_format_refuses_answers_invalid_format_and_writes_nothing(
     assert box.outcomes == ["invalid_format"]
 
 
+_KEYS = {f"k{n}": 1 for n in range(100_000)}
+_SENT = {"message_id": "<m0@example.com>", "sent_at": "2026-02-01T09:00:00+00:00"}
+
+
+@pytest.mark.parametrize(
+    ("change", "where"),
+    [
+        ({"messages": [{}] * 100_000}, "messages.0.message_id"),
+        ({"messages": [{**_SENT, **_KEYS}]}, "messages.0"),
+        ({"messages": [{**_SENT, "sender": _KEYS}]}, "messages.0.sender"),
+        ({"messages": [{**_SENT, "to": [1] * 100_000}]}, "messages.0.to.0"),
+        ({"messages": [{**_SENT, "references": [1] * 100_000}]}, "messages.0.references.0"),
+        (
+            {"messages": [{**_SENT, "attachments": [{"bytes": -1}] * 100_000}]},
+            "messages.0.attachments.0.bytes",
+        ),
+        (_KEYS, "record"),
+    ],
+)
+def test_a_record_of_many_refused_items_or_keys_builds_a_few_errors(
+    change: dict[str, Any], where: str
+) -> None:
+    """Fails when a record of many refused messages, recipients, references,
+    attachments or unknown keys builds an error for each: only the first is read, and a
+    few KB gzip-inflated to the live bound would build a million on every put."""
+    text = json.dumps({**RECORD, **change})
+    with pytest.raises(pydantic.ValidationError) as built:
+        email_thread.EmailThreadRecord.model_validate_json(text)
+    assert built.value.error_count() <= 2
+    with pytest.raises(RecordInvalid) as refused:
+        email_thread.parse(text)
+    assert refused.value.location == where
+
+
 def test_a_value_the_upstream_holds_past_its_bound_is_cut_and_the_thread_stored(
     world: ops._World,
     library: ops._Library,
@@ -722,6 +758,44 @@ def test_a_write_that_stops_at_a_part_keeps_the_parts_before_and_lists_the_threa
     revisions = [json.loads(library.docs[u]["metadata"])["source_revision"] for u in uris]
     assert revisions == ["r2", "r1", "r1"]
     assert [(i.document_id, i.searchable) for i in ops._stored(claim).items] == [("conv-2", False)]
+
+
+def test_a_batch_whose_deadline_defers_a_later_part_keeps_the_parts_before_and_resends_it(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch whose unfurl deadline passes at a thread's later part rolls back
+    the parts before it, answers the entry other than `not_attempted` with every entry
+    after it, counts it in the metric, or leaves the thread listed current, so the worker
+    never sends it again."""
+    src = world.assign()
+    box = _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    uris = _parts(src, "conv-2", 3)
+    write = worker_mail.worker_originals.write_discussion
+
+    async def deferred_at_the_second(turn: Any, copy: Any, item: Any, **kw: Any) -> Any:
+        if copy.uri == uris[1]:
+            raise unfurl_app.UnfurlDeferred()
+        return await write(turn, copy, item, **kw)
+
+    monkeypatch.setattr(worker_mail.worker_originals, "write_discussion", deferred_at_the_second)
+    page_1, thread, page_2 = (
+        batches._entry("page-1"),
+        _thread(_long(23), "conv-2"),
+        batches._entry("page-2"),
+    )
+    answer = batches._batch(claim, page_1, thread, page_2)
+    assert batches._statuses(answer) == ["stored", "not_attempted", "not_attempted"]
+    assert lane.copies(src.source_id) == sorted([assigned_uri(src.source_id, "page-1"), uris[0]])
+    assert box.outcomes == []
+    listed = {i.document_id: i.searchable for i in ops._stored(claim).items}
+    assert listed == {"page-1": True, "conv-2": False}
 
 
 def test_a_record_of_more_parts_than_the_bound_is_too_large_and_writes_nothing(

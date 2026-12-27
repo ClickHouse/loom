@@ -537,7 +537,7 @@ out of the script's next batch: a reload touches only the addresses a batch name
 
 **A held retirement.** A listing that comes back short, as after a filter changed at
 the source, would retire every copy it no longer names. Loom holds that retirement when
-it is more than a tenth of a source of 20 copies or more: every copy is still served,
+it is more than a tenth of a source of 20 documents or more: every copy is still served,
 and `loom knowledge source list` prints the count on standard error, with the command
 that accepts the loss:
 

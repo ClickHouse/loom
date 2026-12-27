@@ -1924,8 +1924,8 @@ the setting at 1 holds nothing.
 
 | Field               | Meaning                                                                                                                       |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `sync.absent_held`  | The number of copies the last full listing no longer named and Loom did not retire.                                           |
-| `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
+| `sync.absent_held`  | The number of documents the last full listing no longer named and Loom did not retire.                                        |
+| `sync.copies`       | The number of documents the source held when that count was taken, an email thread once; 0 when nothing is held.              |
 | `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
 
 Every full turn whose listing completes, names at least one document and whose worker

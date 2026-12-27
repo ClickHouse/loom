@@ -106,7 +106,7 @@ async def thread_of(
         return Answer(status="invalid_format", reason=e.location)
     if rule := await gate.rule(email_thread.mailbox_of(record)):
         return Answer(status="mailbox_refused", reason=rule)
-    thread = await composed(record, document_id)
+    thread = await _composed(record, document_id)
     return Answer(status="too_large") if thread is None else thread
 
 
@@ -140,7 +140,7 @@ async def _admitted(
         return await write(turn, copy, input.document_id, thread, declared, now)
 
 
-async def composed(
+async def _composed(
     record: email_thread.EmailThreadRecord, document_id: str
 ) -> email_thread.Thread | None:
     """`record`, the thread `document_id`, composed off the event loop under the thread
@@ -285,4 +285,4 @@ async def _write_part(
     return await discussion(turn, part_copy, item)
 
 
-__all__ = ["EMAIL_THREAD_SHAPE", "composed", "put", "thread_of", "upload_of", "write"]
+__all__ = ["EMAIL_THREAD_SHAPE", "put", "thread_of", "upload_of", "write"]

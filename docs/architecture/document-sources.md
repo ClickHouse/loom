@@ -1346,9 +1346,10 @@ record.
 **What a turn carries.** The claim answers the source's reader, connection id,
 generation, profile digest, selection, items, whether to list everything (`full`), the
 `checkpoint` the last turn on this row version left, `remaining_documents` (the source's
-`max_documents` less its live copies) and `excluded`: the upstream ids of the documents
-on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000, which the
-turn skips, and the source's `access` with, for a mirrored source, its
+`max_documents` less its live copies, each part of an email thread one) and `excluded`:
+the upstream ids of the documents on the source's
+[exclusion list](#a-sources-exclusion-list), at most 1,000, which the turn skips, and
+the source's `access` with, for a mirrored source, its
 `permission_lag_bound_s`. The claim also carries `page_size_floor` and `page_retries`,
 the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim,
 which a mapped listing steps a failing page down with
@@ -1406,7 +1407,7 @@ by any tag. A copy keeps the tags of the upload that wrote it, so an upload answ
 | `stored`          | The copy is written; `source_uri` is its address.                                                                                                                                                                                                |
 | `unchanged`       | A searchable copy of this title and text is already there, or the document is on the source's [exclusion list](#a-sources-exclusion-list). No chunk is written and nothing is embedded; a copy at another revision has its document row written. |
 | `too_large`       | The text is over the bound; nothing is written.                                                                                                                                                                                                  |
-| `over_cap`        | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
+| `over_cap`        | The document is new and the source holds `max_documents` live copies, each part of an email thread one; nothing is written. A thread refused at a new part keeps the parts before it.                                                            |
 | `over_budget`     | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
 | `access_missing`  | A mirrored source's upload carries no access list, or one the server does not store (`reason`); nothing is written.                                                                                                                              |
 | `invalid_format`  | The issue or email thread's record breaks its format; `reason` is the dotted path of the first key it refused. Nothing is written.                                                                                                               |

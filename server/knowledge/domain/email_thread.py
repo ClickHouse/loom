@@ -27,9 +27,10 @@ from collections.abc import Collection, Mapping
 from datetime import UTC
 from typing import Annotated, Any, Final, NamedTuple
 
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BeforeValidator, ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.kinds import mail
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.thread_records import Address, cut, refusal
@@ -75,8 +76,13 @@ def _automated(headers: Any) -> Any:
     }
 
 
-class _Record(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+class _Record(ClosedModel):
+    """An object of the record. Only a refusal's first error is read, so an object of
+    many unknown keys builds one error (`ClosedModel`) and a list stops at its first
+    refused item (`fail_fast`), as in an issue record: a payload inflated to the live
+    bound builds a few errors, never one for each key or item."""
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
 
 class MailPerson(_Record):
@@ -97,24 +103,26 @@ class Attachment(_Record):
 class EmailThreadMessage(_Record):
     message_id: _Id = Field(..., min_length=1)
     in_reply_to: _Id = ""
-    references: Annotated[list[_Id], cut(200, last=True)] = Field(default_factory=list)
+    references: Annotated[list[_Id], cut(200, last=True)] = Field(
+        default_factory=list, fail_fast=True
+    )
     subject: Annotated[str, cut(998)] = ""
     sender: MailPerson = MailPerson()
-    to: Annotated[list[MailPerson], cut(500)] = Field(default_factory=list)
-    cc: Annotated[list[MailPerson], cut(500)] = Field(default_factory=list)
+    to: Annotated[list[MailPerson], cut(500)] = Field(default_factory=list, fail_fast=True)
+    cc: Annotated[list[MailPerson], cut(500)] = Field(default_factory=list, fail_fast=True)
     sent_at: AwareDatetime
     url: _Url = ""
     body_text: str = ""
     headers: Annotated[dict[str, _Id], BeforeValidator(_automated)] = Field(default_factory=dict)
     content_type: Annotated[str, cut(255)] = ""
     encrypted: bool = False
-    attachments: Annotated[list[Attachment], cut(200)] = Field(default_factory=list)
+    attachments: Annotated[list[Attachment], cut(200)] = Field(default_factory=list, fail_fast=True)
 
 
 class EmailThreadRecord(_Record):
     mailbox: _Mailbox  # the named mailbox the thread was read from
     conversation_id: _Id = ""
-    messages: list[EmailThreadMessage] = Field(..., min_length=1, max_length=10_000)
+    messages: list[EmailThreadMessage] = Field(..., min_length=1, max_length=10_000, fail_fast=True)
 
 
 def parse(text: str) -> EmailThreadRecord:

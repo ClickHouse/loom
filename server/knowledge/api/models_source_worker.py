@@ -333,7 +333,8 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     full: bool
     # The cursor the worker's last commit stored for this registration; '' = none.
     checkpoint: str = ""
-    # Documents the source may still keep.
+    # Documents the source may still keep: its `max_documents` less its copies, each
+    # part of an email thread one.
     remaining_documents: int = 0
     # The host's ids of the documents on the source's exclusion list, as this claim
     # read it: the turn skips them, and an upload of one stores nothing.
@@ -817,7 +818,7 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     `counts.listed` above 0; anywhere else the whole commit is refused. When the turn's
     absent total (`counts.absent`, or the `absent` observations sent so far when that is
     larger) is over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source
-    of 20 copies or more, the commit's `absent` observations retire nothing, the commit
+    of 20 documents or more, the commit's `absent` observations retire nothing, the commit
     is recorded and the answer's `absent_held` is that total, until
     `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
     Legal holds that cannot be read, or a hold placed since its read, keep a reported
@@ -1011,8 +1012,8 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # copies retired before the answer.
     retired: int = 0
     # The turn's absent total while its `absent` observations are held, over the share
-    # of the source's copies one turn may retire: none of them was retired, and the
-    # turn sends no further one. 0 when none is held.
+    # of the source's documents, an email thread once, one turn may retire: none of them
+    # was retired, and the turn sends no further one. 0 when none is held.
     absent_held: int = 0
     # For a commit that carried `qualification`: `stored`; `stored_revision` on a turn that
     # qualified a revision of the spec, stored beside the assigned spec's report;
@@ -1292,9 +1293,10 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     `mailbox_refused` with the rule as `reason` (`mailbox_unnamed` or one of the guard's
     rules) and writes nothing; any other is composed as one document per part, a part
     past the message bound or the thread window continuing the one before it, a turn per
-    message. A thread of more than 50 parts answers `too_large` and writes nothing, and
-    one whose write stops at a part answers that part's status, the parts before it
-    kept."""
+    message. Each part takes one of the source's `max_documents`. A thread of more than
+    50 parts answers `too_large` and writes nothing, and one whose write stops at a part,
+    such as a new part past the source's cap (`over_cap`), answers that part's status,
+    the parts before it kept."""
 
     model_config = _PRIVATE
 
@@ -1503,31 +1505,32 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     """Upload 1-500 documents of a claimed source in one call, each decided as a put
     decides one. The entries are taken in order, each written whole or not at all but an
     email thread, whose parts are written in turn: one that stops at a part answers that
-    part's status and keeps the parts before it, and `stored` lists it not current until
-    it is sent again. The call stops at the first entry that fails: `results` holds one
-    status per entry, in order. The statuses are put's (`stored`, `unchanged`,
-    `too_large`, `over_cap`, `over_budget`, `access_missing`, `invalid_format` for an
-    issue or email thread's record, which is written alone, in its place, and
-    `mailbox_refused` for an email thread from a mailbox the source's guard does not
-    admit), `no_extractor` (no
+    part's status and keeps the parts before it, one the call's unfurl deadline defers at
+    a later part answers `not_attempted` with every entry after it and keeps the parts
+    already written, and `stored` lists either not current until it is sent again. The
+    call stops at the first entry that fails: `results` holds one status per entry, in
+    order. The statuses are put's (`stored`, `unchanged`, `too_large`, `over_cap`,
+    `over_budget`, `access_missing`, `invalid_format` for an issue or email thread's
+    record, which is written alone, in its place, and `mailbox_refused` for an email
+    thread from a mailbox the source's guard does not admit), `no_extractor` (no
     extractor of the deployment converts the document type, or the one it goes to
     refuses the server's credential) and `extraction_failed` (with the extractor's code
     as `reason`) for a document type, `failed` for the entry that stopped the batch,
-    with `error_code` (the code a put of
-    it alone would be refused with; `BATCH_SPLIT` when the embedder refused a window of
-    several entries as too long, or when the texts of the entries up to it pass
-    32,000,000 bytes: send it and the rest in smaller batches; and a dependency's code
-    (the extractor, the embedder or a store) with `retry_after_s`) and, but for
-    `BATCH_SPLIT`, the class of that failure in `category` and `retryable`, and
-    `not_attempted` for every entry after it, which nothing wrote. A copy that holds the
-    entry's text under another revision, or a list due a refresh, is written whole and
-    answers `stored`, where a put rewrites its row alone and answers `unchanged`; an issue
-    or email thread's copy is written as its put writes it. A document type whose stored
-    copy holds the same bytes, revision and title answers `unchanged` and is not
-    extracted. Send each call with an Idempotency-Key (`_idempotency_key` over MCP) that
-    names this batch of this turn: a call sent again with its key answers what the first
-    answered and writes nothing. 409 CLAIM_LOST when the claim is not current before any
-    entry is answered, and for any caller but the source's worker subject."""
+    with `error_code` (the code a put of it alone would be refused with; `BATCH_SPLIT`
+    when the embedder refused a window of several entries as too long, or when the texts
+    of the entries up to it pass 32,000,000 bytes: send it and the rest in smaller
+    batches; and a dependency's code (the extractor, the embedder or a store) with
+    `retry_after_s`) and, but for `BATCH_SPLIT`, the class of that failure in `category`
+    and `retryable`, and `not_attempted` for every entry after it, which nothing wrote. A
+    copy that holds the entry's text under another revision, or a list due a refresh, is
+    written whole and answers `stored`, where a put rewrites its row alone and answers
+    `unchanged`; an issue or email thread's copy is written as its put writes it. A
+    document type whose stored copy holds the same bytes, revision and title answers
+    `unchanged` and is not extracted. Send each call with an Idempotency-Key
+    (`_idempotency_key` over MCP) that names this batch of this turn: a call sent again
+    with its key answers what the first answered and writes nothing. 409 CLAIM_LOST when
+    the claim is not current before any entry is answered, and for any caller but the
+    source's worker subject."""
 
     model_config = _PRIVATE
 

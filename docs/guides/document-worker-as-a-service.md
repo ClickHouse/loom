@@ -300,7 +300,7 @@ the claim with.
 
 A listing that comes back short, as after a filter changed at the upstream or the
 account lost a section, would retire every copy it no longer names. Loom holds that
-retirement when it is more than a tenth of a source of 20 copies or more: the source
+retirement when it is more than a tenth of a source of 20 documents or more: the source
 stays `ok`, every copy is still served, and its `sync` shows the count.
 
 ```bash
@@ -1925,7 +1925,7 @@ as during a rolling upgrade, gets its claimed turn ended and the session raises
 
 - **Full** (`full=True`): the session names the source's whole set. `finish()` retires
   every copy the session did not name, 40 a commit, under the share guard: a session that
-  would retire more than a tenth of a source of 20 copies or more retires none, and
+  would retire more than a tenth of a source of 20 documents or more retires none, and
   answers `status: "held"` with `absent_held`, until a person accepts the loss
   ([a held retirement](#a-held-retirement)).
 - **Incremental** (the default): the session adds and changes documents and retires none.
@@ -2278,11 +2278,15 @@ searchable only while every part is, at the first part's revision. A record comp
 into more than 50 parts answers `too_large` and writes nothing. The parts are written in
 turn, and the first that is neither stored nor unchanged ends the put with its status:
 the parts before it stay, and `stored` lists the thread not current, so the worker
-sends it again. A thread sent again in fewer parts retires the parts past its end
-before it writes any part, and a document reported gone or absent, or excluded by any
-part's address, retires every part. The share of a source one turn may retire as absent
-counts a thread once. A thread whose every message is automated mail writes nothing,
-retires every part an earlier put wrote, and answers `unchanged`. Such a thread, and a
+sends it again. Each part is a copy, so each takes one of the source's `max_documents`
+and of the claim's `remaining_documents`: a thread that gains a part on a source at its
+cap answers `over_cap` at that part, keeps the parts before it, and is sent again at
+every full turn until the cap is raised or copies are retired. A thread sent again in
+fewer parts retires the parts past its end before it writes any part, and a document
+reported gone or absent, or excluded by any part's address, retires every part. The
+share of a source one turn may retire as absent counts a thread once. A thread whose
+every message is automated mail writes nothing, retires every part an earlier put wrote,
+and answers `unchanged`. Such a thread, and a
 record of more than 50 parts, stores no copy, so `stored` never lists it: every full
 turn fetches it again, at the cost of its reads of the upstream, and a push session
 sends it at every session.
