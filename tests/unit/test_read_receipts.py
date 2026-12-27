@@ -3370,8 +3370,8 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     labelled by name. A receipted read is labelled, never stamped: a `run_id` the
     transport added would narrow the read to that run's rows. A receipted write is
     stamped, and its receipts take the run it names. The citation check is labelled by
-    name too: it writes no receipt, but its credits are filed under the label of its
-    request in the same way."""
+    name too: its `citations` path writes no receipt, but its credits are filed under the
+    label of its request in the same way."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_op import is_hidden
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run

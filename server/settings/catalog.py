@@ -9853,7 +9853,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # erasure-ledger read per namespace whose erasure deletes the label (eight at once)
     # and one insert.
     "assistant.feedback.close": 400,
-    # A keyed read of the answer row, the labeler's checks and one insert.
+    # A keyed read of the answer row, the labeler's checks and one insert. A person's
+    # `correct` or `partly_correct` also reads, for each namespace whose items the answer
+    # cites (eight at once), a cached gate check, the withheld copies of the cited sources,
+    # their live heads and the cited memory rows.
     "assistant.feedback.submit": 400,
     "audit.list": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and

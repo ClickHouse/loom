@@ -22987,15 +22987,15 @@ in ClickHouse as before.
 940. **Citation credits** (`loom.citation_credits`, migration `470_citation_credits.sql`):
      N-1's erasure saga has no step for the table, and neither its census nor its
      `loom erasure-re-verify` counts it. So while any live replica's schema version is
-     below 464, or no heartbeat has been read, N queues no credit: the citing call answers
-     as before and `loom.citation.credits` counts the item `gated`. N-1 writes and reads no
-     credit. The gate does not reach the credits N already wrote: after a rollback, an
-     erasure N-1 completes leaves the erased namespace's, user's or person's credits and
-     still reads completed. Before a rollback below 464, truncate the table, then truncate
-     it again once every N process has exited, the send bound (`rmt_carry.send_bound_s`)
-     has passed since the last one exited and neither `system.processes` nor
-     `system.asynchronous_inserts` shows an insert into the table
-     ([read receipts](read-receipts.md#citation-credits), the
+     below the table's migration (470), or no heartbeat has been read, N queues no credit:
+     the citing call answers as before and `loom.citation.credits` counts the item
+     `gated`. N-1 writes and reads no credit. The gate does not reach the credits N
+     already wrote: after a rollback, an erasure N-1 completes leaves the erased
+     namespace's, user's or person's credits and still reads completed. Before a rollback
+     below migration 470, truncate the table, then truncate it again once every N process
+     has exited, the send bound (`rmt_carry.send_bound_s`) has passed since the last one
+     exited and neither `system.processes` nor `system.asynchronous_inserts` shows an
+     insert into the table ([read receipts](read-receipts.md#citation-credits), the
      [rollback note](../operations/upgrades.md#rollback)).
      `tests/unit/test_citation_credits.py` and `tests/integration/test_citation_credits.py`
      check the gate; the mixed-version gate does not.

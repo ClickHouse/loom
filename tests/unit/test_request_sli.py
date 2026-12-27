@@ -1828,7 +1828,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A person's `correct` or `partly_correct` is stored either way; this picks whether the
         # items cited in a namespace are credited, which they are only where the labeler
         # reads now.
-        ("server/assistant/app/feedback.py", "label_credits", never),
+        ("server/assistant/app/feedback.py", "_namespace_credits", never),
         # A gate (`CachedGate`) over a listing or a default the caller did not scope: the
         # namespaces a call reads, which MCP resolves on every call, an org-wide view's
         # repositories, and where an unaddressed search or call lands.

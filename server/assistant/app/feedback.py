@@ -105,6 +105,8 @@ CLOSE_NOTE_UNREADABLE: Final = (
 )
 # A close reads the erasure ledger once for each namespace whose erasure deletes the label.
 _ERASURE_CHECKS_AT_ONCE: Final = 8  # not a setting: one call's fan-out
+# A crediting label reads each cited namespace's reach and items.
+_CREDIT_READS_AT_ONCE: Final = 8  # not a setting: one call's fan-out
 # The budget shape of a submit that files review drafts (`OP_SHAPE_BUDGETS_P99_MS`).
 DRAFTS_SHAPE: Final = "drafts"
 
@@ -257,21 +259,30 @@ async def label_credits(org: str, record: AnswerRecord) -> list[CreditItem]:
     item of a known version, in a namespace the answer read that the labeler reads as a
     viewer now, that a read now still finds. The asker and an audience member label
     without reading every namespace the answer read, and a label can come long after the
-    answer, so a stored citation is never credited as it stands."""
+    answer, so a stored citation is never credited as it stands. The namespaces are read
+    at once, eight at a time; the items come grouped by namespace, in the citations'
+    order."""
     read = frozenset(record.namespaces_read)
     by_namespace: dict[str, list[CreditItem]] = {}
     for c in record.citations:
         if c.version > 0 and c.namespace in read:
             by_namespace.setdefault(c.namespace, []).append(answer_record.credit_item(c))
-    items: list[CreditItem] = []
-    for namespace, cited in by_namespace.items():
-        # A refusal, and one that could not be verified, credits nothing there (fail
-        # closed). It does not decide the label, so it does not mark the request unverified.
-        if not await authz.row_in_scope(org, namespace, Role.VIEWER, hides_answer=False):
-            continue
-        found = await citation_credits.live_items(org, namespace, cited)
-        items.extend(i for i in cited if (i.kind, i.item_key) in found)
-    return items
+    found = await bounded_gather(
+        _CREDIT_READS_AT_ONCE,
+        (_namespace_credits(org, namespace, cited) for namespace, cited in by_namespace.items()),
+    )
+    return [i for items in found for i in items]
+
+
+async def _namespace_credits(org: str, namespace: str, cited: list[CreditItem]) -> list[CreditItem]:
+    """The items of `cited`, all in `namespace`, that a label credits: those a read now
+    finds, when the labeler reads the namespace as a viewer now. A refusal, and one that
+    could not be verified, credits nothing there (fail closed). It does not decide the
+    label, so it does not mark the request unverified."""
+    if not await authz.row_in_scope(org, namespace, Role.VIEWER, hides_answer=False):
+        return []
+    found = await citation_credits.live_items(org, namespace, cited)
+    return [i for i in cited if (i.kind, i.item_key) in found]
 
 
 async def _credit_label(org: str, record: AnswerRecord, labeler: Labeler) -> None:
