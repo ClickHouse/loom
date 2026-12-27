@@ -587,6 +587,9 @@ async def test_under_postgres_the_version_a_redact_names_carries_its_label_colum
             "input_namespaces": ["r1#0"],
             "label_set_id": READ_SET,
             "reach_removed": [],
+            "redacted_at": "2026-01-01T00:00:00",
+            "row": None,
+            "content_key": None,
         }
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

@@ -4858,7 +4858,7 @@ async def test_a_redaction_finds_a_version_clickhouse_does_not_hold_yet(
 
     async def _fetchrow(sql: str, *args: Any) -> dict[str, Any]:
         asked.append(args)
-        assert "FROM loom.memory_journal WHERE" in sql
+        assert "FROM loom.memory_journal j WHERE" in sql
         assert "(payload->'row')->>'redacted_at' AS redacted_at" in sql
         assert "(payload->'row')->>'expires_at' AS expires_at" in sql
         return {
@@ -4866,6 +4866,8 @@ async def test_a_redaction_finds_a_version_clickhouse_does_not_hold_yet(
             "content_sha256": "",
             "redacted_at": "2026-01-01T00:00:00",
             "expires_at": "2026-02-01T00:00:00",
+            "row": None,
+            "content_key": None,
         }
 
     monkeypatch.setattr(pg, "fetchrow", _fetchrow)

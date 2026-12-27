@@ -1189,7 +1189,7 @@ Writes that race the redaction of a shared copy:
 - a demote that read the copy before the scrub writes its tombstone with the text, which
   stays until that version is redacted again.
 
-A redaction repeated on a scrubbed version finds a copy by the hash of the stored text
+A redaction repeated on a scrubbed version finds a copy by the hash the version records
 alone, since the served value is gone. ClickHouse serves, and promotes, an object without its
 null members and empty objects, with a whole float as an integer and a dotted key nested, so a
 repeat misses a copy of such a value that such a demote left. Under Postgres, a redaction that

@@ -1067,7 +1067,7 @@ async def _scrub_version(
         reason_blob=f"{reason_blob}|{by_blob}",
         head=(str(head.memory_id), head.version) if head is not None else None,
         profiles=[(p.session_id, p.memory_key) for p in profiles],
-        served_sha256=target.served_sha256,
+        copy_sha256s=target.copy_sha256s,
     )
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once
@@ -1329,11 +1329,11 @@ async def _scrub_shared_copies(
     org: str, target: HistoryTarget, head_now: MemoryRow | None
 ) -> set[str]:
     """Scrub the shared copies promoted from the key that hold the redacted text, as it is
-    stored or as it is served, or that an earlier run scrubbed, and their search rows;
+    stored or as either store serves it, or that an earlier run scrubbed, and their search rows;
     return the copies' keys. A live head that holds the text keeps them."""
     import server.memory.store as memory_repo
 
-    texts = {target.content_sha256, target.served_sha256} - {""}
+    texts = {target.content_sha256, *target.copy_sha256s} - {""}
     if head_now is not None and texts & {
         head_now.content_sha256,
         served_content_sha256(head_now.value),

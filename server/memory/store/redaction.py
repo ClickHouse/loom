@@ -361,7 +361,7 @@ async def redact_versions(
     reason_blob: str,
     head: tuple[str, int] | None,
     profiles: Sequence[tuple[str, str]],
-    served_sha256: str = "",
+    copy_sha256s: frozenset[str] = frozenset(),
     ch: _CHClient | None = None,
 ) -> list[int]:
     """Scrub the named (memory_id, version) of `key`, the later versions of the key that
@@ -370,7 +370,7 @@ async def redact_versions(
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
     (`profile_keys_built_from`), and so are the shared heads that hold the version's text
-    or its value as ClickHouse served it (`served_sha256`, '' for unknown). Returns the
+    in any form a promotion copied it (`HistoryTarget.copy_sha256s`). Returns the
     later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
@@ -386,7 +386,7 @@ async def redact_versions(
             head=head,
             delivered=delivered,
             profiles=profiles,
-            served_sha256=served_sha256,
+            copy_sha256s=copy_sha256s,
         )
         # A publisher of the old text still in flight lands before ClickHouse is scrubbed.
         await pg.wait_out(leases)

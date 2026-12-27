@@ -9465,6 +9465,109 @@ async def test_a_redaction_reaches_the_restored_copy_of_a_version_verified_on_cl
     assert held == 0
 
 
+async def _redaction_target(org: str, version: dict[str, Any]) -> Any:
+    """What a redaction of `version` acts on, looked up as the server looks it up."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.store import history
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        target = await history.find_history_target(org, version["memory_id"], version["version"])
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    assert target is not None
+    return target
+
+
+async def _redacted_shared_copy(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, ns: str, version: dict[str, Any]
+) -> None:
+    """Redact `version` of `k` in `ns`, which a later value replaced, and check that neither
+    store holds the text in a shared copy."""
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+    from server.memory.domain.sealed_memory import key_sql
+    from server.memory.store import pg_memory
+
+    named = {"memory_id": version["memory_id"], "version": version["version"]}
+    await _published(pg_conn, org)
+    # The promotion was sent long ago, so the redaction does not wait for an insert of it.
+    aged = await pg_conn.execute(
+        "UPDATE loom.jobs SET lease_until = now() - interval '1 hour', fenced_until = NULL "
+        "WHERE org = $1 AND state = 'done'",
+        org,
+    )
+    assert aged == "UPDATE 1"
+    redacted = await call("memory.redact", named)
+    assert redacted.status_code == 200 and redacted.json()["redacted"], redacted.text
+    await _published(pg_conn, org)
+    where = "org = $1 AND namespace = $2"
+    [head] = await pg_conn.fetch(
+        f"SELECT c.row, {key_sql('c')} AS content_key FROM loom.shared_current c WHERE {where}",
+        org,
+        ns,
+    )
+    assert pg_memory.decode_stored(head["row"], head["content_key"])["value"] == REDACTED_VALUE
+    [(held,)] = ch_client.query(
+        "SELECT countIf(position(value, {text:String}) > 0) FROM (SELECT value FROM loom.shared "
+        "WHERE org = {org:String} AND namespace = {ns:String} UNION ALL SELECT value FROM "
+        "loom.shared_versions WHERE org = {org:String} AND namespace = {ns:String})",
+        parameters={"org": org, "ns": ns, "text": _RENDERED_OTHERWISE["claim"]},
+    ).result_rows
+    assert held == 0
+
+
+async def test_a_redaction_reaches_the_copy_promoted_from_a_version_verified_on_clickhouse(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """Fails when a shared copy is looked for by the recorded hash alone: a verification on
+    ClickHouse records the hash of the object as its column renders it, and Postgres serves,
+    and promotes, the whole text."""
+    from server.core.hashing import sha256_value
+
+    payload = await _clickhouse_payload(call, ch_client, verified=True)
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    restored = await _restored(call, payload, ns)
+    promoted = await call("memory.promote", {"namespace": ns, "agent": "a", "memory_key": "k"})
+    assert promoted.status_code == 200, promoted.text
+    replaced = await call("memory.set", _set(ns, "k", "the terms were rewritten"))
+    assert replaced.status_code == 200, replaced.text
+
+    target = await _redaction_target(org, restored)
+    assert target.content_sha256 == _rendered_sha(ch_client)
+    assert sha256_value(_RENDERED_OTHERWISE) in target.copy_sha256s
+    await _redacted_shared_copy(call, pg_conn, org, ch_client, ns, restored)
+
+
+async def test_a_redaction_of_a_validity_edit_reaches_a_copy_in_clickhouses_rendering(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """Fails when the journal's revision is matched by its stored text alone: a copy promoted
+    while ClickHouse held live memory holds the object as its column renders it, and an edit
+    of the validity alone writes a journal revision with the text that column rendered."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    key = {"namespace": ns, "agent": "a", "memory_key": "k"}
+    rendered = json.loads(clickhouse_column(ch_client, json.dumps(_RENDERED_OTHERWISE)))
+    for value in (rendered, _RENDERED_OTHERWISE):
+        wrote = await call("memory.set", {**_set(ns, "k", ""), "value": value})
+        assert wrote.status_code == 200, wrote.text
+        if value is rendered:
+            promoted = await call("memory.promote", key)
+            assert promoted.status_code == 200, promoted.text
+    edited = await call("memory.update", {**key, "valid_to": "2030-01-01T00:00:00Z"})
+    assert edited.status_code == 200 and edited.json()["updated"], edited.text
+    version = {"memory_id": wrote.json()["memory_id"], "version": edited.json()["new_version"]}
+    replaced = await call("memory.set", _set(ns, "k", "the terms were rewritten"))
+    assert replaced.status_code == 200, replaced.text
+
+    target = await _redaction_target(org, version)
+    assert target.content_sha256 != _rendered_sha(ch_client)
+    assert _rendered_sha(ch_client) in target.copy_sha256s
+    await _redacted_shared_copy(call, pg_conn, org, ch_client, ns, version)
+
+
 @pytest.mark.parametrize("verified", [False, True], ids=["as written", "verified there"])
 async def test_a_json_memory_a_rollback_reinstates_hashes_as_the_text_it_serves(
     call: Any, pg_conn: Any, org: str, ch_client: Any, verified: bool

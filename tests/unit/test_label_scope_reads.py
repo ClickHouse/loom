@@ -1088,6 +1088,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.memory.store.history:_delivered_target",
             "server.memory.store.history:_delivered_traces",
+            "server.memory.store.history:_rendered_sha256s",
             "server.memory.store.pg_memory:text_left",
             "server.memory.store.redaction:_live_texts",
             "server.memory.store.redaction:key_derivative_scrubs",

@@ -6,7 +6,7 @@ The in-place redaction of a version lives in `redaction`.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -132,6 +132,12 @@ class HistoryVersion:
         )
 
 
+def _copy_sha256s(r: Mapping[str, Any]) -> frozenset[str]:
+    """The hashes of the row's value as its text holds it and as its JSON column does."""
+    served = (clickhouse_row_value({"value": r.get("value")}), clickhouse_row_value(r))
+    return frozenset(served_content_sha256(v) for v in served) - {""}
+
+
 @dataclass(frozen=True, slots=True)
 class HistoryTarget:
     """The identity of one version of a memory: the key a redaction of it acts on."""
@@ -145,10 +151,11 @@ class HistoryTarget:
     org: str
     memory_id: str
     content_sha256: str  # the hash of the version's text, which its search rows carry too
-    # The hash of the value ClickHouse serves for the version, which a promotion copies: an
-    # object without its null members. '' for a redacted version, whose value is gone, and
-    # when the read had no value (the journal's).
-    served_sha256: str = ""
+    # The hashes a promoted copy of the text can have beside `content_sha256`: the stored
+    # text's, which Postgres serves and a verification made on ClickHouse does not record,
+    # and that of the value as ClickHouse renders it. Empty for a redacted version, whose
+    # value is gone.
+    copy_sha256s: frozenset[str] = frozenset()
     tags: tuple[str, ...] = ()
     redacted_at: str | None = None
     expires_at: str | None = None
@@ -173,9 +180,7 @@ class HistoryTarget:
             memory_key=str(r.get("memory_key") or ""),
             version=int(r.get("version") or 0),
             content_sha256=str(r.get("content_sha256") or ""),
-            served_sha256=""
-            if r.get("redacted_at")
-            else served_content_sha256(clickhouse_row_value(r)),
+            copy_sha256s=frozenset() if r.get("redacted_at") else _copy_sha256s(r),
             tags=tuple(r.get("tags") or ()),
             redacted_at=str(r["redacted_at"]) if r.get("redacted_at") else None,
             expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
@@ -426,7 +431,11 @@ async def find_history_target(
     if pg.enabled():
         row = await pg_memory.history_target(org, memory_id, version)
         if row is not None:
-            return HistoryTarget.from_row(row)
+            target = HistoryTarget.from_row(row)
+            if target.redacted_at:
+                return target
+            rendered = await _rendered_sha256s(target, ch)
+            return replace(target, copy_sha256s=target.copy_sha256s | rendered)
         return await _delivered_target(org, memory_id, version, ch)
     with sequential_reads():
         return await _delivered_target(org, memory_id, version, ch)
@@ -480,6 +489,28 @@ async def _delivered_traces(
         },
     )
     return {str(r["source_trace"] or "") for r in rows}
+
+
+async def _rendered_sha256s(target: HistoryTarget, ch: _CHClient) -> frozenset[str]:
+    """`copy_sha256s` of the key's versions in ClickHouse with the target's content hash:
+    the journal's row holds the JSON column as it was written, not as ClickHouse renders it,
+    and a copy promoted while ClickHouse held live memory came from one of these versions."""
+    rows = await ch.query_all(
+        "SELECT DISTINCT value, toString(value_json) AS value_json FROM loom.memory_versions "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+        "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+        "AND content_sha256 = {sha:String} AND isNull(redacted_at)",
+        params={
+            "org": target.org,
+            "ns": target.namespace,
+            "agent": target.agent,
+            "u": target.user_id,
+            "sid": target.session_id,
+            "key": target.memory_key,
+            "sha": target.content_sha256,
+        },
+    )
+    return frozenset().union(*(_copy_sha256s(r) for r in rows))
 
 
 async def _delivered_target(

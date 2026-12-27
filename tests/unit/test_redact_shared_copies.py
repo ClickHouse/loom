@@ -39,7 +39,7 @@ def _target(value: Any = SECRET, served: Any = None) -> HistoryTarget:
         org="acme",
         memory_id="33333333-3333-3333-3333-333333333333",
         content_sha256=sha256_value(value),
-        served_sha256=sha256_value(served or value),
+        copy_sha256s=frozenset({sha256_value(served or value)}),
     )
 
 
@@ -117,6 +117,49 @@ async def test_a_live_head_serving_the_text_keeps_its_copies(
     assert calls["scrubbed"] == []
 
 
+@pytest.mark.parametrize("journal", [False, True], ids=["clickhouse", "journal"])
+@pytest.mark.parametrize("recorded", [WITH_NULL, SECRET], ids=["as written", "verified there"])
+async def test_a_target_names_every_form_a_copy_of_its_text_can_have(
+    monkeypatch: pytest.MonkeyPatch, journal: bool, recorded: Any
+) -> None:
+    """Fails when a lookup leaves out a form of the text: Postgres serves, and promotes, it
+    as stored, ClickHouse as its JSON column renders it, and a version verified on
+    ClickHouse records the hash of that rendering. The journal's row holds the column as it
+    was written, so the rendering is that of the key's versions ClickHouse holds."""
+    from server.core import pg
+    from server.memory.store import history, pg_memory
+
+    stored = {
+        "org": "acme",
+        "namespace": "shop",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "content_sha256": sha256_value(recorded),
+        "value": json.dumps(WITH_NULL),
+    }
+    delivered = stored | {"value_json": json.dumps(SECRET)}
+
+    class Ch:
+        async def query_one(self, sql: str, params: Any) -> dict[str, Any]:
+            return delivered
+
+        async def query_all(self, sql: str, params: Any) -> list[dict[str, Any]]:
+            assert params["sha"] == stored["content_sha256"]
+            return [delivered]
+
+    async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any]:
+        return stored | {"value_json": json.dumps(WITH_NULL)}
+
+    monkeypatch.setattr(pg, "enabled", lambda: journal)
+    monkeypatch.setattr(pg_memory, "history_target", history_target)
+    target = await history.find_history_target("acme", "m", 7, ch=Ch())  # type: ignore[arg-type]
+    assert target is not None
+    assert target.content_sha256 == sha256_value(recorded)
+    assert target.copy_sha256s == {sha256_value(WITH_NULL), sha256_value(SECRET)}
+
+
 async def test_a_repeat_under_a_live_head_of_the_marker_text_still_scrubs(
     calls: dict[str, Any],
 ) -> None:
@@ -125,7 +168,7 @@ async def test_a_repeat_under_a_live_head_of_the_marker_text_still_scrubs(
     r = {"org": "acme", "namespace": "shop", "agent": "a", "user_id": "-", "session_id": "-"}
     r |= {"memory_key": "k", "content_sha256": sha256_value(SECRET), "value": REDACTED_VALUE}
     target = HistoryTarget.from_row(r | {"redacted_at": "2026-01-01 00:00:00"})
-    assert target.served_sha256 == ""
+    assert target.copy_sha256s == frozenset()
     head = _head(REDACTED_VALUE)
     assert await curation._scrub_shared_copies("acme", target, head) == {"k", "old", "renamed"}
 
@@ -342,7 +385,7 @@ async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_ever
 
     monkeypatch.setattr(pg_shared, "redact", redact)
     key = ("acme", "shop", "a", "-", "-", "k")
-    await pg_memory._redact_shared("conn", key, {"sha-of-v7", "served-v7"}, live_sha)
+    await pg_memory._redact_shared("conn", key, {"sha-of-v7", "served-v7"}, {live_sha})
     assert calls == [("conn", "acme", SOURCE, scrubbed, REDACTED_VALUE)]
 
 
@@ -387,7 +430,7 @@ async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
         head=None,
         delivered=[Version(7, "sha-of-v7"), Version(8, "sha-of-v8")],
         profiles=[],
-        served_sha256="served-v7",
+        copy_sha256s=frozenset({"served-v7"}),
     )
     assert shared == [("acme", SOURCE, ["served-v7", "sha-of-v7"])]
 
