@@ -331,6 +331,14 @@ async def test_trace_keeps_the_named_function_and_the_next_distinct_implementati
 @pytest.mark.parametrize(
     "query",
     [
+        "Trace QueueBatch from intake through dispatch to output, leaving out storage.",
+        "Trace QueueBatch from intake through dispatch to output leaving storage out.",
+        "Trace QueueBatch from intake through dispatch to storage, and show where its checks live.",
+        "Trace QueueBatch from intake through dispatch to storage, then explain why the queue stalls.",
+        "Trace QueueBatch from intake through dispatch to storage then show failures.",
+        "Trace QueueBatch from intake through dispatch to storage and explain retries.",
+        "Show the retry loop. Trace QueueBatch from intake through dispatch to output.",
+        "Where do the checks live? Trace QueueBatch from intake through dispatch to output.",
         "Do not include storage. Trace QueueBatch from intake through dispatch to output.",
         "Don't show storage. Trace QueueBatch from intake through dispatch to output.",
         "Trace QueueBatch from intake through dispatch to output, excluding storage.",

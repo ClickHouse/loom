@@ -38,15 +38,18 @@ _PAGE_RESERVE_MS = 50  # not a setting: leave time for the freshness check
 _MAX_BYTES = 2_000_000  # not a setting: all three blob reads share this bound
 
 _WHERE = re.compile(r"\bwhere\s+(?:is|are|does|do)\b", re.I)
+# A brief statement of the goal can precede a single positive request.
 _TRACE = re.compile(
-    r"(?:^|[.!] )(?:please )?(?:trace|follow) (\w+) from "
-    r"[^.!?;]+? (?:through|via) [^.!?;]+? to [^.!?;]+[.?]?$",
+    r"(?:(?:[\w-]+ ){1,4}(?:needs?|requires?|wants?|should|must) [\w -]+\. )?"
+    r"(?:please )?(?:trace|follow) (\w+) from [\w -]+? "
+    r"(?:through|via) [\w -]+? to [\w -]+[.?]?",
     re.I,
 )
 # Both retrieval legs can match a stage the caller explicitly ruled out.
 _TRACE_EXCLUSION = re.compile(
     r"\b(?:no|not|never|without|except|avoid(?:ing)?|skip(?:ping)?|omit(?:ting)?|"
     r"(?:ignor|exclud)(?:e|ing)|"
+    r"and|or|then|why|what|how|where|which|who|leave|leaving|left|"
     r"but|instead|versus|vs|(?:rather|other)\s+than)\b|n['’]t\b",
     re.I,
 )
@@ -123,7 +126,7 @@ def _named_trace(st: _SearchState, query: str, head: CodeUnit) -> bool:
         len(st.definition_rows) != 1
         or st.result.retrieval_risk != "low"
         or len(query) > 512
-        or not (match := _TRACE.search(query))
+        or not (match := _TRACE.fullmatch(query))
         or not is_code_word(match[1])
         or re.search(r"[\n\r/\\]|\.\w", query)
         or _OTHER_INTENT.search(query)
