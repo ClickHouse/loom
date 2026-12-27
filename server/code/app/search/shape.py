@@ -14,6 +14,9 @@ from server.code.app.symbol.resolve import parse_file
 # them (ClickHouseCluster.wait_zookeeper_to_start), and an exact lookup
 # should not go through semantic search.
 _QUALIFIED_RE = re.compile(r"^~?\w+((?:::|\.)~?\w+)+$")
+_PACKAGE_RE = re.compile(
+    r"(?:/\.)?[A-Za-z_]\w*(?:[.-]\w+)*::[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)*"
+)
 
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_]\w*$")
@@ -30,6 +33,15 @@ def is_code_word(token: str) -> bool:
 def names_symbol(token: str) -> bool:
     """Whether `token` can be a symbol's name; `app.py` reads as `module.member` too."""
     return bool(_QUALIFIED_RE.match(token)) or is_code_word(token)
+
+
+def is_package_reference(token: str) -> bool:
+    """A root package or hyphenated module is worth one exact read before hybrid search."""
+    return (
+        (token.startswith("/.") or "-" in token)
+        and token.isascii()
+        and _PACKAGE_RE.fullmatch(token) is not None
+    )
 
 
 def classify_query_shape(query: str) -> str:

@@ -44,7 +44,11 @@ async def _learnings(org: str, namespace: str, refs: list[str], scope: ReadFilte
     kinds: dict[str, str] = {}
     for part in ch_params.chunks(refs):
         kinds |= await learnings_repo.candidate_kinds(org, namespace, part)
-    visible = {kind: await candidate_visible(org, namespace, kind) for kind in set(kinds.values())}
+    # The proposals are listed either way; this picks whether a source reads `unavailable`.
+    visible = {
+        kind: await candidate_visible(org, namespace, kind, hides_answer=False)
+        for kind in set(kinds.values())
+    }
     return {candidate for candidate, kind in kinds.items() if visible[kind]}
 
 

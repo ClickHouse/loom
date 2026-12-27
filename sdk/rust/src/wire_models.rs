@@ -3206,6 +3206,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("assistant_default_namespaces", ""),
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
+            ("bulk_per_item", "bulk_per_item"),
             ("decision_categories", ""),
             ("declassify_review", ""),
             ("declassify_role", ""),
@@ -3213,6 +3214,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("dry_run", ""),
             ("facet_person_grouping", ""),
             ("label_person_writes", "label_person_writes"),
+            ("recall_per_item", "recall_per_item"),
             ("working_for", ""),
         ],
     ),
@@ -39645,6 +39647,32 @@ pub enum CollectionEntryFacetPersonGrouping {
     Deny,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionEntryRecallPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionEntryBulkPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LabelSettingsOut {
@@ -39695,6 +39723,10 @@ pub struct CollectionEntry {
     pub facet_person_grouping: Option<CollectionEntryFacetPersonGrouping>,
     #[serde(default = "default_collection_entry_label_person_writes")]
     pub label_person_writes: Option<bool>,
+    #[serde(default = "default_collection_entry_recall_per_item")]
+    pub recall_per_item: Option<CollectionEntryRecallPerItem>,
+    #[serde(default = "default_collection_entry_bulk_per_item")]
+    pub bulk_per_item: Option<CollectionEntryBulkPerItem>,
     #[serde(default = "default_collection_entry_label_settings")]
     pub label_settings: Option<LabelSettingsOut>,
 }
@@ -39936,6 +39968,32 @@ pub struct AttributionPreview {
     pub preview_sha256: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetOutputRecallPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetOutputBulkPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LabelPreview {
@@ -39980,6 +40038,10 @@ pub struct CollectionSettingsSetOutput {
     pub attribution_preview: Option<AttributionPreview>,
     #[serde(default = "default_collection_settings_set_output_label_person_writes")]
     pub label_person_writes: Option<bool>,
+    #[serde(default = "default_collection_settings_set_output_recall_per_item")]
+    pub recall_per_item: Option<CollectionSettingsSetOutputRecallPerItem>,
+    #[serde(default = "default_collection_settings_set_output_bulk_per_item")]
+    pub bulk_per_item: Option<CollectionSettingsSetOutputBulkPerItem>,
     #[serde(default = "default_collection_settings_set_output_label_preview")]
     pub label_preview: Option<LabelPreview>,
     #[serde(default = "default_collection_settings_set_output_label_settings")]
@@ -39993,6 +40055,32 @@ pub enum CollectionSettingsSetInputFacetPersonGrouping {
     Allow,
     #[serde(rename = "deny")]
     Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetInputRecallPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetInputBulkPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40099,6 +40187,18 @@ pub struct CollectionSettingsSetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub recall_per_item: Option<Option<CollectionSettingsSetInputRecallPerItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub bulk_per_item: Option<Option<CollectionSettingsSetInputBulkPerItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub declassify_review: Option<Option<bool>>,
 }
 impl Default for CollectionSettingsSetInput {
@@ -40125,6 +40225,8 @@ impl CollectionSettingsSetInput {
             working_for: None,
             declassify_role: None,
             label_person_writes: None,
+            recall_per_item: None,
+            bulk_per_item: None,
             declassify_review: None,
         }
     }
@@ -40282,6 +40384,25 @@ impl CollectionSettingsSetInput {
     }
     pub fn label_person_writes_null(mut self) -> Self {
         self.label_person_writes = Some(None);
+        self
+    }
+    pub fn recall_per_item(
+        mut self,
+        recall_per_item: CollectionSettingsSetInputRecallPerItem,
+    ) -> Self {
+        self.recall_per_item = Some(Some(recall_per_item));
+        self
+    }
+    pub fn recall_per_item_null(mut self) -> Self {
+        self.recall_per_item = Some(None);
+        self
+    }
+    pub fn bulk_per_item(mut self, bulk_per_item: CollectionSettingsSetInputBulkPerItem) -> Self {
+        self.bulk_per_item = Some(Some(bulk_per_item));
+        self
+    }
+    pub fn bulk_per_item_null(mut self) -> Self {
+        self.bulk_per_item = Some(None);
         self
     }
     pub fn declassify_review(mut self, declassify_review: bool) -> Self {
@@ -128244,6 +128365,32 @@ pub enum NamespaceGetOutputFacetPersonGrouping {
     Deny,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceGetOutputRecallPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceGetOutputBulkPerItem {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "people")]
+    People,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceGetOutput {
@@ -128371,6 +128518,10 @@ pub struct NamespaceGetOutput {
     pub facet_person_grouping: Option<NamespaceGetOutputFacetPersonGrouping>,
     #[serde(default = "default_namespace_get_output_label_person_writes")]
     pub label_person_writes: Option<bool>,
+    #[serde(default = "default_namespace_get_output_recall_per_item")]
+    pub recall_per_item: Option<NamespaceGetOutputRecallPerItem>,
+    #[serde(default = "default_namespace_get_output_bulk_per_item")]
+    pub bulk_per_item: Option<NamespaceGetOutputBulkPerItem>,
     #[serde(default = "default_namespace_get_output_label_settings")]
     pub label_settings: Option<LabelSettingsOut>,
     #[serde(default = "default_namespace_get_output_created_at")]
@@ -171819,6 +171970,12 @@ fn default_collection_entry_facet_person_grouping() -> Option<CollectionEntryFac
 fn default_collection_entry_label_person_writes() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_recall_per_item() -> Option<CollectionEntryRecallPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_entry_bulk_per_item() -> Option<CollectionEntryBulkPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_label_settings_out_default_label() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -171874,6 +172031,14 @@ fn default_collection_settings_set_output_attribution_preview() -> Option<Attrib
     serde_json::from_str("null").expect("schema default")
 }
 fn default_collection_settings_set_output_label_person_writes() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_settings_set_output_recall_per_item(
+) -> Option<CollectionSettingsSetOutputRecallPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_settings_set_output_bulk_per_item(
+) -> Option<CollectionSettingsSetOutputBulkPerItem> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_label_preview_rows_withheld() -> Integer {
@@ -185979,6 +186144,12 @@ fn default_namespace_get_output_facet_person_grouping(
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_label_person_writes() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_recall_per_item() -> Option<NamespaceGetOutputRecallPerItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_bulk_per_item() -> Option<NamespaceGetOutputBulkPerItem> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_label_settings() -> Option<LabelSettingsOut> {

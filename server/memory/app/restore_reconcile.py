@@ -77,7 +77,8 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     source removal purged, purge only the typed records that state the redacted text, as
     when they were made: each judged every record of the decision by its own texts and
     keeps the others as written. Their reasons are ones `memory.redact` refuses from a
-    caller, so no other redaction is replayed by that rule."""
+    caller; a caller's redaction stored with one by an earlier build, whose
+    `memory.redact` took them, is replayed by that rule too."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
     from server.memory.app.curation import redact_version, redaction_removal

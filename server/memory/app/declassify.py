@@ -20,8 +20,8 @@ and the journal record count the rows written, and are written for those rows ev
 a later row fails.
 
 `Reader` and `note_read` are what this op and the labelled lists share: what the caller
-reads, decided once per request, and the read receipt of a row whose title an answer
-carries.
+reads, decided once per request, the title an answer gives a row, a document's as a read
+of the document serves it, and the read receipt of a row whose title an answer carries.
 """
 
 from __future__ import annotations
@@ -46,11 +46,12 @@ from server.core.errors import (
     PreconditionFailedError,
     ScopeTooLargeError,
 )
+from server.core.field_classes import Cut
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope, RemovalRule
 from server.core.listed_names import quoted_name
 from server.identity.domain import widening
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, field_masking
 from server.memory.api.models_declassify import (
     LISTS_DAYS_MAX,
     DeclassifyTitle,
@@ -61,7 +62,7 @@ from server.memory.api.models_declassify import (
 from server.memory.app import declassify_places, labels, read_receipts, run_reads
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
-from server.memory.domain.labels import ItemKind
+from server.memory.domain.labels import TITLE_MAX, ItemKind
 from server.memory.store import declassify as store
 from server.memory.store import label_removals
 from server.observability import audit
@@ -181,11 +182,18 @@ async def answers_for_target(org: str, target: str) -> bool:
 # --- What the caller reads ------------------------------------------------------------
 
 
+def _cut_title(title: str) -> bool:
+    """Whether a statement may have cut `title` at TITLE_MAX characters, so that it can end
+    inside a value."""
+    return len(title) >= TITLE_MAX
+
+
 @dataclass
 class Reader:
     """What the caller reads in one request, each fact decided once: the namespaces it
     reads, those whose declassify role it holds, its label scope of each target, and the
-    document addresses a read leaves out."""
+    document addresses a read leaves out; and the title an answer gives a row it reads
+    whole, a document's as a read of the document serves it (`titles`)."""
 
     org: str
     _reads: dict[str, bool] = field(default_factory=dict)
@@ -250,6 +258,28 @@ class Reader:
             return True
         await self.served([row])
         return not self._hidden[(row.namespace, row.item_key)]
+
+    async def titles(self, rows: Sequence[store.Selected | store.Head]) -> list[str]:
+        """The title an answer gives each of `rows`, which the caller reads whole: a
+        document's as a read of the document serves it, each spelling of a value it holds
+        under a field class hidden from the request reading MASKED, under the namespace
+        that stores it; a memory's or a block's key as stored, which holds no facet value.
+        A statement cuts a title at TITLE_MAX characters, so one that long is masked as a
+        text cut at its end. At most two reads of values (`field_masking.masked_texts`):
+        one for the titles under the bound and one for those at it, each of the documents
+        stored where a name is hidden, none elsewhere. Raises `FieldClassesUnavailable`
+        where the classes cannot be read: a list and a dry run store nothing, so they
+        serve nothing. The `loom.read.masked_values` counter counts the titles masked,
+        those of a call that is refused afterwards included."""
+        out = [r.title for r in rows]
+        documents = [i for i, r in enumerate(rows) if r.table == "loom.documents"]
+        for cut in (Cut.NONE, Cut.END):
+            at = [i for i in documents if _cut_title(rows[i].title) == bool(cut)]
+            texts = [((rows[i].namespace, rows[i].item_key), rows[i].title) for i in at]
+            masked = await field_masking.masked_texts(self.org, texts, "list", cut=cut)
+            for i, m in zip(at, masked, strict=True):
+                out[i] = m.text
+        return out
 
     async def split(self, names: Iterable[str]) -> tuple[list[str], int]:
         """`names` the caller reads, sorted, and how many others."""
@@ -394,23 +424,27 @@ def preview_hash(
 async def _view(
     org: str, rows: Sequence[store.Selected]
 ) -> tuple[list[DeclassifyTitle], bool, list[UnreadableGroup]]:
-    """The dry run's titles of the rows the caller reads whole, whether more were left out,
-    and the rest grouped by how many of their namespaces the caller does not read."""
+    """The dry run's titles of the rows the caller reads whole (`Reader.titles`), whether
+    more were left out, and the rest grouped by how many of their namespaces the caller
+    does not read."""
     reader = Reader(org)
     await reader.served(rows)
-    titles: list[DeclassifyTitle] = []
+    titled: list[store.Selected] = []
     truncated = False
     groups: Counter[int] = Counter()
     for row in rows:
         if await reader.admits(row):
-            if len(titles) < DRY_RUN_TITLES_MAX:
-                titles.append(DeclassifyTitle(kind=_kind(row), id=row.id, title=row.title))
-                note_read(row)
+            if len(titled) < DRY_RUN_TITLES_MAX:
+                titled.append(row)
             else:
                 truncated = True
             continue
         unread = await reader.unread([*row.input_namespaces, *row.reach_removed])
         groups[max(1, unread)] += 1
+    titles: list[DeclassifyTitle] = []
+    for row, title in zip(titled, await reader.titles(titled), strict=True):
+        titles.append(DeclassifyTitle(kind=_kind(row), id=row.id, title=title))
+        note_read(row)
     unreadable = [
         UnreadableGroup(unreadable_namespaces=u, rows=n) for u, n in sorted(groups.items())
     ]
