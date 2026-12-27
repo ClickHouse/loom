@@ -81,7 +81,10 @@ CREATE TABLE IF NOT EXISTS loom.cell_move_units (
 --   `sealed`, `moved`, `incoming`
 --                    only the move's own session (`loom.move_id` and `loom.move_owner`
 --                    equal to the row's), and any DELETE of memory_unconfirmed or
---                    memory_vector_stage rows, which a lane's sweep runs for many orgs.
+--                    memory_vector_stage rows, which a lane's sweep runs for many orgs;
+--                    at a `moved` row whose move has ended here (no `move_id`), also a
+--                    DELETE of governance_outbox rows, which the cell keeps and whose day
+--                    delete takes that org's rows as any org's.
 --
 -- A row it passes in `draining` or `moving` is marked in loom.cell_move_dirty under its
 -- partitioned parent's name, by the primary-key columns the catalog names (the whole row
@@ -201,6 +204,8 @@ BEGIN
         END;
     ELSE
         IF own OR (TG_OP = 'DELETE' AND base_table IN ('memory_unconfirmed', 'memory_vector_stage'))
+            OR (TG_OP = 'DELETE' AND base_table = 'governance_outbox' AND row_state = 'moved'
+                AND row_move IS NULL)
         THEN
             RETURN NULL;
         END IF;

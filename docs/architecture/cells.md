@@ -1847,13 +1847,15 @@ below are what a cell answers once a move writes them.
   token revoke, an SSO unlink, a model-call switch-off, a cache generation bump, a
   restrictive governance record); `sealed`, `moved` and `incoming` pass only the move's own
   session (whose `loom.move_id` and `loom.move_owner` match the row) and a sweep's delete of
-  `memory_unconfirmed` or `memory_vector_stage` rows. A refusal raises SQLSTATE `LT002`,
-  answered 503 `ORG_MOVING` with `Retry-After`. A row it passes in `draining` or `moving` is
-  marked in `loom.cell_move_dirty` by its table and primary key. The migration creates only
-  its function: a move puts the trigger on its cell's org tables and `idempotency` and
-  `idempotency_fences` for its length (`cell_triggers.create_statement`), so no cell pays
-  its per-row read of `loom.tenancy` outside a move, and `loom doctor` names an altered
-  function.
+  `memory_unconfirmed` or `memory_vector_stage` rows, and a `moved` row whose move has ended
+  here (its `move_id` cleared) also passes the governance outbox's day delete, since the
+  cell keeps the outbox and ages out that org's rows as any org's. A refusal raises SQLSTATE
+  `LT002`, answered 503 `ORG_MOVING` with `Retry-After`. A row it passes in `draining` or
+  `moving` is marked in `loom.cell_move_dirty` by its table and primary key. The migration
+  creates only its function: a move puts the trigger on its cell's org tables and
+  `idempotency` and `idempotency_fences` for its length (`cell_triggers.create_statement`),
+  so no cell pays its per-row read of `loom.tenancy` outside a move, and `loom doctor` names
+  an altered function.
 - **ClickHouse mutations.** `ch.mutate_org` sends a mutation of an org's rows. Off a cell it
   is the plain statement. On a cell each attempt is refused unless the process's last read
   lists every org it touches `held` or `draining` and the cell gate is open; a statement
@@ -1885,9 +1887,11 @@ below are what a cell answers once a move writes them.
   `takes_work` refuses their items. The cell-wide retention sweeps leave out the same orgs'
   rows (`org_registry.pg_unfenced_sql`), since the fence would fail a multi-org delete whole
   on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). The
-  governance outbox's day check reads the orgs fenced when it begins
-  (`org_registry.pg_fenced`) and leaves them out of its reads and of the day's delete, which
-  also leaves out an org fenced since, so the delete removes only rows the check read.
+  governance outbox's day check leaves out the same orgs but a `moved` one whose move has
+  ended here, whose rows its delete takes as any org's, as the ClickHouse partition drop
+  does. It reads the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and
+  leaves them out of its reads and of the day's delete, which also leaves out an org fenced
+  since, so the delete removes only rows the check read.
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after

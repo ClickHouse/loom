@@ -811,26 +811,30 @@ async def test_the_cell_wide_sweeps_leave_out_the_orgs_a_move_fences(
     term = org_registry.pg_unfenced_sql("x.org").split(" AND ", 1)[0]
     missing: list[str] = []
 
-    async def check(name: str, *calls: Any) -> None:
+    async def check(name: str, *calls: Any, leave_out: str = term) -> None:
         recorded.sql.clear()
         for call in calls:
             await call
         # The answer keys a key sweep drops are filed under no org.
         sent = [sql for sql in recorded.sql if "loom.answer_keys" not in sql]
         assert sent, name
-        missing.extend(f"{name}: {' '.join(sql.split())[:100]}" for sql in sent if term not in sql)
+        missing.extend(
+            f"{name}: {' '.join(sql.split())[:100]}" for sql in sent if leave_out not in sql
+        )
 
     workers = (memory_sweep, knowledge_sweep, code_sweep, identity_sweep, task_sweep, auth_sweep)
     for sweep in (s for w in workers for s in w.sweeps()):
         if sweep.name not in _UNFENCED_SWEEPS:
             await check(sweep.name, sweep.delete(10, None), sweep.due_age(None))
     # The outbox day's ids leave out the orgs fenced when its check began, which the
-    # drainer binds (tests/unit/test_governance_journal_drainer.py).
+    # drainer binds (tests/unit/test_governance_journal_drainer.py), and its leave-out takes
+    # a `moved` org whose move has ended here (tests/integration/test_tenancy_fence_pg.py).
     day = date(2026, 1, 1)
     await check(
         "governance_outbox",
         governance_outbox.oldest_day(in_pg=True),
         governance_outbox.delete_journalled(day, []),
+        leave_out=governance_outbox._UNFENCED,
     )
     await check("erasure_ledger", pg_ledger.sweep(10))
     await check("memory_redactions", pg_journal.trim_redactions(timedelta(days=1)))

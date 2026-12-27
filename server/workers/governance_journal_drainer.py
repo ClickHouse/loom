@@ -37,7 +37,7 @@ from datetime import time as clock
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import audit_keys, backup_groups, leases, org_registry, pg, replica_shape
+from server.core import audit_keys, backup_groups, leases, pg, replica_shape
 from server.core import governance_journal as journal
 from server.core import governance_journal_store as journal_store
 from server.core.ch import get_client
@@ -596,7 +596,7 @@ async def _drop(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timede
         _STATE.drop_day = None  # read again next pass: a new oldest day may be older
         return
     if _STATE.drop_fenced is None:
-        _STATE.drop_fenced = await org_registry.pg_fenced() if _in_pg() else []
+        _STATE.drop_fenced = await outbox.fenced_orgs() if _in_pg() else []
     ids = await outbox.day_ids(
         day,
         _STATE.drop_after,

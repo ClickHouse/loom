@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 
-from server.core import election_fence, org_registry, pg
+from server.core import election_fence, org_move, pg
 from server.core.ch import CHClient, decision_reads, decision_settings, get_client
 from server.core.datetimes import as_aware_utc
 
@@ -116,7 +116,17 @@ OLDEST_DAY_CH: Final = (
     "SELECT min(partition_id) AS day FROM system.parts "
     "WHERE database = currentDatabase() AND table = 'governance_outbox' AND active"
 )
-_UNFENCED: Final = org_registry.pg_unfenced_sql("governance_outbox.org")
+# The orgs the Postgres day check and its delete leave out: a state that refuses work
+# (`org_move.REFUSES_WORK`), where a move's fence refuses the delete, but for a `moved` row
+# whose move has ended here (removal or an abort cleared its `move_id`). The cell keeps the
+# outbox, and its day delete takes that org's rows as any org's, as the ClickHouse
+# partition drop does; the fence passes that delete.
+FENCED_PG: Final = (
+    "SELECT t.org FROM loom.tenancy t "
+    f"WHERE t.state IN ({org_move.sql_list(org_move.REFUSES_WORK)}) "
+    "AND NOT (t.state = 'moved' AND t.move_id IS NULL)"
+)
+_UNFENCED: Final = f'NOT EXISTS ({FENCED_PG} AND t.org = governance_outbox.org COLLATE "C")'
 # ORDER BY and LIMIT, not min(): Postgres reads min() over the leave-out's anti join by a
 # scan of the whole table instead of the index.
 OLDEST_DAY_PG: Final = (
@@ -284,6 +294,12 @@ async def oldest_day(*, in_pg: bool, ch: CHClient | None = None) -> date | None:
     row = await (ch or get_client()).query_one(OLDEST_DAY_CH)
     day = str((row or {}).get("day") or "")
     return datetime.strptime(day, "%Y%m%d").date() if day.isdigit() and len(day) == 8 else None
+
+
+async def fenced_orgs() -> list[str]:
+    """The orgs the Postgres day check leaves out now: the drainer binds them into the day's
+    reads and its delete, so the delete leaves out every org the check did."""
+    return [str(r["org"]) for r in await pg.fetch(FENCED_PG)]
 
 
 async def day_ids(

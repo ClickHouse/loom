@@ -301,7 +301,6 @@ async def test_an_outbox_day_delete_leaves_out_the_orgs_its_check_left_out(
     held again or not, and the delete also leaves out an org fenced since."""
     from datetime import UTC, date, datetime, timedelta
 
-    from server.core import org_registry
     from server.core.store import governance_outbox as outbox
 
     day = date(2026, 1, 1)
@@ -323,7 +322,7 @@ async def test_an_outbox_day_delete_leaves_out_the_orgs_its_check_left_out(
             await admin.execute(_OUTBOX_ROW, "x", noon)
             await admin.execute(_OUTBOX_ROW, "y", noon)
             await admin.execute(_STATE, "x", "moving")
-            assert await org_registry.pg_fenced() == ["x"]
+            assert await outbox.fenced_orgs() == ["x"]
             assert await outbox.oldest_day(in_pg=True) == day
             ids = await outbox.day_ids(day, outbox.FIRST_ID, 10, in_pg=True, fenced=["x"])
             assert len(ids) == 1
@@ -338,5 +337,51 @@ async def test_an_outbox_day_delete_leaves_out_the_orgs_its_check_left_out(
             await admin.execute(_STATE, "x", "held")
             await outbox.delete_journalled(day, [])
             assert await orgs_left() == [("x", date(2025, 12, 31))]
+        finally:
+            await drainer.close()
+
+
+# A move's end at a cell it left: the row stays `moved` with its move cleared.
+_ENDED = "UPDATE loom.tenancy SET state = 'moved', move_id = NULL WHERE org = $1"
+
+
+@pytest.mark.asyncio
+async def test_an_outbox_day_delete_takes_a_moved_orgs_rows_once_its_move_has_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `moved` org's outbox rows are left out while its move names the cell, and taken as
+    any org's once the move has ended there: the fence, on the outbox for another org's
+    move, passes that delete and still refuses the org's other writes."""
+    from datetime import UTC, date, datetime
+
+    from server.core.store import governance_outbox as outbox
+
+    day = date(2026, 1, 1)
+    noon = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    async with _cell() as (dsn, admin):
+        await admin.execute(
+            cell_triggers.create_statement("governance_outbox", cell_triggers.FENCE_TRIGGER)
+        )
+        drainer = await _session(dsn)
+        for name in ("fetch", "fetchval", "execute"):
+            monkeypatch.setattr(pg, name, getattr(drainer, name))
+        try:
+            await admin.execute(_OUTBOX_ROW, "x", noon)
+            await admin.execute(_OUTBOX_ROW, "y", noon)
+            await admin.execute(_STATE, "x", "moved")
+            assert await outbox.fenced_orgs() == ["x"]
+            await _refused(drainer, "DELETE FROM loom.governance_outbox WHERE org = $1", "x")
+            await outbox.delete_journalled(day, [])
+            left = await admin.fetch("SELECT org FROM loom.governance_outbox")
+            assert [r["org"] for r in left] == ["x"]
+
+            await admin.execute(_ENDED, "x")
+            assert await outbox.fenced_orgs() == []
+            assert await outbox.oldest_day(in_pg=True) == day
+            assert len(await outbox.day_ids(day, outbox.FIRST_ID, 10, in_pg=True)) == 1
+            await outbox.delete_journalled(day, [])
+            assert await admin.fetch("SELECT org FROM loom.governance_outbox") == []
+            assert (await _refused(drainer, _OUTBOX_ROW, "x", noon))["state"] == "moved"
+            await _refused(drainer, _INSERT, "x", "s1")
         finally:
             await drainer.close()

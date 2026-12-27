@@ -98,10 +98,6 @@ _REFUSED = (
     "UNION SELECT org FROM loom.tenancy "
     f"WHERE state IN ({org_move.sql_list(org_move.REFUSES_WORK)}) ORDER BY org"
 )
-_FENCED = (
-    "SELECT org FROM loom.tenancy "
-    f"WHERE state IN ({org_move.sql_list(org_move.REFUSES_WORK)}) ORDER BY org"
-)
 # A move's state change is a seq too: an org a pass left out while a move listed it is
 # visited again once it is back to `held`.
 _CHANGED = (
@@ -654,13 +650,6 @@ def pg_unfenced_sql(column: str) -> str:
         f"NOT EXISTS (SELECT 1 FROM loom.tenancy moved_t WHERE moved_t.state IN ({states}) "
         f'AND moved_t.org = {column} COLLATE "C")'
     )
-
-
-async def pg_fenced() -> list[str]:
-    """The orgs `pg_unfenced_sql` leaves out now, read from the tenancy rows: a sweep whose
-    check of its rows spans passes binds them into its reads and its delete, so the delete
-    leaves out every org the check did."""
-    return [str(r["org"]) for r in await pg.fetch(_FENCED)]
 
 
 def ch_refused_sql(

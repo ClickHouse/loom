@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.core import audit_keys, leases, org_registry, pg, replica_shape
+from server.core import audit_keys, leases, pg, replica_shape
 from server.core import governance_journal as journal
 from server.core import governance_journal_store as journal_store
 from server.core.governance_fields import OUTBOX_MIGRATION
@@ -99,6 +99,9 @@ class FakeOutbox:
         )
         return found[:limit]
 
+    async def fenced_orgs(self) -> list[str]:
+        return sorted(self.fenced)
+
     async def delete_journalled(self, day: date, fenced: list[str]) -> None:
         self.dropped.append(day)
         left_out = self.fenced | set(fenced)
@@ -130,6 +133,7 @@ class FakeOutbox:
             "day_ids",
             "drop_day",
             "delete_journalled",
+            "fenced_orgs",
             "undrained",
             "store_now",
             "replica_delay",
@@ -324,12 +328,7 @@ def test_a_postgres_day_delete_leaves_out_every_org_its_check_left_out(
     """Fails when the delete of a Postgres outbox day leaves out only the orgs a move fences
     at delete time: an org fenced while the check read the day, held again before the
     delete, would lose its rows of the day unchecked, an unjournalled one with them."""
-
-    async def fenced() -> list[str]:
-        return sorted(env.box.fenced)
-
     monkeypatch.setattr(journal, "outbox_store", lambda: "postgres")
-    monkeypatch.setattr(org_registry, "pg_fenced", fenced)
     monkeypatch.setattr(drainer, "DROP_CHECKS_PER_PASS", 1)
     now = datetime.now(UTC)
     env.box.add(now - timedelta(seconds=2))
