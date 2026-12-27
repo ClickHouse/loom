@@ -5606,6 +5606,15 @@ pub enum TurnAuthorKind {
     Agent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TurnTurnKind {
+    #[serde(rename = "message")]
+    Message,
+    #[serde(rename = "event")]
+    Event,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Turn {
@@ -5614,6 +5623,8 @@ pub struct Turn {
     pub speaker: String,
     #[serde(default = "default_turn_author_kind")]
     pub author_kind: TurnAuthorKind,
+    #[serde(default = "default_turn_turn_kind")]
+    pub turn_kind: TurnTurnKind,
     #[serde(default = "default_turn_offset_start_ms")]
     pub offset_start_ms: Option<Integer>,
     #[serde(default = "default_turn_offset_end_ms")]
@@ -75088,6 +75099,8 @@ pub struct KnowledgeSourceKindOptions {
     pub private_teams: Option<KnowledgeSourcePrivateAccess>,
     #[serde(default = "default_knowledge_source_kind_options_private_teams_attested")]
     pub private_teams_attested: Option<bool>,
+    #[serde(default = "default_knowledge_source_kind_options_issue_event_fields")]
+    pub issue_event_fields: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75384,6 +75397,12 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub private_teams_attested: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub issue_event_fields: Option<Option<Vec<String>>>,
 }
 impl Default for KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     fn default() -> Self {
@@ -75405,6 +75424,7 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
             archived: None,
             private_teams: None,
             private_teams_attested: None,
+            issue_event_fields: None,
         }
     }
     pub fn author_tags(mut self, author_tags: bool) -> Self {
@@ -75510,6 +75530,19 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn private_teams_attested_null(mut self) -> Self {
         self.private_teams_attested = Some(None);
+        self
+    }
+    pub fn issue_event_fields(
+        mut self,
+        issue_event_fields: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.issue_event_fields = Some(Some(
+            issue_event_fields.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn issue_event_fields_null(mut self) -> Self {
+        self.issue_event_fields = Some(None);
         self
     }
 }
@@ -83905,6 +83938,12 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub private_teams_attested: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub issue_event_fields: Option<Option<Vec<String>>>,
 }
 impl Default for KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     fn default() -> Self {
@@ -83926,6 +83965,7 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
             archived: None,
             private_teams: None,
             private_teams_attested: None,
+            issue_event_fields: None,
         }
     }
     pub fn author_tags(mut self, author_tags: bool) -> Self {
@@ -84031,6 +84071,19 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn private_teams_attested_null(mut self) -> Self {
         self.private_teams_attested = Some(None);
+        self
+    }
+    pub fn issue_event_fields(
+        mut self,
+        issue_event_fields: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.issue_event_fields = Some(Some(
+            issue_event_fields.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn issue_event_fields_null(mut self) -> Self {
+        self.issue_event_fields = Some(None);
         self
     }
 }
@@ -94312,6 +94365,15 @@ pub enum ScopeStatusSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ScopeStatusFallback {
+    #[serde(rename = "copy")]
+    Copy,
+    #[serde(rename = "exact")]
+    Exact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ScopeStatusMemoryCountedBy {
     #[serde(rename = "observed")]
     Observed,
@@ -94399,6 +94461,8 @@ pub struct ScopeStatus {
     pub detail: String,
     #[serde(default = "default_scope_status_progress")]
     pub progress: Option<Integer>,
+    #[serde(default = "default_scope_status_fallback")]
+    pub fallback: Option<ScopeStatusFallback>,
     #[serde(default = "default_scope_status_recall")]
     pub recall: Option<f64>,
     #[serde(default = "default_scope_status_clusters")]
@@ -94480,6 +94544,25 @@ pub enum DryRunMethod {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum FallbackCostSource {
+    #[serde(rename = "measured")]
+    Measured,
+    #[serde(rename = "estimated")]
+    Estimated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FallbackCost {
+    pub share: f64,
+    pub searches_per_second: f64,
+    pub cpu_seconds_per_search: f64,
+    pub cpu_seconds_per_second: f64,
+    pub source: FallbackCostSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DryRunWarningCode {
     #[serde(rename = "below_min_size")]
     BelowMinSize,
@@ -94541,6 +94624,8 @@ pub struct DryRun {
     pub deployment_share: Option<f64>,
     #[serde(default = "default_dry_run_clusters")]
     pub clusters: Option<Integer>,
+    #[serde(default = "default_dry_run_fallback_cost")]
+    pub fallback_cost: Option<FallbackCost>,
     #[serde(default = "default_dry_run_warnings")]
     pub warnings: Vec<DryRunWarning>,
 }
@@ -94597,6 +94682,15 @@ pub enum VectorSearchSetInputMethod {
     Default,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetInputFallback {
+    #[serde(rename = "copy")]
+    Copy,
+    #[serde(rename = "exact")]
+    Exact,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetInput {
@@ -94624,7 +94718,18 @@ pub struct VectorSearchSetInput {
         deserialize_with = "present_value"
     )]
     pub scope: Option<String>,
-    pub method: VectorSearchSetInputMethod,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub method: Option<Option<VectorSearchSetInputMethod>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fallback: Option<Option<VectorSearchSetInputFallback>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -94632,14 +94737,20 @@ pub struct VectorSearchSetInput {
     )]
     pub dry_run: Option<bool>,
 }
+impl Default for VectorSearchSetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl VectorSearchSetInput {
-    pub fn new(method: VectorSearchSetInputMethod) -> Self {
+    pub fn new() -> Self {
         Self {
             org: None,
             namespace: None,
             vector_class: None,
             scope: None,
-            method,
+            method: None,
+            fallback: None,
             dry_run: None,
         }
     }
@@ -94657,6 +94768,22 @@ impl VectorSearchSetInput {
     }
     pub fn scope(mut self, scope: impl Into<String>) -> Self {
         self.scope = Some(scope.into());
+        self
+    }
+    pub fn method(mut self, method: VectorSearchSetInputMethod) -> Self {
+        self.method = Some(Some(method));
+        self
+    }
+    pub fn method_null(mut self) -> Self {
+        self.method = Some(None);
+        self
+    }
+    pub fn fallback(mut self, fallback: VectorSearchSetInputFallback) -> Self {
+        self.fallback = Some(Some(fallback));
+        self
+    }
+    pub fn fallback_null(mut self) -> Self {
+        self.fallback = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -169073,6 +169200,9 @@ fn default_turn_speaker() -> String {
 fn default_turn_author_kind() -> TurnAuthorKind {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_turn_turn_kind() -> TurnTurnKind {
+    serde_json::from_str("\"message\"").expect("schema default")
+}
 fn default_turn_offset_start_ms() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -181427,6 +181557,9 @@ fn default_knowledge_source_kind_options_private_teams() -> Option<KnowledgeSour
 fn default_knowledge_source_kind_options_private_teams_attested() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_kind_options_issue_event_fields() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_add_output_kind_options() -> Option<KnowledgeSourceKindOptions> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -185104,6 +185237,9 @@ fn default_scope_status_detail() -> String {
 fn default_scope_status_progress() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_scope_status_fallback() -> Option<ScopeStatusFallback> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_scope_status_recall() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -185222,6 +185358,9 @@ fn default_dry_run_deployment_share() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_dry_run_clusters() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_fallback_cost() -> Option<FallbackCost> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_dry_run_warning_setting() -> Option<String> {

@@ -1045,6 +1045,7 @@ def test_an_unreadable_keep_out_ends_the_turn_on_a_document_type_past_the_cap(
     with pytest.raises(LoomServerError) as refused:
         _batch(claim, _document("file-1"), _entry("page-1", revision="r2"))
     assert refused.value.to_detail()["code"] == "CLAIM_LOST"
+    assert len(extractor.calls) == 1
     assert world.leases == {} and lane.copies(src.source_id) == [held]
 
 

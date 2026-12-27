@@ -560,8 +560,7 @@ def _destination(answer_reach: reach.Reach | None) -> reach.Audience:
     alone."""
     if not _narrowed(answer_reach):
         return reach.SELF
-    audience = answer_reach.audience
-    return replace(audience, sent=reach.parse_audience(audience.wire()).sent)
+    return reach.parse_audience(answer_reach.audience.wire())
 
 
 async def answer_token(

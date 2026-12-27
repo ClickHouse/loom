@@ -84,6 +84,7 @@ def _writers(
     wrong_span=False,
     overload=False,
     rival="flush();",
+    extra="",
 ):
     source = (
         "public class QueueWriter {\n"
@@ -96,6 +97,7 @@ def _writers(
         f"      {action}\n"
         "    }\n"
         "  }\n"
+        f"{extra}"
         "}\n"
     )
     other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
@@ -1988,3 +1990,267 @@ def test_concatenation_preserves_the_meaning_of_the_prohibition(sentence, answer
     assert local.shortlist(_REPEAT, expected_commit=_COMMIT) == (
         ("src/stream.ts",) if answers else ()
     )
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "when it receives",
+        "from the moment it sees",
+        "from the point it encounters",
+        "from the moment it receives",
+    ],
+)
+@pytest.mark.parametrize("active", ["trigger", "trip", "hit"])
+@pytest.mark.parametrize("order", [True, False])
+def test_an_event_in_a_trace_cannot_change_the_named_limit(event, active, order):
+    first = "How can an incoming item " + active + " the record quota during writeItem?"
+    then = f"Could you trace the batch writer {event} an item to the check that throws?"
+    question = " ".join((first, then) if order else (then, first))
+    local, sources = _writers()
+    assert local.catalog.source_paths_for(question, expected_commit=_COMMIT)
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    for method in (deferred.shortlist, local.shortlist):
+        assert method(question, expected_commit=_COMMIT) == (_BATCH,)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("receives", "never receives"),
+        ("receives", "ignores"),
+        ("item to the", "outgoing item to the"),
+        ("incoming", "outgoing"),
+        ("writer", "reader"),
+        ("quota", "timeout"),
+        ("trip", "skip"),
+        ("trip", "not trip"),
+        ("during writeItem", "during flush"),
+        ("trace", "trace tests of"),
+        ("throws", "throws and logs"),
+        ("the moment", "the second"),
+        ("check that throws", "check that never throws"),
+        ("item to", "item away from"),
+    ],
+)
+def test_trace_observation_has_to_agree_with_the_report_and_direction(a, b):
+    q = "How can an incoming item trip the record quota during writeItem? Could you trace the batch writer from the moment it receives an item to the check that throws?"
+    local, _ = _writers()
+    assert a in q
+    assert not local.shortlist(q.replace(a, b), expected_commit=_COMMIT)
+
+
+_EVENT = (
+    "How can an incoming item trip the record quota during writeItem? "
+    "Could you trace the batch writer from the moment it receives an item to the check that throws?"
+)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "an exception",
+        "an incoming record",
+        "the last batch",
+        "the record quota",
+        "an outgoing item",
+        "an exception and an item",
+        "nothing",
+        "an item from an exception",
+    ],
+)
+def test_an_argument_from_the_error_cannot_replace_the_received_input(change):
+    local, sources = _writers()
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    q = _EVENT.replace("receives an item", "receives " + change)
+    for option in (local, deferred):
+        assert not option.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "reader, call",
+    [
+        ("return chars[offset++];", "read()"),
+        (
+            "int end=offset; while(true){if(offset==end) return -1; return chars[offset++];}",
+            "read()",
+        ),
+        ("int[] chars={0}; return chars[0];", "read()"),
+        ("return chars[offset++];", "read(true)"),
+        ("int ch = chars[offset++]; if (ch == '(') return 0; return ch;", "read()"),
+    ],
+)
+def test_a_delimiter_in_the_reader_does_not_prove_which_input_reaches_the_check(reader, call):
+    local, sources = _writers(
+        call="int type = token();\n    switch(type) {\n      case READ_ITEM:\n        reserve(Queue.INCOMING_ITEM);\n    }",
+        extra=(
+            "  private static final int READ_ITEM = 1;\n"
+            "  private int selected;\n"
+            f"  private int read() {{{reader}}}\n"
+            "  private int token() {\n"
+            f"    int c = {call};\n"
+            "    switch (c) {\n      case '(': \n        selected = READ_ITEM;\n        return selected;\n"
+            "      default: return 0;\n    }\n  }\n"
+        ),
+        action='throw new LimitException("Opening parenthesis");',
+    )
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert not selector.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "Please",
+        "Will you",
+        "Could you please",
+        "I would like to",
+        "I'd like to",
+        "I’d like to",
+        "I’m trying to",
+        "I'm looking to",
+        "I am trying to",
+    ],
+)
+def test_request_openings_cannot_turn_a_destination_into_the_subject(opening: str) -> None:
+    sources = {"src/ledger.py": "def ledger(): pass\n", "src/handler.py": "def persist(): pass\n"}
+    catalog = _catalog(sources)
+    query = f"{opening} find the batch exporter that writes to the ledger."
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "opening", ["Can you", "Could you please", "I would like to", "I’m trying to"]
+)
+def test_request_openings_do_not_compete_with_terms_in_the_passage(opening: str) -> None:
+    sources = {**_SOURCES, "src/empty.py": "def helper(): pass\n# Please try looking here\n"}
+    catalog = _catalog(sources)
+    query = f"{opening} locate the pending notification queue that resumes delivery after a temporary outage"
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    calls = []
+
+    def read(commit, paths):
+        calls.append((commit, paths))
+        return sources
+
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert lazy
+    for view in (local, lazy):
+        assert not view.shortlist(query, expected_commit="c" * 40)
+        assert not view.shortlist(query + (" " + "x" * 240), expected_commit=_COMMIT)
+        assert not calls
+        assert view.shortlist(query, expected_commit=_COMMIT) == ("src/worker.py",)
+        assert view.shortlist(query, expected_commit=_COMMIT) == ("src/worker.py",)
+        assert not view.shortlist(
+            query + " and the unrelated payment gateway", expected_commit=_COMMIT
+        )
+    assert calls == [(_COMMIT, tuple(sources))]
+
+
+@pytest.mark.parametrize("opening", ["Could you", "I’d like to", "I am looking to"])
+async def test_request_openings_keep_the_wire_query_for_a_supported_pair(opening: str) -> None:
+    query = f"{opening} follow the invoice currency from checkout through the pending notification queue."
+    catalog = _catalog(_QUEUE)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(_QUEUE)
+    assert await _select(_preview(), query) == _PAIR
+    calls = []
+
+    def read(commit, paths):
+        calls.append((commit, paths))
+        return _QUEUE
+
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert lazy
+    assert not await lazy._preview_pair(query, "other", "code-a", _preview())
+    assert not await lazy._preview_pair(query, "org", "code-b", _preview())
+    stale = _preview() | {"as_of": {"commit": "b" * 40, "status": "fresh"}}
+    assert not await lazy._preview_pair(query, "org", "code-a", stale)
+    assert not calls
+    assert await lazy._preview_pair(query, "org", "code-a", _preview()) == _PAIR
+    assert calls == [(_COMMIT, tuple(_QUEUE))]
+    denied = query.replace("follow", "follow without using")
+    assert not await _select(_preview(), denied)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Please parse_message",
+        "I am looking to a different source.",
+        "Could you not find the client?",
+        "Please please locate the client.",
+        "I am looking to find_us",
+        "Can you find.client",
+        "Could you FindClient",
+        "Please find " + ("x" * 245),
+        "Please find\nExtra lines",
+        "Please find a named naïve client",
+    ],
+)
+def test_request_openings_cannot_shorten_other_inputs(query: str) -> None:
+    from loom.file_intent import command_text
+
+    assert command_text(query) == query
+
+
+@pytest.mark.parametrize("command", ["trace", "describe", "follow"])
+def test_request_openings_cannot_promote_a_destination_after_a_trace(command: str) -> None:
+    sources = {"src/ledger.py": "def ledger(): pass\n", "src/handler.py": "def persist(): pass\n"}
+    catalog = _catalog(sources)
+    query = f"I’m trying to {command} the batch exporter that writes to the ledger."
+    for local in (
+        catalog,
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local is not None
+        assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("subject", ["tests for", "callers of", "documentation for"])
+def test_request_openings_cannot_authorize_a_new_linked_answer(subject: str) -> None:
+    sources = {
+        "src/writer.py": "def record_order(): pass\n",
+        "src/reader.py": "def load_order(): pass\n",
+        "src/sync.py": "def do_it(): return record_order(load_order())\n",
+    }
+    catalog = _catalog(sources)
+    query = f"I’d like to find the {subject} record_order and load_order."
+    for local in (
+        catalog,
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local is not None
+        assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("stem", "target", "opening"),
+    [("store", "storefront", "Please"), ("graph", "graphics", "Can you")],
+)
+def test_request_openings_cannot_turn_the_command_verb_into_a_declaration(
+    stem: str, target: str, opening: str
+) -> None:
+    sources = {f"src/{stem}.py": "def find(): pass\n", "src/handler.py": f"def {target}(): pass\n"}
+    catalog = _catalog(sources)
+    query = f"{opening} find {target}"
+    for local in (
+        catalog,
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local is not None
+        assert not local.shortlist(query, expected_commit=_COMMIT)

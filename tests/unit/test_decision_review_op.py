@@ -371,8 +371,8 @@ async def test_the_answer_notes_its_row_with_the_label_columns_the_fetch_selecte
     """The answer serves the decision's row read again, so the run's record takes that
     row's label set in its shadow and its removals, not every set the request may read
     there (`request_work.note_served_row`). Fails when the answer notes the namespace
-    alone, which records the shadow's fallback."""
-    from server.core import naming
+    alone, which records the shadow's or the target's fallback."""
+    from server.core import label_scope, naming
 
     shadow = naming.shadow_of("ns")
     mined = _decision(namespace=shadow, label_set_id=21, reach_removed=[])
@@ -383,6 +383,15 @@ async def test_the_answer_notes_its_row_with_the_label_columns_the_fetch_selecte
     assert out.namespace == shadow
     assert served.namespaces == {"ns"} and served.label_sets == {(shadow, 21)}
     assert served.fallback_shadows == set() and served.fallback_targets == set()
+
+    # A target row carrying a removal records the removal, not its target's fallback.
+    entry = "finance#0:default_label"
+    removed = _decision(reach_removed=[entry])
+    op.world.heads[MID] = removed
+    with request_work.collect_served() as served:
+        await dr._answer(removed, [], None, changed=False, sha=SHA, action="reject")
+    assert served.namespaces == {"ns"} and served.removals == {label_scope.removal_holder(entry)}
+    assert served.fallback_targets == set()
 
 
 def test_the_four_review_actions_are_taken_and_other_fields_are_named_ignored() -> None:

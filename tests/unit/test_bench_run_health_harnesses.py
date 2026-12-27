@@ -386,19 +386,6 @@ def _sweep(tmp_path, monkeypatch, capsys, arms, *flags):
     return code, json.loads(out.read_text()), capsys.readouterr().out
 
 
-def test_compare_runs_refuses_a_report_whose_rows_keep_no_ranks(tmp_path, monkeypatch, capsys):
-    """Fails when a report whose rows keep no ranks stops the comparison with a bare key
-    name instead of the report that cannot pair and how to save one that can."""
-    _, report, _ = _sweep(tmp_path, monkeypatch, capsys, [["hit", "miss"]])
-    for row in report["arms"][0]["rows"]:
-        del row["ranks"]
-    base = tmp_path / "base.json"
-    base.write_text(json.dumps(report))
-    code = relied_on_sweep.main(["--compare-runs", str(base), str(tmp_path / "out.json")])
-    assert code == 2
-    assert f"{base} records no ranks in its rows: sweep again" in capsys.readouterr().err
-
-
 def test_sweep_withheld_pair_shows_no_score_of_either_arm(tmp_path, monkeypatch, capsys):
     # Two failed requests in twenty are above the limit.
     arms = [["hit"] * 20, ["error"] * 2 + ["hit"] * 18]

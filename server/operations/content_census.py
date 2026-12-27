@@ -1328,6 +1328,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceInspectOutput.time_precision_counts": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceInspectOutput.uri_prefix": "address",
     "server.knowledge.api.models_sources:KnowledgeSourceKindOptions.board_rules": "config",
+    "server.knowledge.api.models_sources:KnowledgeSourceKindOptions.issue_event_fields": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceMailbox.address": "address",
     "server.knowledge.api.models_sources:KnowledgeSourceMailbox.owner": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceMailbox.purpose": "config",

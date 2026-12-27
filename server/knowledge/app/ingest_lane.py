@@ -404,11 +404,11 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     as a put inflates it, so one past the live bound is `too_large` whatever its fields.
     A document type is extracted once its address admits it and the source's copy cap
     does (`CopyRoom.fits`), or may once the keep-out read retires a copy of the call
-    (`_Lane.may_free_room`): another writer's document at the address ends the batch
-    (SOURCE_ADDRESS_TAKEN), and a new copy of a source at its cap is `over_cap` unless
-    the keep-out read may retire a copy of the call, as a put of the original answers
-    both before its extraction. The first list a mirrored source with no mirror accepts
-    makes the mirror, as a put of it does, and the call's copies live there."""
+    (`_Lane.may_free_room`). Otherwise another writer's document at the address ends the
+    batch (SOURCE_ADDRESS_TAKEN) and a new copy past the cap is `over_cap`, both answered
+    before its extraction, as a put of the original answers them. The first list a
+    mirrored source with no mirror accepts makes the mirror, as a put of it does, and the
+    call's copies live there."""
     turns.refuse_revision_put(lane.turn, entry.document_id)
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)

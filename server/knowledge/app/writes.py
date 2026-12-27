@@ -1784,7 +1784,7 @@ async def _head_after_removing_unserved(
     # not served: the row a write's version and revision go above; the write serves no text
     with own_write_reads():
         try:
-            await _remove_unserved(org, [head])
+            await _remove_unserved(org, head)
         except STORE_REFUSALS as e:  # it stays, and the row lands above it
             log.info("knowledge: another label's document was left: %s", error_summary(e))
         return await documents_repo.get_one(org, ns, uri, include_superseded=True)
@@ -2552,7 +2552,9 @@ async def _supersede_other_name(org: str, stored_in: str, source_uri: str) -> No
                     return  # a person's kept document stays beside the shared one
                 if label_scope.admits(head, scope):
                     await _judge_removed(org, [head], KNOWLEDGE_UPSERT)
-                await _remove_unserved(org, [head])
+                await _remove_unserved(org, head)
+    except STORE_REFUSALS as e:  # a hold or a newer head keeps it, as designed
+        log.info("knowledge.upsert: the other name's document was left: %s", error_summary(e))
     except Exception as e:  # noqa: BLE001 — the published revision stands; reads resolve the pair
         log.warning("knowledge.upsert: the other name's document was left: %s", error_summary(e))
 
@@ -2928,7 +2930,8 @@ async def handle_knowledge_delete(
                 # The delete has landed: a failure over a document the caller is not served
                 # stays out of the answer, one over a served document fails the call.
                 await _remove_hidden(org, [] if pair.serves_kept else pair.unserved())
-                await _remove_unserved(org, removed)
+                for doc in removed:
+                    await _remove_unserved(org, doc)
             return out
 
 
@@ -2939,7 +2942,7 @@ async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
     next delete or write of the address; reads resolve the two names by the served one."""
     for doc in docs:
         try:
-            await _remove_unserved(org, [doc])
+            await _remove_unserved(org, doc)
         except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden document
             log.warning(
                 "knowledge.delete: a document the caller is not served stays: %s",
@@ -2947,26 +2950,25 @@ async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
             )
 
 
-async def _remove_unserved(org: str, docs: Sequence[DocumentRow]) -> None:
-    """Delete each of `docs`, live documents at one address under a target or its derived
-    shadow that a write or delete of the address leaves behind (under the other name than
-    the one it acted on, or not served to its caller), under the address's claim, which
-    the caller holds: unjudged, and named in no answer, webhook, count or audit row's label
+async def _remove_unserved(org: str, doc: DocumentRow) -> None:
+    """Delete `doc`, a live document at an address under a target or its derived shadow
+    that a write or delete of the address leaves behind (under the other name than the one
+    it acted on, or not served to its caller), under the address's claim, which the caller
+    holds: unjudged, and named in no answer, webhook, count or audit row's label
     (`audit_label.unnoted`), as a delete removes a version it does not serve. One erased
-    since its read is gone. One that stays raises and leaves the rest: LegalHoldError (423)
-    for a legal hold on it, HoldsUnreadableError (503) for unread holds, HeadMoved (409) for
-    a head moved since its read, its subclass HeadUnpublished for a head ClickHouse does
-    not hold, and any other failure as raised. A caller that may leave the document
-    catches `STORE_REFUSALS`: reads resolve the two names by the served one."""
+    since its read is gone. One that stays raises: LegalHoldError (423) for a legal hold on
+    it, HoldsUnreadableError (503) for unread holds, HeadMoved (409) for a head moved since
+    its read, its subclass HeadUnpublished for a head ClickHouse does not hold, and any
+    other failure as raised. A caller that may leave the document catches
+    `STORE_REFUSALS`: reads resolve the two names by the served one."""
     # not served: a write's prior rows; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
-    for doc in docs:
-        try:
-            # No audit row of the request takes the label of a document left behind.
-            with audit_label.unnoted():
-                await _remove_document(org, doc, now)
-        except DocumentErased:
-            continue  # gone with its erasure
+    try:
+        # No audit row of the request takes the label of a document left behind.
+        with audit_label.unnoted():
+            await _remove_document(org, doc, now)
+    except DocumentErased:
+        pass  # gone with its erasure
 
 
 async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
@@ -3067,12 +3069,10 @@ async def _delete(
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
-    if not live.exists and await unpublished_head(
-        input.org, input.namespace, {input.source_uri: doc.version if doc else 0}
-    ):
+    if not live.exists and await unpublished_head(org, namespace, {uri: doc.version if doc else 0}):
         # A head above the row this delete read: nothing of the source is deleted or recorded.
         if input.expected_revision is None:
-            raise await head_refusal(input.org, input.namespace, input.source_uri)
+            raise await head_refusal(org, namespace, uri)
         return _delete_conflict(live.current())
     if doc is None and active == 0:
         return _delete_answer(doc, deleted=False, chunks=0)
@@ -3352,7 +3352,11 @@ async def _store_edit(
             labels=labels,
         ):
             raise BackendUnavailableError(
-                "the re-marked chunks did not all land", operation="knowledge.update_metadata"
+                "the re-marked chunks did not all land",
+                # A relabel is a declassification's (`relabel_in_place`).
+                operation="knowledge.update_metadata"
+                if labels is None
+                else "governance.declassify",
             )
         if live.ingestion_id:
             await _carry_and_edit(live, row, admission, rechunked=rechunked)

@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -72,7 +73,7 @@ async def test_a_context_connection_reads_and_writes_nothing(
     admin = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"], subject="owner")
     ident = {"org": ORG, "namespace": ns, "agent": "writer"}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
-        body = {**ident, "memory_key": "deploy/window", "value": "Tuesdays"}
+        body = {**ident, "memory_key": "deploy/window", "value": "Tuesdays", "labels": []}
         r = await _post(c, writer, "memory.set", body)
         assert r.status_code == 200, r.text[:400]
 
@@ -146,3 +147,53 @@ async def test_loom_fetch_on_context_reads_no_document_of_another_namespace(
         own, other = result["structuredContent"]["items"]
         assert (own["found"], own["namespace"]) == (True, ns_a)
         assert (other["found"], other["namespace"]) == (False, ns_b)
+
+
+async def test_recall_reads_another_agents_case_without_startup_context(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    ns = f"support-{uuid.uuid4().hex[:6]}"
+    writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="writer")
+    viewer = mint_test_token(org=ORG, namespaces=[ns], roles=["viewer"], subject="reader")
+    outside = mint_test_token(org=ORG, namespaces=[f"{ns}-other"], roles=["viewer"])
+    key = {"namespace": ns, "memory_key": "case/queue/finding"}
+    value = "Recovery paused when the disk filled."
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        body = {**key, "org": ORG, "agent": "first", "value": value, "pinned": True, "labels": []}
+        saved = await _post(c, writer, "memory.set", body)
+        assert saved.status_code == 200, saved.text[:400]
+        start = await _rpc(c, viewer, "initialize", {}, "recall")
+        assert value not in json.dumps(start)
+        assert "loom_memory_get" in start["instructions"]
+        params = {"name": "loom_memory_get", "arguments": key}
+        read = await _rpc(c, viewer, "tools/call", params, "recall")
+        found = read["structuredContent"]
+        assert found["found"] and found["agent"] == "first" and found["value"] == value
+        denied = await _rpc(c, outside, "tools/call", params, "recall")
+        assert denied["isError"] and value not in json.dumps(denied)
+        assert "loom_op" not in json.dumps(denied)
+        missing = {**key, "memory_key": "case/missing/finding"}
+        miss = await _rpc(c, viewer, "tools/call", {**params, "arguments": missing}, "recall")
+        assert not miss["isError"] and miss["structuredContent"]["found"] is False
+        assert value not in json.dumps(miss)
+        assert "hint" not in miss["structuredContent"]
+        assert "memory.list" not in json.dumps(miss)
+        log_key = {**key, "memory_key": "case/queue/attempt"}
+        log = {**body, **log_key, "memory_type": "episodic", "pinned": False}
+        recorded = await _post(c, writer, "memory.set", log)
+        assert recorded.status_code == 200, recorded.text[:400]
+        entry = await _rpc(c, viewer, "tools/call", {**params, "arguments": log_key}, "recall")
+        assert entry["structuredContent"]["value"] == value
+
+        async def matching_keys() -> set[str]:
+            lookup = {"name": "loom_search", "arguments": {"query": value, "namespace": ns}}
+            matches = await _rpc(c, viewer, "tools/call", lookup, "recall")
+            assert not matches["isError"], matches
+            content = matches["structuredContent"]
+            assert "namespace" in content["ignored_args"]
+            return {hit["memory_key"] for hit in content["memory"]["results"]}
+
+        keys = await eventually(matching_keys, description="searchable case finding")
+        assert keys == {key["memory_key"]}
+        refused = await _op(c, writer, "memory.set", body, toolset="recall")
+        assert refused["isError"] and refused["structuredContent"]["code"] == "UNKNOWN_OP"
