@@ -232,7 +232,7 @@ test("a turn kept where the history does not read it is reported, and one kept w
   assert.deepEqual([here.warnings, here.executionLog], [[], []]);
 });
 
-test("a conversation whose history read per-item content saves no more of its turns", async () => {
+test("a conversation whose history read per-item content reads and saves no more of its turns", async () => {
   const { context, calls, warnings, executionLog } = harness({ mirrored: ["memory.list"] });
   const { response: memory } = await new LoomMemory().supplyData.call(context(), 0);
   await memory.loadMemoryVariables({});
@@ -244,6 +244,16 @@ test("a conversation whose history read per-item content saves no more of its tu
     "ai_memory",
     0,
     [[{ json: { action: "saveContext", warning: PROTECTED_MESSAGE } }]],
+  ]);
+  // Loading its history again reads nothing, and says why in the load's log.
+  const lists = calls.filter((call) => call.op === "memory.list").length;
+  assert.deepEqual((await memory.loadMemoryVariables({})).chat_history, []);
+  assert.equal(calls.filter((call) => call.op === "memory.list").length, lists);
+  assert.deepEqual(warnings.slice(2), [PROTECTED_MESSAGE]);
+  const load = [{ json: { action: "loadMemoryVariables", warning: PROTECTED_MESSAGE } }];
+  assert.deepEqual(executionLog.slice(-2), [
+    ["input", "ai_memory", [[{ json: { action: "loadMemoryVariables" } }]]],
+    ["output", "ai_memory", executionLog.length - 2, [load]],
   ]);
   // A later execution of the workflow saves none either; another conversation still saves.
   const { response: later } = await new LoomMemory().supplyData.call(context(), 0);

@@ -942,10 +942,11 @@ class LabelScope:
     rows, while a caller that keeps the readable sets past the request (an erasure's plan)
     refuses instead. `uncounted` says the request's audience cut label sets of a shadow
     whose rows no read counts, so each read that takes the scope reads partial for the
-    audience. The condition reads neither, so `cache_key` leaves both out. `kept` maps a
-    shadow to the kept person entries its readable sets carry, which those sets' ids fix: a
-    read takes the caller's kept rows only from a shadow whose sets hold its entry, or a
-    capped one (`memory.store.sql.kept_read`)."""
+    audience. The condition reads neither, so `cache_key` leaves both out.
+    `kept_person_entries` maps a shadow to the kept person entries its readable sets carry,
+    those read on the reader's own rows alone included, which those sets' ids fix: a read
+    takes the caller's own kept rows only from a shadow whose sets hold its entry, or a
+    capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -960,7 +961,7 @@ class LabelScope:
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
-    kept: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    kept_person_entries: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
     @property
     def narrows(self) -> bool:

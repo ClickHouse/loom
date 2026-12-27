@@ -325,9 +325,10 @@ it. A `memory.get`, `memory.list` or `memory.bulk_get` that serves a row another
 principal kept or labelled from such documents marks its answer as well. The n8n Loom
 Chat Memory keeps the same state for each conversation, in the workflow's static data:
 once an answer to it, or to a Loom node that names the same Session ID and User ID,
-carries `mirrored`, it saves no more turns of that conversation. It records a protected
-conversation's use (a refused turn or such an answer) at most once a day and forgets the
-conversation 30 days after the use it last recorded. n8n saves an active workflow's
+carries `mirrored`, it neither reads nor saves any more turns of that conversation, and
+loads an empty history in their place. It records a protected conversation's use (a
+refused read or turn, or such an answer) at most once a day and forgets the conversation
+30 days after the use it last recorded. n8n saves an active workflow's
 static data whole when an execution that changed it ends, so of two executions that
 overlap, the one that ends last decides what is kept: a conversation the other protected
 in the meantime saves its turns again until an answer marks it once more.

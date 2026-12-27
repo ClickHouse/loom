@@ -28,18 +28,20 @@ export interface HistoryReads {
   /** Sends the reads, each marked as one the client makes on its own (`X-Loom-Read: automatic`). */
   reader: Agent;
   perItem: PerItem;
-  warn(message: string): void;
+  /** Reports `message` of the memory's `action`: loading the history, or saving a turn. */
+  warn(message: string, action: "loadMemoryVariables" | "saveContext"): void;
   /**
-   * The conversations whose turns are no longer saved: a read of the history whose answer
-   * carries `mirrored` marks its own, as the Loom node marks the conversation it answers in.
+   * The conversations whose turns are no longer read or saved: a read of the history whose
+   * answer carries `mirrored` marks its own, as the Loom node marks the conversation it
+   * answers in.
    */
   protection: Protection;
 }
 
-/** What the history reports of a turn it does not save in a protected conversation. */
+/** What the history reports in a protected conversation, whose turns it neither reads nor saves. */
 export const PROTECTED_MESSAGE =
   "Loom Chat Memory: this conversation read content served through a document's own access list, " +
-  "so its turns are no longer saved";
+  "so its turns are no longer read or saved";
 
 /**
  * What to report of a save whose answer kept the turn where the history does not read it
@@ -119,6 +121,12 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   }
 
   async getMessages(): Promise<BaseMessage[]> {
+    // A protected conversation's turns are read no more, as they are saved no more; the read
+    // that protected it returned what it read, once its mark was recorded.
+    if (this.reads.protection.isProtected(this.scope.sessionId)) {
+      this.reads.warn(PROTECTED_MESSAGE, "loadMemoryVariables");
+      return [];
+    }
     const messages: StoredMessage[] = [];
     for (const row of await this.rows()) {
       let value = row.value;
@@ -136,7 +144,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
 
   async addMessage(message: BaseMessage): Promise<void> {
     if (this.reads.protection.isProtected(this.scope.sessionId)) {
-      this.reads.warn(PROTECTED_MESSAGE);
+      this.reads.warn(PROTECTED_MESSAGE, "saveContext");
       return;
     }
     const stamp = BigInt(Date.now()) * 1_000_000n;
@@ -151,7 +159,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
       this.scope,
     );
     const kept = keptWarning(answer, this.agent.namespace);
-    if (kept) this.reads.warn(kept);
+    if (kept) this.reads.warn(kept, "saveContext");
   }
 
   async clear(): Promise<void> {

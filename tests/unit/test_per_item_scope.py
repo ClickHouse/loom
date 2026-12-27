@@ -18,7 +18,7 @@ from server.core.per_item_scope import (
     RECALL_LIMIT,
     CensusClass,
     Items,
-    KeptRows,
+    OwnKept,
     PerItemScope,
     RequestFacts,
     Rows,
@@ -163,40 +163,44 @@ def test_a_scope_keeps_who_asked_and_what() -> None:
     assert (scope.caller_kind, scope.own_actor, scope.requested) == ("people", "user:ana", "own")
 
 
-ANA = KeptRows("ana", "human:ana")
+ANA = OwnKept("ana", "human:ana")
 
 
-def _kept(cls: CensusClass | None, sent: per_item_scope.Sent, **facts: object) -> object:
+def _own_kept(cls: CensusClass | None, sent: per_item_scope.Sent, **facts: object) -> object:
     base: dict[str, object] = {
         "op": "memory.list",
         "transport": "http",
         "automatic": True,
         "own_actor": ANA.actor,
-        "kept": ANA,
+        "own_kept": ANA,
     }
-    return resolve(cls, sent, RequestFacts(**{**base, **facts})).kept  # type: ignore[arg-type]
+    return resolve(cls, sent, RequestFacts(**{**base, **facts})).own_kept  # type: ignore[arg-type]
 
 
-def test_an_automatic_read_of_own_rows_by_a_person_carries_its_kept_rows() -> None:
+def test_an_automatic_read_that_checks_items_by_a_person_carries_its_kept_rows() -> None:
     ana = ANA
-    assert _kept(BULK, "own") == ana
-    assert _kept(READ, True) == ana
-    assert _kept(BULK, None) == ana  # a list's own rows by default
-    # A read that serves no per-item row serves none of them.
-    assert _kept(READ, False) is None
-    assert _kept(RECALL, None) is None
-    assert _kept(RENDERED, True) is None
+    assert _own_kept(READ, True) == ana
+    assert _own_kept(BULK, True) == ana
+    assert _own_kept(RECALL, True) == ana
+    # A kept row's label carries items: a read that checks none could serve no such row,
+    # so it does not pay for the term.
+    assert _own_kept(BULK, "own") is None
+    assert _own_kept(READ, "own") is None
+    assert _own_kept(BULK, None) is None
+    assert _own_kept(READ, False) is None
+    assert _own_kept(RECALL, None) is None
+    assert _own_kept(RENDERED, True) is None
     # Nor does a read the client did not make on its own, or one by a caller whose writes
-    # keep no rows for a person (`per_item_facts.caller_kept_rows`).
-    assert _kept(READ, "own", automatic=False) is None
-    assert _kept(READ, "own", transport="mcp", automatic=False) is None
-    assert _kept(READ, "own", kept=None) is None
+    # keep no rows for a person (`per_item_facts.caller_own_kept`).
+    assert _own_kept(READ, True, automatic=False) is None
+    assert _own_kept(READ, True, transport="mcp", automatic=False) is None
+    assert _own_kept(READ, True, own_kept=None) is None
 
 
 def test_nothing_bound_serves_nothing_and_counts_nothing(unbound: None) -> None:
     assert per_item_scope.current() == per_item_scope.UNBOUND
     assert (per_item_scope.UNBOUND.items, per_item_scope.UNBOUND.rows) == (Items.NONE, NONE)
-    assert per_item_scope.UNBOUND.kept is None
+    assert per_item_scope.UNBOUND.own_kept is None
     per_item_scope.note_left_out([("acl-1", "doc://a")])
     assert per_item_scope.applied_entry() is None
 

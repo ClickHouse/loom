@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import client_build
-from server.core.per_item_scope import CallerKind, KeptRows, RequestFacts
+from server.core.per_item_scope import CallerKind, OwnKept, RequestFacts
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -29,7 +29,7 @@ def request_facts(
     """The facts of a call to `op` with `input_obj`: the client build `sdk` names
     (`X-Loom-SDK`), whether the client made the read on its own (`read`, `X-Loom-Read:
     automatic`), whom the token speaks for, its writer actor, the rows its writes kept for
-    its person leave (`caller_kept_rows`), and whether the call exports the data held about
+    its person leave (`caller_own_kept`), and whether the call exports the data held about
     one person (`erasure.export` of a `user_id` scope). An MCP tool call passes neither
     header: a model chose to make it, so it is never automatic and never an earlier client's
     read. Reads no store."""
@@ -51,11 +51,11 @@ def request_facts(
         caller_kind=caller_kind,
         own_actor=own_actor,
         persons_export=persons_export,
-        kept=caller_kept_rows(auth, own_actor),
+        own_kept=caller_own_kept(auth, own_actor),
     )
 
 
-def caller_kept_rows(auth: AuthInfo | None, actor: str) -> KeptRows | None:
+def caller_own_kept(auth: AuthInfo | None, actor: str) -> OwnKept | None:
     """The rows the writes of `auth`'s caller, whose writer actor is `actor`, kept for its
     person leave: that person, as a write's per-item outcome names it
     (`run_reads.person_read_as`), and `actor`. None for a caller that reads as no person or
@@ -64,4 +64,4 @@ def caller_kept_rows(auth: AuthInfo | None, actor: str) -> KeptRows | None:
     from server.memory.app.run_reads import person_read_as
 
     person = person_read_as(auth) if auth is not None else ""
-    return KeptRows(person, actor) if person and actor else None
+    return OwnKept(person, actor) if person and actor else None

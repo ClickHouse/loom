@@ -110,7 +110,7 @@ export function mirrored(answer: unknown): boolean {
 
 /**
  * The conversations, by their history session (`historySession`), in which a Loom answer
- * carried `mirrored`: the Loom Chat Memory saves no more turns of one.
+ * carried `mirrored`: the Loom Chat Memory reads and saves no more turns of one.
  */
 export interface Protection {
   /** Whether `session` is protected; a protected one is in use, so its use is recorded. */
@@ -123,9 +123,9 @@ export interface Protection {
 const PROTECTED = "loomProtectedConversations";
 
 /**
- * How long a conversation stays protected after its use (a mark, or a refused turn) was last
- * recorded: 30 days. The static data then drops it, so it holds the conversations in use, not
- * every one the workflow ever protected.
+ * How long a conversation stays protected after its use (a mark, or a refused read or turn) was
+ * last recorded: 30 days. The static data then drops it, so it holds the conversations in use,
+ * not every one the workflow ever protected.
  */
 export const PROTECTION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 

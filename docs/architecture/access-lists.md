@@ -401,30 +401,34 @@ the answer makes for itself, such as its catalogue.
 
 A write kept for its person is filed under the person's user, so an erasure of that user
 reaches it, and a framework store reads under the user it names, or under none. So an
-automatic `memory.get`, `memory.bulk_get` or `memory.list` that serves the caller's own
-rows (`"own"` or `true`) by a caller that reads as a person (`run_reads.person_read_as`)
-also serves the rows of the namespace's derived shadow its writer actor wrote whose label
-holds that person's kept entry, whatever user it names (`per_item_scope.KeptRows`,
-`sql.user_sql`). The term is added only where a label set the caller reads of that shadow
-holds the entry, or the shadow is capped (`sql.kept_read`, `LabelScope.kept`), so a read
-with no kept row to find reads what it read before. A kept row's label carries the items
-it was drawn from, so only a read at `true`, whose check admits them, reads such a set.
-Where it is added, the read reads every row its agent holds in that shadow, of every
-user: the term matches a row by its label, not by a sort key column, so its cost grows
-with the agent's shadow rather than with the caller's kept rows. A key held both by the
-user it names and in a kept row answers once, with that user's row: `memory.get` looks
-the kept row up only after its reads of the user's row under the agent and under any
-agent miss, and `memory.list` picks one row of each key under an agent and session and
-counts the keys (`one_per_key`, `KEYS_COUNTED`). A `memory.delete` of a key by such a
-token, automatic or not, also removes the caller's own kept row of the key under the same
-agent and session, after both rows pass the lock, ownership and protection checks, so a
-store deletes what it reads back. A delete Loom makes in process, such as the forget step
-of `memory.set_from_messages`, reaches no kept row. That get and that delete look the
-kept row up alone (`get_by_key`'s `kept_only`), so a row of the user they name never
-hides it. The term adds only rows the caller wrote, filed under its own person, inside
-the label scope and the token's read scope, so it crosses no tenant or user boundary, and
-it stores nothing: a build without it reads such a row only under the person's user, and
-a client against it neither reads such a save back under another user nor warns of it.
+automatic `memory.get`, `memory.bulk_get` or `memory.list` at `true` by a caller that
+reads as a person (`run_reads.person_read_as`) also serves the rows of the namespace's
+derived shadow its writer actor wrote whose label holds that person's kept entry,
+whatever user it names (`per_item_scope.OwnKept`, `sql.user_sql`). A kept row's label
+carries the items it was drawn from, so only a read whose check admits them can serve
+one, and a read at `"own"` or `false` takes no such term. The term is added only where a
+label set the caller reads of that shadow holds the entry, or the shadow is capped
+(`sql.own_kept_read`, `LabelScope.kept_person_entries`), so a read with no kept row to
+find reads what it read before. A set whose items' lists admit the caller but a
+collection limit refuses it, such as `recall_per_item: off` on an automatic read, is
+read on the caller's own rows alone, and its kept rows are the caller's own, so they are
+read back too. Where it is added, the read reads every row its agent holds in that
+shadow, of every user: the term matches a row by its label, not by a sort key column, so
+its cost grows with the agent's shadow rather than with the caller's kept rows. A key
+held both by the user it names and in a kept row answers once, with that user's row:
+`memory.get` looks the kept row up only after its reads of the user's row under the
+agent and under any agent miss, and `memory.list` picks one row of each key under an
+agent and session and counts the keys (`one_per_key`, `KEYS_COUNTED`). A `memory.delete`
+of a key by such a token, automatic or not, also removes the caller's own kept row of
+the key under the same agent and session, after both rows pass the lock, ownership and
+protection checks, so a store deletes what it reads back. A delete Loom makes in
+process, such as the forget step of `memory.set_from_messages`, reaches no kept row.
+That get and that delete look the kept row up alone (`get_by_key`'s `own_kept_only`), so
+a row of the user they name never hides it. The term adds only rows the caller wrote,
+filed under its own person, inside the label scope and the token's read scope, so it
+crosses no tenant or user boundary, and it stores nothing: a build without it reads such
+a row only under the person's user, and a client against it neither reads such a save
+back under another user nor warns of it.
 
 A `memory.get`, `memory.list` or `memory.bulk_get` that serves a row of a derived shadow
 written by another principal, whose label set carries items or whose label holds a

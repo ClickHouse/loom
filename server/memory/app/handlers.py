@@ -50,10 +50,10 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
-from server.core.per_item_scope import KeptRows
+from server.core.per_item_scope import OwnKept
 from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
-from server.identity.app.per_item_facts import caller_kept_rows
+from server.identity.app.per_item_facts import caller_own_kept
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
@@ -558,7 +558,7 @@ async def _point_lookup(
     *,
     wide: bool = True,
     fallback_at_once: bool = False,
-    kept: KeptRows | None = None,
+    own_kept: OwnKept | None = None,
 ) -> MemoryRow | None:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
     user's row under any agent and session, with its usage counters as stored: memory.get
@@ -573,17 +573,18 @@ async def _point_lookup(
     (`_fallback_slots`) and the pool each have a slot free, and the lookup stops waiting for
     it once the own row answers; otherwise it is read after a miss.
 
-    `kept` (an automatic read's `PerItemScope.kept`): when neither read finds a row of the
-    user the get names, the caller's own row of the key under the same agent and session
-    that a write kept for its person, filed under the person's user (`_own_kept_row`). Under
-    the wildcard agent the one read takes it after every row of that user."""
+    `own_kept` (an automatic read's `PerItemScope.own_kept`): when neither read finds a row
+    of the user the get names, the caller's own row of the key under the same agent and
+    session that a write kept for its person, filed under the person's user
+    (`_own_kept_row`). Under the wildcard agent the one read takes it after every row of
+    that user."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
 
     async def read(
-        who: Any, filters: ReadFilters, op: str, with_kept: KeptRows | None = None
+        who: Any, filters: ReadFilters, op: str, with_kept: OwnKept | None = None
     ) -> MemoryRow | None:
         with traced("ch.query.memory", op=op, memory_key=input.memory_key):
             return await memory_repo.get_by_key(
@@ -594,12 +595,12 @@ async def _point_lookup(
                 strong=strong,
                 include_expired=False,  # an expired fact reads as gone, like search
                 scope=filters,
-                kept=with_kept,
+                own_kept=with_kept,
             )
 
     scope = user_scope(identity.user_id) if wide and identity.agent != "*" else None
     if scope is None:
-        return await read(identity, request_scope(), "point_lookup", kept)
+        return await read(identity, request_scope(), "point_lookup", own_kept)
     namespace_wide = memory_repo.Identity(
         org=identity.org,
         namespace=identity.namespace,
@@ -640,10 +641,10 @@ async def _point_lookup(
             found = await read_any_agent()
     if found is not None and same_user(found, identity):
         return found
-    if kept is None:
+    if own_kept is None:
         return None
     return await _own_kept_row(
-        identity, input.memory_key, kept, strong=strong, include_expired=False
+        identity, input.memory_key, own_kept, strong=strong, include_expired=False
     )
 
 
@@ -1056,7 +1057,10 @@ async def _handle_memory_get(
     )
     _prepare_names(input)
     row = await _point_lookup(
-        identity, input, fallback_at_once=fallback_at_once, kept=per_item_scope.current().kept
+        identity,
+        input,
+        fallback_at_once=fallback_at_once,
+        own_kept=per_item_scope.current().own_kept,
     )
     if row is None:
         return await _get_miss(identity, input.memory_key)
@@ -1352,12 +1356,12 @@ def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
 
 async def handle_memory_delete_op(input: MemoryDeleteInput) -> MemoryDeleteOutput:
     """memory.delete over the wire: `handle_memory_delete` with the caller's own kept row of
-    the key (`reach_kept`). A delete made in process reaches none."""
-    return await handle_memory_delete(input, reach_kept=True)
+    the key (`reach_own_kept`). A delete made in process reaches none."""
+    return await handle_memory_delete(input, reach_own_kept=True)
 
 
 async def handle_memory_delete(
-    input: MemoryDeleteInput, *, expected_version: int | None = None, reach_kept: bool = False
+    input: MemoryDeleteInput, *, expected_version: int | None = None, reach_own_kept: bool = False
 ) -> MemoryDeleteOutput:
     """Refuse the exact live value, then carry it into a higher-version tombstone.
 
@@ -1370,12 +1374,12 @@ async def handle_memory_delete(
     the removed value that no other served row of the key inside the request's read scope
     holds are retired, as memory.delete_version retires them.
 
-    With `reach_kept` (the memory.delete op), a caller that reads as a person also deletes
-    its own row of the key that a write kept for that person under the same agent and
-    session, filed under the person's user (`_own_kept_row`), beside the user's row or alone
-    when that user holds none, whether or not the client made the call on its own
-    (`X-Loom-Read: automatic`). Alone, it takes the versions of the user's key the caller is
-    not served with it, as a delete of a missing key does. A delete made in process (the
+    With `reach_own_kept` (the memory.delete op), a caller that reads as a person also
+    deletes its own row of the key that a write kept for that person under the same agent
+    and session, filed under the person's user (`_own_kept_row`), beside the user's row or
+    alone when that user holds none, whether or not the client made the call on its own
+    (`X-Loom-Read: automatic`). Alone, it takes the versions of the user's key the caller
+    is not served with it, as a delete of a missing key does. A delete made in process (the
     forget step of memory.set_from_messages, a session's superseded procedures,
     memory.apply) reaches no kept row.
 
@@ -1426,13 +1430,13 @@ async def handle_memory_delete(
         unserved, asked = _distinct_heads([*unserved, *ours]), wide
     # The caller's own row of the key a write kept for its person, filed under the person's
     # user: deleted with the user's row, or alone when that user holds none.
-    kept_rows = caller_kept_rows(current_auth(), own) if reach_kept else None
-    kept = None
-    if kept_rows is not None:
-        kept = await _own_kept_row(identity, input.memory_key, kept_rows, strong=True)
-    kept_alone = existing is None and kept is not None
+    own_kept = caller_own_kept(current_auth(), own) if reach_own_kept else None
+    kept_row = None
+    if own_kept is not None:
+        kept_row = await _own_kept_row(identity, input.memory_key, own_kept, strong=True)
+    kept_alone = existing is None and kept_row is not None
     if kept_alone:
-        existing, kept, delete_scope = kept, None, request_scope()
+        existing, kept_row, delete_scope = kept_row, None, request_scope()
     held_by = None if existing is None else _identity_of(existing)
     if held_by is not None and held_by != identity:
         # A read under the wildcard agent holds one head a name, maybe another identity's:
@@ -1452,11 +1456,11 @@ async def handle_memory_delete(
         assert_head_at(existing, expected_version)
     # Every refusal, of either row, before the first tombstone.
     removals = [(existing, pair, await _removable(existing, pair))]
-    if kept is not None:
+    if kept_row is not None:
         kept_pair = await labels.key_pair(
-            _identity_of(kept), input.memory_key, scope=request_scope(), own_actor=own
+            _identity_of(kept_row), input.memory_key, scope=request_scope(), own_actor=own
         )
-        removals.append((kept, kept_pair, await _removable(kept, kept_pair)))
+        removals.append((kept_row, kept_pair, await _removable(kept_row, kept_pair)))
     done = [
         await _tombstone_key(row, others, row_pair, only_its_chunks=expected_version is not None)
         for row, row_pair, others in removals
@@ -1576,19 +1580,19 @@ def _ids(rows: Sequence[Any]) -> list[str]:
 async def _own_kept_row(
     identity: Any,
     memory_key: str,
-    kept: KeptRows,
+    own_kept: OwnKept,
     *,
     strong: bool,
     include_expired: bool = True,
 ) -> MemoryRow | None:
     """The caller's own row of `memory_key` under `identity`'s agent and session (any
-    agent under the wildcard agent) that a write kept for its person (`kept`), filed under
-    the person's user rather than the one `identity` names: what memory.get serves when
-    the user it names holds no row of the key (`_point_lookup`), and what memory.delete
-    deletes with that user's row. It is read alone (`get_by_key`'s `kept_only`), so a row
-    of that user never hides it. None when the request reads no label set of the
-    namespace's derived shadow that holds the person's kept entry (`kept_read`), and when
-    there is no such row."""
+    agent under the wildcard agent) that a write kept for its person (`own_kept`), filed
+    under the person's user rather than the one `identity` names: what memory.get serves
+    when the user it names holds no row of the key (`_point_lookup`), and what
+    memory.delete deletes with that user's row. It is read alone (`get_by_key`'s
+    `own_kept_only`), so a row of that user never hides it. None when the request reads no
+    label set of the namespace's derived shadow that holds the person's kept entry
+    (`own_kept_read`), and when there is no such row."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1600,15 +1604,15 @@ async def _own_kept_row(
             strong=strong,
             include_expired=include_expired,
             scope=request_scope(),
-            kept=kept,
-            kept_only=True,
+            own_kept=own_kept,
+            own_kept_only=True,
         )
     own = (
         row is not None
         and not same_user(row, identity)
         and naming.is_shadow(row.namespace)
-        and row.actor == kept.actor
-        and label_scope.kept_entry(kept.person) in row.input_namespaces
+        and row.actor == own_kept.actor
+        and label_scope.kept_entry(own_kept.person) in row.input_namespaces
     )
     return row if own else None
 

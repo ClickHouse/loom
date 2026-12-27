@@ -1,5 +1,5 @@
 """An automatic read of a caller's own rows reads back the rows a write kept for the
-caller's person (`per_item_scope.KeptRows`), filed under the person's user whatever user
+caller's person (`per_item_scope.OwnKept`), filed under the person's user whatever user
 the read names: `memory.get`, `memory.bulk_get` and `memory.list` take them beside the user
 they name, one row of a key, that user's own first, and a `memory.delete` deletes the
 caller's own kept row of the key with the named user's row, or alone. A delete made in
@@ -31,19 +31,19 @@ import pytest
 from server.core import label_scope, per_item_scope
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
-from server.core.per_item_scope import Items, KeptRows, Rows
+from server.core.per_item_scope import Items, OwnKept, Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.app import handlers, run_reads
 from server.memory.store import pg_memory
-from server.memory.store.sql import kept_read, user_sql
+from server.memory.store.sql import own_kept_read, user_sql
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
 SET = 7  # the label set every shadow row of these carries, which the reader may read
-ANA = KeptRows("ana", "human:ana")
+ANA = OwnKept("ana", "human:ana")
 IDENTITY = memory_repo.Identity(org=ORG, namespace=NS, agent="a", user_id="-", session_id="-")
 # The kept entries the readable sets of the shadow hold.
 KEPT = {SHADOW: frozenset({"user:ana#kept"})}
@@ -54,7 +54,7 @@ def shadow_read(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A loader whose scope of NS reads its shadow's rows of the set `SET`."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={SHADOW: (SET,)}, kept=KEPT)
+        return LabelScope(targets=targets, shadows={SHADOW: (SET,)}, kept_person_entries=KEPT)
 
     monkeypatch.setattr(label_scope, "_loader", load)
     yield
@@ -112,7 +112,7 @@ def test_the_user_term_is_the_plain_one_without_kept_rows() -> None:
 
 def test_the_kept_term_names_the_shadow_the_entry_and_the_writer() -> None:
     params: dict[str, Any] = {}
-    term = user_sql("-", f"{NS}", KeptRows("ana", "human:Ana"), params)
+    term = user_sql("-", f"{NS}", OwnKept("ana", "human:Ana"), params)
     assert term == (
         "(user_id = {uid:String} OR (namespace = {kept_shadow:String}"
         " AND has(input_namespaces, {kept_entry:String}) AND actor = {kept_actor:String}))"
@@ -131,18 +131,19 @@ def test_the_kept_term_names_the_shadow_the_entry_and_the_writer() -> None:
 
 def test_the_postgres_term_binds_its_values_after_the_statements() -> None:
     args: list[Any] = ["acme", "k"]
-    assert pg_memory._user_sql("alice", NS, None, args) == "user_id = $3"
+    assert pg_memory._user_sql("alice", NS, None, args) == ("user_id = $3", "")
     assert args == ["acme", "k", "alice"]
     args = ["acme", "k"]
-    term = pg_memory._user_sql("-", NS, ANA, args)
+    term, first = pg_memory._user_sql("-", NS, ANA, args)
     assert term == (
         "(user_id = $3 OR (namespace = $4 AND (row->'input_namespaces') ? $5"
         " AND row->>'actor' = $6))"
     )
+    # The user's head answers first, by the argument the term bound: the user once.
+    assert first == "(user_id = $3) DESC, "
     assert args == ["acme", "k", "-", SHADOW, "user:ana#kept", "human:ana"]
-    assert pg_memory._user_first(args, "-") == "(user_id = $7) DESC, "
     args = ["acme", "k"]
-    assert pg_memory._kept_sql(NS, ANA, args) == (
+    assert pg_memory._own_kept_sql(NS, ANA, args) == (
         "(namespace = $3 AND (row->'input_namespaces') ? $4 AND row->>'actor' = $5)"
     )
     assert args == ["acme", "k", SHADOW, "user:ana#kept", "human:ana"]
@@ -159,7 +160,7 @@ async def test_the_postgres_lookup_of_the_kept_row_alone_names_no_user(
 
     monkeypatch.setattr(pg_memory.pg, "fetchrow", fetchrow)
     key = (ORG, NS, "a", "-", "-", "k")
-    await pg_memory.head_by_key(key, scope=WHOLE_NAMESPACE, kept=ANA, kept_only=True)
+    await pg_memory.head_by_key(key, scope=WHOLE_NAMESPACE, own_kept=ANA, own_kept_only=True)
     sql, args = sent[0]
     assert (
         "agent = $3 AND (namespace = $4 AND (row->'input_namespaces') ? $5"
@@ -176,7 +177,10 @@ async def test_the_postgres_lookup_of_the_kept_row_alone_names_no_user(
     sent.clear()
     unheld = LabelScope(targets=(NS,), shadows={SHADOW: (SET,)})
     monkeypatch.setattr(label_scope, "_loader", lambda org, targets: _ready(unheld))
-    assert await pg_memory.head_by_key(key, scope=WHOLE_NAMESPACE, kept=ANA, kept_only=True) is None
+    assert (
+        await pg_memory.head_by_key(key, scope=WHOLE_NAMESPACE, own_kept=ANA, own_kept_only=True)
+        is None
+    )
     assert sent == []
 
 
@@ -204,7 +208,9 @@ async def test_a_read_without_kept_rows_sends_the_statement_it_sent(shadow_read:
         LabelScope(targets=(NS,)),  # no readable set of the shadow
         LabelScope(targets=(NS,), shadows={SHADOW: (SET,)}),  # none holds a kept entry
         LabelScope(
-            targets=(NS,), shadows={SHADOW: (SET,)}, kept={SHADOW: frozenset({"user:bo#kept"})}
+            targets=(NS,),
+            shadows={SHADOW: (SET,)},
+            kept_person_entries={SHADOW: frozenset({"user:bo#kept"})},
         ),
     ],
 )
@@ -220,15 +226,15 @@ async def test_a_read_of_no_set_holding_the_persons_kept_entry_takes_no_kept_row
 
     monkeypatch.setattr(label_scope, "_loader", load)
     ch = RecordingCH(strict=False)
-    await memory_repo.get_by_key(IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch, kept=ANA)
-    await memory_repo.list_by_namespace(IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, kept=ANA)
-    await memory_repo.count_by_namespace(IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, kept=ANA)
-    await memory_repo.get_many_by_keys(IDENTITY, ["k"], scope=WHOLE_NAMESPACE, ch=ch, kept=ANA)
+    await memory_repo.get_by_key(IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA)
+    await memory_repo.list_by_namespace(IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA)
+    await memory_repo.count_by_namespace(IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA)
+    await memory_repo.get_many_by_keys(IDENTITY, ["k"], scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA)
     sent = len(ch.calls)
     assert sent
     # The lookup of the kept row alone has nothing to read.
     alone = await memory_repo.get_by_key(
-        IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch, kept=ANA, kept_only=True
+        IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA, own_kept_only=True
     )
     assert alone is None and len(ch.calls) == sent
     for call in ch.calls:
@@ -239,15 +245,34 @@ async def test_a_read_of_no_set_holding_the_persons_kept_entry_takes_no_kept_row
 def test_a_capped_shadow_takes_the_kept_rows() -> None:
     """The loader could not read the capped shadow's sets whole: one may hold the entry."""
     capped = LabelScope(targets=(NS,), shadows={SHADOW: (SET,)}, capped=frozenset({SHADOW}))
-    assert kept_read(ANA, capped, NS) == ANA
-    assert kept_read(ANA, LabelScope(targets=(NS,), shadows={SHADOW: (SET,)}, kept=KEPT), NS)
-    assert kept_read(None, capped, NS) is None
+    assert own_kept_read(ANA, capped, NS) == ANA
+    held = LabelScope(targets=(NS,), shadows={SHADOW: (SET,)}, kept_person_entries=KEPT)
+    assert own_kept_read(ANA, held, NS) == ANA
+    assert own_kept_read(None, capped, NS) is None
+
+
+# Ana's kept set read on her own rows alone: a collection limit of the read's clamp refuses
+# her its items, though their lists admit her (`LabelScope.own_only`).
+CLAMPED = LabelScope(
+    targets=(NS,),
+    own_only={SHADOW: frozenset({SET})},
+    own_actor="human:ana",
+    kept_person_entries=KEPT,
+)
+
+
+def test_a_kept_set_read_on_the_readers_own_rows_alone_takes_the_kept_rows() -> None:
+    """Memory reads serve such a set's rows to their writer, so the kept term, which binds
+    that writer too, reads the caller's kept rows of it."""
+    assert own_kept_read(ANA, CLAMPED, NS) == ANA
+    # Without the writer the set is not read, and neither are its kept rows.
+    assert own_kept_read(ANA, LabelScope(targets=(NS,), own_only=CLAMPED.own_only), NS) is None
 
 
 @pytest.mark.asyncio
 async def test_the_kept_term_is_applied_after_the_merge(shadow_read: None) -> None:
     ch = RecordingCH(strict=False)
-    await memory_repo.get_by_key(IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch, kept=ANA)
+    await memory_repo.get_by_key(IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA)
     sql = ch.calls[0].sql
     head, _, where = sql.partition("\n        WHERE ")
     assert "PREWHERE" in head and "kept_" not in head
@@ -255,7 +280,7 @@ async def test_the_kept_term_is_applied_after_the_merge(shadow_read: None) -> No
     assert "ORDER BY user_id = {uid:String} DESC, " in where
     # Read alone, the kept row is looked up under no user, in no user's order.
     await memory_repo.get_by_key(
-        IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch, kept=ANA, kept_only=True
+        IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA, own_kept_only=True
     )
     head, _, where = ch.calls[1].sql.partition("\n        WHERE ")
     prewhere = head.partition("PREWHERE")[2]
@@ -272,12 +297,12 @@ _LOCAL = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse bin
 async def test_a_list_and_its_count_take_the_callers_own_kept_rows(shadow_read: None) -> None:
     ch = LocalCH(ddl("memory"), *ROWS)
 
-    async def listed(kept: KeptRows | None) -> tuple[list[tuple[str, str]], int]:
+    async def listed(own_kept: OwnKept | None) -> tuple[list[tuple[str, str]], int]:
         rows = await memory_repo.list_by_namespace(
-            IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, order_by="memory_key_asc", kept=kept
+            IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, order_by="memory_key_asc", own_kept=own_kept
         )
         count = await memory_repo.count_by_namespace(
-            IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, kept=kept
+            IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, own_kept=own_kept
         )
         return sorted((r.memory_key, r.user_id) for r in rows), count
 
@@ -286,7 +311,7 @@ async def test_a_list_and_its_count_take_the_callers_own_kept_rows(shadow_read: 
     assert await listed(ANA) == ([("both", "-"), ("kept", "Ana"), ("plain", "-")], 3)
     # Its preview page and its newest-first order take the same rows.
     page = await memory_repo.list_by_namespace(
-        IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, preview=True, kept=ANA
+        IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, preview=True, own_kept=ANA
     )
     assert sorted((r.memory_key, r.user_id) for r in page) == [
         ("both", "-"),
@@ -295,8 +320,8 @@ async def test_a_list_and_its_count_take_the_callers_own_kept_rows(shadow_read: 
     ]
     # Another writer reads none of the rows kept for Ana, nor does Ana's writer as another
     # person.
-    assert (await listed(KeptRows("ana", "human:carl")))[1] == 2
-    assert (await listed(KeptRows("carl", "human:ana")))[1] == 2
+    assert (await listed(OwnKept("ana", "human:carl")))[1] == 2
+    assert (await listed(OwnKept("carl", "human:ana")))[1] == 2
 
 
 @_LOCAL
@@ -304,8 +329,10 @@ async def test_a_list_and_its_count_take_the_callers_own_kept_rows(shadow_read: 
 async def test_a_get_takes_the_kept_row_after_the_named_users_own(shadow_read: None) -> None:
     ch = LocalCH(ddl("memory"), *ROWS)
 
-    async def got(key: str, kept: KeptRows | None = ANA) -> tuple[str, str] | None:
-        row = await memory_repo.get_by_key(IDENTITY, key, scope=WHOLE_NAMESPACE, ch=ch, kept=kept)
+    async def got(key: str, own_kept: OwnKept | None = ANA) -> tuple[str, str] | None:
+        row = await memory_repo.get_by_key(
+            IDENTITY, key, scope=WHOLE_NAMESPACE, ch=ch, own_kept=own_kept
+        )
         return None if row is None else (row.namespace, row.user_id)
 
     assert await got("kept", None) is None
@@ -315,12 +342,12 @@ async def test_a_get_takes_the_kept_row_after_the_named_users_own(shadow_read: N
     # The named user's own row answers its key before the newer kept one.
     assert await got("both") == (NS, "-")
     wide = IDENTITY.model_copy(update={"agent": "*", "user_id": "alice", "session_id": "*"})
-    row = await memory_repo.get_by_key(wide, "kept", scope=WHOLE_NAMESPACE, ch=ch, kept=ANA)
+    row = await memory_repo.get_by_key(wide, "kept", scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA)
     assert row is not None and row.user_id == "Ana"
 
     async def alone(key: str, identity: Any = IDENTITY) -> tuple[str, str] | None:
         row = await memory_repo.get_by_key(
-            identity, key, scope=WHOLE_NAMESPACE, ch=ch, kept=ANA, kept_only=True
+            identity, key, scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA, own_kept_only=True
         )
         return None if row is None else (row.namespace, row.user_id)
 
@@ -333,13 +360,49 @@ async def test_a_get_takes_the_kept_row_after_the_named_users_own(shadow_read: N
 
 @_LOCAL
 @pytest.mark.asyncio
+async def test_a_kept_row_of_a_set_read_on_the_readers_own_rows_alone_is_read_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store's automatic read at `true` under no user, where a collection limit refuses
+    the reader its kept set's items, still reads the reader's kept row back: the get, the
+    list and the bulk read, and no other writer's row of that set."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return CLAMPED
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = LocalCH(ddl("memory"), *ROWS)
+    row = await memory_repo.get_by_key(IDENTITY, "kept", scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA)
+    assert row is not None and (row.namespace, row.user_id) == (SHADOW, "Ana")
+    for key in ("other-writer", "other-person", "labelled"):
+        assert (
+            await memory_repo.get_by_key(IDENTITY, key, scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA)
+            is None
+        ), key
+    rows = await memory_repo.list_by_namespace(
+        IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, order_by="memory_key_asc", own_kept=ANA
+    )
+    assert sorted((r.memory_key, r.user_id) for r in rows) == [
+        ("both", "-"),
+        ("kept", "Ana"),
+        ("plain", "-"),
+    ]
+    keys = ["kept", "other-writer", "other-person", "labelled"]
+    bulk = await memory_repo.get_many_by_keys(
+        IDENTITY, keys, scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA
+    )
+    assert [(r.memory_key, r.user_id) for r in bulk] == [("kept", "Ana")]
+
+
+@_LOCAL
+@pytest.mark.asyncio
 async def test_a_bulk_read_takes_each_keys_row_as_the_get_does(shadow_read: None) -> None:
     ch = LocalCH(ddl("memory"), *ROWS)
     keys = ["plain", "kept", "other-writer", "other-person", "labelled", "both"]
 
-    async def read(kept: KeptRows | None) -> dict[str, tuple[str, str]]:
+    async def read(own_kept: OwnKept | None) -> dict[str, tuple[str, str]]:
         rows = await memory_repo.get_many_by_keys(
-            IDENTITY, keys, scope=WHOLE_NAMESPACE, ch=ch, kept=kept
+            IDENTITY, keys, scope=WHOLE_NAMESPACE, ch=ch, own_kept=own_kept
         )
         return {r.memory_key: (r.namespace, r.user_id) for r in rows}
 
@@ -371,7 +434,7 @@ def ana(monkeypatch: pytest.MonkeyPatch, shadow_read: None) -> SimpleNamespace:
     state = SimpleNamespace(found=_kept_row(), asked=[])
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        state.asked.append((identity, kw.get("kept"), kw.get("kept_only")))
+        state.asked.append((identity, kw.get("own_kept"), kw.get("own_kept_only")))
         return state.found
 
     monkeypatch.setattr(handlers, "request_scope", lambda: WHOLE_NAMESPACE)
@@ -409,11 +472,11 @@ def test_the_callers_kept_rows_are_its_persons_and_its_writers(
 
     monkeypatch.setattr(run_reads, "person_read_as", lambda auth: "Ana")
     # The person as the token names it: its kept entry lower-cases it.
-    assert per_item_facts.caller_kept_rows(object(), "human:ana") == KeptRows("Ana", "human:ana")
-    assert per_item_facts.caller_kept_rows(None, "human:ana") is None
-    assert per_item_facts.caller_kept_rows(object(), "") is None
+    assert per_item_facts.caller_own_kept(object(), "human:ana") == OwnKept("Ana", "human:ana")
+    assert per_item_facts.caller_own_kept(None, "human:ana") is None
+    assert per_item_facts.caller_own_kept(object(), "") is None
     monkeypatch.setattr(run_reads, "person_read_as", lambda auth: "")
-    assert per_item_facts.caller_kept_rows(object(), "human:ana") is None
+    assert per_item_facts.caller_own_kept(object(), "human:ana") is None
 
 
 @pytest.fixture
@@ -435,8 +498,8 @@ def deleting(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def delete_unserved(rows: Any, asked: Any) -> None:
         state.steps.append(("unserved", [r.user_id for r in rows], asked.agent))
 
-    async def own_kept_row(identity: Any, key: str, kept: KeptRows, **kw: Any) -> Any:
-        assert kept == ANA
+    async def own_kept_row(identity: Any, key: str, own_kept: OwnKept, **kw: Any) -> Any:
+        assert own_kept == ANA
         return state.kept
 
     async def removable(existing: Any, pair: Any) -> list[Any]:
@@ -452,7 +515,7 @@ def deleting(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(handlers, "_removable", removable)
     monkeypatch.setattr(handlers, "_tombstone_key", tombstone_key)
     monkeypatch.setattr(handlers, "_delete_unserved", delete_unserved)
-    monkeypatch.setattr(handlers, "caller_kept_rows", lambda auth, actor: ANA)
+    monkeypatch.setattr(handlers, "caller_own_kept", lambda auth, actor: ANA)
     monkeypatch.setattr(handlers, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(handlers, "writer_actor", lambda: "human:ana")
     monkeypatch.setattr(
@@ -584,13 +647,13 @@ async def test_a_delete_of_a_key_the_user_holds_too_leaves_the_get_nothing(
     monkeypatch.setattr("server.memory.store.reads._default_client", lambda: local)
     monkeypatch.setattr(handlers, "_removable", removable)
     monkeypatch.setattr(handlers, "_tombstone_key", tombstone_key)
-    monkeypatch.setattr(handlers, "caller_kept_rows", lambda auth, actor: ANA)
+    monkeypatch.setattr(handlers, "caller_own_kept", lambda auth, actor: ANA)
     monkeypatch.setattr(handlers, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(handlers, "writer_actor", lambda: ANA.actor)
     get = MemoryGetInput(org=ORG, namespace=NS, agent="a", memory_key="both")
 
     async def got() -> tuple[str, str] | None:
-        row = await handlers._point_lookup(IDENTITY, get, kept=ANA)
+        row = await handlers._point_lookup(IDENTITY, get, own_kept=ANA)
         return None if row is None else (row.namespace, row.user_id)
 
     assert await got() == (NS, "-")
@@ -611,28 +674,28 @@ async def test_a_get_takes_the_kept_row_once_both_reads_of_the_user_miss(
     finds them."""
     from server.memory.api.models_crud import MemoryGetInput
 
-    asked: list[tuple[str, KeptRows | None]] = []
+    asked: list[tuple[str, OwnKept | None]] = []
     found: dict[str, Any] = {}
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        asked.append((identity.agent, kw.get("kept")))
-        return found.get(identity.agent if kw.get("kept") is None else "kept")
+        asked.append((identity.agent, kw.get("own_kept")))
+        return found.get(identity.agent if kw.get("own_kept") is None else "kept")
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(handlers, "request_scope", lambda: WHOLE_NAMESPACE)
     body = MemoryGetInput(org=ORG, namespace=NS, agent="a", memory_key="k")
-    assert await handlers._point_lookup(IDENTITY, body, kept=ANA) is None
+    assert await handlers._point_lookup(IDENTITY, body, own_kept=ANA) is None
     assert asked == [("a", None), ("*", None), ("a", ANA)]
     found["kept"] = _kept_row()
-    assert await handlers._point_lookup(IDENTITY, body, kept=ANA) is found["kept"]
+    assert await handlers._point_lookup(IDENTITY, body, own_kept=ANA) is found["kept"]
     # The user's row under another agent answers first, and no kept row is read.
     asked.clear()
     found["*"] = SimpleNamespace(user_id="-", namespace=NS)
-    assert await handlers._point_lookup(IDENTITY, body, kept=ANA) is found["*"]
+    assert await handlers._point_lookup(IDENTITY, body, own_kept=ANA) is found["*"]
     assert asked == [("a", None), ("*", None)]
     asked.clear()
     wild = IDENTITY.model_copy(update={"agent": "*"})
-    await handlers._point_lookup(wild, body, kept=ANA)
+    await handlers._point_lookup(wild, body, own_kept=ANA)
     assert asked == [("*", ANA)]
 
 
@@ -640,7 +703,7 @@ def test_the_score_list_widens_its_own_user_predicate_alone(unbound_scope: None)
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app import query
 
-    shadowed = LabelScope(targets=(NS,), shadows={SHADOW: (SET,)}, kept=KEPT)
+    shadowed = LabelScope(targets=(NS,), shadows={SHADOW: (SET,)}, kept_person_entries=KEPT)
     body = MemoryListInput(org=ORG, namespace=NS, agent="a", sort_by="score")
     params: dict[str, Any] = {}
     plain = query._score_identity(body, params, shadowed)
@@ -650,9 +713,9 @@ def test_the_score_list_widens_its_own_user_predicate_alone(unbound_scope: None)
         ["session_id = {sid:String}"],
         None,
     )
-    per_item_scope.bind(per_item_scope.PerItemScope(Items.NONE, Rows.OWN, kept=ANA))
-    writer, statement, sessions, kept = query._score_identity(body, params, shadowed)
-    assert writer == plain[0] and sessions == plain[2] and kept == ANA
+    per_item_scope.bind(per_item_scope.PerItemScope(Items.NONE, Rows.OWN, own_kept=ANA))
+    writer, statement, sessions, own_kept = query._score_identity(body, params, shadowed)
+    assert writer == plain[0] and sessions == plain[2] and own_kept == ANA
     assert statement == ["agent = {agent:String}", user_sql("-", NS, ANA, {})]
     assert params["kept_entry"] == "user:ana#kept"
     every = body.model_copy(update={"user_id": "*"})
@@ -707,7 +770,7 @@ async def test_the_score_list_answers_one_row_per_key_and_counts_the_keys(
         return list(paged), out.total
 
     assert await listed() == ([("both", "-"), ("plain", "-")], 2)
-    per_item_scope.bind(per_item_scope.PerItemScope(Items.NONE, Rows.OWN, kept=ANA))
+    per_item_scope.bind(per_item_scope.PerItemScope(Items.NONE, Rows.OWN, own_kept=ANA))
     assert await listed() == ([("both", "-"), ("kept", "Ana"), ("plain", "-")], 3)
     assert counted == [("both", NS), ("kept", SHADOW), ("plain", NS)]
 

@@ -18,7 +18,7 @@ import {
 
 /**
  * Protect the conversation item `item` names by its Session ID, so the Loom Chat Memory that
- * keeps it saves no more of its turns; without a Session ID no conversation is named.
+ * keeps it reads and saves no more of its turns; without a Session ID no conversation is named.
  */
 function protectConversation(context: IExecuteFunctions, item: number, userId: string | undefined): void {
   const raw = context.getNodeParameter("sessionId", item, "");
@@ -99,7 +99,7 @@ export class Loom implements INodeType {
         type: "string",
         default: "={{ $json.sessionId }}",
         description:
-          "The conversation a Loom Chat Memory of this workflow keeps, as its Session ID names it: once an answer here carries content read through a document's own access list, that memory saves no more of the conversation's turns",
+          "The conversation a Loom Chat Memory of this workflow keeps, as its Session ID names it: once an answer here carries content read through a document's own access list, that memory reads and saves no more of the conversation's turns",
       },
     ],
   };

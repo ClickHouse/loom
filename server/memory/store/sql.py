@@ -13,7 +13,7 @@ from typing import Any
 from server.core import label_scope
 from server.core.label_scope import LabelScope, kept_entry
 from server.core.naming import shadow_of, target_of
-from server.core.per_item_scope import KeptRows
+from server.core.per_item_scope import OwnKept
 
 # The value memory.get serves. An object is the stored text parsed as the JSON column parses
 # it, with every string kept as written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row
@@ -146,41 +146,43 @@ _MEMORY_FINAL_PROJECTION = f"""
 ROW_KEY = "agent, user_id, session_id, memory_key"
 
 
-def kept_read(kept: KeptRows | None, label: LabelScope, namespace: str) -> KeptRows | None:
-    """`kept` for a read of `namespace` under `label` that may serve one of those rows: the
-    namespace's derived shadow, where a kept row is stored, is readable, and one of its
-    readable label sets holds the person's kept entry (`LabelScope.kept`), or the loader
-    could not read its sets whole. None for any other read, which keeps its user's
+def own_kept_read(own_kept: OwnKept | None, label: LabelScope, namespace: str) -> OwnKept | None:
+    """`own_kept` for a read of `namespace` under `label` that may serve one of those rows:
+    the namespace's derived shadow, where a kept row is stored, is readable on `loom.memory`
+    (its sets read on the reader's own rows alone included), and one of its label sets the
+    read reads holds the person's kept entry (`LabelScope.kept_person_entries`), or the
+    loader could not read its sets whole. None for any other read, which keeps its user's
     statement and what it costs: the term reads every row the agent holds in the shadow, of
     every user, since it matches a row by its label rather than by a sort key column."""
     target = target_of(namespace)
-    if kept is None or not label_scope.reads_shadows(label, [target]):
+    if own_kept is None or not label_scope.reads_shadows(label, [target], table="loom.memory"):
         return None
     shadow = shadow_of(target)
-    held = kept_entry(kept.person) in label.kept.get(shadow, ()) or shadow in label.capped
-    return kept if held else None
+    entry = kept_entry(own_kept.person)
+    held = entry in label.kept_person_entries.get(shadow, ()) or shadow in label.capped
+    return own_kept if held else None
 
 
-def kept_sql(namespace: str, kept: KeptRows, params: dict[str, Any]) -> str:
+def own_kept_sql(namespace: str, own_kept: OwnKept, params: dict[str, Any]) -> str:
     """The caller's own kept rows of a read of `namespace`, whatever user they are filed
-    under (`per_item_scope.KeptRows`): rows of the namespace's derived shadow its writer
+    under (`per_item_scope.OwnKept`): rows of the namespace's derived shadow its writer
     actor wrote whose label holds its person's kept entry. The term reads columns outside
     the sort key: a read under FINAL applies it after the merge, never in PREWHERE."""
     params["kept_shadow"] = shadow_of(target_of(namespace))
-    params["kept_entry"], params["kept_actor"] = kept_entry(kept.person), kept.actor
+    params["kept_entry"], params["kept_actor"] = kept_entry(own_kept.person), own_kept.actor
     return (
         "(namespace = {kept_shadow:String}"
         " AND has(input_namespaces, {kept_entry:String}) AND actor = {kept_actor:String})"
     )
 
 
-def user_sql(user_id: str, namespace: str, kept: KeptRows | None, params: dict[str, Any]) -> str:
-    """The user predicate of a read of `namespace` under `user_id`, and with `kept` the
-    caller's own kept rows beside it (`kept_sql`)."""
+def user_sql(user_id: str, namespace: str, own_kept: OwnKept | None, params: dict[str, Any]) -> str:
+    """The user predicate of a read of `namespace` under `user_id`, and with `own_kept` the
+    caller's own kept rows beside it (`own_kept_sql`)."""
     params["uid"] = user_id
-    if kept is None:
+    if own_kept is None:
         return "user_id = {uid:String}"
-    return f"(user_id = {{uid:String}} OR {kept_sql(namespace, kept, params)})"
+    return f"(user_id = {{uid:String}} OR {own_kept_sql(namespace, own_kept, params)})"
 
 
 def heads_sql(columns: str, found: str, kept: str) -> str:

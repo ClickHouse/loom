@@ -57,20 +57,22 @@ Surrounding whitespace is removed from User ID before reads, writes and history 
   A saved turn Loom kept in another namespace, which the history does not read back, is
   written to the execution's memory log and the n8n log. Once an answer to the history,
   or to a Loom node that names the same Session ID and User ID, carries `mirrored` (it
-  served content read through a document's own access list), the history saves no more
-  turns of that conversation and writes why to the same logs. It keeps the protected
-  conversations in the workflow's static data, which n8n stores across the executions of
-  an active workflow but not of a manual run. It records a protected conversation's use
-  (a refused turn or such an answer) at most once a day and forgets the conversation 30
-  days after the use it last recorded, so the static data holds only the conversations in
-  use. n8n saves an active workflow's static data whole when an execution that changed it
+  served content read through a document's own access list), the history neither reads
+  nor saves any more turns of that conversation: it loads an empty history, and writes why
+  to the same logs. The read whose answer carried the mark returns what it read. Clearing
+  still reaches the conversation's turns. It keeps the protected conversations in the
+  workflow's static data, which n8n stores across the executions of an active workflow but
+  not of a manual run. It records a protected conversation's use (a refused read or turn,
+  or such an answer) at most once a day and forgets the conversation 30 days after the use
+  it last recorded, so the static data holds only the conversations in use. n8n saves an active workflow's static data whole when an execution that changed it
   ends, so of two executions that overlap, the one that ends last decides what is kept: a
   conversation the other protected in the meantime saves its turns again until an answer
   marks it once more.
 - **Loom:** select Remember, Recall or Search Knowledge. Remember takes a memory key and
   text value; the searches take a query and result limit. Session ID names the
   conversation a Loom Chat Memory of the same workflow keeps (`{{ $json.sessionId }}` by
-  default): an answer that carries `mirrored` stops that memory saving its turns. Connect
+  default): an answer that carries `mirrored` stops that memory reading and saving its
+  turns. Connect
   it as an agent tool or use it as an action in a workflow. A Loom refusal fails the
   node unless n8n's continue-on-fail option is selected, in which case it returns an
   error item.

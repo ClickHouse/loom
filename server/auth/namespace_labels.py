@@ -1295,8 +1295,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     """`scope` with each target's shadow label sets the request may read (`shadows`): a set is
     readable when the request's reach holds every entry of it at the namespace's current
     incarnation (`label_scope.set_admitted`) and, for a set that carries items, when
-    `_per_item_sets` reads it; such a set is also noted in `per_item`, and the kept person
-    entries the readable sets carry in `kept`. A set whose items'
+    `_per_item_sets` reads it; such a set is also noted in `per_item`. A set whose items'
     lists admit the request and a collection limit of its clamp refuses it is readable on
     the reader's own rows alone (`own_only`, bound to the request's writer,
     `per_item_scope.PerItemScope.own_actor`). Under a `none` ceiling no item is checked and
@@ -1309,7 +1308,8 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     the audience hides, costs rows no read counts (`uncounted`). Label state that cannot be
     read serves no shadow row, and a namespace a set names whose grant the gate could not
     verify holds no set naming it; either way the scope says so (`shadows_unread`), and the
-    removal part of `scope` is kept."""
+    removal part of `scope` is kept. The kept person entries the readable sets carry, those
+    read on the reader's own rows alone included, are noted in `kept_person_entries`."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -1343,18 +1343,22 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         await _per_item_sets(org, entered) if label_scope.lets_in_per_item() else ({}, {})
     )
     shadows: dict[str, tuple[int, ...]] = {}
-    kept: dict[str, frozenset[str]] = {}
+    kept_person_entries: dict[str, frozenset[str]] = {}
     for shadow, held in entered.items():
         items = per_item.get(shadow, frozenset())
+        own = own_only.get(shadow, frozenset())
         readable = [s for s in held if not s.item_set_id or s.label_set_id in items]
         if readable:
             shadows[shadow] = tuple(s.label_set_id for s in readable)
-        if held_kept := {e for s in readable for e in s.entries if label_scope.is_kept_entry(e)}:
-            kept[shadow] = frozenset(held_kept)
+        # A set read on the reader's own rows alone serves the reader's kept rows too: the
+        # kept term binds the request's writer, as that set's own-row term does.
+        kept_sets = [*readable, *(s for s in held if s.label_set_id in own)]
+        if held_kept := {e for s in kept_sets for e in s.entries if label_scope.is_kept_entry(e)}:
+            kept_person_entries[shadow] = frozenset(held_kept)
     return replace(
         scope,
         shadows=shadows,
-        kept=kept,
+        kept_person_entries=kept_person_entries,
         capped=frozenset(s for s, held in sets.items() if held.capped),
         allowed=scope.allowed | admit.allowed,
         org=org,

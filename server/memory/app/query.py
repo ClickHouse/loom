@@ -21,7 +21,7 @@ from server.core import audit_label, label_scope, per_item_scope, pg, usage_coun
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
-from server.core.per_item_scope import KeptRows
+from server.core.per_item_scope import OwnKept
 from server.core.read_envelope import Coverage, continues
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
@@ -75,7 +75,7 @@ from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow as MemoryRow
-from server.memory.store.sql import kept_read, user_sql
+from server.memory.store.sql import own_kept_read, user_sql
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
@@ -361,7 +361,7 @@ async def _hidden_under_prefix(
         include_superseded=True,
         include_proposed=True,
         scope=request_scope(),
-        kept=per_item_scope.current().kept,
+        own_kept=per_item_scope.current().own_kept,
         **ids,
     )
     if every <= total:
@@ -410,7 +410,7 @@ async def _handle_memory_list(
     sort_by="score" orders by how much each memory helped (`usage_score`), most first, with
     an optional per-memory_type `quotas` cap; otherwise newest-first. Both filter
     tombstoned rows. `truncated` flags that more rows would have returned. An automatic
-    read lists the caller's own kept rows beside a user it names (`PerItemScope.kept`).
+    read lists the caller's own kept rows beside a user it names (`PerItemScope.own_kept`).
     """
     import server.memory.store as memory_repo
     from server.operations import read_projection
@@ -500,7 +500,7 @@ async def _handle_memory_list(
             **_served,
             **ids,
             scope=scope,
-            kept=per_item_scope.current().kept,
+            own_kept=per_item_scope.current().own_kept,
         )
     # Sampled before the rows so a poller never misses a write, and again after: a write in
     # between leaves rows newer than the version, so none is served (a pager reads it as moved).
@@ -716,11 +716,11 @@ async def _list_counts(
     # The rows the request may read (the counts' own load answers from the request's memo):
     # two readers of one namespace and filters count different rows once removals lapse.
     label = await label_scope.scope(input.org, [input.namespace])
-    kept = per_item_scope.current().kept
+    own_kept = per_item_scope.current().own_kept
     filters = (
         scope,  # a frozen dataclass: its repr is its scope, user and session
         label.cache_key,
-        kept,  # the caller's own kept rows counted beside the user
+        own_kept,  # the caller's own kept rows counted beside the user
         input.agent,
         input.user_id,
         input.session_id,
@@ -774,7 +774,7 @@ async def _list_counts(
             **_served,
             **ids,
             scope=scope,
-            kept=kept,
+            own_kept=own_kept,
         )
         total = await count()
         # "Today" = created since UTC midnight. CH stores naive-UTC DateTimes, so
@@ -869,7 +869,7 @@ async def _list_by_score(
     # The writer columns are selected so a wildcard read can tell whose row each entry is,
     # as the recency entries do, and the label columns whose per-item row it is.
     label = await label_scope.scope(input.org, [input.namespace])
-    writer, statement, sessions, kept = _score_identity(input, params, label)
+    writer, statement, sessions, own_kept = _score_identity(input, params, label)
     # `ns` stays bound for the usage fold's join, whose table holds no label column.
     where = [
         "org = {org:String}",
@@ -904,7 +904,7 @@ async def _list_by_score(
         {usage_counters.folded_join(" AND ".join(writer))}
         WHERE {" AND ".join(where)}
     """
-    if kept is not None:
+    if own_kept is not None:
         rows_sql = memory_repo.one_per_key(rows_sql)
     rows_dict = await get_client().query_all(
         f"{rows_sql} ORDER BY helped DESC, created_at DESC LIMIT {{lim:UInt64}}", params=params
@@ -918,7 +918,7 @@ async def _list_by_score(
     # recency path marks its page.
     rows_dict = await per_item_marks.served(input.org, input.namespace, page)
     # Total in scope (pre-limit, pre-quota) so callers can show "N of TOTAL".
-    counted = "count()" if kept is None else memory_repo.KEYS_COUNTED
+    counted = "count()" if own_kept is None else memory_repo.KEYS_COUNTED
     _total_row = await get_client().query_one(
         f"SELECT {counted} AS n FROM loom.memory FINAL WHERE {' AND '.join(where)}",
         params=params,
@@ -937,11 +937,11 @@ async def _list_by_score(
 
 def _score_identity(
     input: MemoryListInput, params: dict[str, Any], label: label_scope.LabelScope
-) -> tuple[list[str], list[str], list[str], KeptRows | None]:
+) -> tuple[list[str], list[str], list[str], OwnKept | None]:
     """The score list's identity predicates, their values bound in `params`: the writer's,
     which narrow the usage fold's join; the statement's, the same with the caller's own
-    kept rows beside a user it names (`PerItemScope.kept`) where the read reads them
-    (`kept_read`); the session's; and those kept rows, None when none are read.
+    kept rows beside a user it names (`PerItemScope.own_kept`) where the read reads them
+    (`own_kept_read`); the session's; and those kept rows, None when none are read.
 
     `*` on an identity axis drops that axis from WHERE, the rule the recency path
     (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
@@ -952,19 +952,19 @@ def _score_identity(
     writer = user_where(scope, params)
     statement = list(writer)
     sessions = session_where(scope, params)
-    kept = None
+    own_kept = None
     if input.agent != "*":
         writer.append("agent = {agent:String}")
         statement.append("agent = {agent:String}")
         params["agent"] = input.agent
     if input.user_id != "*":
-        kept = kept_read(per_item_scope.current().kept, label, input.namespace)
+        own_kept = own_kept_read(per_item_scope.current().own_kept, label, input.namespace)
         writer.append("user_id = {uid:String}")
-        statement.append(user_sql(input.user_id, input.namespace, kept, params))
+        statement.append(user_sql(input.user_id, input.namespace, own_kept, params))
     if input.session_id != "*":
         sessions.append("session_id = {sid:String}")
         params["sid"] = input.session_id
-    return writer, statement, sessions, kept
+    return writer, statement, sessions, own_kept
 
 
 async def _score_entries(
@@ -1400,7 +1400,7 @@ async def handle_memory_bulk_get(
         input.org,
         input.namespace,
         await memory_repo.get_many_by_keys(
-            identity, wanted, scope=request_scope(), kept=per_item_scope.current().kept
+            identity, wanted, scope=request_scope(), own_kept=per_item_scope.current().own_kept
         ),
     )
     if _wants_usage(keep) and reads_usage_totals():

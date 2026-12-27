@@ -73,10 +73,10 @@ export class LoomMemory implements INodeType {
       perItem,
       protection: workflowProtection(this),
       // Into the execution's memory log, where the workflow's author sees it, and the n8n log.
-      warn: (message) => {
+      warn: (message, action) => {
         const memory = NodeConnectionTypes.AiMemory;
-        const { index } = this.addInputData(memory, [[{ json: { action: "saveContext" } }]]);
-        this.addOutputData(memory, index, [[{ json: { action: "saveContext", warning: message } }]]);
+        const { index } = this.addInputData(memory, [[{ json: { action } }]]);
+        this.addOutputData(memory, index, [[{ json: { action, warning: message } }]]);
         this.logger.warn(message);
       },
     });
