@@ -1598,3 +1598,29 @@ async def test_the_complete_name_can_include_a_connective():
         "Find the boundary of record", namespace="code-lib"
     )
     assert result.shortlist == ("pkg/table.py",)
+
+
+@pytest.mark.parametrize(
+    ("leaf", "query", "ok"),
+    [
+        ("Lockfile", "lock file", True),
+        ("Frameparser", "frame parsers", True),
+        ("Websocket", "web sockets", True),
+        ("Lockfile", "lock-file", True),
+        ("Lockfile", "lock\nfile", True),
+        ("BoundaryRecord", "Where are boundary\nrecords read?", True),
+        ("Lockfile", "lock. File", False),
+        ("Lockfile", "lock & file", False),
+        ("Lockfile", "lock or file", False),
+        ("Lockfile", "lock in file", False),
+        ("Websocket", "web, sockets", False),
+    ],
+)
+async def test_an_unsplit_class_name_can_match_adjacent_words(leaf, query, ok):
+    second = "pkg/types.py"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        (second, "pkg.types::" + leaf, f"class {leaf}:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ((second,) if ok else ())
