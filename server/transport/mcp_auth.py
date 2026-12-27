@@ -99,10 +99,7 @@ def _not_accessible_result(
     from server.transport import access_refusal as ar
 
     if ar.is_plane_tool(str(tool_name or "")):
-        # One answer whether or not the check ran: a restricted code namespace is refused
-        # before the grant read that fails.
-        noted = authz.wielding_admits(auth, role, org, ns)
-        return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
+        return _plane_refusal(auth, ns, org, role)
     if is_reserved_name(ns):
         # No grant admits a mirror's or a code store's name, so no advice could work: the
         # gate's reason, as HTTP gives it. The form is fixed, so naming it confirms nothing.
@@ -172,6 +169,16 @@ def _not_accessible_result(
             msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
         return _refusal_body(msg, ns, auth, org, role, next=NAMESPACE_NEXT)
     return _refusal_body(msg, ns, auth, org, role)
+
+
+def _plane_refusal(auth: Any, ns: str, org: str, role: Role) -> dict[str, Any]:
+    """A code or tracker index's refusal in `org` of a call needing `role`
+    (`access_refusal.refusal`). One answer whether or not the check ran: a restricted code
+    namespace is refused before the grant read that fails."""
+    from server.transport import access_refusal as ar
+
+    noted = authz.wielding_admits(auth, role, org, ns)
+    return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
 
 
 def _refusal_body(
@@ -745,9 +752,9 @@ async def _branch_namespace(
     except ActedForRefused:
         raise  # the subject's, which the screen answers
     except PermissionError:
-        refusal = _not_accessible_result(
-            tool_name, auth, req_ns, org=org, unverified=True, role=role
-        )
+        # The form is the code plane's on every tool that reads it: the plane's refusal,
+        # under the code HTTP answers this check with (`http._resolve_branch_name`).
+        refusal = _plane_refusal(auth, req_ns, org, role)
         code = str(refusal["structuredContent"]["code"])
         _ledger_refusal(
             tool_name, auth, error_code=code, org=target_org, server_fault=True, consumer=consumer

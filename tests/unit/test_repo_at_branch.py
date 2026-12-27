@@ -682,6 +682,35 @@ def test_the_mcp_screen_refuses_a_check_that_could_not_run_as_the_servers_failur
     assert args["namespace"] == "kj@26.7" and faults == [True]
 
 
+@pytest.mark.parametrize(
+    "tool", ["loom_knowledge_vector_search_status", "loom_knowledge_vector_search_set"]
+)
+def test_the_mcp_screen_refuses_a_vector_search_tools_unchecked_branch_with_the_gates_code(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """The branch form is the code plane's on every tool that reads it. Fails when the
+    screen answers a check that could not run with another code than HTTP answers the
+    gate's refusal of the same call with, or files it as the caller's."""
+    from server.transport import mcp_auth
+
+    ledgered: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        mcp_auth,
+        "_ledger_refusal",
+        lambda *a, **k: ledgered.append((k["error_code"], k.get("server_fault", False))),
+    )
+    refused, args, _ = _screen(monkeypatch, tool, "kj@26.7", set(), {"code-kj-26-7"})
+    assert refused is not None
+    body = refused["result"]["structuredContent"]
+    assert (body["code"], body.get("reason")) == (gates.ROLE_REFUSAL_CODE, "NO_REPO_ACCESS")
+    assert args["namespace"] == "kj@26.7" and ledgered == [(gates.ROLE_REFUSAL_CODE, True)]
+    # The refusal HTTP answers with that code (`http._resolve_branch_name`).
+    op = mcp_call.TOOLS_BY_NAME[tool]
+    with pytest.raises(PermissionError) as unchecked:
+        asyncio.run(gates.with_branch_name(op, {"org": ORG, "namespace": "kj@26.7"}, _AUTH))
+    assert getattr(unchecked.value, "unverified", False) is True
+
+
 def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

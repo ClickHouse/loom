@@ -1091,7 +1091,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/tasks/app/watch_routes.py:_resolve_key": ("watch of another org", "inbox watch"),
     "server/tracker/app/sources.py:_authority": ("tracker source rotation",),
     "server/transport/access_refusal.py:refusal": ("index refusal over MCP, a read",),
-    "server/transport/mcp_auth.py:_not_accessible_result": ("index screen over MCP",),
+    "server/transport/mcp_auth.py:_plane_refusal": ("index screen over MCP",),
     "server/transport/mcp_auth.py:_refusal_body": ("namespace screen over MCP",),
     "server/transport/mcp_auth.py:_screen_tool_call": ("another org over MCP",),
     "server/transport/mcp_call.py:forbidden_result": (
