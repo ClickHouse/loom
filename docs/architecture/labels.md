@@ -2073,9 +2073,12 @@ their text is published to readers no check ran for.
 
 A content read that serves a mirrored document records it as an item read
 (`request_work.note_served_item`, which `read_receipts.note_document` calls for a document
-of a mirror), and so does a served shadow row whose label set carries items: the record
-takes that set's items as the read loaded them. A read that only counts or checks an item
-records nothing.
+of a mirror, and for a copy served under its original's namespace and address, as a search
+hit or a stack entry serves one, at the mirror row that stores it), and so does a served
+shadow row whose label set carries items: the record takes that set's items as the read
+loaded them. `source_documents.get` records the copy it reads for `knowledge.get`,
+`knowledge.outline`, a download and a synthesis. A read that only counts or checks an item
+records nothing: a write's label and a report's target read a copy without recording it.
 
 Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `item` its
 source URI, written in the statement that records the reply's namespaces, under each key
