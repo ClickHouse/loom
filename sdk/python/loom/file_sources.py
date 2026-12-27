@@ -26,6 +26,7 @@ from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_ordering import OrderSite, order_operands, order_request
+from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, leading_error
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -38,7 +39,7 @@ from loom.file_selection import (
     repository_path,
 )
 from loom.file_slices import slice_request, slice_sites
-from loom.file_stage_links import Stage, can_stage, stage_links, stage_paths
+from loom.file_stage_links import Stage, can_stage, rust_loader, stage_links, stage_paths
 from loom.file_topics import Topic
 from loom.file_traversals import walk_request, walks
 from loom.file_validators import Validation, validation_paths, validator_checks
@@ -435,6 +436,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or bool(validation_paths(catalog, query))
         or can_trace(catalog, query, paths)
         or can_stage(catalog, query, paths)
+        or can_check_integer(catalog, query)
     )
 
 
@@ -575,14 +577,9 @@ def _slice_terms(
     return MappingProxyType(slices)
 
 
-def source_catalog(
-    catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
-) -> SourceCatalog | None:
-    if expected_commit != catalog.commit or not isinstance(sources, Mapping):
-        return None
-    paths = catalog.source_paths
-    if not paths or len(sources) != len(paths) or set(sources) != set(paths):
-        return None
+def _source_names(
+    catalog: FileCatalog,
+) -> tuple[dict[str, set[str]], dict[tuple[bytes, ...], set[str]]]:
     # Stem original spellings like source and prose. Topic names are already shortened.
     names: dict[str, set[str]] = defaultdict(set)
     declarations: dict[tuple[bytes, ...], set[str]] = defaultdict(set)
@@ -593,6 +590,18 @@ def source_catalog(
             names[row.path].update(row.qualified.split("::")[1:-1])
             if 1 <= len(key) <= 4:
                 declarations[key].add(row.path)
+    return names, declarations
+
+
+def source_catalog(
+    catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
+) -> SourceCatalog | None:
+    if expected_commit != catalog.commit or not isinstance(sources, Mapping):
+        return None
+    paths = catalog.source_paths
+    if not paths or len(sources) != len(paths) or set(sources) != set(paths):
+        return None
+    names, declarations = _source_names(catalog)
     total = 0
     documents = []
     frequency: Counter[bytes] = Counter()
@@ -641,6 +650,7 @@ def source_catalog(
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     python_files = verified if python_only else {}
     validators, trees = validator_checks(catalog, python_files)
+    rust = rust_loader(catalog, verified)
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),
@@ -660,7 +670,8 @@ def source_catalog(
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
-        _stages=MappingProxyType(stage_links(catalog, verified, _digest)),
+        _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
+        _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
     )
 
 
@@ -862,6 +873,7 @@ class SourceCatalog:
     _walks: Mapping[bytes, str] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
+    _overflows: Mapping[bytes, str] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request
@@ -1142,6 +1154,11 @@ class SourceCatalog:
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
+        if (
+            self._overflows
+            and (selection := overflow_paths(query, self._overflows, _digest)) is not None
+        ):
+            return selection
         if self._interfaces and (default := default_request(query, self.catalog)):
             return _locations(query, default_paths(default, self._interfaces))
         if self._limits and (limit := _limit_request(self.catalog, query)):

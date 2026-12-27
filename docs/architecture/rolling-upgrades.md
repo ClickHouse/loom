@@ -22103,15 +22103,18 @@ in ClickHouse as before.
 904. **A namespace's decision sample** (`loom.decision_strata`, migration
      `451_decision_strata.sql`; `DECISION_STRATA_MIGRATION`): N-1's erasure saga and
      privacy purge have no step for the table. So `knowledge.suites.decision_sample`
-     answers `draw` and `close` with 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
-     `retry_after_s` 30), before any statement and writing nothing, until
-     `machines.fleet_at` says every live process runs migration 451; `get` only reads and
-     answers throughout. N-1 serves no such op and answers `UNKNOWN_OP`. A row expires by
-     its TTL 180 days after its task's draw. Before a rollback, delete the table's rows,
-     then delete again once every N process has exited and the send bound
+     answers `draw`, `close` and `report` with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30), before any statement and writing
+     nothing, until `machines.fleet_at` says every live process runs migration 451; `get`
+     only reads and answers throughout. `knowledge.suites.decision_label` answers every action
+     the same until then, since each can write the table through its recheck of the
+     caller's sets. N-1 serves neither op and answers `UNKNOWN_OP`. A row expires by its
+     TTL 180 days after its task's draw. Before a rollback, delete the table's rows, then
+     delete again once every N process has exited and the send bound
      (`rmt_carry.send_bound_s`) has passed since the last one exited
      ([decision strata](../features/memory/decision-strata.md)).
-     `tests/unit/test_decision_strata_draw.py` checks the gate; the mixed-version gate
+     `tests/unit/test_decision_strata_draw.py`, `tests/unit/test_decision_strata_report.py`
+     and `tests/unit/test_decision_strata_label.py` check the gate; the mixed-version gate
      does not.
 
 905. **A procedure read names the class its text is read by** (no migration; one response
@@ -22615,9 +22618,17 @@ in ClickHouse as before.
      one request may get a correction turn on N and none on N-1, and its quotes are checked
      on N alone. The Python and TypeScript SDKs send each option only when it is set, and
      raise `NotAppliedError` when `require_quotes` was sent and the answer carries a doc,
-     memory or live citation without a quote, as every such citation N-1 serves is. An SDK
-     or a dashboard bundle a release behind sets no `loom.citation_retry`, so N's chat
-     route never sends it `loom.text_retry` and it reads N's stream as it did. The answer's
+     memory or live citation without a quote, as every such citation N-1 serves is. A call
+     of `assistant.ask` through an SDK's generated op client checks both fields, as it
+     checks every field of the op's contract (`APPLIED_FIELDS`), so one that sends either,
+     `citation_retry: false` included, raises the not-applied error on N-1's answer, which
+     was already paid for. An SDK, a dashboard bundle or a chat app a release behind sets
+     no `loom.citation_retry`, so N's chat route never sends it `loom.text_retry` and its
+     stream reads as it did. N's instructions teach the quote on every answer, though, and
+     such a client does not parse a quoted marker: a dashboard bundle a release behind
+     shows the quote inside a doc or memory source's name, and a chat app a release behind
+     numbers two quotes of one memory or live source as two sources and shows a quoted
+     memory citation without its version. The answer's
      ledger facts `out_quote_checks`, `out_correction_turns` and `out_correction_ended` are
      keys of the row's existing map, with no DDL, and a row an N-1 replica writes lacks
      them; N exports `loom.assistant.quote_checks` and N-1 does not. No table holds a quote
@@ -23343,7 +23354,121 @@ in ClickHouse as before.
      N-1's next write of such a record publishes its versions without them. `tests/unit/test_pg_records.py` checks N's side;
      the mixed-version gate does not check this rule.
 
-953. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
+953. **An audit row whose subject leaves a name out answers no row hash** (no migration,
+     no stored form): N's `audit.list` answers `row_hash` as `''` for a row whose answered
+     subject leaves a name, a count or an error's text out: a `namespace.label_settings`
+     row of rule 933, a copy's row answered without its source's name or counts, a
+     repository group edit or a trunk access change answered without a member or a branch,
+     and an `erasure.failed` or `erasure.abandoned` row answered with its reason cut. A
+     row answered as stored, or without its labels alone, answers the hash it stores. N-1
+     answers the stored hash of every row. While both builds serve, and after a rollback,
+     a reader of such a row is answered its hash, which covers the stored subject, by an
+     N-1 replica and `''` by an N one. No reader of an answer compares the hash of such a
+     row: the dashboard's review queue reads the `row_hash` of `memory.conflict_resolver`
+     rows, which both builds answer with the stored hash, and the `audit_verifier` worker
+     and `loom compliance verify-chain` read the stored rows. Both builds store the same
+     row, so a rollback leaves nothing behind
+     ([audit](../features/observability/audit.md#the-row)).
+     `tests/unit/test_audit_row_hash_served.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+954. **A settings call's ledger row leaves out its lists of namespaces and people, and its
+     audit row counts the namespaces** (no migration, no statement; the stored forms are
+     the `args` map of a `namespace.register` or `collection.settings_set` row of
+     `loom.agent_events`, its `_sha256`, and the `subject` of the op's row of
+     `loom.audit_log`): N marks `default_label`, `preferred_namespaces`,
+     `assistant_default_namespaces`, `attribution_opt_out_add` and
+     `attribution_opt_out_remove` `LEDGER_HIDDEN`, as rule 712 marks its fields, so N
+     builds the map of such a call and its digest without them and without every argument
+     the input does not declare, except a key the transports read and the mark of a
+     restricted namespace (`event_args.read_args`); the row of a `policy.check` call reads
+     the call it judges the same way. N-1 digests them. For a call that sends none of
+     those lists and only declared arguments both builds store the same map and digest,
+     and a call left with no other argument has no `_sha256` on N. One reader compares
+     these digests: a history rule whose leaf names `_sha256` in `args_equal`, on the gate
+     and in `policy.check`. On N two such calls that differ only in those lists or in
+     undeclared arguments are one call to such a leaf, and for a call left with no
+     `_sha256` the leaf does not hold (`skipped: args reference unresolved`), as rule 712
+     says; for a call that sends such a list, such a leaf matches only the rows of the
+     build that judges the call, until every replica runs N and the leaf's window has
+     passed. N's audit row of either op keeps `default_label`, `preferred_namespaces` and
+     `assistant_default_namespaces` as how many namespaces each names, null for one the
+     call leaves out; N-1's keeps each as `{"chars": <n>}`, the length of the list's JSON.
+     The dashboard's Audit log words the row from other keys and shows either form in the
+     row's details. Each build writes its own rows and no build rewrites one, so a row N-1
+     wrote keeps the length or the digest, which cover the names: an audit row for as long
+     as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it, forever at its default of 0, and a
+     ledger row for the window of rule 712. Rolled back, N-1 writes both again
+     ([audit](../features/observability/audit.md#what-leaves-an-audit-row)).
+     `tests/unit/test_ledger_keyed_args.py` and
+     `tests/unit/test_attribution_optout_change.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+955. **A write over a procedure whose row holds a bookkeeping record in another shape is
+     refused, and `procedure.record_run` refuses a watermark that is no timestamp before
+     it records its run** (no migration; no field added). The records are the ones the
+     writes keep on a procedure's row: `pending_revision`, `revisions`, `rejected`,
+     `runs`, `baseline_revision` and `ledger_folded_through`. `procedure.evolve`,
+     `procedure.revise` and `procedure.fork` of a row that holds one in another shape
+     than Loom writes are refused by N with rule 939's 422 `VALIDATION_FAILED`, `reason`
+     `procedure_unreadable`, the record named in `fields` after any field at fault, and
+     write nothing; an evolve is refused before it reads the run ledger. N reads as
+     Loom's shape a `pending_revision` that is an object and, where it holds
+     `prior_revision`, holds an integer from 1 to 4294967295 there, a list of at most 16
+     such integers or null in `same_graph_revisions`, a list of strings or null in
+     `steps`, and in `graph` null or a graph a match serves; `revisions` that is a list
+     of objects with such an integer in `revision`; `rejected` that is a list of
+     objects; `runs` that is a list of at most 50 objects the run trace's model takes; a
+     `baseline_revision` that is an object whose `revisions` is a list of at most 16
+     such integers or null; and a `ledger_folded_through` that is the empty string or a
+     timestamp as the run ledger prints it, `YYYY-MM-DD hh:mm:ss.mmm`. A string of
+     digits, a float and a boolean are no such integer. A record that is null holds
+     nothing on both builds, and a `ledger_folded_through` that is the empty string
+     holds no watermark on both. N-1 converts the record when its write reaches it. It
+     fails with an internal error for a revision number it cannot convert, for the
+     `graph` of a revision under test or an entry of `runs` its model refuses, and for a
+     `revisions`, `rejected` or `runs` that is a number other than 0; or it writes a
+     version made of what it converted. Such a version holds a list in place of a
+     `revisions` or a `rejected` that is a string or an object, and no entry of
+     `revisions`, `rejected` or `runs` that is no object. N-1 reads a `runs` of more
+     than 50 entries, and its fold of a run keeps the last 50; it binds every number of
+     a longer `same_graph_revisions` in its ledger read, and its revise copies a longer
+     `baseline_revision.revisions` there whole. After a revert or a withdrawal to an
+     accepted graph with no step N-1 takes the row's `steps` from
+     `pending_revision.steps`: it stores the characters of a string as `steps`, and for
+     a list that holds a non-string its revert answers the 422 for `steps` after its
+     fold, where its withdrawal stores the list and then fails with an internal error. A
+     withdrawal on N-1 stores the counts and weights a `pending_revision.graph` holds on
+     the nodes and edges the serving graph lacks, those outside rule 939's range too,
+     which N reads as a graph its model refuses; N-1's revert of such a row answers the
+     422 for `graph` after its fold. N-1's evolve fails its ledger read for a
+     `ledger_folded_through` ClickHouse cannot read as a timestamp, and reads the ledger
+     from any other spelling ClickHouse reads as one (a date alone, a `T` between date
+     and time, a number of seconds), which N refuses: a fold compares the watermark with
+     a run's timestamp as text. N-1 reads a `ledger_folded_through` that is 0, `false`
+     or an empty list or object as none, which N refuses too. `procedure.record_run` on
+     N refuses a row that holds `ledger_folded_through` in another shape with the same
+     422 before it inserts its run, and refuses for no other record; N-1 inserts the run
+     and then fails the count for a value ClickHouse cannot read as a timestamp, so the
+     same call sent again records the run a second time; for any other value N-1 records
+     the run. `run.complete` records its run of a procedure through that call and goes
+     on where the call fails: on N it records no run of a row `procedure.record_run`
+     refuses, where N-1 records one. The check of a correction plan's `procedure` item
+     refuses a row that holds a record in another shape the same way on N, with the
+     item's name in `item`; N-1 admits the plan, or fails with an internal error on the
+     `graph` of a revision under test its model refuses. A plan N-1 admitted is not
+     published by an accept on N: its item is recorded `refused` with that reason, and a
+     row that serves the item's graph and holds a record in another shape is none the
+     plan published, so N records the item `stale` where N-1 records it `applied`.
+     `procedure.match`, `procedure.list` and `procedure.locate` convert no record on
+     either build, so no read changes. Over a row that holds its records in the shape
+     Loom writes the two builds answer every call alike and write the records in that
+     shape, so N refuses no row either build wrote through these ops, and a rollback
+     needs no step. `tests/unit/test_procedure_stored_shape.py`,
+     `tests/unit/test_correction_plan.py` and `tests/unit/test_run_ledger.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+956. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
      (Postgres migration `183_memory_deliveries_vectors_follow.sql` adds a column; no wire
      change). N commits the row of a write that `set_after_answer` takes owing its search
      document, with no vectors staged, marks its delivery `vectors_follow`, and answers

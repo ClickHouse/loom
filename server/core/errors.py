@@ -463,11 +463,12 @@ class ValidationError(LoomServerError):
     be written alone for their labels, which another call writes.
     `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
     `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
-    its `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom
-    writes, as does the check of a correction plan's `procedure` item; nothing was
-    written. The row's writer writes it again in Loom's shape: with `procedure.add` when
-    a name makes its key, with `memory.set` of the value otherwise, and a copied row by
-    the import that copied it."""
+    its `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of
+    its writes, in another shape than Loom writes, as does the check of a correction
+    plan's `procedure` item, and `procedure.record_run` for `ledger_folded_through`
+    alone, before it records its run; nothing was written. The row's writer writes it
+    again in Loom's shape: with `procedure.add` when a name makes its key, with
+    `memory.set` of the value otherwise, and a copied row by the import that copied it."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -2157,11 +2158,12 @@ class ErasureRunningError(LoomServerError):
     a live source's add, rotate or remove while an erasure of its namespace is, and a
     proposed live operation's approval while an erasure of the person who wrote the kept
     run its golden parameters come from is. `knowledge.suites.decision_label` answers it
-    while an erasure of the namespace, of a sampled item's namespace or of the person who
-    drew the items is unfinished or finished after the request began, when the action
-    would pin an item again or mark it drifted: that row copies the item row the erasure
-    may have taken. A content shard's writer answers it while its namespace's directory
-    row is `dropping` (docs/architecture/content-directory.md)."""
+    before any row an action writes (a claim, a label, an adjudication, a release, or an
+    item pinned again or marked drifted) while an erasure of the namespace or of an item's
+    namespace that row names, or of the person who drew the items when it copies an item
+    row, is unfinished or finished after the request began. A content shard's writer
+    answers it while its namespace's directory row is `dropping`
+    (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409

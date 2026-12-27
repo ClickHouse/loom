@@ -10934,7 +10934,7 @@ class DocSetWindow(TypedDict, total=False):
 
 
 class CitationDecision(TypedDict, total=False):
-    "The decision a verified memory citation names, as the read it matched served it."
+    "The decision a verified memory citation names, read off every read that holds its version."
 
     origin: Required[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     source_title: NotRequired[str]
@@ -11195,7 +11195,7 @@ class ClarificationChoice(TypedDict, total=False):
 
 
 class AssistantCompletion(TypedDict, total=False):
-    "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and"
+    "How an answer ran, and whether its run takes a label."
 
     cost_usd: Required[Optional[float]]
     cost_status: Required[Literal["reported", "estimated", "unknown"]]

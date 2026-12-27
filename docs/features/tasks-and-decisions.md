@@ -2403,8 +2403,8 @@ A rule's own `mode` (`inherit`, `shadow`, `enforce`) overrides the deployment's,
 Moving a rule to enforce is the owner's step, taken after reading `policy.decisions`.
 
 In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and the review draft
-of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
-that widens what agents may do also writes a `policy.widened` audit row.
+of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an
+operator can always fix a rule. A change that widens what agents may do also writes a `policy.widened` audit row.
 
 | Operation          | Role   | Does                                                                   |
 | ------------------ | ------ | ---------------------------------------------------------------------- |

@@ -44,7 +44,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const body = JSON.parse(init.body) as { protected_prefixes?: string[] };
   if (path === "/v1/namespace.get") return answer({ found: true, ...stored });
   if (path === "/v1/insights.sql_access")
-    return answer({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
+    return answer({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   if (path === "/v1/curator.status") return answer({ detail: "no answer" }, 503);
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   if (refusal) return answer({ detail: refusal }, 503);
