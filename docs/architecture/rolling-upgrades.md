@@ -22593,6 +22593,30 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
      check N's side; the mixed-version gate does not check this rule.
 
+927. **A mined decision's lineage links are written only once every live build deletes
+     them with what it removes** (`462_decision_lineage_links_gate.sql`, no statement;
+     `decision_lineage_links.DECISION_LINKS_MIGRATION`). N sends each mined decision's
+     whole lineage link set, with `erase` from its privacy cascade and its decision
+     purge, so no link row names a removed item. N-1, which already keeps one record per
+     mined decision (rule 923), purges a decision and keeps one a privacy removal
+     reached without touching their links, and the document retraction leaves decision
+     lineage rows, so a `decided_in` row naming the removed document would stay, owned
+     by a decision no later event reaches. So N writes a link only once
+     `decision_gates.links_ready` holds: rule 923's marks and migration 462 on every live
+     process, besides the link writers' own gate. Before that N sends no set and its
+     purge erases only where a link row may exist (`item_links_write.may_hold_rows`). A
+     decision N-1 changes while N serves keeps the set it had until N's next lineage
+     event for it. **Rollback**: the link rows stay in `loom.item_links` and
+     `loom.item_link_ends`; N-1 serves none of them, since it resolves no decision end.
+     A decision N-1 purges keeps its link rows, which no read serves once the decision
+     is gone and which a namespace erasure deletes. A privacy removal that reaches a
+     mined decision while the fleet reads behind, on N-1 or on N, which then sends no
+     set, leaves the decision's `decided_in` row naming the removed item: no later event
+     of the settled key reaches it, no read resolves its end, and a namespace erasure
+     deletes it. To leave no row naming a removed item, roll forward before a privacy
+     removal. `tests/unit/test_decision_gates.py` checks the gate; the mixed-version
+     gate does not check this rule.
+
 927. **`knowledge.citations.check` checks a draft and answers each citation with a state**
      (no migration, nothing stored; wire change). N takes `text`, `user_id` and
      `session_id`, and `citations` is optional: a request sends `citations` or `text`,

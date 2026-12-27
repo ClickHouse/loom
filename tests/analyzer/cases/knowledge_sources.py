@@ -1,6 +1,7 @@
 """Checked source metadata, discovery and exact-identity read statements, the item
 link reads, a writer's read-back of its own rows at an end and a source's board state,
-the reads of field-class masking, and the one-column card reads."""
+the decisions holding a lineage link to a purged one, the reads of field-class masking,
+and the one-column card reads."""
 
 from __future__ import annotations
 
@@ -15,8 +16,9 @@ from server.core import pg
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
 from server.knowledge.app.search import HybridSearchQuery, _common_where
+from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
     catalog,
@@ -242,9 +244,23 @@ async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
 
 
+async def _holders(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A decision purge's read of the decisions in every namespace whose lineage holds a
+    # scope link to the decision it removes.
+    await item_links.holders_at(
+        ORG,
+        decision_address(NS, "decision:" + "a" * 32),
+        relations=("restates", "revises"),
+        asserter=LINEAGE_ASSERTER,
+        limit=100,
+        ch=ch,
+    )
+
+
 def cases() -> list[Case]:
     return [
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
+        Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(
             "item_link_reads",
             item_links.__name__,
