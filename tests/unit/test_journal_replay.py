@@ -1365,9 +1365,10 @@ def test_the_checks_before_the_days_keep_their_answer_for_an_erasure_requested_b
 ) -> None:
     """The age of a request is read last. The record of an erasure requested before the
     days the recovery worker resumes is skipped when the reconcile runs the erasure from
-    the erasure ledger or names it for a new request, and that of a speaker erasure
-    whose preview record is lost says so; one that passes every such check is listed by
-    its age."""
+    the erasure ledger or names it for a new request, that of an org whose legal hold
+    the run did not make again names the hold to place first, and that of a speaker
+    erasure whose preview record is lost says so; one that passes every such check is
+    listed by its age."""
     started = AT + timedelta(days=300)
     for from_ledger, named, detail in (
         (["e-1"], [], "run from the erasure ledger"),
@@ -1391,6 +1392,15 @@ def test_the_checks_before_the_days_keep_their_answer_for_an_erasure_requested_b
         assert run.report.restrictive[0].detail == detail
         assert census.asked == ["e-1"] and census.requeued == []
         assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    census = _Census(monkeypatch)
+    _Heads(monkeypatch)
+    at = T0 + timedelta(minutes=2)
+    rows = [_hold(at), _erase(at + timedelta(minutes=1), "e-1")]
+    run = _run(_journal(ring, rows), started_at=started)
+    assert _replayed(run) == [("legal_holds", "re-issue"), ("erasure.request", "re-issue")]
+    assert run.report.restrictive[1].detail == journal_replay.held_back(run.unplaced, "acme", None)
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
 
 
 def test_an_erasure_with_a_receipt_runs_again_whatever_its_age(
