@@ -884,11 +884,12 @@ async def test_a_reliance_read_whose_classes_cannot_be_read_answers_503(
 async def test_a_reliance_read_through_another_party_masks_its_passages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The classes a request reads are those every party of it reads: an admin of the
-    namespace whose read runs under an audience, through a bot or through a trusted
-    caller, and an agent of a bot, are answered the passage masked where that party's
-    grant lists no class; the same person alone reads the stored text, with no values
-    read."""
+    """The classes a request reads are those every party of it reads: `read_content` masks
+    the passage for an admin of the namespace whose read runs through a bot or through a
+    trusted caller, and for an agent of a bot, where that party's grant lists no class.
+    The first request is the reach the audience step binds for `run.reliance`, which the
+    read-scope step refuses on a server: `read_content` masks under it all the same. The
+    same person alone reads the stored text, with no values read."""
     from server.auth import reach
     from server.knowledge.store import field_classes as store
     from tests.unit._field_class_world import parties_world, requests_with_another_party

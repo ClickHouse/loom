@@ -380,6 +380,22 @@ async def test_a_stacks_knowledge_entries_mask_the_values_of_a_class_the_request
     assert len(classed.reads) == len(classed.counted) == 1
 
 
+async def test_a_stack_on_an_unmarked_plan_masks_its_knowledge_entries(world, monkeypatch):
+    """A plan that marks no source serves the stack's one ordinary selection: the entry's
+    `value` is its chunk masked under the item that stores it, counted once under the
+    surface `search`, in one values read that names the item."""
+    classed = classed_world(monkeypatch, DECLARED)
+    classed.value(ONE, "ACME-7", ns="docs")
+    world.state.first = [hit(ONE, content=STORED)]
+
+    checked = await stack.run_checked_stack(request(), source_access.ReadPlan("acme"))
+
+    [entry] = _knowledge(checked.output)
+    assert (entry.memory_key, entry.value) == (ONE, SHOWN)
+    assert classed.counted == [("customer_id", "search", 1)]
+    assert [items for items, _, _ in classed.reads] == [[("docs", ONE)]]
+
+
 async def test_a_stack_served_after_a_lost_proof_masks_its_ordinary_entries(world, monkeypatch):
     """A marked stack masks its mixed and its ordinary selection in one values read: the
     mirrored copy under its mirror, whose namespace declares for it, and the ordinary hit
