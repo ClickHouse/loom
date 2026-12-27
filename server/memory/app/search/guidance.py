@@ -50,7 +50,7 @@ from server.memory.app.search.user_contradicted import (
 from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.app.upstream import RowRef
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import fact_scope, memory_stage, record_kinds
+from server.memory.domain import code_change, fact_scope, memory_stage, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.promotion_source import promotion_keys
@@ -825,6 +825,12 @@ async def attach_search_guidance(
             )
             if parked:
                 _relink_parked(hit, hit.use_guidance)
+                if (
+                    hit.score_components.get("named_match")
+                    and hit.code_state in code_change.STALE
+                    and not code_change.held(row | {"sha": hash_text(row.get("content_sha256"))})
+                ):
+                    hit._code_settled = True
             if i in authorized:
                 # The hash the head confirms, for the version the hit's receipt names
                 # (`hit_item`): not every leg notes its own. A shared copy's evidence holds

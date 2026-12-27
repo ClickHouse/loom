@@ -501,11 +501,7 @@ async def _recheck_named_hits(hits: list[_MemorySearchHit], input: MemorySearchI
     if named:
         mark_not_current(named, await settled_first.caller_of(input))
         for hit in named:
-            if (
-                code_change.marked_down(hit)
-                or hit.upstream_changed
-                or hit.code_state in code_change.STALE
-            ):
+            if code_change.marked_down(hit):
                 hit._code_settled = True
 
 
@@ -818,7 +814,10 @@ async def flag_upstream(
         flag = upstream_flag(notes)
         h.upstream_changed = True if flag else None
         h.upstream_change = flag
-        h._upstream_ranked_down = move and flag is not None and not notes.held
+        unheld = flag is not None and not notes.held
+        h._upstream_ranked_down = move and unheld
+        if not move and unheld and h.score_components.get("named_match"):
+            h._code_settled = True
 
 
 def mark_not_current(hits: list[_MemorySearchHit], caller: settled_first.Caller | None) -> None:

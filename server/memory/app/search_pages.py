@@ -134,6 +134,8 @@ _DERIVED = frozenset(
         "private_to",
         "names_replaced",
         "names_replaced_more",
+        "upstream_changed",
+        "upstream_change",
     }
 )
 

@@ -3051,7 +3051,7 @@ async def test_a_changed_shared_fact_cannot_replace_a_rejected_name(
 
 
 @pytest.mark.usefixtures("pages")
-@pytest.mark.parametrize("head", ["same", "changed", "timeout", "older_tags", "reindexed"])
+@pytest.mark.parametrize("head", ["same", "type", "changed", "timeout", "older_tags", "reindexed"])
 async def test_a_named_shared_fact_must_match_its_current_body(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, head: str
 ) -> None:
@@ -3080,7 +3080,14 @@ async def test_a_named_shared_fact_must_match_its_current_body(
         if head == "timeout":
             raise TimeoutError
         digests = {"guide": "d", key: "b" if head == "changed" else "a"}
-        return {k: {"version": 2, "content_sha256": digests[k[-1]] * 64} for k in keys}
+        return {
+            k: {
+                "version": 2,
+                "content_sha256": digests[k[-1]] * 64,
+                "memory_type": "reflection" if head == "type" and k[-1] == key else "semantic",
+            }
+            for k in keys
+        }
 
     monkeypatch.setattr(guidance, "shared_guidance_heads", heads)
     out = await handler.handle_memory_search_op(
@@ -3402,6 +3409,110 @@ def _verified_path(world: SimpleNamespace, key: str) -> str:
         "verified_by": "reviewer",
     }
     return text
+
+
+@pytest.mark.parametrize(
+    ("source", "stored", "match"),
+    [("", "", True), ("imported", "", True), ("asserted", "", False), ("", "asserted", False)],
+)
+async def test_a_vector_rewrite_compares_the_effective_source_of_a_named_fact(
+    world: SimpleNamespace, source: str, stored: str, match: bool
+) -> None:
+    key = "accounts/review"
+    _verified_path(world, key)
+    (hit,) = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [replace(hit, version=4, source_class=source)]
+    world.heads[key].update(version=2, source_class=stored)
+    out = await handler.handle_memory_search_op(_asked(query=key, top_k=1))
+    assert _keys(out) == ([key] if match else [])
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("change", ["held", "already_held", "upstream", "code", "held_code"])
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("explain", [False, True])
+async def test_a_saved_answer_rechecks_the_named_fact_beside_its_peers(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, change: str, mixed: bool, explain: bool
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+    from server.memory.app.search import guidance, output
+    from server.memory.app.upstream import RowNotes
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0)
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
+    key = "accounts/review"
+    _verified_path(world, key)
+    (hit,) = world.hits_by_ns["ns"]
+    hit = replace(hit, version=2, source_class="asserted")
+    world.heads[key].update(version=2, source_class="asserted", pinned=change == "held_code")
+    world.hits_by_ns["ns"] = [hit]
+    if mixed:
+        _hold(world, guide=(HERE,))
+        (guide,) = world.hits_by_ns["ns"]
+        world.hits_by_ns["ns"] = [
+            replace(guide, status="active", content_sha256="b" * 64, source_class="asserted"),
+            replace(hit, rank_score=0.41, distance=0.59),
+        ]
+        world.heads["guide"] = {"content_sha256": "b" * 64, "source_class": "asserted"}
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query=key,
+        top_k=2 if mixed else 1,
+        sections=["memory"],
+        namespace_scope="this",
+        explain=explain,
+    )
+    held = change in ("held", "already_held")
+    changed = change == "already_held"
+
+    async def notes(org: str, refs: Any, **kw: Any) -> dict[Any, RowNotes]:
+        update = SimpleNamespace(
+            edge=SimpleNamespace(to_key="observations"),
+            changed_at=datetime(2025, 1, 1),
+            kind="revised",
+        )
+        note = SimpleNamespace(changes=(update,))
+        return {
+            ref: RowNotes("changed", (note,), held=held)
+            for ref in refs
+            if ref.memory_key == key and changed and not change.endswith("code")
+        }
+
+    monkeypatch.setattr(output, "notes_for_rows", notes)
+    first = await handle_search(asked)
+    assert {hit.memory_key for hit in first._memory_hits} == ({key, "guide"} if mixed else {key})
+    cut = await parked.park(
+        op="search.query", auth=None, input=asked, result=first, kept=0, dropped=asked.top_k
+    )
+    assert cut
+    changed = True
+    if change.endswith("code"):
+
+        async def code_states(org: str, rows: list[Any]) -> list[str]:
+            return [
+                "changed" if row.get("content_sha256") == "a" * 64 else "unlinked" for row in rows
+            ]
+
+        if change == "code":
+            _changed_code(monkeypatch, key)
+        monkeypatch.setattr(guidance, "guidance_code_states", code_states)
+    fresh = await handle_search(asked)
+    again = await handle_search(SearchInput.model_validate(cut.arguments))
+    assert [hit.memory_key for hit in again._memory_hits] == [
+        hit.memory_key for hit in fresh._memory_hits
+    ]
+    if held:
+        assert any(hit.memory_key == key and hit.upstream_changed for hit in again._memory_hits)
+    if change == "held_code":
+        assert any(
+            hit.memory_key == key and hit.code_state == "changed" for hit in again._memory_hits
+        )
+    if mixed and change in ("code", "upstream"):
+        assert [hit.memory_key for hit in again._memory_hits] == ["guide"]
 
 
 @pytest.mark.usefixtures("pages")
