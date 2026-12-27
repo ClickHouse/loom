@@ -264,7 +264,9 @@ by effect:
   Postgres connection the caller passes, under a savepoint so that a refused insert does not
   abort that transaction. A widening record that fails, refused by the outbox or by the body
   bounds, leaves the change in place and is counted (`FAILED["widening_after_write"]`): the
-  record it lacks is the audit event of a widening, which a restore never replays;
+  record it lacks is the audit event of a widening, which a restore never replays
+  (`record_widening`). A widening that writes its own record after its change (a
+  disclosure, a source's `disclosure` turned back on) records it the same way;
 - a write that changes both writes both, and an ordinary change writes none.
 
 Under the Postgres authority a caller whose Postgres write refuses text Postgres cannot
@@ -787,8 +789,13 @@ completed after the hold, by its receipt or by the erasure ledger under the Post
 authority, or that has no completion and may have been running when the hold was placed
 (one with no receipt, or under the Postgres authority one the reconcile counts as still
 open), is therefore listed, and the run neither runs it nor writes its checkpoint again:
-the operator places the hold again, then makes those erasures again. A hold covers
-documents alone, so a redaction or a clear runs.
+an applied run writes the restored ledger row of each that would still run, but a session
+erasure's, as `failed` with "replay after a restore pending", which no recovery worker
+resumes, writes nothing to Postgres for any, and publishes no knowledge document it held
+for publication while one that completed, but a session erasure, waits; the operator
+places the hold again, then runs the reconcile again, which replays each completed one and
+leaves each open one to the recovery worker once the hold's record reads `held`. A hold
+covers documents alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying(record_id)`: `record` writes no
 outbox row and answers that record's id, so a change made again is not journalled a second

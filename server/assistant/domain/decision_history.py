@@ -25,8 +25,9 @@ _UNSAID: Final = datetime.min.replace(tzinfo=UTC)
 class CitedVersion(NamedTuple):
     """One verified decision citation: `number` is its 1-based place among the answer's
     citations, `version` its memory version as a decimal string, `said_at` when its quote
-    was said (ISO 8601, '' when unknown), `state` current, superseded or '' as its read
-    gave it, and `line` its decision's line."""
+    was said, else when its version was, else when its decision was made (ISO 8601, ''
+    when unknown), `state` current, superseded or '' as its read gave it, and `line` its
+    decision's line."""
 
     number: int
     memory_key: str

@@ -456,8 +456,9 @@ of the taken-up or private-note reads beside it, less any namespace the caller n
 reads; a page call that sends another `entity_type` answers 422. A server that does not
 know the field answers hits of every type and names it in `ignored_args`: the Python and
 TypeScript SDKs raise `NotAppliedError`, and `loom memory-search --entity-type <type>`
-prints no hit and exits with status 1. `search.query` takes the field too and answers its
-memory section alone ([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
+prints no hit and exits with status 1. `search.query` takes the field too and answers
+its memory section alone
+([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 
 #### Memories kept for one session, branch or person
 
@@ -1066,11 +1067,15 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   memory authority a search scores the writes the publication lanes have not sent, parked
   ones included, beside what ClickHouse holds, so it waits for none while its namespace has
   at most `LOOM_PG_SEARCH_OVERLAY_ROWS` of them; past that it waits for the publication of
-  those not parked. On self-managed replicas a sent write that no confirm has yet seen on
-  every replica is scored from Postgres too, and counts toward that cap; the search waits
-  for its confirm only when it cannot score it
-  ([confirmed publication](../../architecture/storage-authority.md#confirmed-publication)).
-  A write ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
+  those not parked. Once the lanes publish the row of an ordinary new memory that answered
+  at its commit, a search neither scores nor waits for it until the step after its answer
+  stores its search document ([after the
+  answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On self-managed
+  replicas a sent write that no confirm has yet seen on every replica is scored from
+  Postgres too, and counts toward that cap; the search waits for its confirm only when it
+  cannot score it ([confirmed
+  publication](../../architecture/storage-authority.md#confirmed-publication)). A write
+  ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
   operations](../../operations/postgres.md#what-the-boot-checks)). A search reads without a
   parked write when it has a time field, when its namespace is past that cap, or when the
   write left no vectors to score, and names `memory.search: writes_parked` in `degraded`:

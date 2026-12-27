@@ -221,10 +221,34 @@ class LabelView(BaseModel):
         description="Removals that no longer hold, of namespaces you read: the row is hidden "
         "from readers without them.",
     )
+    can_disclose: bool = Field(
+        default=False,
+        description="You may publish this row's restricted items to the readers of "
+        "`disclosure_target` from the dashboard: you hold the declassify role on each item's "
+        "collection, every item's list admits you, its sources allow disclosure and you "
+        "write the target.",
+    )
+    disclosure_target: str | None = Field(
+        default=None,
+        description="The namespace this row is published to, set exactly when "
+        "`can_disclose` is true: where the row is written, never one a call picks.",
+    )
+    can_share: bool = Field(
+        default=False,
+        description="This row is kept for you and you may share it with the readers of its "
+        "target whom its items' lists admit (`memory.update_by_id` with `per_item_outcome: "
+        "labelled`).",
+    )
 
 
 LabelledView = Literal[
-    "namespaces", "rows", "removal_lapsed", "target_counts", "declared_complete", "external_content"
+    "namespaces",
+    "rows",
+    "removal_lapsed",
+    "target_counts",
+    "declared_complete",
+    "external_content",
+    "disclosures",
 ]
 
 
@@ -233,8 +257,8 @@ class GovernanceLabelledListInput(ReplyResume, PerItemInput, AudienceInput):
     holds and the targets it answers for (`namespaces`), a label namespace's labelled rows
     (`rows`) and rows whose removal lapsed (`removal_lapsed`), and of one target the counts
     of rows the caller does not read (`target_counts`), its Declared complete writes
-    (`declared_complete`) and its writes of external content (`external_content`). A
-    person's review, not served on MCP."""
+    (`declared_complete`), its writes of external content (`external_content`) and the
+    disclosures published to it (`disclosures`). A person's review, not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: NamespaceName = Field(
@@ -338,6 +362,40 @@ class DeclaredRow(BaseModel):
     )
 
 
+class DisclosedItem(BaseModel):
+    id: str = Field(..., description="The item, as `derived_from` names it.")
+    title: Annotated[str, CONTENT] = Field(default="", description="Its document's title.")
+
+
+class DisclosedSource(BaseModel):
+    source: str = Field(
+        ...,
+        description="The source the items came from; '' for items whose source cannot be "
+        "named: erased, no longer served, or from a source no longer registered.",
+    )
+    count: int = Field(..., description="How many of the disclosure's items came from it.")
+
+
+class DisclosureRow(BaseModel):
+    memory_id: str = Field(..., description="The row the target's readers now read.")
+    from_memory_id: str = Field(
+        default="", description="The kept or labelled row it was published from; '' for a write."
+    )
+    op: str = Field(..., description="The op that published it.")
+    person: str = Field(..., description="The person who published it.")
+    disclosed_at: datetime = Field(..., description="When.")
+    item_count: int = Field(..., description="How many restricted items it published.")
+    items: list[DisclosedItem] | None = Field(
+        default=None,
+        description="Each item with its title, only when every item's list admits you; else "
+        "null, and `sources` counts them.",
+    )
+    sources: list[DisclosedSource] = Field(
+        default_factory=list,
+        description="When `items` is null: the items' sources by name, each with a count.",
+    )
+
+
 class ExternalCount(BaseModel):
     writer: str = Field(..., description="The writer.")
     day: date = Field(..., description="The day (UTC).")
@@ -371,6 +429,7 @@ class GovernanceLabelledListOutput(AudienceEcho):
         description="declared_complete, and external_content's drill-down.",
     )
     external: list[ExternalCount] = Field(default_factory=list, description="external_content.")
+    disclosures: list[DisclosureRow] = Field(default_factory=list, description="disclosures.")
     next_cursor: str | None = Field(default=None, description="Send as cursor for the next page.")
 
 
@@ -380,6 +439,9 @@ __all__ = [
     "DeclassifyItem",
     "DeclassifyTitle",
     "DerivedItem",
+    "DisclosedItem",
+    "DisclosedSource",
+    "DisclosureRow",
     "ExternalCount",
     "GovernanceDeclassifyInput",
     "GovernanceDeclassifyOutput",

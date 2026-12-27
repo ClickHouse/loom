@@ -125,9 +125,9 @@ type Reader = tuple[str, str, tuple[str, ...]]
 # insert is acknowledged. Another reader's read of the same namespace is a row of its own:
 # an erasure that deletes one reader's rows leaves the other's read recorded. An erasure
 # that deletes rows makes the entries that stand in for them stale: each step that deletes
-# them, a namespace's, a user's or a session's, moves the org's watermark (`ERASED_KIND`),
-# whose mark each key holds too, and a namespace erasure gives the namespace a new
-# incarnation besides.
+# them, a namespace's, a user's, a session's or a person's, moves the org's watermark
+# (`ERASED_KIND`), whose mark each key holds too, and a namespace erasure gives the
+# namespace a new incarnation besides.
 _SeenKey = tuple[str, str, str, int, str, Reader, int]
 # How long a process takes a row it stored under a run as still held: once an erasure
 # deletes the row, a later read stores it again within this time.

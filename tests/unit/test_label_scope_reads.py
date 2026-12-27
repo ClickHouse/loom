@@ -224,7 +224,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:_copy_vectors_sql",
             "server.knowledge.store.vector_copy:_revision_copy",
             "server.knowledge.store.vector_index:_copy_revision",
-            "server.knowledge.store.vector_index:copy_revisions_rows",
+            "server.knowledge.store.vector_index:_copy_revisions",
             "server.memory.app.edge_links:_restore_kept_links",
             "server.memory.app.edge_links:_rows_still_high",
             "server.memory.app.extract.evidence:_written_links",
@@ -614,11 +614,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_repair:residue_heads",
             "server.memory.store.entity_repair:residue_keys",
             "server.memory.store.graph_relink:_key_links_sql",
+            "server.memory.store.graph_relink:_linking_another_value",
             "server.memory.store.graph_relink:_unlinked_sql",
             "server.memory.store.graph_relink:retired_page",
-            "server.memory.store.graph_relink:rows_linking_another_value",
             "server.memory.store.graph_relink:unlinked_of_rows",
             "server.memory.store.graph_relink:values_of",
+            "server.memory.store.graph_relink:written_keys",
             "server.memory.store.graph_support:_backed_sql",
             "server.memory.store.instructions:_drop_refs_of_erased",
             "server.memory.store.label_removals:count_carriers",
@@ -917,6 +918,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _UPKEEP,
     ),
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    "server.memory.app.profile:_section_sets": (
+        "the label set ids the profile rows of a render's shadow carry, which limit the item "
+        "check its label scope loads under (`per_item_scope.checking_rows`) to those sets: it "
+        "returns no row, and a set it reads past the reader's condition is still checked "
+        "against the caller's items, so it lets in no set that check refuses"
+    ),
     "server.memory.store.reads:shadow_set_rows": (
         "counts a shadow's rows per label set, less those the request's removal entries "
         "leave out (`removals_and`), which its caller sums over the sets its request's "

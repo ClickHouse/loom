@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc, utc_now
+from server.core.field_classes import Cut
 from server.core.hashing import served_row_value
 from server.core.past_time import (
     Gap,
@@ -400,8 +401,10 @@ async def _documents(
     ch: Any,
 ) -> None:
     """The document items: the passages the receipts name, as their ingestions hold
-    them now. A receipt of the whole document answers a pointer and no text."""
-    from server.knowledge.app import past_time
+    them now, each with the values of a field class hidden from the request masked
+    under its document, cut on both sides (`field_masking.mask_texts`). A receipt of the
+    whole document answers a pointer and no text."""
+    from server.knowledge.app import field_masking, past_time
 
     named, cut = await runs_store.receipted_passages(
         ch, org, namespace, label, [item.key for item in items]
@@ -411,6 +414,13 @@ async def _documents(
     read = await past_time.passages_as_served(
         org, namespace, {uri: [(v, idx) for _, v, idx in triples] for uri, triples in named.items()}
     )
+    masked = await field_masking.mask_texts(
+        org,
+        [((namespace, uri), (text,)) for (uri, _, _), text in read.text.items()],
+        "fetch",
+        cut=Cut.BOTH,
+    )
+    shown = {key: text for key, (text,) in zip(read.text, masked, strict=True)}
     for item in items:
         uri, item_id = item.key, (DOCUMENT, item.key)
         live = read.live.get(uri)
@@ -419,9 +429,9 @@ async def _documents(
             number = max(revision.versions, default=0)
             mine = [(v, idx) for r, v, idx in named.get(uri, []) if r == number]
             passages = [
-                RunReliancePassage(chunk_idx=idx, text=read.text[(uri, v, idx)])
+                RunReliancePassage(chunk_idx=idx, text=shown[(uri, v, idx)])
                 for v, idx in mine
-                if (uri, v, idx) in read.text
+                if (uri, v, idx) in shown
             ]
             stored = [v for v, _ in mine if (uri, v) in read.stored]
             whole = any(idx < 0 and (uri, v) in read.stored for v, idx in mine)

@@ -101,11 +101,12 @@ def test_stated_links_stop_at_their_bound_and_count_each_address_past_it() -> No
 
 
 def test_a_url_longer_than_an_address_is_counted_and_not_linked() -> None:
-    """Fails when a URL past the address bound is linked, or dropped with no count."""
+    """Fails when a URL past the address bound is linked, dropped with no count, or
+    counted once for the two places the text states it."""
     long_url = "https://wiki.example.com/" + "a" * ADDRESS_CHARS_MAX
-    got = stated(_input(f"{long_url} then {CHANGE}"))
+    got = stated(_input(f"{long_url} then {CHANGE} and {long_url} again"))
     assert _ends(got.links) == [("references", OWNER, CHANGE)]
-    assert got.counts == {"address_invalid": 1}
+    assert got.counts == {"address_invalid": 2}
 
 
 def test_link_edges_off_writes_no_link() -> None:

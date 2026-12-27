@@ -220,6 +220,9 @@ _DOCUMENTS = frozenset(
         "loom.documents",
         "loom.chunks",
         "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
         "loom.chunk_terms",
         "loom.chunk_ivf",
         "pg:loom.knowledge_heads",
@@ -574,6 +577,9 @@ _PATHS: dict[str, PathRule] = {
         frozenset(
             {
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.memory_vectors",
                 "loom.memory_chunk_vectors",
                 "loom.chunk_vectors_staging",
@@ -728,6 +734,9 @@ _PATHS: dict[str, PathRule] = {
             {
                 "loom.chunks",
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.chunk_terms",
                 "loom.chunk_ivf",
                 "loom.discussion_turns",
@@ -817,7 +826,7 @@ _PATHS: dict[str, PathRule] = {
             "and a namespace's own before the worker writes them again after a reset"
         ),
     ),
-    # Every partition drop of a vector index build, of an index table or its staging
+    # Every partition drop of a vector index build, of a graph table or its staging
     # table, and its sweep's delete of a build row, the document index's, the memory
     # indexes' and each vector class's alike (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
@@ -825,6 +834,9 @@ _PATHS: dict[str, PathRule] = {
         frozenset(
             {
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.memory_vectors",
                 "loom.memory_chunk_vectors",
                 "loom.chunk_vectors_staging",
@@ -1867,11 +1879,12 @@ async def governed_write[T](
 
 async def record_widening(
     changes: Change | Sequence[Change], *, what: str, pg_conn: Any = None
-) -> None:
+) -> bool:
     """The records of a widening change once its write returned, or inside `pg_conn`'s
     transaction under a savepoint. One that fails leaves the change in place: it is logged
     under `what` and counted (`FAILED["widening_after_write"]`), since the record it misses
-    is a restore's audit event of a widening and the change is already made."""
+    is a restore's audit event of a widening and the change is already made. False then,
+    so a caller that answers the change may name the missing record."""
     try:
         if pg_conn is None:
             await record(changes)
@@ -1884,6 +1897,8 @@ async def record_widening(
     except (GovernanceOutboxUnavailable, ValueError) as e:
         FAILED["widening_after_write"] += 1
         log.error("governance widening record not written for %s: %s", what, type(e).__name__)
+        return False
+    return True
 
 
 # -- the guard -----------------------------------------------------------------------------
