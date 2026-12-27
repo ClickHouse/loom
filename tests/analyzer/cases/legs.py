@@ -296,6 +296,7 @@ async def _named_key(ch: RecordingCH, c: dict[str, Any]) -> None:
         reviewed_only=c["reviewed"],
         user_id="alice" if c["user"] else None,
         entity_names=_etype(c),
+        decision_filter=decision_filter(c.get("decision", "")),
     )
     sql, params = named_key_sql(q, "billing/invoices", per_key=1)
     await ch.query_all(sql, params)
@@ -1742,6 +1743,18 @@ def cases() -> list[Case]:
             HS,
             _key_match,
             {"component": (False, True), "run_id": (False,), "decision": _DECISION_KINDS},
+        ),
+        Case(
+            "named_key.decision_filter",
+            HS,
+            _named_key,
+            {
+                "scope": ("private",),
+                "reviewed": (False,),
+                "user": (False,),
+                "entity_type": (False,),
+                "decision": _DECISION_KINDS,
+            },
         ),
         Case("key_match_precheck", HS, _key_match_precheck),
         Case(
