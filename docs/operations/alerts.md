@@ -227,9 +227,9 @@ server-fault rules read
 First step: `ops.incidents` lists an `admission` entry per limiter gate with the error's
 kind, and the server log holds one `rate limiter failed at the <gate> gate` line per gate
 every 15 minutes with the counts. A shared bucket table that cannot be opened or written
-(the host's `ratelimit_shared_path`, its disk) is the usual cause; fix it, or set
-`ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
-to stop admitting unmetered calls while it is fixed.
+(the host's `ratelimit_shared_path`, the filesystem under it) is the usual cause; fix it,
+or set `ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the
+next error) to stop admitting unmetered calls while it is fixed.
 
 ## LoomAfterWriteStepBehind
 

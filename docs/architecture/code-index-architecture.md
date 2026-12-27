@@ -619,11 +619,25 @@ Path shipments carry the ranges in format 3. Use a producer and receiver with
 matching formats. A writer that only knows the line leaves the array empty.
 Reparse a file to recover its parser ranges.
 
-A symbol id is `treesitter.symbol_id(qualified_name, signature)`: the first 128 bits of
-SHA-256 over the name and a normalized signature (whitespace collapsed, defaults
-stripped, so overloads differ). The fast tier, the SCIP converter and the read path all
-call it, so both tiers land a shared symbol under one id. Python and shell qualify names
-by module path, so the many `main()` functions in a test tree stay distinct.
+A symbol id comes from `treesitter.symbol_id(qualified_name, signature)`. It uses
+the first 128 bits of SHA-256 over the name and a normalized signature. The
+normalizer collapses whitespace and strips default arguments. The parser,
+compiler index converter and read path use the same function. Their ids agree
+when the inputs match. Python and shell qualify names by module path, so the
+many `main()` functions in a test tree stay distinct.
+
+A Rust method keeps its type-qualified name. A method in a trait implementation
+also carries the trait and receiver types in its signature, including type
+arguments and references. This distinguishes methods such as `Display::fmt`
+and `Debug::fmt` on one type. The implementation comes before the method
+parameters so default stripping cannot hide it. The parser uses a digest
+when the type text and its separator exceed 192 characters or contain an
+equals sign, a double quote, an exclamation mark, an opening brace or a
+whitespace character literal. This keeps associated type bindings and
+literal values distinct.
+For existing indexes, run `loom code backfill --paths-file` on the affected
+Rust files and their callers. Include the second edge pass so callers see all
+the updated definitions.
 
 Fast-tier edges (`edges_treesitter.py`, `tier='treesitter'`) are resolved by name and
 graded:
