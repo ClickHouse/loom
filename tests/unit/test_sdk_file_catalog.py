@@ -1033,3 +1033,24 @@ def test_a_single_topic_can_still_use_a_related_method(query: str) -> None:
         _symbol("raw_channel", "lib.transit::Pipe::raw_channel"),
     )
     assert _catalog(members).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)
+
+
+@pytest.mark.parametrize("verb", ["channel", "register"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "Where to {}?",
+        "Show me how to {}.",
+        "Where is the code to {}?",
+        "Find the function to {}.",
+    ],
+)
+def test_an_infinitive_can_ask_about_a_single_operation(verb: str, pattern: str) -> None:
+    member = f"lib.transit::Pipe::{verb}"
+    related = "_do_" + verb
+    module = _file(
+        "lib/transit.py", _symbol(verb, member), _symbol(related, f"lib.transit::Pipe::{related}")
+    )
+    action = "open channels" if verb == "channel" else verb
+    query = pattern.format(action)
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)

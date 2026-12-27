@@ -153,6 +153,12 @@ def _declared(
     return len(overlaps) >= 2 and len(set().union(*overlaps)) >= 3
 
 
+_INFINITIVE = re.compile(
+    r"^(?:(?:(?:show|tell) me )?(?:how|where)"
+    r"|(?:where is|show(?: me)?|find|locate|identify) (?:the |a )?"
+    r"(?:code|method|function|routine|place|way))\s+to\s+(?=[a-z])",
+    re.I,
+)
 _OTHER_SUBJECT = re.compile(r"\b(?:and|or|then|plus|from|into|with|between|versus|vs|to)\b", re.I)
 
 
@@ -171,7 +177,7 @@ def _sibling(modules: tuple[Topic, ...], words: set[str], query: str) -> tuple[s
             and _QUESTION_START.match(parts[-1].action)
         ):
             continue
-        action = re.sub(r"^how to ", "", part.action, flags=re.I)
+        action = _INFINITIVE.sub(" ", part.action)
         if _OTHER_SUBJECT.search(action):
             return ()
     matches = [m for m in modules if m.simple & words]
