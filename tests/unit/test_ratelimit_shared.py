@@ -191,7 +191,7 @@ def test_store_refuses_a_table_the_filesystem_has_no_room_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = tmp_path / "t"
-    monkeypatch.setattr(os, "posix_fallocate", _no_room)
+    monkeypatch.setattr(os, "posix_fallocate", _no_room, raising=False)
     with pytest.raises(OSError) as raised:
         SharedBucketStore(str(p), MIN_SLOTS)
     assert raised.value.errno == errno.ENOSPC
@@ -403,7 +403,7 @@ def test_unavailable_path_falls_back_and_says_so(settings_override, tmp_path: Pa
 def test_a_table_the_filesystem_has_no_room_for_falls_back_and_says_so(
     settings_override, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(os, "posix_fallocate", _no_room)
+    monkeypatch.setattr(os, "posix_fallocate", _no_room, raising=False)
     settings_override(
         ratelimit_shared="on",
         web_workers=4,
