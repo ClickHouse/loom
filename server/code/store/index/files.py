@@ -560,25 +560,6 @@ class FilesMixin(CodeRepoBase):
         )
         return str(rows[0]["content"]) if rows else None
 
-    async def chunk_line_span(
-        self, org: str, ns: str, path: str, start: int, end: int
-    ) -> tuple[int, int] | None:
-        """(lowest start_line, highest end_line) of the live chunks of `path` that
-        overlap `start..end`; None when none does."""
-        row = await self._ch.query_one(
-            """
-            SELECT min(start_line) AS lo, max(end_line) AS hi
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}
-              AND tombstoned_at IS NULL
-              AND start_line <= {end:UInt32} AND end_line >= {start:UInt32}
-            """,
-            {"org": org, "ns": ns, "path": path, "start": start, "end": end},
-        )
-        if not row or row.get("lo") is None:
-            return None
-        return int(row["lo"]), int(row["hi"])
-
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._ch.query_all(
             """

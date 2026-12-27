@@ -62,7 +62,6 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, failures, media, recording_scope
 from server.knowledge.domain.assigned_source import (
     AssignedSourceRefused,
-    assigned_bound_s,
     assigned_uri,
     decode_assigned_source,
 )
@@ -78,7 +77,6 @@ from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.source_rules import RulesUnreadable
 from server.knowledge.domain.sources import (
     GDRIVE_MEDIA_KINDS,
-    MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     home,
@@ -544,7 +542,7 @@ async def _write_original(
     for its own text hold. A copy over the source's cap,
     or whose embedding the model gateway refused, waits: either can clear; an embedding
     call not sent for its endpoint fails the job."""
-    from server.knowledge.app import discussion_writes, screening, source_exclusions, suppression
+    from server.knowledge.app import discussion_writes, source_exclusions, suppression
     from server.knowledge.app import source_worker_turns as turns  # it reaches this module
 
     org, where, job_id = src.org, str(job["namespace"]), str(job["ingestion_id"])
@@ -603,16 +601,16 @@ async def _write_original(
         metadata={**json_object(str(job["metadata"] or "")), **transcribed_metadata(by, coverage)},
         access=access_list.from_json(access_json) if access_json else None,
     )
-    controls = await source_controls.controls_of(src)
+    applied = turns.TurnControls.of(src, await source_controls.controls_of(src))
     writer = turns.CopyWriter(
         src=src,
         guard=guard,
-        policy=screening.policy_for(controls, source_name=src.name),
-        bound_s=assigned_bound_s(config) if src.access == MIRRORED_ACCESS else 0,
+        policy=applied.policy,
+        bound_s=turns.copy_bound_s(src, config),
         max_documents=config.max_documents,
         now=utc_now(),
         label=LabelSet.from_json(options["label"]),
-        unfurl=turns.unfurl_option(src, controls),
+        unfurl=applied.unfurl,
     )
     try:
         status = await turns.write_copy(

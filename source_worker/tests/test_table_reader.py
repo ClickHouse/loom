@@ -112,6 +112,8 @@ class _Held(Loom):
     def __init__(self, item: str = "*") -> None:
         super().__init__(reader="table", due=10**6)
         self.item, self.full = item, True
+        # The claim's `item_floor`; '' names none.
+        self.item_floor = ""
         self.copies: dict[str, str] = {}
         self.checkpoint = ""
         self.retired: list[str] = []
@@ -130,6 +132,8 @@ class _Held(Loom):
             changed_since=True,
             items=[{"id": self.item}],
         )
+        if self.item_floor:
+            answer["source"]["item_floor"] = self.item_floor
         return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1125,6 +1129,26 @@ async def test_a_row_with_an_unusable_value_costs_that_row_and_not_the_turn(
     # Without a revision of its own, the row's time names its content.
     assert bare["revision"] == str(START_MS + 3000)
     assert puts["row-4"]["modified_at"] == ""
+
+
+async def test_a_listed_row_is_judged_against_the_item_floor_by_the_date_it_uploads(
+    password: Path,
+) -> None:
+    """Fails when the listing gives a row the time it was written (`updated_at`) rather
+    than the date its upload carries: a row dated on the claim's floor but written before
+    it is never fetched until it is written again, and one dated before the floor but
+    written after it is fetched though the server stores nothing of it."""
+    floor = START_MS + 86_400_000
+    rows = _rows(2)
+    rows[0].date = floor  # written before the floor, dated on it
+    rows[1].at = floor + 1000  # written after the floor, dated before it
+    table, loom = Table(rows), _Held()
+    loom.item_floor = "2026-01-06T00:00:00.000Z"
+    report = await _turn(loom, table, profile(password, "date"))
+    assert (report.error, report.listing) == ("", "complete")
+    assert [values["id"] for values in table.of("body")] == ["row-1"]
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-1"]
+    assert report.kept_out == 1
 
 
 async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(

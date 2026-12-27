@@ -138,9 +138,16 @@ def _saved(
     path: Path, ranks: list[tuple[str, str, int | None]], gold: str = "g", **report: Any
 ) -> str:
     """A saved `--out` report whose baseline arm answered (query, kind, gold rank), each
-    question with the one gold key `gold`."""
+    question with the one gold key `gold`, returned at that rank."""
     rows = [
-        {"query": q, "kind": kind, "hit_rank": rank, "rr": 0.0, "returned": [], "error": ""}
+        {
+            "query": q,
+            "kind": kind,
+            "hit_rank": rank,
+            "rr": 0.0,
+            "returned": [f"{q}-other"] * (rank - 1) + [gold] if rank else [],
+            "error": "",
+        }
         for q, kind, rank in ranks
     ]
     digest = questions_digest(
@@ -150,6 +157,8 @@ def _saved(
         "dataset": "ds.json",
         "questions_sha256": digest,
         "top_k": 10,
+        "op": "memory.search",
+        "namespace_scope": "this",
         "n": len(rows),
         "arms": [{"arm": {}, "rows": rows}],
     }
@@ -186,12 +195,13 @@ def test_compare_runs_gates_each_kind_beside_the_overall_bound(
     assert "GATE: last arm" not in printed and "GATE: paraphrase" not in printed
     assert "freshness: n=12 below --min-kind-n; reported, not gated" in printed
     report = json.loads(out.read_text())
-    # the saved rows carry their kind, and each arm its scores by kind
+    # the saved rows carry their kind and returned keys, and each arm its scores by kind
     assert {r["kind"] for r in report["arms"][1]["rows"]} == {
         "identifier",
         "paraphrase",
         "freshness",
     }
+    assert report["arms"][1]["rows"][0]["returned"] == ["identifier-0-other", "g"]
     treated = report["arms"][1]["kinds"]
     assert treated["identifier"]["vs_baseline"]["mrr"]["lb"] == -0.5
     assert treated["freshness"] == {"n": 12, "mrr": 0.5, "hit@10": 1.0}
@@ -216,9 +226,34 @@ def test_compare_runs_pairs_runs_by_their_questions_not_the_dataset_path(
         )
     assert main(["--compare-runs", base, _saved(tmp_path / "k.json", ranks, top_k=5)]) == 2
     assert "runs read --top-k 10 and 5; use one" in capsys.readouterr().err
+    # search.query ranks each section apart: its ranks do not pair with memory.search's
+    assert (
+        main(["--compare-runs", base, _saved(tmp_path / "o.json", ranks, op="search.query")]) == 2
+    )
+    assert "runs read --op memory.search and search.query; use one" in capsys.readouterr().err
+    scoped = _saved(tmp_path / "s.json", ranks, namespace_scope="all_mine")
+    assert main(["--compare-runs", base, scoped]) == 2
+    assert "runs read --namespace-scope this and all_mine; use one" in capsys.readouterr().err
     # the same questions read from another path pair
     moved = _saved(tmp_path / "m.json", ranks, dataset=str(tmp_path / "ds.json"))
     assert main(["--compare-runs", base, moved]) == 0
+
+
+def test_compare_runs_names_what_a_report_does_not_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ranks = _questions("identifier", 3, 1)
+    base = _saved(tmp_path / "base.json", ranks)
+    bare = json.loads(Path(base).read_text())
+    for key in ("questions_sha256", "op", "namespace_scope"):
+        del bare[key]
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps(bare))
+    assert main(["--compare-runs", base, str(old)]) == 2
+    assert capsys.readouterr().err == (
+        f"--compare-runs: {old} records no questions_sha256, op, namespace_scope: sweep again "
+        "with this checkout's --out to save a report that pairs\n"
+    )
 
 
 def test_a_live_sweep_saves_the_digest_of_its_questions(
@@ -235,7 +270,9 @@ def test_a_live_sweep_saves_the_digest_of_its_questions(
     )
     monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=answer))
     assert main(["--dataset", str(dataset), "--token", "t", "--out", str(out)]) == 0
-    assert json.loads(out.read_text())["questions_sha256"] == questions_digest(questions)
+    saved = json.loads(out.read_text())
+    assert saved["questions_sha256"] == questions_digest(questions)
+    assert (saved["op"], saved["namespace_scope"]) == ("memory.search", "this")
 
 
 def test_a_live_arm_scores_each_question_with_its_kind() -> None:

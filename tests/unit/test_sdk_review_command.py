@@ -1,4 +1,4 @@
-"""`loom review show|confirm|correct|reject|withdraw`, against a server answering
+"""`loom review show|confirm|correct|reject|withdraw|accept|decline`, against a server answering
 memory.get_by_id, memory.chain and decision.review as the wire models serve them. These tests fail when `show` prints other
 lines than the decision, its origin and confirmation, why a review is closed to the
 caller in the server's words, the quote as served (its offset text, never one made from
@@ -24,6 +24,7 @@ import pytest
 from loom import cli, cli_review
 from loom.decision import DecisionClient
 
+from server.identity.api.models_worklist import WorklistEntry
 from server.memory.api.models_crud import MemoryGetByIdOutput
 from server.memory.api.models_decision import (
     DecisionReviewOutput,
@@ -136,6 +137,10 @@ class _Server:
         self.requests: list[str] = []
         self.queue: list[dict[str, Any]] = []  # decision.review_queue's answers, in turn
         self.queued: list[dict[str, Any]] = []  # its bodies
+        # namespace.worklist's entries, its bodies, and a refusal of it.
+        self.owners: list[dict[str, Any]] = []
+        self.worklisted: list[dict[str, Any]] = []
+        self.worklist_refusal: dict[str, Any] | None = None
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -157,6 +162,11 @@ class _Server:
         if op == "decision.review_queue":
             self.queued.append(json.loads(request.content))
             return httpx.Response(200, json=self.queue.pop(0))
+        if op == "namespace.worklist":
+            self.worklisted.append(json.loads(request.content))
+            if self.worklist_refusal is not None:
+                return httpx.Response(403, json={"detail": self.worklist_refusal})
+            return httpx.Response(200, json={"kinds": [], "entries": self.owners})
         if op == "decision.review":
             self.reviews.append(json.loads(request.content))
             if self.refusal is not None:
@@ -322,7 +332,7 @@ def test_history_prints_each_record_as_stored(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     reviews = [
-        _review("04T14:02", "confirm", "human:ana@acme.com", participant=True),
+        _review("04T14:02", "confirm", "human:ana@acme.com", participant=True, fields=["owner"]),
         _review(
             "05T09:40",
             "correct",
@@ -347,7 +357,8 @@ def test_history_prints_each_record_as_stored(
     assert _run("--history") == 0
     out = capsys.readouterr().out.split(f"content_sha256 {SHA}\n")[1]
     assert out == (
-        "2026-03-04 14:02 UTC  confirmed       ana@acme.com (participant)\n"
+        "2026-03-04 14:02 UTC  confirmed       ana@acme.com (participant)"
+        "  people confirmed: owner\n"
         "2026-03-05 09:40 UTC  corrected       ben@acme.com  changed: outcome, alternatives\n"
         "    before: Keep the in-process cache at 64 MB\n"
         "    after:  (text no longer kept)\n"
@@ -744,7 +755,7 @@ def test_list_prints_a_two_line_block_per_row_and_the_next_page(
         ),
         quote=QueueQuote(text="ship it", speaker=""),
     )
-    flagged = _queue_row(quote=QueueQuote(**later.model_dump()))
+    flagged = _queue_row(quote=QueueQuote(**later.model_dump()), kinds=["unconfirmed"])
     russia = FLAG.model_copy(update={"category": "name", "text": "Russia"})
     flagged.check_flags = [
         FLAG,
@@ -758,15 +769,15 @@ def test_list_prints_a_two_line_block_per_row_and_the_next_page(
     lines = out.splitlines()
     assert lines == [
         f"{MID}  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 0:05 into recording 2 of"
-        " 2  check flags: 18(number) Russia(name, may be Rusk)",
+        " 2  check flags: 18(number) Russia(name, may be Rusk)  unconfirmed",
         "    Drop the Redis session cache",
-        f"{LATER_MID}  unconfirmed  chat  #design weekly sync 2026-11-04  -  check flags: none",
+        f"{LATER_MID}  unconfirmed  chat  #design weekly sync 2026-11-04  -  check flags: none  -",
         "    Ship the new onboarding on Friday",
         "Next page: loom review list --namespace eng --origin meeting --mine --cursor eyJ0Ijo"
         " --org acme",
     ]
     for first in lines[0:4:2]:
-        assert len(first.split("  ")) == 6, first
+        assert len(first.split("  ")) == 7, first
     assert SHA not in out  # the hash is in show and --json only
     (body,) = server.queued
     assert body["origin"] == "meeting" and body["participant_mine"] is True
@@ -781,7 +792,7 @@ def test_list_sends_a_sensitive_decisions_reader_to_show(
     assert _list_cmd() == 0
     lines = capsys.readouterr().out.splitlines()
     # Its check flags, which the list leaves out, print as an empty field.
-    assert lines[0].endswith("  Ben 12:34 into the recording  -"), lines[0]
+    assert lines[0].endswith("  Ben 12:34 into the recording  -  -"), lines[0]
     assert (
         lines[1] == f"    (sensitive: loom review show {MID} --namespace eng --org acme reads it)"
     )
@@ -871,10 +882,14 @@ def test_list_marked_wrong_next_page_replays_the_first_pages_filters(
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
-        ((), "No decisions of meetings or threads wait for review."),
+        ((), "No decisions wait for review."),
         (("--origin", "meeting"), "No meeting decisions wait for review."),
-        (("--origin", "chat"), "No Slack decisions wait for review."),
+        (("--origin", "chat"), "No chat decisions wait for review."),
+        (("--origin", "email"), "No email decisions wait for review."),
         (("--origin", "issue"), "No issue decisions wait for review."),
+        (("--origin", "document"), "No document decisions wait for review."),
+        (("--kind", "proposed_revision"), "No proposed revision waits for review."),
+        (("--kind", "owner_inactive"), "No open decision's owner has left."),
         (("--marked-wrong",), "No decision is marked wrong."),
     ],
 )
@@ -889,10 +904,12 @@ def test_list_says_why_a_page_is_empty(
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
-        ((), "Nothing from conversations you were in."),
-        (("--origin", "meeting"), "Nothing from meetings you attended."),
-        (("--origin", "chat"), "Nothing from Slack conversations you were in."),
-        (("--origin", "email"), "Nothing from email threads you were in."),
+        ((), "Nothing you took part in, own or confirmed."),
+        (("--origin", "meeting"), "Nothing from meetings you attended, own or confirmed."),
+        (("--origin", "chat"), "Nothing from conversations you took part in, own or confirmed."),
+        (("--origin", "email"), "Nothing from email threads you took part in, own or confirmed."),
+        (("--origin", "issue"), "Nothing from issues you took part in, own or confirmed."),
+        (("--origin", "document"), "Nothing from documents you own or confirmed."),
     ],
 )
 def test_list_mine_counts_the_others_that_wait(
@@ -929,6 +946,66 @@ def test_list_says_when_the_actions_went_unread(
     captured = capsys.readouterr()
     assert captured.out.splitlines()[-1] == cli_review.ACTIONS_UNREAD
     assert "degraded: decision_trust: roles_unread" in captured.err
+
+
+def _owner_left(label: str, open_count: int) -> dict[str, Any]:
+    entry = WorklistEntry(
+        kind="decision_owner_inactive",
+        target_kind="memory",
+        target_key="decision:redis",
+        agent="a",
+        ref=MID,
+        revision=None,
+        state="open",
+        label=label,
+        waiting_since=SAID,
+        open_count=open_count,
+    )
+    return json.loads(entry.model_dump_json())
+
+
+def test_the_default_list_ends_with_who_left_owning_open_decisions(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the default list leaves out a person who left owning open decisions or
+    the command that lists their decisions, reads the worklist for another kind, or reads
+    it for `--kind`, `--marked-wrong`, a next page or `--json`."""
+    server.owners = [_owner_left("Ana Diaz", 3), _owner_left("Cy", 1)]
+    server.queue.append(_page(_queue_row(kinds=["unconfirmed"])))
+    assert _list_cmd() == 0
+    lines = capsys.readouterr().out.splitlines()
+    command = "loom review list --namespace eng --kind owner_inactive --org acme"
+    assert lines[2:] == [
+        f"Ana Diaz left: 3 open decisions need a new owner; {command}",
+        f"Cy left: 1 open decision needs a new owner; {command}",
+    ]
+    again = parsed(command)
+    assert (again.action, again.kind, again.namespace) == ("list", "owner_inactive", "eng")
+    (body,) = server.worklisted
+    assert body["kinds"] == ["decision_owner_inactive"]
+    for argv in (("--kind", "unconfirmed"), ("--marked-wrong",), ("--cursor", "c1"), ("--json",)):
+        server.queue.append(_page())
+        assert _list_cmd(*argv) == 0
+    assert len(server.worklisted) == 1
+
+
+def test_an_unread_worklist_leaves_the_list_and_says_so(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.worklist_refusal = {"code": "AUTH_INSUFFICIENT", "message": "Needs viewer on eng."}
+    server.queue.append(_page(_queue_row()))
+    assert _list_cmd() == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[0].startswith(f"{MID}  unconfirmed  meeting")
+    assert cli_review.OWNERS_UNREAD in captured.err
+
+
+def test_the_commands_words_name_no_chat_product_and_no_two_origin_view() -> None:
+    """Fails when the review command's words name a chat product for the chat origin, or
+    still say the list holds meeting and chat decisions alone."""
+    text = Path(cli_review.__file__).read_text(encoding="utf-8").casefold()
+    for leftover in ("slack", "meeting or chat", "meeting and chat", "meetings and chat"):
+        assert leftover not in text, leftover
 
 
 def test_list_json_prints_the_answer_with_the_hash(

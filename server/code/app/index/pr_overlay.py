@@ -260,6 +260,13 @@ class PrOverlay:
         }
 
 
+def scoped_key_matches(key: str, kind: str, requested: str) -> bool:
+    """A local key includes its owner. A quoted key containing :: still needs one."""
+    if kind == "local_function":
+        return "::" in requested
+    return "::" not in key or requested.endswith("::" + key)
+
+
 def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
     """The definitions among `symbols` that `name` names: by the exact qualified name, else a
     `::`-suffix of it, else the bare name, else `Job.step` for `Job::step`, as
@@ -269,7 +276,12 @@ def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
         return []
     out = [s for s in symbols if s.qualified_name == name]
     if not out:
-        out = [s for s in symbols if s.qualified_name.endswith("::" + name)]
+        out = [
+            s
+            for s in symbols
+            if s.qualified_name.endswith("::" + name)
+            and scoped_key_matches(s.name, getattr(s, "kind", ""), name)
+        ]
     if not out and "::" not in name:
         out = [s for s in symbols if s.name == name]
         if not out and "." in name:
@@ -1229,6 +1241,10 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
     try:
         table = gated_names(pf, names.table, names.lost, names.added)
         edges, misses = extract_edges_and_misses(with_import_paths(pf, table), table, None)
+        if pf.lang in {"typescript", "javascript"}:
+            from server.code.domain.extract.ts_call_sites import script_calls
+
+            edges, misses = script_calls(pf, edges, misses)
         edges = [*edges, *lane_call_edges(pf, table)]
         declined = declined_sites(pf, misses)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
@@ -1679,11 +1695,9 @@ def row_definition(r: Mapping[str, Any]) -> Definition:
 
 
 def _sent_definition(s: Any) -> Definition:
-    from server.code.domain.extract.treesitter import symbol_id
-
     return Definition(
         name=norm(s.qualified_name),
-        symbol_id=symbol_id(s.qualified_name, s.signature),
+        symbol_id=s.id,
         kind=s.kind,
         start=int(s.start_line),
         end=int(s.end_line),

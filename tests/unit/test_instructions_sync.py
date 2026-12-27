@@ -19,9 +19,9 @@ from server.memory.api.ops_instructions import memory_instructions_sync
 from server.memory.app import instruction_hide, instructions
 from server.memory.domain.instruction_lines import NIL_ID, id12, marker_for
 from server.memory.store.instructions import Located, LocateTooBroad, MemoryRef, RefRow
-from server.observability import degradations
+from server.observability import audit, degradations
 from server.operations.base import Role
-from server.transport import arg_check, post_rows
+from server.transport import arg_check
 from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
@@ -871,7 +871,7 @@ def test_the_audit_row_counts_what_the_call_wrote_from_the_answer_the_transport_
         applied=True, present=3, declined=2, kept=4, undeclined=1
     )
     _, answer = arg_check.served(out)
-    subject = post_rows._audit_subject(memory_instructions_sync, body, answer)
+    subject = audit.op_subject(memory_instructions_sync, body, answer)
     assert subject == {
         "repo": instructions.normalise_repo(url),
         "commit": C1,

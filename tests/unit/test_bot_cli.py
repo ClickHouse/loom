@@ -47,6 +47,8 @@ def _args(key: Path) -> argparse.Namespace:
         companion_writer="",
         declares_derivation=False,
         isolates_contexts=False,
+        public_client=False,
+        client_id_url="",
         replace=False,
         clear_flags=False,
     )
@@ -662,3 +664,94 @@ def test_the_cli_takes_the_context_flag() -> None:
     base = ["bot", "create", "--name", "triage", "--org", "acme"]
     assert parser.parse_args([*base, "--isolates-contexts"]).isolates_contexts is True
     assert parser.parse_args(base).isolates_contexts is False
+
+
+_CLIENT_URL = "https://notes.example.com/oauth/client.json"
+
+
+def _public(key: Path) -> argparse.Namespace:
+    args = _args(key)
+    args.generate_key, args.public_client, args.client_id_url = None, True, _CLIENT_URL
+    return args
+
+
+def test_the_cli_takes_a_public_client_by_its_client_id_url() -> None:
+    parser = argparse.ArgumentParser()
+    bots.register_bot_cli(parser.add_subparsers())
+    base = ["bot", "create", "--name", "notes", "--org", "acme"]
+    args = parser.parse_args([*base, "--public-client", "--client-id-url", _CLIENT_URL])
+    assert (args.public_client, args.client_id_url) == (True, _CLIENT_URL)
+    assert (parser.parse_args(base).public_client, parser.parse_args(base).client_id_url) == (
+        False,
+        "",
+    )
+
+
+def test_a_public_client_is_saved_with_its_client_id_url_and_no_key(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    from server.auth import client_metadata
+
+    saved: list[Any] = []
+
+    async def create_bot(bot: Any, *, by: str, replace: bool, clear_flags: bool) -> None:
+        saved.append(bot)
+
+    monkeypatch.setattr(account_admin, "create_bot", create_bot)
+    assert bots._cmd_create(_public(tmp_path / "bot.pem")) == 0
+    [bot] = saved
+    assert (bot["public_client"], bot["client_id_url"], bot["public_keys"]) == (
+        True,
+        _CLIENT_URL,
+        "",
+    )
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f"bot triage: client_id {_CLIENT_URL} in acme; "
+        "its tokens read as each person who approves it"
+    )
+
+    async def refused(bot: Any, **_: Any) -> None:
+        raise client_metadata.ClientMetadataRefused(
+            "host_not_allowlisted", "notes.example.com is not in outbound_hosts_allowlist"
+        )
+
+    monkeypatch.setattr(account_admin, "create_bot", refused)
+    assert bots._cmd_create(_public(tmp_path / "bot.pem")) == 2
+    assert "is not in outbound_hosts_allowlist" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"public_client": False}, "a client ID URL names a public client"),
+        ({"client_id_url": ""}, "needs the https URL of its metadata document"),
+        ({"client_id_url": "http://notes.example.com/c.json"}, "a client ID URL is https"),
+        ({"generate_key": "key"}, "a public client holds no key and no trust"),
+    ],
+)
+def test_a_public_client_is_refused_without_what_it_needs(
+    monkeypatch, tmp_path, capsys, change: dict[str, Any], said: str
+) -> None:
+    create = AsyncMock()
+    monkeypatch.setattr(account_admin, "create_bot", create)
+    args = _public(tmp_path / "bot.pem")
+    for name, value in change.items():
+        setattr(args, name, str(tmp_path / "bot.pem") if value == "key" else value)
+    assert bots._cmd_create(args) == 2
+    assert said in capsys.readouterr().err and not create.await_count
+    assert not (tmp_path / "bot.pem").exists()
+
+
+def test_bot_list_names_a_public_clients_url(monkeypatch, capsys) -> None:
+    from server.auth import machines
+
+    row = {"has_key": 0, "issuer": "", "agent_claim": "", "active": 1, "org": "acme"}
+    row |= {"ns_roles": [("notes", "writer")], "platform_admin": 0, "max_access_token_s": 3600}
+
+    async def listed() -> list[dict[str, Any]]:
+        return [row | {"name": "notes", "public_client": 1, "client_id_url": _CLIENT_URL}]
+
+    monkeypatch.setattr(machines, "listed", listed)
+    assert bots._cmd_list(argparse.Namespace()) == 0
+    out = capsys.readouterr().out.rstrip()
+    assert out.endswith(f" client {_CLIENT_URL}  public client: reads as the people who approve it")

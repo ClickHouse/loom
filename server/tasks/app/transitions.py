@@ -582,7 +582,7 @@ async def _pull_pg(
     the rows other pulls hold, committed with the claimed events. The claimed rows are in
     `claimed` before the commit, so a pull cancelled from then on returns them. The
     inbox's labelled todo lines are checked first, and the claim takes only those the
-    caller's check admits."""
+    caller's check admits, and only rows whose readers name the caller."""
     admitted = await per_item.pull_admitted(input.org, input.inbox)
     async with pg_tasks.writing() as w:
         rows = await pg_tasks.pull(
@@ -596,6 +596,7 @@ async def _pull_pg(
             kinds=input.kinds or None,
             exclude_kinds=hidden_kinds,
             admitted=admitted,
+            readers=per_item.identities(),
         )
         claimed += rows
         await pg_task_outbox.insert(
@@ -732,9 +733,9 @@ async def _line(input: _LineWrite, task: TaskRow, op: str, *, keeps_outcome: boo
     namespace. `keeps_outcome`: the write leaves the row's outcome in place, so a stored
     outcome's line joins its own, and an outcome kept for another author or whose items
     are gone refuses it (`OUTCOME_KEPT_FOR_ANOTHER_TEXT`, `OUTCOME_ITEMS_GONE_TEXT`). A
-    question's rows carry no line, since the question reads serve them unchecked: its
-    line is settled as a dry run, which stores no item set, and one that carries items
-    answers 422."""
+    question's line is written by question.ask and question.answer alone: a task write
+    settles its line on a question as a dry run, which stores no item set, and one that
+    carries items answers 422."""
     question = is_question(task)
     ctx = labels.WriteContext.current(
         input.org,
@@ -873,8 +874,8 @@ async def handle_task_block(input: TaskBlockInput) -> TaskOutput:
 
 
 # A question waits for a person without a lease, so only question.answer or task.cancel
-# moves it; its brief, poster and inbox stay as question.ask wrote them, because the
-# erasure predicate and the answer's status read them.
+# moves it; its brief, poster, inbox and line stay as question.ask wrote them, because the
+# erasure predicate, the answer's status and every read's line check read them.
 _QUESTION_ONLY = "a question is answered with question.answer or dismissed with task.cancel"
 
 
@@ -1024,6 +1025,8 @@ async def handle_task_wont_do(input: TaskWontDoInput) -> TaskOutput:
     if not owner_side:
         _owner_refusal(unverified)
         raise _not_found()
+    if is_question(task):
+        raise _invalid(_QUESTION_ONLY)
     line = await _line(input, task, "task.wont_do", keeps_outcome=True)
     # The lease goes before the status row, so a claim racing this one finds none.
     await _drop_lease(task)

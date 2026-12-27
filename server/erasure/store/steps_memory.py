@@ -1163,6 +1163,30 @@ async def delete_document_centroids(
     )
 
 
+# The coded copies of memory's `ivf` scopes.
+MEMORY_COPY_TABLES: Final = ("loom.memory_ivf", "loom.memory_chunk_ivf")
+
+
+async def delete_memory_copies(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of the scope's memory copies, and every generation of its memory
+    centroids: the copies hold vectors of `loom.memory_embeddings` and
+    `loom.memory_chunks`, which the `ivf` build copies again from the rows the erasure
+    leaves, and a centroid is a mean of a sample that may hold an erased vector."""
+    names = {"ns": namespace if isinstance(namespace, str) else list(namespace)}
+    deleted = 0
+    for table in MEMORY_COPY_TABLES:
+        deleted += await delete_scoped(table, org=org, scope_where=NS_EQ, params=names, ch=ch)
+    return deleted + await delete_scoped(
+        "loom.vector_centroids",
+        org=org,
+        scope_where=f"{NS_EQ} AND vector_class = {{cls:String}}",
+        params={**names, "cls": "memory"},
+        ch=ch,
+    )
+
+
 class FillWait(NamedTuple):
     """A state slot whose rows record when each fill began, the limit a fill that began
     is waited out for, and the statements of what is left of it in some namespaces of an

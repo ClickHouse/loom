@@ -105,6 +105,9 @@ def test_a_snapshot_round_trips() -> None:
     ("stored", "message"),
     [
         ({"version": 2}, "trust snapshot version 2; this build reads 1"),
+        ({"version": True}, "trust snapshot version True; this build reads 1"),
+        ({"version": 1.0}, "trust snapshot version 1.0; this build reads 1"),
+        ({"version": "1"}, "trust snapshot version '1'; this build reads 1"),
         ({"labels": -1}, "trust snapshot labels: -1 is not a count"),
         ({"labels": 1.5}, "trust snapshot labels: 1.5 is not a count"),
         ({"labels": True}, "trust snapshot labels: True is not a count"),

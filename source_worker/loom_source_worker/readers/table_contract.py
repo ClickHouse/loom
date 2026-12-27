@@ -145,10 +145,21 @@ def access_of(row: Mapping[str, object], *, now_ms: int, lag_s: int) -> SyncAcce
     )
 
 
+# What precedes the time a row's list was read in a revision that carries it.
+_ACCESS_TAIL = "@acl:"
+
+
 def revision_with_access(revision: str, acl_ms: int | None) -> str:
     """`revision` with the time the row's list was read, so a list read again changes
     the revision of a row whose content did not."""
-    return folded_revision(revision, f"@acl:{'-' if acl_ms is None else acl_ms}")
+    return folded_revision(revision, f"{_ACCESS_TAIL}{'-' if acl_ms is None else acl_ms}")
+
+
+def content_revision(revision: str) -> str:
+    """The part of a `revision_with_access` revision that names the row's content: two
+    revisions that differ only in when the list was read name the same content."""
+    content, tail, _ = revision.rpartition(_ACCESS_TAIL)
+    return content if tail else revision
 
 
 def row_mime(body_format: str) -> str | None:
@@ -162,6 +173,7 @@ __all__ = [
     "OBJECT_COLUMNS",
     "access_of",
     "answered_ms",
+    "content_revision",
     "declared_refusal",
     "iso_time",
     "refusal_in",

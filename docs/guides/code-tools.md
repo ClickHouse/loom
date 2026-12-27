@@ -126,8 +126,12 @@ partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
-A search suggestion needs a fresh, low-risk preview, a common revision and
-both lexical and vector support for each proposed file. The leading source
+A search suggestion needs a fresh, low-risk preview and a common revision.
+For an explicit question such as `Where is factory.readFrame implemented?`,
+a single exact symbol can supply the path. An implementation question also
+needs a matching nested function opening in the script. The caller still
+gets the preview. Ordinary topic searches rely on both lexical and vector
+support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
 can point to distinct owners in the index. A question naming one declaration
@@ -245,6 +249,12 @@ For example, a question can name `send_batch` and describe the packet
 encoder it calls. If several pairs match, use live search. The extra
 read and response bytes apply only when you ask for links.
 
+In a JavaScript or TypeScript listing, the same option can also locate a
+nested function by its enclosing name. For example, if `factory` declares
+`readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
+The helper does not become a global definition of `readFrame`. A competing
+address or incomplete scope list leaves the choice to live search.
+
 Each local lookup uses the original snapshot and makes no request. A
 same-commit repair, erasure or change to access can make that snapshot
 outdated. Keep it with the reader and repository that requested it. Discard
@@ -259,29 +269,40 @@ and full checkout commit first. Supply unmodified UTF-8 text with the
 original line endings. Byte and line counts can detect a truncated file
 but cannot prove that its contents match the commit.
 
-A caller can defer these reads until a question needs them.
-`source_paths_for` returns the entire eligible list or an empty tuple.
-It reads no files and makes no requests. It can skip a read when the
-declarations already answer or neither the local scorer nor the live
-pair check can use source. An empty tuple applies only to that question.
+To defer the read, give the catalog a synchronous `read_at_commit`
+function. It takes the full commit hash and a tuple of paths. It checks
+access and returns a mapping from every requested path to its unmodified
+text. The reader must also work in a worker thread during a live lookup.
 
 ```python
-def source_for(catalog, question, checkout_sha, read_at_commit):
-    if catalog is None:
-        return None
-    paths = catalog.source_paths_for(question, expected_commit=checkout_sha)
+local = catalog.defer_sources(read_at_commit, expected_commit=checkout_sha) if catalog else None
+for question in questions:
+    index = local or catalog
+    paths = index.shortlist(question, expected_commit=checkout_sha) if index else ()
     if not paths:
-        return None
-    texts = read_at_commit(checkout_sha, paths)
-    return catalog.with_sources(texts, expected_commit=checkout_sha)
+        choice = await bot.code.file_selection(question, namespace="code-repo", sources=local)
+        paths = choice.shortlist
+    print(paths)
 ```
 
-Here `read_at_commit` is the caller's authorized reader. It returns a
-mapping from each requested path to its unmodified text. Call `source_for` while
-you have no source catalog. Use `local or catalog` for the local lookup,
-where `local` is the result of `source_for`. Keep a successful result for
-the same reader, grants, repository, index and checkout only. To load
-the checkout before the first question, use `catalog.source_paths` directly.
+The catalog checks declarations first. When only a pair of files could
+answer, the client waits for the live preview before it reads the checkout.
+It skips the read if the preview already answers or rules out a pair.
+The first successful read builds the full source index. Reuse it only for
+the same reader, grants, repository, index and checkout.
+
+An eligible `shortlist` call reads synchronously. During `file_selection`,
+the client runs the reader in a worker thread and waits asynchronously.
+Overlapping lookups on the same deferred reader share that read. Cancelling
+one lookup leaves the read running for the others. In both APIs a reader
+error reaches each waiting caller. An incomplete mapping yields no source
+suggestion. A later lookup can retry either failure.
+
+To manage reads yourself, `source_paths_for(question, expected_commit=checkout_sha)`
+returns the entire eligible list or an empty tuple without making requests.
+It plans for a possible pair before the preview arrives. An empty tuple
+applies only to that question. To load the checkout before the first
+question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
@@ -289,6 +310,15 @@ source index can suggest one file for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
+
+With `include_links=True`, the source index can also locate a simple
+error check in a nested script function. For example, “Where does
+`readFrame` throw the stream buffer error?” can point to the function
+body even if an interface in another file declares `readFrame`. The
+catalog needs one matching local function and one interface member.
+The opening condition and a literal error message must support the
+question. A file suggestion does not establish which implementation
+a caller uses.
 
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
@@ -312,7 +342,8 @@ or a limit violation. The catalog covers up to 500 files. Source limits
 are 256 KiB and 65,536 indexed terms per file, 4 MiB and 524,288 terms
 in total, and 65,536 distinct term and identifier hashes.
 
-The helper reads no files and sends nothing. It keeps hashes and word
+`with_sources` uses the text supplied by the caller. `defer_sources` calls
+the supplied reader when needed. The source index keeps hashes and word
 positions in memory and discards the text and questions. Treat the index
 as sensitive and discard it with the catalog when access or contents change.
 
@@ -352,6 +383,14 @@ Use links as leads. A missing link does not rule out a dependency.
 Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
+
+A file can also carry `local_functions`. Its `total` counts nested functions
+across this reply. Its `spans` list belongs to this file. Each entry gives
+the zero-based enclosing declaration, the relative name and the inclusive
+first and last line, counted from one. For example, `[0, "open::readFrame", 8, 13]`
+names a helper in the `open` method under declaration 0. Only use a set whose
+totals agree and match the number of entries. These spans do not occupy
+declaration positions or identify call targets.
 
 ## Inspect Python methods in a checkout
 

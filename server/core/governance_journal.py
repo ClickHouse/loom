@@ -847,18 +847,23 @@ _PATHS: dict[str, PathRule] = {
             "that deleted the namespace's index state"
         ),
     ),
-    # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's.
+    # The deletes of a namespace's `ivf` builds, its documents'
+    # (`server/knowledge/app/vector_ivf_build.py`) and its memories'
+    # (`server/memory/app/vector_ivf_build.py`): their rewrites', prunes' and memory's
+    # upkeep.
     "vector_index.ivf_build": PathRule(
         "housekeeping",
-        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        frozenset(
+            {"loom.chunk_ivf", "loom.memory_ivf", "loom.memory_chunk_ivf", "loom.vector_centroids"}
+        ),
         "worker",
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
             "cluster, which serve in their place; the centroid generations below the one "
-            "the namespace serves, once no read routes by them; both are copies or means of "
-            "chunk vectors, and a removal of chunk rows deletes their copy rows on its own "
-            "path"
+            "the namespace serves, once no read routes by them; and a memory copy's rows of "
+            "versions no longer their key's head and of namespaces no longer `ivf`, which no "
+            "read serves; all are copies or means of vectors, and a removal of their source "
+            "rows deletes those on its own path"
         ),
     ),
     "conflict.unallow": PathRule(
@@ -925,10 +930,13 @@ _PATHS: dict[str, PathRule] = {
         _MEMORY
         | {
             # A memory index build's staging copies leave with its index's at the rebuild,
-            # and the chunk index's copies of the purged chunks the same way.
+            # and the chunk index's copies of the purged chunks the same way; the memory
+            # copies' rows go at the `ivf` build's purge.
             "loom.memory_vectors_staging",
             "loom.memory_chunk_vectors",
             "loom.memory_chunk_vectors_staging",
+            "loom.memory_ivf",
+            "loom.memory_chunk_ivf",
             "loom.memory_versions",
             "loom.memory_chunks",
             "loom.memory_records",

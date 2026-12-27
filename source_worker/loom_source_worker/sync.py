@@ -27,7 +27,8 @@ is read again before readers stop trusting it, and such a refresh spends none of
 turn's uploads: a put answers it `unchanged`, and a batch, which writes the copy whole,
 `stored`. A reader whose listed revision names when the list was read
 (`sync_types.RevisionCarriesAccess`) is not asked again: a list read again upstream is a
-new revision, so a copy at the listed revision holds the newest list there is. A reader
+new revision, so a copy at the listed revision holds the newest list there is, and a
+document listed at a new revision of its copy's content is such a refresh too. A reader
 that finds no list it can read for a document, or one read upstream too long ago, sends
 none of it: the document counts `access_missing` or `acl_stale`, and its copy keeps the
 list it holds until that one is too old to read.
@@ -52,20 +53,21 @@ whose answer says whether the namespace is over its budget, and with its first p
 room the claim names for new copies, whose answer says whether the source is at its cap,
 before the turn fetches more such documents. When the uploads reach the turn's bound
 while the batch holds some of them, it is sent and the bound read again, so a mirrored
-refresh spends none of it, as by put. Such a turn stops listing and fetching
-earlier, by the op's own bound (BATCH_TIMEOUT_S) or half its reading time, so the batch
-its deadline cuts, answered at its first try, lands before the last commit's reserve; a
-wait an entry asks that would end past that deadline ends the turn as a rate limit does.
-The absence check after a listing that completed sends no batch and keeps that time, and
-so does a turn that binds a revision of the spec, which lists nothing. A reader failure
-that ends the turn sends the batch too, except when the binding is gone or its access
-revoked: what the turn read is stored as its puts would have stored it. A batch is sent
-under its own idempotency key, a digest of the claim and the batch's number in the turn:
-a call whose answer was lost is sent again with the same key and answered as the first
-was, and what an answer left unanswered goes in the next batch, under the next key. A
-server that answers the op as unknown, a replica of an older build while builds are
-replaced, takes the batch and the rest of the turn's uploads by put, none past the
-turn's deadline.
+refresh spends none of it, as by put. Such a turn stops listing and fetching earlier, by
+the op's own bound (BATCH_TIMEOUT_S) or by half its reading time when that is less, the
+time the batch its deadline cuts has to answer before the last commit's reserve: in a
+claim of 390 s or more an answer at its first try lands before the reserve, and in a
+shorter one an answer slower than half the reading time can outlast it. A wait an entry
+asks that would end past that deadline ends the turn as a rate limit does. The absence
+check after a listing that completed sends no batch and keeps that time, and so does a
+turn that binds a revision of the spec, which lists nothing. A reader failure that ends
+the turn sends the batch too, except when the binding is gone or its access revoked:
+what the turn read is stored as its puts would have stored it. A batch is sent under its
+own idempotency key, a digest of the claim and the batch's number in the turn: a call
+whose answer was lost is sent again with the same key and answered as the first was, and
+what an answer left unanswered goes in the next batch, under the next key. A server that
+answers the op as unknown, a replica of an older build while builds are replaced, takes
+the batch and the rest of the turn's uploads by put, none past the turn's deadline.
 
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). A
@@ -570,7 +572,7 @@ class TurnReport:
     held: bool = False
     # Copies the turn's commits retired.
     retired: int = 0
-    # Listed documents with no copy the turn did not fetch: older than the earliest item
+    # Listed documents with no copy the turn sent no put: older than the earliest item
     # time the server stores a new copy at (the source's retention and first-run window).
     kept_out: int = 0
     # The reader's own counts for the turn, from a reader that reports them.
@@ -742,10 +744,10 @@ class _LiveOperation:
 class _Upload(NamedTuple):
     """One upload of the turn: the put's arguments less the turn's own, the length of
     the put's JSON, the listed id of a document the upstream moved, whose copy is
-    retired once the source holds the document at its new id ('' for none), whether
-    it sends a searchable copy at its revision again for its list, whether the source
-    held a copy of the document, and the declared links and facet values the reader
-    could not read, counted with its answer."""
+    retired once the source holds the document at its new id ('' for none), whether it
+    sends a searchable copy again for its list alone (`_Turn._for_list`), whether the
+    source held a copy of the document, and the declared links and facet values the
+    reader could not read, counted with its answer."""
 
     entry: dict[str, Any]
     size: int
@@ -1153,6 +1155,8 @@ class _Turn(_Paced):
         self._fields_digest: str | None = None
         # The bound reader, when it may fetch a listed document under another id.
         self._mover: FollowsMoves | None = None
+        # The bound reader, when its listed revision names when the list was read.
+        self._carries: RevisionCarriesAccess | None = None
         # The bound reader, when its complete listing may leave out a document that
         # moved while it ran and a copy its listing does not name is retired: a listing
         # whose absence retires nothing judges only the copies it named.
@@ -1384,6 +1388,7 @@ class _Turn(_Paced):
         if isinstance(reader, RevisionCarriesAccess) and reader.revision_carries_access:
             # A copy at the listed revision holds the newest list the upstream has.
             self._refresh_after_s = 0
+            self._carries = reader
         if isinstance(reader, OriginalReader) and reader.reads_files:
             # A file's puts go alone (`_original`): the turn sends no batch and keeps no
             # time for one, so it reads until its commit reserve and plans each file on
@@ -2009,6 +2014,19 @@ class _Turn(_Paced):
         at = _epoch(held.access_checked_at)
         return at is None or self._wall() - at >= self._refresh_after_s
 
+    def _for_list(self, held: _Copy | None, revision: str) -> bool:
+        """Whether an upload at `revision` sends its copy `held` again for its list
+        alone: the copy can be searched and holds the content `revision` names, the whole
+        revision unless the bound reader's revision carries the list, whose content part
+        names it then (`RevisionCarriesAccess`). An empty revision names no content, so a
+        copy at one is sent for its text."""
+        if held is None or not held.searchable:
+            return False
+        listed, stored = revision, held.revision
+        if self._carries is not None:
+            listed, stored = map(self._carries.content_revision, (listed, stored))
+        return bool(listed) and listed == stored
+
     def _count_unsent(self, held: _Copy | None) -> str:
         """Count a document whose stored copy is `held` when the turn sends it no put:
         none after `over_budget`, and none to a new address after `over_cap`. It is
@@ -2106,6 +2124,13 @@ class _Turn(_Paced):
                 return "", ""
             document = dataclasses.replace(document, revision=self._revision(document.revision))
         self._dropped.update(dict(document.dropped))
+        at_listed_id = document.original is not None or document.id == item.id
+        if held is None and at_listed_id and _before(document.modified_at, self._floor):
+            # The server judges the fetched time, which the listing may not give: it stores
+            # nothing before the window of a document it holds nowhere, so a put would be
+            # answered `unchanged` at every turn and spend the turn's documents.
+            self._kept_out += 1
+            return "", ""
         if document.original is not None:
             # A file is put at the id it was listed at: a reader of files follows no move.
             await self._original(reader, document, held)
@@ -2168,7 +2193,7 @@ class _Turn(_Paced):
         if not await self._backend.still_bound(self._binding):
             raise ReaderError("reconnect_required")
         self._puts += 1
-        refresh = bool(held and held.searchable and held.revision == document.revision)
+        refresh = self._for_list(held, document.revision)
         unread = (document.links_invalid, document.facets_invalid)
         one = _Upload(entry, size, retires, refresh, held is not None, unread)
         if not self._batching:

@@ -261,10 +261,11 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
     rows and the delete of the generation that re-centre replaced; then the delete of the
     rows a namespace and model at a time. A namespace's step with no legal-hold filter
     deletes its rows whole (`delete_chunk_ivf_by_namespace`)."""
+    from server.core.vectors.index import vector_centroids
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_memory as memory
     from server.knowledge.app.vector_ivf_maintenance import NONE_ERASED
-    from server.knowledge.store import vector_centroids, vector_copy
+    from server.knowledge.store import vector_copy
 
     user = c["scope"] == "user_id"
     before = datetime(2026, 1, 1) if c["before"] else None
@@ -322,6 +323,20 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
             )
             await vector_centroids.delete_generation(ORG, "n", "documents", "", generation=1, ch=ch)
         await memory.delete_chunk_ivf(ORG, "n", "m", scope, ch=ch)
+
+
+async def _memory_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The memory copies' erasure step (`memory_copies.delete`): the namespaces where a
+    user's memories hold rows of `loom.memory_ivf` or `loom.memory_chunk_ivf`, and the
+    delete of both copies' rows and the memory centroids of one namespace and of a list,
+    inside a saga or not."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_index_vectors, steps_memory
+
+    with erasure_mutations.saga_scope("erasure-corpus" if c["saga"] else ""):
+        await steps_index_vectors.memory_copy_namespaces_of_user(ORG, "alice", ch=ch)
+        await steps_memory.delete_memory_copies(ORG, "n", ch=ch)
+        await steps_memory.delete_memory_copies(ORG, ["n", "n2"], ch=ch)
 
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1059,6 +1074,13 @@ def cases() -> list[Case]:
                 "before": (False, True),
                 "filter": ("none", "exclude", "outside", "include"),
             },
+            rows=_ROWS,
+        ),
+        Case(
+            "erasure.memory_copies",
+            "server.erasure.store.steps_memory",
+            _memory_copies,
+            {"saga": (False, True)},
             rows=_ROWS,
         ),
         Case(

@@ -4,7 +4,7 @@ starts the hybrid legs from a `_SearchState`."""
 
 from __future__ import annotations
 
-from server.code.app.search.shape import classify_query_shape
+from server.code.app.search.shape import SymbolProbe, classify_query_shape
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.symbol import _symbol_shaped_route
 from server.code.app.spans import code_span, span_attrs
@@ -80,6 +80,7 @@ async def _route_before_legs(
     result: CodeSearchResult,
     work: dict[str, int],
     legs: str | None,
+    probe: SymbolProbe | None,
     extra_terms: list[str] | None,
     path_prefix: str,
     pattern_max_files: int | None,
@@ -130,7 +131,9 @@ async def _route_before_legs(
     # ---- route 1: symbol-shaped -> exact structural, zero embeddings ------
     # Skipped under a constraint: the symbol table does not carry the
     # predicate, so its definitions could not be checked against it.
-    if not constrained and shape == "symbol":
+    if shape == "symbol":
+        probe = None
+    if not constrained and (shape == "symbol" or probe):
         outcome = await _symbol_shaped_route(
             repo,
             org,
@@ -140,6 +143,7 @@ async def _route_before_legs(
             path_prefix,
             result,
             work,
+            probe=probe,
             exclude_unit_ids=exclude_unit_ids,
             top_k=top_k,
             token_budget=token_budget,

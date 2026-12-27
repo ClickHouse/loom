@@ -554,6 +554,46 @@ async def test_one_name_whose_label_namespace_could_not_be_checked_is_undecided(
     assert await context.org_wide_read_shows(gate, HIDDEN) is False
 
 
+@pytest.mark.parametrize("hides_answer", [True, False])
+async def test_one_repository_whose_check_could_not_be_verified_is_undecided(
+    monkeypatch: pytest.MonkeyPatch, hides_answer: bool
+) -> None:
+    """The gate could not verify an org admin's check of a repository without its own
+    reach, because a read the check needed failed: an org-wide read's answer for it is
+    undecided (None), whichever gate asks, and marks nothing itself, so an erasure marks
+    the request once it has read every name."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import fail_closed, tenancy
+    from server.auth.directory import directory
+    from server.core import request_work
+
+    repo = "acme-repo"
+
+    async def unverified(*a: Any, **k: Any) -> None:
+        e = PermissionError("refused")
+        e.unverified = True  # type: ignore[attr-defined]
+        raise e
+
+    monkeypatch.setattr(namespace_labels, "_load", _state())
+    monkeypatch.setattr(directory(), "is_restricted", AsyncMock(return_value=False))
+    monkeypatch.setattr(directory(), "is_repository", AsyncMock(return_value=True))
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
+    monkeypatch.setattr(authz.CachedGate, "_check", unverified)
+    auth = AuthInfo(
+        subject="root",
+        org=ORG,
+        namespaces=(repo,),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    set_current_auth(auth)
+    request_work.begin()
+    gate = authz.CachedGate(auth, ORG, hides_answer=hides_answer)
+    assert await context.org_wide_read_shows(gate, repo) is None
+    assert not fail_closed.answered_unverified()
+
+
 async def test_an_org_wide_read_is_refused_when_the_label_state_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

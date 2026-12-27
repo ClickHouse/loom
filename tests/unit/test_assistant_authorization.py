@@ -120,7 +120,7 @@ def world(monkeypatch):
         return Delegated(requested, parent.creator or parent.subject)
 
     class Gate:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             pass
 
         async def admits(self, *args):

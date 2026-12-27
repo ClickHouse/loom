@@ -14,6 +14,11 @@ The namespace's memory chunks take an index of their own, `loom.memory_chunk_vec
 (`MEMORY_CHUNKS`), built by the same worker pass in the same budget. It follows the
 namespace's memory `method` row and its `reset` rows, and keeps its own `build` and purge
 rows (`IndexSpec.own_slots`).
+
+A namespace whose memory `method` row says `ivf` takes the `ivf` build of its coded
+copies instead (`vector_ivf_build`): each plane's pass runs it after its `hnsw` turns, in
+the same budget, the memory plane's for `loom.memory_ivf` and the chunk plane's for
+`loom.memory_chunk_ivf`.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.identity.app import retention_stamp
+from server.memory.app import vector_ivf_build
 from server.memory.domain import chunk_vector_index as chunk_index
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, MEMORY_INDEX
@@ -65,6 +71,7 @@ MEMORY = build.Plane(
     parse_key=memory_index.parse_key,
     worn=memory_index.worn,
     indexes=INDEX_SPECS,
+    after_pass=vector_ivf_build.run_facts,
     leg_of=memory_index.leg_of,
 )
 
@@ -97,6 +104,7 @@ MEMORY_CHUNKS = build.Plane(
     parse_key=chunk_index.parse_key,
     worn=chunk_index.worn,
     indexes=INDEX_SPECS,
+    after_pass=vector_ivf_build.run_chunks,
 )
 
 

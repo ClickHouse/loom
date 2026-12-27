@@ -549,11 +549,12 @@ hidden value:
   participant's address, a glossary term): every whole-word spelling of a value the item
   holds under the field at any revision, in any case. A text cut out of a longer one (a
   hit's chunk and span, a passage, an excerpt, a list's preview, a synthesis's chunk, a
-  grep line cut around its match) also masks the part of a value it begins or ends with
-  on each cut side, at least three characters, as the cut can split a value in two; a
-  whole value such as a title or a tag masks only whole spellings. A person
-  value also matches its handle, an address its key. When the item's values are more
-  than one read takes, its texts read `masked` whole;
+  grep line cut around its match, a title a labelled list or a declassification's dry run
+  cut to its answer's bound) also masks the part of a value it begins or ends with on each
+  cut side, at least three characters, as the cut can split a value in two; a whole value
+  such as a title or a tag masks only whole spellings. A person value also matches its
+  handle, an address its key. When the item's values are more than one read takes, its
+  texts read `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -618,19 +619,21 @@ their approval, `knowledge.covering` and the documents part of a file read
 marks of a repository document read and the sections that describe a symbol, masked
 before its budget counts them), a citation check's discussion, the passage around
 each quote a correction's citations are served with (cut on both sides), the title,
-description and tags `knowledge.update_metadata` answers with, a draft decision's answer
-and the live broker mask. A stored live result is masked again on each page read, under
-the namespace each row is filed under, so a class revoked since the call that stored it is
-honoured. A synthesis masks each chunk, and the line a demoting mark leads a section with,
-before a model reads them, so no note or answer quotes a hidden value, and the chunks it
-cites. A download serves a document's text masked, and refuses an original file whose item
-holds a value of a class the caller does not read, 403 `field_class_not_granted`, as its
-bytes cannot be masked. The reads that serve many items' text and mask none of it refuse
-the same way: `knowledge.inspect`, `knowledge.source.inspect` (whose profile's facet rules
-spell the values they derive) and the profile preview of `knowledge.source.update` in a
-namespace where a class is hidden from the caller, and `knowledge.query`, and a
-synthesis's calculation, which runs it, over a source's dataset whose item holds a value of
-such a class, since a row can join several items. Those two refuse only over the documents the
+description and tags `knowledge.update_metadata` answers with, a draft decision's answer,
+the title of each document `governance.labelled_list` names (a listed row, a cited item, a
+declared write) and a dry run of `governance.declassify` lists, and the live broker mask.
+A stored live result is masked again on each page read, under the namespace each row is
+filed under, so a class revoked since the call that stored it is honoured. A synthesis
+masks each chunk, and the line a demoting mark leads a section with, before a model reads
+them, so no note or answer quotes a hidden value, and the chunks it cites. A download
+serves a document's text masked, and refuses an original file whose item holds a value of
+a class the caller does not read, 403 `field_class_not_granted`, as its bytes cannot be
+masked. The reads that serve many items' text and mask none of it refuse the same way:
+`knowledge.inspect`, `knowledge.source.inspect` (whose profile's facet rules spell the
+values they derive) and the profile preview of `knowledge.source.update` in a namespace
+where a class is hidden from the caller, and `knowledge.query`, and a synthesis's
+calculation, which runs it, over a source's dataset whose item holds a value of such a
+class, since a row can join several items. Those two refuse only over the documents the
 caller reads: a deleted one, or one the label condition hides, answers 404 as an absent
 one does. `insights.query` refuses a call that names `doc_sets`, or whose statement may
 read the documents table, in a namespace where a class is hidden from the caller: a
@@ -662,8 +665,9 @@ serves no item where a class is hidden from the request in a read namespace it r
 its rows are projected in SQL and none is masked: the tracker op answers as for a tracker
 that cannot serve, and `degraded` says `tracker: field_class_not_granted` and names the
 namespace and the class as far as a note's bound holds them. Declarations or grants that
-cannot be read refuse the read as for a tracker that cannot serve too, with no 503. The
-binding's `health` figures are counts and are served.
+cannot be read, and a class hidden where a role could not be read, refuse the read as for
+a tracker that cannot serve too, with no 503, the second with no `field_class_not_granted`
+note. The binding's `health` figures are counts and are served.
 A mirrored copy is masked by its namespace's declarations, a derived shadow by its
 target's. Each process keeps an org's declarations as it keeps a grant map, until a
 profile apply that changes them moves the org's `field_classes` watermark, and a mirror's
@@ -679,9 +683,13 @@ collection a role that cannot be read is no admin's: a caller whose check as an 
 the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
 role by its grants cannot be read, read the classes the grant maps list and never every
 class, and a service account whose own grant cannot be read takes no role from its
-creator. No class is written until every live replica masks
-([rolling upgrades](rolling-upgrades.md), rule 777). `loom.read.masked_values` counts what
-was masked, by class and surface.
+creator. A read that masks is then served, with those classes. A read that refuses a
+hidden class (the reads above that mask nothing, a facet filter and an original file's
+download) answers 503 `field_classes_unavailable` where the class is hidden only in
+namespaces read that way, as the request may read it and the call can be sent again, and
+its 403 where a class is hidden in a namespace whose roles were all read. No class is
+written until every live replica masks ([rolling upgrades](rolling-upgrades.md), rule
+777). `loom.read.masked_values` counts what was masked, by class and surface.
 
 The stored answer of a keyed write is replayed only to the caller it was built for, whose
 key holds the subject, the pinned end user and each party the call runs through

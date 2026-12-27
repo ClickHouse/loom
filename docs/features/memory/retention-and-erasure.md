@@ -332,6 +332,14 @@ redaction, a decision purge or a label erasure that deletes chunks asks the chun
 to be built again without them
 ([the memory chunk index](../../architecture/clickhouse.md#the-memory-chunk-index)).
 
+The coded copies of memory's `ivf` scopes follow the same rule: `memory_ivf` takes the
+window of `memory_embeddings`, with its overrides and no warm tier, and `memory_chunk_ivf`
+keeps none, as `memory_chunks`. An erasure of a user or a namespace deletes every copy row
+and memory centroid of the namespaces it reaches in the step `memory_copies.delete`, and a
+redaction, a decision purge or a label erasure has the namespace's `ivf` build delete its
+centroids and begin again, deleting the rows of the removed versions
+([the memory coded copies](../../architecture/clickhouse.md#the-memory-coded-copies)).
+
 Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
 takes its expiry from its type, as the table's first row says, reads the type there whatever
 the type, since only that read tells whether the namespace declares a `retention_days` for
@@ -549,6 +557,12 @@ that names a namespace an org-wide read hides from it, a restricted namespace wi
 grant and claim or a repository its reach does not cover, answers 404
 `NAMESPACE_NOT_FOUND` and starts nothing, as `namespace.adopt` answers an unknown name
 ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
+When no named namespace is hidden for sure but the check of one could not be verified
+because a read it needed failed, a repository's check included, the erasure answers 403
+`AUTH_INSUFFICIENT` with `retryable: true`, starts nothing and counts as the server's
+failure. A repository registry or a repository's cached grant map that could not be read
+answers 503 `BACKEND_UNAVAILABLE` instead, once no name is refused for sure or left
+unverified.
 
 Over MCP `erasure.request` serves the `session` scope only. A call there with `scope_type`
 `user_id`, `namespace`, `namespace_list` or `speaker` answers `OP_NOT_ON_MCP` after the op's
@@ -834,10 +848,10 @@ flowchart TD
   writer also wrote a version of, by revising, pinning or deleting it, is not removed:
   no other writer's version is deleted, and `memory_principals.scrub` rewrites the
   user's name on it as on any memory another principal revised. The step waits for the
-  mutations that delete a record's history, which carry its tag, up to
-  `LOOM_ERASURE_MUTATION_WAIT_S` each. While another writer's mutation runs on those
-  tables the step sends none of its own and fails, and the saga runs it again without
-  counting the attempt. The census counts the rows left of the records the user alone
+  mutations that delete a record's history, which carry its tag, and for any other
+  writer's mutation on those tables, behind which it sends none of its own, up to
+  `LOOM_ERASURE_MUTATION_WAIT_S` in all. A run that outlasts the wait fails, and the
+  attempt counts. The census counts the rows left of the records the user alone
   wrote (`proven_query:<table>`, and under the Postgres authority
   `proven_query:pg:<table>`), from the same read of both stores the step makes, so a
   record either store shows another writer's version of is counted in neither. Another
@@ -1463,8 +1477,6 @@ its last run ended with: a step that run opened again and did not finish is not 
 them. A person must then escalate. An attempt that found a namespace's credit-retraction
 claim held by another erasure's step is not counted; one that found it held by a credit
 retraction is.
-An attempt whose `memory.proven_query_by_actor` step waited for another writer's mutation
-on the tables it deletes from is not counted either: that mutation ends without the saga.
 With ClickHouse alone, an attempt whose `memory.refusals` drain met a write fence left to
 expire is not counted either: that fence expires within one lease TTL, about 142 s at the
 defaults, and the next run takes it over. The server log's
@@ -1826,15 +1838,16 @@ once.
 `erasure.request` with `scope_type` `speaker` erases what a preview answered: the person's
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
-documents, deleted ones for good (they can no longer be restored), and the decisions whose
-current version quotes them, in a document's current text or in an older version. A
-decision it keeps (one only an earlier version or a pending proposal quotes, or one that
-only names the person) has those earlier versions' texts and quotes scrubbed and its
-pending proposals that quote or link the person deleted, with its names, status and
-said time kept. Its owner and decision maker name the person too, by their quoted name or
-by the person's keys, so a decision that names them only there is kept unless
-`include_naming_decisions` is set, and the person's keys leave its owner and decision
-maker, so no read resolves it to the person. A decision found only by its owner or
+documents, deleted ones for good (they can no longer be restored), and the decision
+extractor's decisions whose current version quotes them, in a document's current text or
+in an older version. A decision it keeps (one only an earlier version or a pending
+proposal quotes, one that only names the person, or one another writer recorded, marked
+`kept` in the preview, whose current version stays as written) has those earlier
+versions' texts and quotes scrubbed and its pending proposals that quote or link the
+person deleted, with its names, status and said time kept. Its owner and decision maker
+name the person too, by their quoted name or by the person's keys, so a decision that
+names them only there is kept unless `include_naming_decisions` is set, and the person's
+keys leave its owner and decision maker, so no read resolves it to the person. A decision found only by its owner or
 decision maker in a mirror the erasure includes or, for an org admin, in a namespace its
 preview did not search loses the person's keys and is kept whatever
 `include_naming_decisions` asks: the preview read no owner or decision maker there, so it
@@ -1908,7 +1921,8 @@ carries per-item entries, and a decision stored in an included mirror, is erased
 same way but counted only on its mirror line, whose `derived` figure a platform admin
 alone reads in `mirror_lines`. A held derived
 document is erased at its hold's release and counted then, in namespaces you
-administer, where `held_derived` lists those still waiting; one its writer revised
+administer, where `held_derived` lists the first 500 still waiting and
+`held_derived_total` counts every one; one its writer revised
 during the hold loses only the revisions up to the one judged, and is not counted. Its
 receipt adds the
 documents whose current text no longer held the person while an older version did
