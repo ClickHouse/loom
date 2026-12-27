@@ -543,3 +543,17 @@ def test_queue_comes_from_the_precedence_target_and_the_internal_operation(check
     local = catalog.with_sources(texts, expected_commit=_SHA)
     query = f"For AccessKey, why does the name 'staff' bypass the pattern, and where does the internal {check} run {ref} {queue}?"
     assert local and local.shortlist(query, expected_commit=_SHA) == (_FILES[::-1] if ok else ())
+
+
+@pytest.mark.parametrize("owner", ["", "the ", "the user ", "the custom ", "my ", "user-provided "])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_a_queue_can_have_an_article_without_a_possessive(owner, reverse):
+    catalog, texts = _catalog(_FILTER, _ACCESS) if reverse else _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local
+    query = _SECOND if reverse else _QUERY
+    queue = "filters" if reverse else "rules"
+    phrase = "user filters" if reverse else "custom rules"
+    expected = _FILES[::-1] if reverse else _FILES
+    assert local.shortlist(query.replace(phrase, owner + queue), expected_commit=_SHA) == expected
+    assert not local.shortlist(query.replace(phrase, owner + "names"), expected_commit=_SHA)

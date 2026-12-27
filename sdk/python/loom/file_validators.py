@@ -78,7 +78,7 @@ class Validation(NamedTuple):
 _LITERAL = re.compile(r"""(?<![\w.])(?:(['"`])([\w-]+)\1|([@#~:!$%][\w-]+))(?![\w-]|\.\w)""")
 _RELATIVE = re.compile(r"\b(?:before|ahead of)\b")
 _FRONT = re.compile(r"\b(?:first|at the front)\b")
-_QUEUE = re.compile(r" (?:(?:the )?(?:my|custom|user(?:-provided)?) )?([a-z]{3,})[?.]?")
+_QUEUE = re.compile(r" (?:my |(?:the )?(?:(?:custom|user(?:-provided)?) )?)([a-z]{3,})[?.]?")
 _INTERNAL = re.compile(r"\b(?:built-in|internal|default|automatic|standard)\b")
 _SCHEDULE = re.compile(
     r"where does (?:(?:an?|the) )?(?P<owner>[a-z]+)(?: (?P<kind>[a-z]{3,}))? "
