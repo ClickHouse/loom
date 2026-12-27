@@ -158,6 +158,106 @@ def test_the_associated_function_can_come_from_an_imported_trait():
     assert local.shortlist(_CONVERSION, expected_commit=_HEAD) == ("src/unpack.rs", "src/pack.rs")
 
 
+@pytest.mark.parametrize(
+    ("query", "reverse"),
+    [
+        ("How does the decoder get the mask and the encoder use the revision?", False),
+        ("How does the encoder use the revision? How is the mask set by the decoder?", True),
+        (
+            "Explain how the mask is stored by the decoder, then how the encoder uses the revision.",
+            False,
+        ),
+        (
+            "Trace the revision from its storage in the encoder through the decoder's check of the mask.",
+            True,
+        ),
+        (
+            "Follow the mask from its representation in the decoder to the encoder’s decision about using the revision field.",
+            False,
+        ),
+        ("Trace from the encoder's use of the revision to how the decoder reads the mask.", True),
+        (
+            "Trace the mask from how the decoder sets it to the encoder's choice to use the revision.",
+            False,
+        ),
+        (
+            "What makes both 17 and 21 decode? Follow the mask from its storage in the decoder to the encoder's use of the revision.",
+            False,
+        ),
+        (
+            "Why do 4.6 and 4.8 encode the format 4.x? Trace how the encoder reads the revision and the decoder gets a mask.",
+            True,
+        ),
+    ],
+)
+def test_stage_roles_and_details_survive_changes_of_voice_and_order(query, reverse):
+    catalog = _catalog(_CODEC)
+    local = catalog.with_sources(_CODEC, expected_commit=_HEAD)
+    assert local
+    reads = []
+
+    def load(commit, paths):
+        reads.append((commit, paths))
+        return _CODEC
+
+    lazy = catalog.defer_sources(load, expected_commit=_HEAD)
+    assert lazy
+    pair = ("src/unpack.rs", "src/pack.rs")
+    expected = pair[::-1] if reverse else pair
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(_CODEC)
+    assert local.shortlist(query, expected_commit=_HEAD) == expected
+    assert lazy.shortlist(query, expected_commit=_HEAD) == expected
+    assert reads == [(_HEAD, tuple(_CODEC))]
+
+
+_ROUTE = "Trace the checksum from its storage in the writer to the reader's check of the offset."
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _ROUTE.replace("reader", "writer"),
+        _ROUTE.replace("checksum", "offset"),
+        _ROUTE.replace("its storage", "the storage of the header"),
+        _ROUTE.replace("storage", "corruption"),
+        _ROUTE.replace("check of", "encryption of"),
+        _ROUTE.replace("reader's", "reader's and printer's"),
+        _ROUTE.replace("writer", "writer and the renderer"),
+        _ROUTE.replace("the offset", "a newOffset"),
+        _ROUTE.replace("in the writer", "outside the writer"),
+        _ROUTE.replace("reader's", "reader's decision against"),
+        _ROUTE.replace("to the", "not to the"),
+        _ROUTE.replace("the reader", "the test reader"),
+        _ROUTE + " Explain the other operation.",
+        "What makes both 17 and 21 render? " + _ROUTE,
+        "Why do 17 and 21 read the cache? " + _ROUTE,
+        "How does the cache work? " + _ROUTE,
+        "What makes both writes read incorrectly? " + _ROUTE,
+        "Why do 7.3 and 7.4 read the format 8.x? " + _ROUTE,
+        "Why do 7.3 and 7.4 read the printer 7.x? " + _ROUTE,
+        "Why do 7.3 and 7.4 read the settings 7.x? " + _ROUTE,
+        "What makes both 5 and 5 write? " + _ROUTE,
+        "Trace the checksum from how the writer stores it to how the reader checks it.",
+        "How does the writer store the checksum, then corrupt the offset in the reader?",
+        "The reader checks the offset and the writer stores the checksum.",
+    ],
+)
+def test_each_requested_operation_and_operand_must_bind(query):
+    from loom.file_stage_links import _request
+
+    assert _request(query) is None
+
+
+def test_stage_detail_still_requires_evidence_on_both_sides():
+    local = _catalog(_TEXT).with_sources(_TEXT, expected_commit=_HEAD)
+    assert local and local.shortlist(_ROUTE, expected_commit=_HEAD) == (_PUT, _GET)
+    for path in (_PUT, _GET):
+        texts = {**_TEXT, path: _TEXT[path].replace("c.offset", "n")}
+        local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+        assert local and not local.shortlist(_ROUTE, expected_commit=_HEAD)
+
+
 @pytest.mark.parametrize("redirect", [False, True])
 def test_multiple_types_must_agree_on_both_destination_files(redirect):
     sources = dict(_TEXT)
@@ -454,6 +554,8 @@ def test_a_thin_install_or_unrelated_roles_do_not_open_the_checkout(monkeypatch)
     lazy = catalog.defer_sources(lambda *_: pytest.fail("unexpected read"), expected_commit=_HEAD)
     assert lazy
     assert not lazy.shortlist(_TRACE.replace("reader", "printer"), expected_commit=_HEAD)
+    assert not lazy.shortlist(_ROUTE.replace("writer", "printer"), expected_commit=_HEAD)
+    assert not lazy.shortlist("Why do 6 and 8 render? " + _ROUTE, expected_commit=_HEAD)
     monkeypatch.setitem(sys.modules, "tree_sitter_rust", None)
     assert not catalog.source_paths_for(_TRACE, expected_commit=_HEAD)
     assert not lazy.shortlist(_TRACE, expected_commit=_HEAD)

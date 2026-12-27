@@ -17,12 +17,30 @@ if TYPE_CHECKING:
 
 _LIB = "src/lib.rs"
 _BUDGET = 128 * 1024
-_CLAUSE = re.compile(
-    r"how (?:does )?(?:the |an? )?([a-z]{4,}er) "
-    r"(?:(?:choose|decide|determine)s? (?:how|when|whether) to )?"
-    r"(?:check|get|handle|hold|load|pass|read|record|represent|save|set|store|use|write)s? "
-    r"(?:(?:an?|the|that|its) )?([a-z]{4,})(?: (?:number|value|field|flag))?"
+_ROLE = r"(?:(?:the|an?) )?(?P<role>[a-z]{4,}er)"
+_DETAIL = r"(?:(?:an?|the|that|its) )?(?P<detail>[a-z]{4,})(?: (?:number|value|field|flag))?"
+_ACTION = r"(?:check|get|handle|hold|load|pass|read|record|represent|save|set|store|use|write)"
+_NOUN = r"(?:check|handling|recording|representation|storage|use)"
+_PASSIVE = (
+    r"(?:checked|handled|held|loaded|passed|read|recorded|represented|saved|set|stored|used|written)"
+    rf" (?:by|in) {_ROLE}"
 )
+_CLAUSES = (
+    re.compile(
+        rf"(?:how (?:does )?)?{_ROLE} "
+        rf"(?:(?:choose|decide|determine)s? (?:how|when|whether) to )?{_ACTION}s? {_DETAIL}"
+    ),
+    re.compile(rf"(?:how )?{_DETAIL} is {_PASSIVE}"),
+    re.compile(rf"how is {_DETAIL} {_PASSIVE}"),
+    re.compile(
+        rf"{_ROLE}'s (?:{_NOUN} of|(?:decision|choice) (?:to {_ACTION}|"
+        rf"about (?:checking|handling|reading|recording|storing|using))) {_DETAIL}"
+    ),
+)
+_FROM = re.compile(rf"(?:{_DETAIL} )?from ")
+_REFERENCE = re.compile(rf"its {_NOUN} (?:in|by) {_ROLE}")
+_THROUGH = re.compile(r" (?:to|through) ")
+_JOIN = re.compile(r",? (?:and(?: then)?|then) |\? (?=how )")
 _OTHER = re.compile(
     r"\b(?:not|no|never|or|unless|instead|except|only|defined?|declared?|examples?|"
     r"test\w*|document\w*|before|after|which|where|files?|paths?|fails?|errors?|crash(?:es)?)\b"
@@ -32,6 +50,12 @@ _COMPARISON = re.compile(
     r"(?:([a-z]+) (?:succeed|work) (?:on|for|with)|[a-z]+(?: [a-z0-9.]+)? ([a-z]+)) "
     r"(?:both|all) [a-z0-9.]+(?: and [a-z0-9.]+)?"
 )
+_NUMBER = r"[0-9]+(?:\.[0-9]+)*"
+_INPUTS = re.compile(
+    rf"(?:what (?:makes|lets)|why (?:can|do|would)) (?:both )?({_NUMBER}) and ({_NUMBER}) "
+    r"([a-z]+)(?: (?:the |an? )?(?:condition|constraint|format|pattern|requirement|rule|template) "
+    r"((?:[0-9]+|[a-z*])(?:\.(?:[0-9]+|[a-z*]))+))?"
+)
 _Key = tuple[str, str]
 
 
@@ -40,30 +64,71 @@ class Stage(NamedTuple):
     words: frozenset[tuple[bytes, bytes]]
 
 
+def _compares(text: str, roles: tuple[str, str]) -> bool:
+    if example := _COMPARISON.fullmatch(text):
+        return _root(example[1] or example[2]) + "er" in roles
+    inputs = _INPUTS.fullmatch(text)
+    if not inputs or inputs[1] == inputs[2] or _root(inputs[3]) + "er" not in roles:
+        return False
+    if inputs[4]:
+        # Both values must fit the same pattern, including every literal part.
+        pattern = inputs[4].split(".")
+        for value in (inputs[1], inputs[2]):
+            parts = value.split(".")
+            if len(parts) != len(pattern) or any(
+                p.isdigit() and p != v for p, v in zip(pattern, parts, strict=True)
+            ):
+                return False
+    return True
+
+
+def _bind(text: str, subject: str | None = None) -> tuple[str, str] | None:
+    if subject:
+        # In "trace X from ...", the first operation must refer back to X.
+        if ref := _REFERENCE.fullmatch(text):
+            return ref["role"], _root(subject)
+        if not text.endswith(" it"):
+            return None
+        text = text[:-2] + subject
+    for clause in _CLAUSES:
+        if match := clause.fullmatch(text):
+            return match["role"], _root(match["detail"])
+    return None
+
+
 def _request(query: str) -> tuple[str, str, str, str] | None:
-    if len(query) > 256 or not query.isascii() or " and how " not in query.lower():
+    if len(query) > 256:
         return None
-    text = query.lower()
-    if (
-        _ordered_anchors(query)
-        or _EXCLUSION.search(text)
-        or _OTHER.search(text)
-        or (DOC_WORDS | TEST_WORDS).intersection(re.findall("[a-z]+", text))
-    ):
+    query = query.replace("’", "'")
+    if not query.isascii():
         return None
-    preface, _, request = text.rpartition("? ")
-    request = re.sub(r"^(?:please )?(?:trace|follow|explain) ", "", request)
-    left, _, right = request.rstrip(".?").partition(" and ")
-    if not (a := _CLAUSE.fullmatch(left)) or not (b := _CLAUSE.fullmatch(right)):
+    lower = query.lower()
+    text = " ".join(lower.split()).rstrip(".?")
+    preface = ""
+    if text.startswith(("why ", "what ")):
+        preface, _, text = text.partition("? ")
+    command = re.match(r"(?:please )?(?:trace|follow|explain) ", text)
+    if not command and not text.startswith("how "):
         return None
-    # A comparison must turn on one of the two operations.
-    if preface and (
-        not (example := _COMPARISON.fullmatch(preface))
-        or _root(example[1] or example[2]) + "er" not in (a[1], b[1])
-    ):
-        return None
-    if a[1] != b[1] and _root(a[2]) != _root(b[2]):
-        return a[1], b[1], _root(a[2]), _root(b[2])
+    if command:
+        text = text[command.end() :]
+    start = _FROM.match(text) if command else None
+    if start:
+        text = text[start.end() :]
+    for split in (_THROUGH if start else _JOIN).finditer(text):
+        a = _bind(text[: split.start()], start["detail"] if start else None)
+        b = _bind(text[split.end() :])
+        if not a or not b or a[0] == b[0] or a[1] == b[1]:
+            continue
+        if (
+            _ordered_anchors(query)
+            or _EXCLUSION.search(lower)
+            or _OTHER.search(lower)
+            or (DOC_WORDS | TEST_WORDS).intersection(re.findall("[a-z]+", lower))
+            or (preface and not _compares(preface, (a[0], b[0])))
+        ):
+            return None
+        return a[0], b[0], a[1], b[1]
     return None
 
 
