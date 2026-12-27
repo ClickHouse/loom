@@ -1,5 +1,5 @@
 """The readers that print a hit decide whether its text was copied from outside Loom
-through `provenance.copied_of`, never by comparing the class the hit names with the
+through `provenance.names_copied`, never by comparing the class the hit names with the
 copied classes: the reader block, the plain lines of `loom_search`'s text, `context.pack`
 and the assistant's document blocks.
 

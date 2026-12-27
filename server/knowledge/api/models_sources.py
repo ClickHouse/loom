@@ -4284,7 +4284,7 @@ class KnowledgeSourceDocument(BaseModel):
     # fenced by it.
     source_class: str = ""
     # The source's own revision stamp of the ingested copy.
-    source_revision: str = ""
+    source_revision: Annotated[str, CONTENT] = ""
     # When the copy was ingested, ISO UTC.
     ingested_at: str = ""
     # The upstream's id of the document, as an exclusion of it would keep it: the id

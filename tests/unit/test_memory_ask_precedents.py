@@ -979,18 +979,25 @@ async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_ov
 
 @pytest.mark.asyncio
 async def test_an_ask_that_shows_source_passages_keeps_no_precedent_under_the_hold(
-    fast_env, settings_override
+    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """While probation is on, an ask that shows source passages (`bodies: "source"`)
     neither serves nor stores an answer: probation holds a passage by its evidence row,
     which no stored window names, so a stored answer may have been written from a passage
-    this ask may not read. With probation off, whose precedents are keyed apart, it stores
-    one and the fast path serves it. Fails when such an ask is served a stored answer
-    under the hold, before retrieval or after it."""
-    await _ask(bodies="source")
+    this ask may not read. The first ask stores one, as a build one version older does;
+    the second is synthesized again and leaves that row as it is. With probation off,
+    whose precedents are keyed apart, such an ask stores one and the fast path serves it.
+    Fails when such an ask is served a stored answer under the hold, before retrieval or
+    after it, or stores one."""
+    from server.memory.app.ask import pipeline
+
+    with monkeypatch.context() as older:
+        older.setattr(pipeline, "_shows_held_passages", lambda _input: False)
+        await _ask(bodies="source")
+    assert len(fast_env.inserts) == 1
     second = await _ask(bodies="source")
     assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
-    assert second.source == "synthesized" and fast_env.inserts == []
+    assert second.source == "synthesized" and len(fast_env.inserts) == 1
     settings_override(memory_ask_exclude_unverified_external=False)
     await _ask(bodies="source")
     out = await _ask(bodies="source")
