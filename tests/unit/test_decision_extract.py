@@ -1584,7 +1584,9 @@ def _links_kept(monkeypatch, scope_match: Callable[..., Awaitable[Any]]) -> list
     monkeypatch.setattr(lineage_links, "assert_set", assert_set)
     monkeypatch.setattr(lineage_links, "link_scope", link_scope)
     compares = placing.compares_scopes
-    monkeypatch.setattr(placing, "compares_scopes", lambda ctx: compares(replace(ctx, widened=True)))
+    monkeypatch.setattr(
+        placing, "compares_scopes", lambda ctx: compares(replace(ctx, widened=True))
+    )
     monkeypatch.setattr(placing, "link_scopes", link_scopes)
     monkeypatch.setattr(placing, "scope_match", scope_match)
     return sent

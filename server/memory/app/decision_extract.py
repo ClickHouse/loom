@@ -1458,18 +1458,7 @@ async def _write_kept(
             report.races.append(f"{rec.memory_key}: {rec.race} since the run read it")
         if rec.action == "row_changed":
             continue
-        if rec.label_wait:
-            # A wait, as for the document's own label, which the mining worker counts no
-            # try for until it has waited out its passes. A wait for the fleet mark stays
-            # the run's whatever a later candidate waits for: the worker mines such a row
-            # again only once the mark holds, with no model call before.
-            if report.label_wait != _FLEET_WAIT:
-                report.label_wait = rec.label_wait
-            report.label_wait_own = True
-        if rec.retry:
-            # A transient refusal: the mining worker mines the document again for it.
-            reason = f"{rec.memory_key}: deferred: {rec.retry}"
-            report.dropped.append(Dropped(section, reason, cand.quote, refused=True))
+        _note_left(report, rec, section, cand.quote)
         if rec.action in _HOLDS_A_ROW:
             on_record.add(rec.memory_key)
         if dry_run and not rec.body.get("files"):
@@ -1479,6 +1468,22 @@ async def _write_kept(
         if rec.action == "flagged":
             report.flagged.append(rec.memory_key)
     return written
+
+
+def _note_left(report: ExtractReport, rec: RecordReport, section: str, quote: str) -> None:
+    """Note on the run's report what the candidate of `rec` left for a later run."""
+    if rec.label_wait:
+        # A wait, as for the document's own label, which the mining worker counts no try
+        # for until it has waited out its passes. A wait for the fleet mark stays the
+        # run's whatever a later candidate waits for: the worker mines such a row again
+        # only once the mark holds, with no model call before.
+        if report.label_wait != _FLEET_WAIT:
+            report.label_wait = rec.label_wait
+        report.label_wait_own = True
+    if rec.retry:
+        # A transient refusal: the mining worker mines the document again for it.
+        reason = f"{rec.memory_key}: deferred: {rec.retry}"
+        report.dropped.append(Dropped(section, reason, quote, refused=True))
 
 
 def _handled(rec: RecordReport, state: _Kept, written: set[str]) -> None:
@@ -2909,132 +2914,173 @@ async def _reconcile(
     if placed is not None:
         return _placed_report(rec, placed)
     writer = await live_writer_record(org, t.rows_namespace, key)
-    if writer is None:
-        left = await _left_unwritten(org, t, source, rec, inp, section, texts, state, hits, reads)
-        if left is not None:
-            return left
-        people = _people_of(source, state, key, {})
-    else:
-        row = await get_by_key(
-            Identity(
-                org=org,
-                namespace=t.rows_namespace,
-                agent=writer.agent,
-                user_id=writer.user_id,
-                session_id=writer.session_id,
-            ),
-            key,
-            scope=WHOLE_NAMESPACE,
-            fresh=True,
-            strong=True,
+    if writer is not None:
+        return await _reconcile_stored(
+            org,
+            t,
+            source,
+            cand,
+            section,
+            texts,
+            dry_run,
+            still=still,
+            state=state,
+            rec=rec,
+            inp=inp,
+            writer=writer,
+            complete=complete,
+            names=names,
+            reads=reads,
         )
-        if row is None:
-            # The live row behind the writer record was deleted between the two reads: a
-            # race the next run settles.
-            rec.race = "deleted"
-            rec.action = "row_changed"
-            return rec
-        if not complete:
-            # The code index did not answer for every name: keep the files the row has
-            # rather than drop one an earlier run resolved.
-            inp = inp.model_copy(update={"files": list(row.files)})
-            rec.body["files"] = list(row.files)
-        extractor = _is_extractor(writer.agent, writer.user_id, writer.session_id)
-        # An edge here naming versions makes this document one source of a decision that
-        # holds several: the run never revises it in place.
-        a_source = extractor and _source_of_versions(row, state)
-        ours = _on_this_document(row, state) and extractor and not a_source
-        record = svc.parse_record_json(writer.record_json)
-        same = ours and still is True
-        if same:
-            inp = _restated(rec, inp, record, row)
-        # A stated person this run's reply leaves out is kept only while the run restates
-        # the decision as stored: a changed one names only the people its quotes state.
-        restated = same or (ours and still is None and _same_words(record, inp))
-        people = _people_of(source, state, key, record if restated else {})
-        frozen = _frozen_reason(row, record, state) if ours else ""
-        # A row the run leaves as it is, whatever the document says now; one that lacks a
-        # removal of the document's label stands whole.
-        as_is = ours and (bool(frozen) or svc.has_outcome(record))
-        if as_is and row.status != "rejected" and not placing.carries(row, source.removals):
-            return _short_of_label(rec)
-        # Our own row is revised for its files, source, constraint or repository tag, or a
-        # removal its document now passes on, too: a document extracted before its code was
-        # indexed gains its files on a later run, and a decision mined before every server
-        # kept people, or restated in a thread that has since named its owner, gains them.
-        stale_row = (
-            ours
-            and not frozen
-            and (not _same_row(row, inp, reads.label) or await _people_changed(people, record))
-        )
-        stored = _in_stored_words(inp, record, row)
+    left = await _left_unwritten(org, t, source, rec, inp, section, texts, state, hits, reads)
+    if left is not None:
+        return left
+    if not dry_run:
+        await _record_decision(inp, key, names, _people_of(source, state, key, {}), reads.label)
+    return rec
 
-        async def compared(
-            done: RecordReport, fixed: Sequence[str] | None = row.reach_removed
-        ) -> RecordReport:
-            # Once the run knows what it does to the decision: as `stored`, or as `inp`
-            # when the run writes it (`_compare_again`). A row it leaves as it stands takes
-            # no removal from the comparison (`fixed`, its own); one it writes takes them.
-            return await _compare_again(
-                org, t, source, done, stored, inp, section, texts, state, reads, fixed=fixed
-            )
 
-        if left := await _left_by_review(
-            rec, row, t, state, stored, ours=ours, frozen=bool(frozen), dry_run=dry_run
-        ):
-            return await compared(left)
-        # A row of this document the run would leave as it stands is compared before that
-        # is settled, as it stands: a removal the comparison passes on revises it.
-        first = (
-            ours
-            and not as_is
-            and (
-                (same and not stale_row)
-                or (still is None and _left_unjudged(row, record, inp, reads.label, state=state))
-            )
+async def _reconcile_stored(
+    org: str,
+    t: Target,
+    source: ExtractSource,
+    cand: dx.Candidate,
+    section: str,
+    texts: list[str],
+    dry_run: bool,
+    *,
+    still: bool | None,
+    state: _Kept,
+    rec: RecordReport,
+    inp: DecisionRecordInput,
+    writer: Any,
+    complete: bool,
+    names: list[str],
+    reads: placing.CandidateReads,
+) -> RecordReport:
+    """`_reconcile` for a candidate whose key holds a live decision, whose writer record is
+    `writer`: the candidate `inp` (its files `complete` when the code index answered for
+    every name, naming the entities `names`) is compared with the stored row and written
+    over it, with the label of `reads`, unless `dry_run` or the run leaves the row."""
+    key = rec.memory_key
+    row = await get_by_key(
+        Identity(
+            org=org,
+            namespace=t.rows_namespace,
+            agent=writer.agent,
+            user_id=writer.user_id,
+            session_id=writer.session_id,
+        ),
+        key,
+        scope=WHOLE_NAMESPACE,
+        fresh=True,
+        strong=True,
+    )
+    if row is None:
+        # The live row behind the writer record was deleted between the two reads: a
+        # race the next run settles.
+        rec.race = "deleted"
+        rec.action = "row_changed"
+        return rec
+    if not complete:
+        # The code index did not answer for every name: keep the files the row has
+        # rather than drop one an earlier run resolved.
+        inp = inp.model_copy(update={"files": list(row.files)})
+        rec.body["files"] = list(row.files)
+    extractor = _is_extractor(writer.agent, writer.user_id, writer.session_id)
+    # An edge here naming versions makes this document one source of a decision that
+    # holds several: the run never revises it in place.
+    a_source = extractor and _source_of_versions(row, state)
+    ours = _on_this_document(row, state) and extractor and not a_source
+    record = svc.parse_record_json(writer.record_json)
+    same = ours and still is True
+    if same:
+        inp = _restated(rec, inp, record, row)
+    # A stated person this run's reply leaves out is kept only while the run restates
+    # the decision as stored: a changed one names only the people its quotes state.
+    restated = same or (ours and still is None and _same_words(record, inp))
+    people = _people_of(source, state, key, record if restated else {})
+    frozen = _frozen_reason(row, record, state) if ours else ""
+    # A row the run leaves as it is, whatever the document says now; one that lacks a
+    # removal of the document's label stands whole.
+    as_is = ours and (bool(frozen) or svc.has_outcome(record))
+    if as_is and row.status != "rejected" and not placing.carries(row, source.removals):
+        return _short_of_label(rec)
+    # Our own row is revised for its files, source, constraint or repository tag, or a
+    # removal its document now passes on, too: a document extracted before its code was
+    # indexed gains its files on a later run, and a decision mined before every server
+    # kept people, or restated in a thread that has since named its owner, gains them.
+    stale_row = (
+        ours
+        and not frozen
+        and (not _same_row(row, inp, reads.label) or await _people_changed(people, record))
+    )
+    stored = _in_stored_words(inp, record, row)
+
+    async def compared(
+        done: RecordReport, fixed: Sequence[str] | None = row.reach_removed
+    ) -> RecordReport:
+        # Once the run knows what it does to the decision: as `stored`, or as `inp`
+        # when the run writes it (`_compare_again`). A row it leaves as it stands takes
+        # no removal from the comparison (`fixed`, its own); one it writes takes them.
+        return await _compare_again(
+            org, t, source, done, stored, inp, section, texts, state, reads, fixed=fixed
         )
-        if first:
-            rec.action = "unchanged"
-            await compared(rec, None)
-            stale_row = stale_row or not placing.carries(row, reads.removals)
-        if a_source:
-            done = await _a_source(
-                rec,
-                org,
-                t,
-                source,
-                inp,
-                row,
-                record,
-                writer,
-                section,
-                texts,
-                state,
-                still=still,
-                dry_run=dry_run,
-                names=names,
-            )
-            return await compared(done)
-        if same and not stale_row:
-            done = await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
-            return done if first else await compared(done)
-        if ours and still is None:
-            again = await _unjudged(
-                rec, row, record, inp, t, reads.label, dry_run=dry_run, state=state
-            )
-            if again is None:
-                return rec if first else await compared(rec)
-            inp = again
-        if frozen:
-            return await _flag_frozen(rec, row, t, dry_run, frozen)
-        if not ours:
-            return _not_ours(rec, writer, row)
-        if svc.has_outcome(record):
-            return await compared(await _outcome_known(rec, row, t, dry_run=dry_run, same=same))
-        rec.action = "revised"
-        names = names or _kept_names(row, record, inp, cand, state.edges[key])
-        if not first:
-            await compared(rec, None)
+
+    if left := await _left_by_review(
+        rec, row, t, state, stored, ours=ours, frozen=bool(frozen), dry_run=dry_run
+    ):
+        return await compared(left)
+    # A row of this document the run would leave as it stands is compared before that
+    # is settled, as it stands: a removal the comparison passes on revises it.
+    first = (
+        ours
+        and not as_is
+        and (
+            (same and not stale_row)
+            or (still is None and _left_unjudged(row, record, inp, reads.label, state=state))
+        )
+    )
+    if first:
+        rec.action = "unchanged"
+        await compared(rec, None)
+        stale_row = stale_row or not placing.carries(row, reads.removals)
+    if a_source:
+        done = await _a_source(
+            rec,
+            org,
+            t,
+            source,
+            inp,
+            row,
+            record,
+            writer,
+            section,
+            texts,
+            state,
+            still=still,
+            dry_run=dry_run,
+            names=names,
+        )
+        return await compared(done)
+    if same and not stale_row:
+        done = await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
+        return done if first else await compared(done)
+    if ours and still is None:
+        again = await _unjudged(rec, row, record, inp, t, reads.label, dry_run=dry_run, state=state)
+        if again is None:
+            return rec if first else await compared(rec)
+        inp = again
+    if frozen:
+        return await _flag_frozen(rec, row, t, dry_run, frozen)
+    if not ours:
+        return _not_ours(rec, writer, row)
+    if svc.has_outcome(record):
+        return await compared(await _outcome_known(rec, row, t, dry_run=dry_run, same=same))
+    rec.action = "revised"
+    names = names or _kept_names(row, record, inp, cand, state.edges[key])
+    if not first:
+        await compared(rec, None)
     if not dry_run:
         await _record_decision(inp, key, names, people, reads.label)
     return rec
