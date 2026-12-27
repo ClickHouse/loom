@@ -48,11 +48,13 @@ pull request. `notes` holds the row the second reader wrote asking `labelled` af
 a copy in a collection, and the person's row kept because it drew on that copy, both naming
 the edited file. With the collection's `recall_per_item` and `bulk_per_item` at `off`,
 those reads serve the kept row at most at `own` and `true` and neither at `false`, a
-rendered block neither at all, and at `true` the packs name the recall limit. The PR offer
-reads only decisions recorded under the PR's runs, and the correction offers only
-corrections counted across sessions, none of which `notes` holds: those two reads are held
-to the setting, the mark and the server taking them. Capture review counts what waits only
-in the token's own namespace, which `notes` is not, so it sends no `memory.proposals` here.
+rendered block neither at all, and at `true` the packs name the recall limit. A decision
+every reader gets, naming the edited file, is made in a run linked to the pull request,
+which no other session edits: the file read serves it, and so does the PR offer's block,
+which reads the decisions of that run and of the session's own. The correction offers offer
+only corrections counted across sessions, none of which `notes` holds: that read is held to
+the setting, the mark and the server taking it. Capture review counts what waits only in
+the token's own namespace, which `notes` is not, so it sends no `memory.proposals` here.
 
 A sign-in of the person's that read nothing within `labels_token_run_window_s` is past it.
 Its session at `false` reads none of a repository row whose only version is the person's
@@ -64,9 +66,10 @@ as the previous release's clients send it, returns the kept row.
 
 The previous release's plugins (`tag` in `tests/fixtures/previous_release.json`, the tag's
 `integrations/` tree, fetched into a repository of its own where this checkout lacks the
-tag) play the same session: the server takes every read they make, their recall reads serve
-none of those rows, their other reads none but the person's kept ones, and every hook write
-of theirs is answered and kept in the person's own scope.
+tag) play the same session: the server takes every read they make, their file read serves
+the row and the decision every reader gets, their recall reads serve none of those rows,
+their other reads none but the person's kept ones, and every hook write of theirs is
+answered and kept in the person's own scope.
 
 No hook's own read asks for documents (their packs name no `include_knowledge`), so this
 server serves no automatic read a mirrored copy: the flag that a hook's own read sets is
@@ -89,7 +92,7 @@ import tarfile
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 import pytest
@@ -339,6 +342,7 @@ def _session(
     prompt: str = "",
     surfaces: bool = False,
     work: tuple[str, ...] = (),
+    pr: int = 0,
     flush: bool = False,
     origin: str = "",
     root: Path | None = None,
@@ -348,8 +352,9 @@ def _session(
     when None), its hooks writing to `notes` with `token` (the person's when ''), its first
     prompt `prompt` (the world's when '') and its agent's search the one of `searched`;
     with `lineage` the sessions that descend from it, with `surfaces` the steps the hooks'
-    other surfaces read in, a `loom: work` of each name of `work` among them, and with
-    `flush` the turn and end that have its flusher write the repository's conventions row;
+    other surfaces read in, a `loom: work` of each name of `work` and an edit of pull
+    request `pr` (the driver's when 0) among them, and with `flush` the turn and end that
+    have its flusher write the repository's conventions row;
     in a checkout whose origin is `origin` (the driver's when ''), of the plugins of the
     `integrations/` tree `root` (this one when None); its report."""
     tmp.mkdir(parents=True, exist_ok=True)
@@ -366,6 +371,8 @@ def _session(
             args += [step, "on"]
     if work:
         args += ["--work", ",".join(work)]
+    if pr:
+        args += ["--pr", str(pr)]
     if origin:
         args += ["--origin", origin]
     if root is not None:
@@ -835,9 +842,12 @@ def surfaces(world: dict[str, Any]) -> dict[str, Any]:
     their own (`copy`, a word only its text holds); the person's row written from that
     sign-in after the search, and so kept in their own scope (`kept`); the row the second
     reader wrote from theirs after its search asking `labelled` (`labelled`); a row the
-    person wrote from a sign-in that read nothing (`shared`) and the workstream brief saved
-    from it (`brief`, its `name`). Each row's `word`, which only its value holds, and
-    answer. `MANUAL`'s `recall_per_item` and `bulk_per_item` are then `off`."""
+    person wrote from a sign-in that read nothing (`shared`), the workstream brief saved
+    from it (`brief`, its `name`) and the decision recorded from it in a run of the
+    driver's repository and branch (`decision`, its `key` and `run`). Each row's `word`,
+    which only its value holds, and answer; that sign-in's token (`fresh`) and the numbers
+    of pull requests no session has edited (`prs`). `MANUAL`'s `recall_per_item` and
+    `bulk_per_item` are then `off`."""
     from server.code.domain.index.remote import repo_tag
     from server.knowledge.domain.access_list import AccessList
 
@@ -882,9 +892,52 @@ def surfaces(world: dict[str, Any]) -> dict[str, Any]:
         "sections": {"goal": goal},
     }
     _write(world, "session.brief_save", saved, fresh)
+    begun = {"goal": "Round the billing rate.", "repo": ORIGIN, "branch": BRANCH}
+    run = _write(world, "run.begin", begun, fresh)["run_id"]
+    decided = f"decision{tag}"
+    asked = {
+        "run_id": run,
+        "category": "billing",
+        "scenario": "How the billing module rounds the rate",
+        "reasoning": "Invoices show whole cents.",
+        "outcome": f"Round the billing rate {decided} to whole cents",
+        "files": [BILLING],
+        "tags": [repo_tag(ORIGIN)],
+    }
+    recorded = _write(world, "decision.record", asked, fresh)
     acl_change_adopted()  # the writes' label sets, new to every other server process
     _limits_off(world, curator, on_manual)
-    return out | {"brief": {"name": name, "word": word}}
+    return out | {
+        "brief": {"name": name, "word": word},
+        "decision": {"key": recorded["memory_key"], "word": decided, "run": run},
+        "fresh": fresh,
+        "prs": itertools.count(1),
+    }
+
+
+def _pr_of_its_own(world: dict[str, Any], surfaces: dict[str, Any]) -> int:
+    """A pull request of the driver's repository that no session has edited, linked to the
+    run of the decision `surfaces` holds: the runs its block reads are that run and the
+    run of the session that edits it."""
+    pr: int = next(surfaces["prs"])
+    link = {"org": world["org"], "namespace": NOTES, "run_id": surfaces["decision"]["run"]}
+    linked = _call(world, "run.progress", {**link, "pr_number": pr}, surfaces["fresh"])
+    assert not linked.get("skipped"), linked
+    return pr
+
+
+def test_the_rows_the_hooks_other_reads_are_held_to_are_kept_labelled_and_shared(
+    world: dict[str, Any], surfaces: dict[str, Any]
+) -> None:
+    """Fails when the person's row written after the search of `MANUAL`'s copy is not kept
+    in their own scope, the second reader's row written asking `labelled` is not stored for
+    the readers the copy's list admits, or the row the person wrote from a sign-in that read
+    nothing is answered as kept or withheld."""
+    assert _kept_for(world, surfaces["kept"]["answer"]), surfaces["kept"]
+    labelled = surfaces["labelled"]["answer"]
+    stored = (labelled.get("withheld"), labelled.get("withheld_from_readers"))
+    assert stored == (None, 1), labelled
+    assert surfaces["shared"]["answer"].get("withheld") is None, surfaces["shared"]
 
 
 @pytest.mark.parametrize("peritem", ["own", "false", "true"])
@@ -892,35 +945,30 @@ def surfaces(world: dict[str, Any]) -> dict[str, Any]:
 def test_the_hooks_other_reads_follow_the_setting_and_serve_the_kept_row_at_most(
     world: dict[str, Any], surfaces: dict[str, Any], plugin: str, peritem: str, tmp_path: Path
 ) -> None:
-    """Fails when the person's row written after the search of `MANUAL`'s copy is not kept
-    in their own scope, or the second reader's row written asking `labelled` is not stored
-    for the readers the copy's list admits; when a read the hooks make on their own (the
-    file edit's `memory.for_file`, the brief switch's `session.brief_get`, the session
-    start's `memory.user_corrections.list` and `memory.instructions_plan`, the `gh pr edit`
-    offer's `decision.pr_block`, and every other content read) names another
+    """Fails when a read the hooks make on their own in a session that edits a pull request
+    of its own (the file edit's `memory.for_file`, the brief switch's `session.brief_get`,
+    the session start's `memory.user_corrections.list` and `memory.instructions_plan`, the
+    `gh pr edit` offer's `decision.pr_block`, and every other content read) names another
     `include_per_item` than the setting or no `X-Loom-Read` mark, or the server refuses
     one; when one of those reads serves the copy or the labelled row, serves the kept row
-    at `false` or, as a rendered block, at all; when the file read leaves out the row every
-    reader gets or the brief switch the brief it switches to; when the packs at `true` do
-    not name the recall limit of `MANUAL`; or when a prompt says that Loom keeps nothing.
-    The PR offer and the correction offers have no candidate in `notes` (no decision
-    recorded under the PR's runs, no correction counted across sessions), so for them the
-    case holds only the setting, the mark and the server taking the read."""
+    at `false` or, as a rendered block, at all; when the file read leaves out the row or
+    the decision every reader gets, the brief switch the brief it switches to, or the PR
+    offer's block the decision of the run linked to the PR; when the packs at `true` do not
+    name the recall limit of `MANUAL`; or when a prompt says that Loom keeps nothing. The
+    correction offers have no candidate in `notes` (no correction counted across
+    sessions), so for them the case holds only the setting, the mark and the server taking
+    the read."""
     from server.core.per_item_scope import CensusClass
     from server.operations.content import CENSUS
 
-    assert _kept_for(world, surfaces["kept"]["answer"]), surfaces["kept"]
-    labelled = surfaces["labelled"]["answer"]
-    stored = (labelled.get("withheld"), labelled.get("withheld_from_readers"))
-    assert stored == (None, 1), labelled
-    assert surfaces["shared"]["answer"].get("withheld") is None, surfaces["shared"]
-    work = (surfaces["brief"]["name"],)
-    session = _session(world, plugin, NOTES, tmp_path, peritem, surfaces=True, work=work)
+    work, pr = (surfaces["brief"]["name"],), _pr_of_its_own(world, surfaces)
+    session = _session(world, plugin, NOTES, tmp_path, peritem, surfaces=True, work=work, pr=pr)
     packs = _packs(session["requests"], peritem)
     reads = [r for r in session["requests"] if _op(r) in SURFACES]
     # Capture review counts what waits only in the token's own namespace.
     assert {_op(r) for r in reads} >= SURFACES - {"memory.proposals"}, [_op(r) for r in reads]
     kept = {"kept"} if peritem != "false" else set()
+    decision = surfaces["decision"]
     for r in reads:
         op, answer = _op(r), r.get("answer") or ""
         named = {name for name in ROWS if surfaces[name]["word"] in answer}
@@ -928,29 +976,48 @@ def test_the_hooks_other_reads_follow_the_setting_and_serve_the_kept_row_at_most
         assert named <= (set() if rendered else kept), f"{op}: {named} {answer[:600]}"
         assert surfaces["copy"] not in answer, f"{op}: {answer[:600]}"
         if op == "memory.for_file":
-            assert surfaces["shared"]["word"] in answer, answer[:600]
+            every = (surfaces["shared"]["word"], decision["word"])
+            assert all(word in answer for word in every), answer[:600]
         elif op == "session.brief_get":
             got = json.loads(answer)
             assert got.get("found") and surfaces["brief"]["word"] in answer, got
+        elif op == "decision.pr_block":
+            shown = [d["key"] for d in json.loads(answer).get("decisions", [])]
+            assert decision["key"] in shown, answer[:600]
     if peritem == "true":
         _name_the_recall_limit(packs)
     assert not any(_said(printed) for printed in session["prompts"]), session["prompts"]
 
 
-def _versions(world: dict[str, Any], key: str) -> set[tuple[str, str, str, bool]]:
-    """The live rows of `key` in the org: namespace, user, content hash and whether its
-    label is a kept one."""
+class _Live(NamedTuple):
+    """A live row of a key: its identity, its content hash and whether its label is a kept
+    one."""
+
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    sha: str
+    kept: bool
+
+
+def _versions(world: dict[str, Any], key: str) -> list[_Live]:
+    """The live rows of `key` in the org, each once, sorted."""
     from server.core.label_scope import holds_kept
 
     sql = (
-        "SELECT namespace, user_id, toString(content_sha256), input_namespaces"
+        "SELECT namespace, agent, user_id, session_id, toString(content_sha256),"
+        " input_namespaces"
         " FROM loom.memory FINAL"
         " WHERE org = {org:String} AND memory_key = {key:String} AND tombstoned_at IS NULL"
         " SETTINGS select_sequential_consistency = 1"
     )
     with closing(ch_client_from_env()) as ch:
         rows = ch.query(sql, parameters={"org": world["org"], "key": key}).result_rows
-    return {(ns, user, sha, holds_kept(entries)) for ns, user, sha, entries in rows}
+    return sorted(
+        _Live(ns, agent, user, session, sha, holds_kept(entries))
+        for ns, agent, user, session, sha, entries in rows
+    )
 
 
 def test_past_the_window_a_flushers_row_and_its_revision_are_every_readers_beside_the_kept_one(
@@ -987,8 +1054,16 @@ def test_past_the_window_a_flushers_row_and_its_revision_are_every_readers_besid
     kim = _sign_in(org, f"kim-{person}", (NOTES,), "viewer")
     assert (current(world["token"]), current(kim)) == (kept["content_sha256"], None)
     [held] = _versions(world, key)
-    assert (held[0], held[1], held[3]) == (shadow_of(NOTES), person, True), held
+    assert (held.namespace, held.user_id, held.kept) == (shadow_of(NOTES), person, True), held
     late = _sign_in(org, person)
+
+    def beside_the_kept_row(sha: str) -> None:
+        """Fails unless the key's live rows are the kept row as it was and one row of `sha`
+        for every reader of `notes`."""
+        rows = _versions(world, key)
+        assert [row for row in rows if row.kept] == [held], rows
+        shared = [(row.namespace, row.user_id, row.sha) for row in rows if not row.kept]
+        assert shared == [(NOTES, "-", sha)], rows
 
     def flushed(step: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         """The conventions read, the flusher's write and its answer of a session of `late`."""
@@ -1017,14 +1092,14 @@ def test_past_the_window_a_flushers_row_and_its_revision_are_every_readers_besid
     assert (sent.get("if_match_sha256"), first.get("withheld")) == ("absent", None), (sent, first)
     sha = first["content_sha256"]
     assert current(kim) == sha
-    assert _versions(world, key) == {held, (NOTES, "-", sha, False)}
+    beside_the_kept_row(sha)
     read, sent, second = flushed("second")
     assert read.get("content_sha256") == sha, read
     assert (sent.get("if_match_sha256"), second.get("withheld")) == (sha, None), (sent, second)
     revised = second["content_sha256"]
     assert revised != sha
     assert (current(kim), current(world["token"], include_per_item="own")) == (revised, revised)
-    assert _versions(world, key) == {held, (NOTES, "-", revised, False)}
+    beside_the_kept_row(revised)
 
 
 @pytest.fixture(scope="module")
@@ -1046,7 +1121,8 @@ def released(tmp_path_factory: pytest.TempPathFactory) -> Path:
         git("init", "-q", "--bare", cwd=repo)
         fetched = git("fetch", "-q", "--no-tags", "--depth", "1", origin, ref, cwd=repo)
         if fetched.returncode:
-            said = f"{tag} cannot be fetched from {origin}: {fetched.stderr.decode()[-300:]}"
+            # Not the origin's URL, which can carry a credential.
+            said = f"{tag} cannot be fetched from origin: {fetched.stderr.decode()[-300:]}"
             if os.environ.get("CI"):
                 pytest.fail(said)
             pytest.skip(said)
@@ -1070,10 +1146,10 @@ def test_the_previous_releases_plugins_serve_no_labelled_row_and_their_writes_ar
 ) -> None:
     """Fails when, in the same session as this tree's plugins play, a content read of the
     previous release's plugins names `include_per_item` or the server refuses it; when
-    their recall reads leave out the row every reader gets, or one of them serves a row
-    kept in the person's own scope, a labelled row or the copy; when another of their reads
-    serves any of them but the kept rows; or when a hook write of theirs is not answered
-    200 and kept in the person's scope."""
+    their file read leaves out the row or the decision every reader gets; when one of their
+    recall reads serves a row kept in the person's own scope, a labelled row or the copy;
+    when another of their reads serves any of them but the kept rows; or when a hook write
+    of theirs is not answered 200 and kept in the person's scope."""
     from server.core.per_item_scope import CensusClass
     from server.operations.content import CENSUS
 
@@ -1097,7 +1173,8 @@ def test_the_previous_releases_plugins_serve_no_labelled_row_and_their_writes_ar
         served = [word for word in (*kept, *others) if word in answer]
         assert set(served) <= (set() if recall else set(kept)), f"{op}: {served} {answer[:600]}"
         if op == "memory.for_file":
-            assert surfaces["shared"]["word"] in answer, answer[:600]
+            every = (surfaces["shared"]["word"], surfaces["decision"]["word"])
+            assert all(word in answer for word in every), answer[:600]
     writes = [r for r in requests if _op(r) in HOOK_WRITES]
     assert writes, [_op(r) for r in requests]
     for r in writes:

@@ -10,8 +10,8 @@
 //     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels|per-item
 //     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>] [--end <reason>]
 //     [--toolset <listing>] [--toolresult <file>] [--peritem <value>] [--prompt <text>]
-//     [--lineage on] [--surfaces on] [--work <names>] [--flush on] [--origin <url>]
-//     [--root <dir>] --report <file>
+//     [--lineage on] [--surfaces on] [--work <names>] [--pr <number>] [--flush on]
+//     [--origin <url>] [--root <dir>] --report <file>
 //
 // LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1),
 // its origin is `--origin` (default ORIGIN), and Claude Code's MCP entry mounts
@@ -69,13 +69,14 @@
 // an edit of src/billing.py (Claude Code's Edit, Codex's apply_patch), a prompt
 // that is only `loom: work <name>` for each name `--work` lists (comma
 // separated), the person's capture review prompt and a `gh pr edit` of pull
-// request 7 of the checkout's origin, which a `gh` on the hooks' PATH answers
-// as a PR of the checkout's branch; the checkout holds CLAUDE.md and AGENTS.md,
-// the instruction files the session start's rule offer plans against. With
-// `--flush on` (Claude Code only), a third turn runs `mypy src` and then
-// `mypy --pretty src`, a command convention the session counts, and the
-// session ends, so its flusher writes the repository's conventions row, the
-// row a bug-report prompt reads. With `--lineage on` (Claude Code only), the
+// request `--pr` (default 7) of the checkout's origin, which a `gh` on the
+// hooks' PATH answers as a PR of the checkout's branch; the checkout holds
+// CLAUDE.md and AGENTS.md, the instruction files the session start's rule
+// offer plans against. With `--flush on` (Claude Code only), a third turn
+// runs `mypy src` and then `mypy --pretty src`, a command convention the
+// session counts, and the session ends, so its flusher writes the
+// repository's conventions row, the row a bug-report prompt reads.
+// With `--lineage on` (Claude Code only), the
 // session's shell file is CLAUDE_ENV_FILE, and the sessions that descend from
 // it follow, each played as Claude Code starts it: a subagent the agent starts
 // for a task, the session resumed, a `claude -p` started from its shell (a
@@ -130,10 +131,9 @@ const ANSWERED = new Set([
 ]);
 // The person's capture review prompt (`PHRASE.review` in lib/capture-review.mjs).
 const REVIEW_PROMPT = "review Loom memories";
-// The pull request the `--surfaces` session edits, and what the `gh` on its PATH answers
-// of it and of its repository: a PR of the checkout's branch, pushed by the owner of the
-// checkout's origin, that changes the file the session edits, on a private repository.
-const PR = 7;
+// What the `gh` on a `--surfaces` session's PATH answers of the pull request it edits and
+// of its repository: a PR of the checkout's branch, pushed by the owner of the checkout's
+// origin, that changes the file the session edits, on a private repository.
 const GH = (branch, owner) => `#!/bin/sh
 case "$1 $2" in
   "pr view") echo '{"files":[{"path":"src/billing.py"}],"changedFiles":1,"headRefName":"${branch}","headRepositoryOwner":{"login":"${owner}"}}' ;;
@@ -146,7 +146,7 @@ const USAGE =
   "--scenario ledger|overlap-a|overlap-b|questions|labels|per-item [--branch <name>] " +
   "[--readns <ns> --readkey <key>] [--said <text>] [--end <reason>] [--toolset <listing>] " +
   "[--toolresult <file>] [--peritem <value>] [--prompt <text>] [--lineage on] [--surfaces on] " +
-  "[--work <names>] [--flush on] [--origin <url>] [--root <dir>] --report <file>";
+  "[--work <names>] [--pr <number>] [--flush on] [--origin <url>] [--root <dir>] --report <file>";
 // The question of the `questions` scenario and the label the person picks.
 const ASKED = {
   question: "Which retry policy should the export job use?",
@@ -177,9 +177,10 @@ function parseArgs(argv) {
     step(out.lineage, cc && out.flush === undefined) &&
     step(out.flush, cc) &&
     step(out.surfaces) &&
-    (out.work === undefined || out.surfaces === "on");
+    (out.work === undefined || out.surfaces === "on") &&
+    (out.pr === undefined || (out.surfaces === "on" && /^[1-9]\d*$/.test(out.pr)));
   if (!known || !read || !steps || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
-  return { branch: "fix/f1", toolset: "coding", origin: ORIGIN, work: "", ...out };
+  return { branch: "fix/f1", toolset: "coding", origin: ORIGIN, work: "", pr: "7", ...out };
 }
 
 /** Logs each request as it arrives and forwards it to `target` unchanged; with
@@ -493,9 +494,9 @@ async function main() {
           await drained(box, rec);
         }
         await turn(REVIEW_PROMPT, "No memories wait for your review.");
-        const pr = `${opts.origin.replace(/\.git$/, "")}/pull/${PR}\n`;
+        const pr = `${opts.origin.replace(/\.git$/, "")}/pull/${opts.pr}\n`;
         await turn("note the rate change on the pull request", "The pull request notes it.", () =>
-          shellRun(`gh pr edit ${PR} --add-label billing`, pr),
+          shellRun(`gh pr edit ${opts.pr} --add-label billing`, pr),
         );
       }
       if (opts.flush) {

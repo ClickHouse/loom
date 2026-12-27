@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Write `tests/fixtures/previous_release.json`: each first-party client's name and the
 highest version any release tag gives it, read from the tags' trees, and the tag of the
 highest final release (`tag`).
@@ -7,7 +6,7 @@ highest final release (`tag`).
 that version, and `tests/unit/test_client_build.py` recomputes the entries from this file.
 `tests/integration/test_plugin_per_item.py` runs the coding-agent plugins of the tag's
 tree as earlier clients. The file stays pinned so later servers keep the entries: run by
-hand (`make previous-release`), never in CI. Standard library only.
+hand as a module (`make previous-release`), never in CI. Standard library only.
 """
 
 from __future__ import annotations
@@ -18,10 +17,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from scripts.release import prepare
+
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "tests" / "fixtures" / "previous_release.json"
-sys.path.insert(0, str(ROOT))
-from scripts.release import prepare  # noqa: E402
 
 # A release tag: a final or a candidate.
 _TAG = re.compile(r"v\d+\.\d+\.\d+(-rc\.\d+)?")
