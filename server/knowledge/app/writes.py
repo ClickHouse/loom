@@ -4475,7 +4475,7 @@ async def _embed_entries(
                 source_uris=live,
                 copies_of=[e.source_uri for e in entries],
                 path=path,
-                reuse=reuse if anew else True,
+                reuse=reuse,
             )
         except Exception as e:  # re-raised: a batch's length answer under its own type
             if b.source is None or not length_refusal(e):

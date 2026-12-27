@@ -3230,6 +3230,16 @@ _EXTERNAL_EFFECTIVE = (
     "raised to `omit_bodies` from `include` unless the terms in force say "
     "`outside_bodies: allow`."
 )
+# The sender fields as a mail source's card stores them, which list and inspect answer to
+# a namespace admin: `sender_exclusions` replaces the whole list, so an update reads it here.
+_STORED_TO_ADMIN = " As stored, to a namespace admin; absent otherwise."
+_EXTERNAL_STORED = "Of a mail source: its `external_senders`." + _STORED_TO_ADMIN
+_EXCLUSIONS_STORED = (
+    "Of a mail source: its `sender_exclusions`, in the order set, which an update replaces "
+    "whole; send this list with an entry added or removed to change one." + _STORED_TO_ADMIN
+)
+_AUTOMATED_STORED = "Of a mail source: its `automated_senders`." + _STORED_TO_ADMIN
+_ATTACHMENT_NAMES_STORED = "Of a mail source: its `attachment_names`." + _STORED_TO_ADMIN
 _MAILBOXES = (
     "The mailboxes or list archives a mail source reads, 1 to the deployment's "
     "LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose "
@@ -3623,6 +3633,12 @@ class KnowledgeSourceEntry(BaseModel):
     external_senders_effective: ExternalSenders | None = Field(
         default=None,
         description=_EXTERNAL_EFFECTIVE + " To a namespace admin; absent otherwise.",
+    )
+    external_senders: ExternalSenders | None = Field(default=None, description=_EXTERNAL_STORED)
+    sender_exclusions: list[str] | None = Field(default=None, description=_EXCLUSIONS_STORED)
+    automated_senders: AutomatedSenders | None = Field(default=None, description=_AUTOMATED_STORED)
+    attachment_names: AttachmentNames | None = Field(
+        default=None, description=_ATTACHMENT_NAMES_STORED
     )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
@@ -5618,6 +5634,12 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     external_senders_effective: ExternalSenders | None = Field(
         default=None,
         description=_EXTERNAL_EFFECTIVE + " To a namespace admin; absent otherwise.",
+    )
+    external_senders: ExternalSenders | None = Field(default=None, description=_EXTERNAL_STORED)
+    sender_exclusions: list[str] | None = Field(default=None, description=_EXCLUSIONS_STORED)
+    automated_senders: AutomatedSenders | None = Field(default=None, description=_AUTOMATED_STORED)
+    attachment_names: AttachmentNames | None = Field(
+        default=None, description=_ATTACHMENT_NAMES_STORED
     )
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,

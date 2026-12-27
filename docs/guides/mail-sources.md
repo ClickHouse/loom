@@ -216,7 +216,15 @@ otherwise answered, in this order, and writes nothing:
 | `access_mismatch`         | The list names a group, a domain or anyone, or its addresses hash otherwise than the report                            |
 
 The first two are answered as the list is read, before the thread's record is; the member
-check runs once its mailbox is admitted.
+check runs once its mailbox is admitted. While the server cannot read which release the
+live processes run, which decides whether the check applies, a put answers 503
+`BACKEND_UNAVAILABLE` (`fleet_unread`, `retry_after_s` 5) and writes nothing, rather than
+write a thread unchecked.
+
+A mapped worker reads the members through its mapping's `members_path`. A table or push
+profile reads neither a mailbox's evidence nor its members, so each of its mailboxes stays
+`mailbox_pending` and none of its threads is stored, whatever its `access`
+([Evidence from the worker](#evidence-from-the-worker)).
 
 Nothing is truncated. When a delegate is removed upstream, the next pass reports the new
 list and sends each changed thread with it; a thread checked against the report before the
@@ -238,6 +246,10 @@ a call that sends one answers 503 `OVERLOADED` (`rollout_incomplete`).
 | `automated_senders` | `include`, `exclude`                | `exclude` | Auto-replies, delivery reports, mail from a no-reply address and bulk mail nobody answered  |
 | `attachment_names`  | `on`, `off`                         | `on`      | List attachment names and sizes in each message's turn; content is never read.              |
 
+`knowledge.source.list` and `knowledge.source.inspect` answer the four fields as stored to
+a namespace admin, so an update that adds or removes one exclusion sends the list it read
+with that change.
+
 A change to a sender field, or to terms that stop allowing outside bodies, reaches a
 stored thread when the thread is next written; nothing sends every thread again. A
 mirrored source's worker sends each thread again when it reads the thread's list again,
@@ -256,8 +268,8 @@ declared contract, no outside body is stored. The org's verified domains
 deployment that runs no cell router, which verifies no domain, reads every sender as
 outside: there `include` keeps no outside body unless the terms allow it, and `exclude`
 leaves every message out. While a router does not answer for the domains, a put of a
-thread answers 503 `BACKEND_UNAVAILABLE` and writes nothing, and the worker sends the
-thread again.
+thread answers 503 `BACKEND_UNAVAILABLE` (`mail_domains_unread`, `retry_after_s` 30, the
+time the failure is kept) and writes nothing, and the worker sends the thread again.
 An exclusion and a verified domain match a sender's domain in either spelling, its
 Unicode form or its IDNA A-label (`xn--`), with no trailing dot, and an exclusion that
 names no such domain is refused 422 `BAD_CONFIG` (`sender_exclusions`).
@@ -303,7 +315,8 @@ terms in force allow outside senders' bodies: "Outside senders' bodies are not s
 the provider's terms" when the spec says `outside_bodies: deny`, "Outside senders' bodies
 are not stored (your limit)" when the admin's terms deny what the spec allows, and a
 sentence that the spec does not say the provider's terms allow them when it states
-neither.
+neither. Before then, the "(your limit)" sentence follows when the admin's terms say
+`outside_bodies: deny`.
 
 ## Attestations and the acknowledgement
 

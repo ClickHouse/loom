@@ -26413,9 +26413,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      contract's terms, fields N-1's closed commit and contract models refuse; below it N's
      worker sends neither. N holds a mirrored thread's put to its mailbox's member report
      and answers `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past
-     the gate, since below it no worker reports members; a worker that does not know those
-     statuses fails its turn on them, and it sends no member list, so none of a mirrored
-     mail source's threads could be written from it anyway. The card fields
+     the gate, since below it no worker reports members, and refuses such a put 503
+     `fleet_unread` while it cannot read the live processes rather than skip the check; a
+     worker that does not know those statuses fails its turn on them, and it sends no
+     member list, so none of a mirrored mail source's threads could be written from it
+     anyway. The card fields
      `external_senders`, `sender_exclusions`, `automated_senders` and `attachment_names`,
      and terms that state `outside_bodies`, are taken on `knowledge.source.worker_assign`,
      its preview and `knowledge.source.update` only past the gate (503 `OVERLOADED`,
@@ -26431,9 +26433,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      bound its copies, purging each copy past its expire age with no fetch, and N writes a
      put of such a copy past its re-derive age anew; N-1's leg skips worker-fed sources and
      N-1 answers such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and
-     written again by the worker's next put. The answer fields `mail_terms_line` and
-     `external_senders_effective`, the commit counts and a thread part's
-     `omitted_bodies`, `external_left_out` and `excluded_left_out` are additive. A rollback
+     written again by the worker's next put. The answer fields `mail_terms_line`,
+     `external_senders_effective` and, on list and inspect, the stored sender fields, the
+     commit counts and a thread part's `omitted_bodies`, `external_left_out` and
+     `excluded_left_out` are additive. A rollback
      leaves the sender fields and `outside_bodies` stored, which N-1 ignores and drops at
      its next write of the card, and the member reports in the sync state, which N-1's
      commit keeps or replaces; N-1 then stores outside bodies again and stops sweeping

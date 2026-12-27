@@ -91,6 +91,7 @@ from server.knowledge.app import (
     marks_read,
     pg_serving,
     source_publication,
+    source_windows,
     synced_from,
 )
 from server.knowledge.app.code_readers import readable_repo, repo_display_names
@@ -129,6 +130,7 @@ from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
+from server.knowledge.store import sources as source_store
 from server.memory.app import labels as write_labels
 from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
@@ -221,9 +223,6 @@ async def rolling_window(
     (`rolling.may_be_rolling`); a failed read raises."""
     if not rolling.may_be_rolling(metadata):
         return None
-    from server.knowledge.app import source_windows
-    from server.knowledge.store import sources as source_store
-
     name = str(metadata.get("source_name") or "")
     src = await source_store.get_source(org, namespace, name) if name else None
     own = (await source_windows.windows([src]))[src.source_id] if src is not None else None

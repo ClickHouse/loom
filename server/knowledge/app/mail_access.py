@@ -62,9 +62,15 @@ TOO_LARGE: Final = "acl_too_large"
 DOMAINS_CACHE_S: Final = 300.0
 # not a setting: how long a process refuses an org's puts once the router did not answer
 # for its domains, so a router that does not answer is not asked again by every put
-DOMAINS_RETRY_S: Final = 30.0
+DOMAINS_RETRY_S: Final = 30
 DOMAINS_UNREAD: Final = (
     "the org's verified mail domains could not be read; send the thread again later"
+)
+# not a setting: the wait a put refused while the live processes cannot be read asks for
+FLEET_RETRY_S: Final = 5
+FLEET_UNREAD: Final = (
+    "the Loom servers' versions could not be read, so the thread's list could not be "
+    "checked; send the thread again later"
 )
 # An org's verified domains, None while its router did not answer.
 _domains: TtlCache[str, frozenset[str] | None] = TtlCache(
@@ -72,10 +78,26 @@ _domains: TtlCache[str, frozenset[str] | None] = TtlCache(
 )
 
 
-async def mail_terms_open() -> bool:
+async def mail_terms_state() -> bool | None:
     """Whether every live process runs `MAIL_TERMS_MIGRATION`, read at most once per
-    `instances.FLEET_CACHE_S` per process; False on a read error."""
-    return await instances.fleet_at_cached(MAIL_TERMS_MIGRATION)
+    `instances.FLEET_CACHE_S` per process; None while the processes cannot be read."""
+    return await instances.fleet_state_cached(MAIL_TERMS_MIGRATION)
+
+
+async def mail_terms_open() -> bool:
+    """`mail_terms_state`, False while the processes cannot be read: what the claim's
+    `mail_terms` word and `acl_too_large`, a status only a worker past the gate knows,
+    wait for."""
+    return await mail_terms_state() is True
+
+
+def fleet_unread() -> BackendUnavailableError:
+    """503 `fleet_unread` for a thread whose list the member check would hold to its
+    mailbox's report, refused while the live processes cannot be read rather than written
+    unchecked; nothing is written and the worker sends it again."""
+    return BackendUnavailableError(
+        FLEET_UNREAD, reason="fleet_unread", retry_after_s=FLEET_RETRY_S, retryable=True
+    )
 
 
 def members_sha256(emails: Iterable[str]) -> str:
@@ -93,9 +115,11 @@ def _report(entries: Mapping[str, Mapping[str, Any]], mailbox: str) -> str:
     return sha if entry.get("complete") is True and isinstance(sha, str) else ""
 
 
-def _names_more(access: AccessList) -> bool:
-    """Whether a list names anything but addresses: a group, a domain, an owner, anyone."""
-    return bool(access.groups or access.domains or access.owner or access.anyone or access.unread)
+def _matches(access: AccessList, reported: str) -> bool:
+    """Whether a list names addresses alone (no group, domain, owner or anyone) and they
+    hash to `reported`, a mailbox's members hash."""
+    more = access.groups or access.domains or access.owner or access.anyone or access.unread
+    return not more and members_sha256(access.emails) == reported
 
 
 def check_access(entries: Mapping[str, Mapping[str, Any]], mailbox: str, access: AccessList) -> str:
@@ -109,9 +133,7 @@ def check_access(entries: Mapping[str, Mapping[str, Any]], mailbox: str, access:
     reported = _report(entries, mailbox)
     if not reported:
         return MEMBERS_UNKNOWN
-    if _names_more(access) or members_sha256(access.emails) != reported:
-        return MISMATCH
-    return ""
+    return "" if _matches(access, reported) else MISMATCH
 
 
 async def list_for(
@@ -129,9 +151,7 @@ async def list_for(
     if raw is None:
         return None
     access = access_list.from_json(raw)
-    if _names_more(access) or members_sha256(access.emails) != reported:
-        return None
-    return access
+    return access if _matches(access, reported) else None
 
 
 def terms_answer(config: MailConfig, declared: Terms | None, admin: Terms | None) -> dict[str, Any]:
@@ -150,10 +170,10 @@ async def inside_domains(org: str) -> frozenset[str]:
     """The mail domains `org` verified, each in its normal form (`mail_domains.normalized`,
     as a sender's domain is read), kept `DOMAINS_CACHE_S` per process from before the read;
     an empty set on a deployment with no cell router, which verifies no domain. When the
-    router does not answer, 503 (`DOMAINS_UNREAD`), with no new read for
-    `DOMAINS_RETRY_S`: a thread composed as if every sender were outside would leave out
-    what the source keeps of its inside senders, so nothing is written and the worker
-    sends the thread again."""
+    router does not answer, 503 `mail_domains_unread`, and so for `DOMAINS_RETRY_S` with
+    no new read, which its `retry_after_s` asks the worker to wait: a thread composed as
+    if every sender were outside would leave out what the source keeps of its inside
+    senders, so nothing is written and the worker sends the thread again."""
     if not identity_index.on():
         return frozenset()
     found = _domains.get(org, MISS)
@@ -164,12 +184,18 @@ async def inside_domains(org: str) -> frozenset[str]:
         except Exception as e:  # re-raised: an unread domain list refuses the put
             log.info("mail sender rules: verified domains unread: %s", type(e).__name__)
             _domains.put(org, None, ttl_s=DOMAINS_RETRY_S)
-            raise BackendUnavailableError(DOMAINS_UNREAD) from e
+            raise _domains_unread() from e
         found = frozenset(mail_domains.normalized(r.get("domain")) for r in rows) - {""}
         _domains.put(org, found, started=started)
     if found is None:
-        raise BackendUnavailableError(DOMAINS_UNREAD)
+        raise _domains_unread()
     return found
+
+
+def _domains_unread() -> BackendUnavailableError:
+    return BackendUnavailableError(
+        DOMAINS_UNREAD, reason="mail_domains_unread", retry_after_s=DOMAINS_RETRY_S, retryable=True
+    )
 
 
 async def sender_rules(org: str, config: MailConfig, terms: Terms) -> SenderRules:
@@ -189,13 +215,16 @@ async def sender_rules(org: str, config: MailConfig, terms: Terms) -> SenderRule
 __all__ = [
     "DOMAINS_UNREAD",
     "FEATURE",
+    "FLEET_UNREAD",
     "MEMBERS_UNKNOWN",
     "MISMATCH",
     "TOO_LARGE",
     "check_access",
+    "fleet_unread",
     "inside_domains",
     "list_for",
     "mail_terms_open",
+    "mail_terms_state",
     "members_sha256",
     "sender_rules",
     "terms_answer",

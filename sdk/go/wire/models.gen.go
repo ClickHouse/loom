@@ -15067,6 +15067,10 @@ type KnowledgeSourceEntry struct {
 	Mailboxes                Optional[[]KnowledgeSourceMailbox]     `json:"mailboxes,omitempty"`
 	MailTermsLine            Optional[string]                       `json:"mail_terms_line,omitempty"`
 	ExternalSendersEffective Optional[string]                       `json:"external_senders_effective,omitempty"`
+	ExternalSenders          Optional[string]                       `json:"external_senders,omitempty"`
+	SenderExclusions         Optional[[]string]                     `json:"sender_exclusions,omitempty"`
+	AutomatedSenders         Optional[string]                       `json:"automated_senders,omitempty"`
+	AttachmentNames          Optional[string]                       `json:"attachment_names,omitempty"`
 	Rate                     Optional[KnowledgeSourceRate]          `json:"rate,omitempty"`
 	Progress                 Optional[KnowledgeSourceProgress]      `json:"progress,omitempty"`
 	LastGoodPass             *[]KnowledgeSourcePass                 `json:"last_good_pass,omitempty"`

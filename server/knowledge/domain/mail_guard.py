@@ -588,13 +588,17 @@ def terms_line(declared: Terms | None, admin: Terms | None) -> str:
     before the worker's first done commit, and under another digest), tightened by
     `admin`, the card's terms or a preview's. A limit is named the provider's only when
     the declared terms set it. Once declared terms exist, a second sentence says when
-    outside senders' bodies are not stored, and why."""
+    outside senders' bodies are not stored, and why; before then, only when the admin's
+    terms deny them, as nothing else is known of them."""
     if declared is None:
         if admin is not None and admin.storage == "bounded":
-            return TERMS_ADMIN_ONLY.format(days=admin.bounded_days)
-        if admin is not None and admin.storage == "forbidden":
-            return TERMS_ADMIN_NONE_ONLY
-        return TERMS_UNKNOWN
+            line = TERMS_ADMIN_ONLY.format(days=admin.bounded_days)
+        elif admin is not None and admin.storage == "forbidden":
+            line = TERMS_ADMIN_NONE_ONLY
+        else:
+            line = TERMS_UNKNOWN
+        denied = admin is not None and admin.outside_bodies == "deny"
+        return f"{line}. {OUTSIDE_ADMIN}" if denied else line
     effective = tighter_terms(declared, admin)
     ceiling = terms_ceiling(effective)
     if ceiling.name == "rolling":

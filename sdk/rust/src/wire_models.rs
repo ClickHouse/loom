@@ -81951,6 +81951,35 @@ pub enum KnowledgeSourceInspectOutputExternalSendersEffective {
     Exclude,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputExternalSenders {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "omit_bodies")]
+    OmitBodies,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputAutomatedSenders {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputAttachmentNames {
+    #[serde(rename = "on")]
+    On,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceInspectOutputKnowledgeSourceRateBudget {
@@ -83171,6 +83200,14 @@ pub struct KnowledgeSourceInspectOutput {
     pub mail_terms_line: Option<String>,
     #[serde(default = "default_knowledge_source_inspect_output_external_senders_effective")]
     pub external_senders_effective: Option<KnowledgeSourceInspectOutputExternalSendersEffective>,
+    #[serde(default = "default_knowledge_source_inspect_output_external_senders")]
+    pub external_senders: Option<KnowledgeSourceInspectOutputExternalSenders>,
+    #[serde(default = "default_knowledge_source_inspect_output_sender_exclusions")]
+    pub sender_exclusions: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_automated_senders")]
+    pub automated_senders: Option<KnowledgeSourceInspectOutputAutomatedSenders>,
+    #[serde(default = "default_knowledge_source_inspect_output_attachment_names")]
+    pub attachment_names: Option<KnowledgeSourceInspectOutputAttachmentNames>,
     #[serde(default = "default_knowledge_source_inspect_output_rate_budget")]
     pub rate_budget: Option<KnowledgeSourceInspectOutputKnowledgeSourceRateBudget>,
     #[serde(default = "default_knowledge_source_inspect_output_rate")]
@@ -83363,6 +83400,35 @@ pub enum KnowledgeSourceEntryExternalSendersEffective {
     OmitBodies,
     #[serde(rename = "exclude")]
     Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceEntryExternalSenders {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "omit_bodies")]
+    OmitBodies,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceEntryAutomatedSenders {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "exclude")]
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceEntryAttachmentNames {
+    #[serde(rename = "on")]
+    On,
+    #[serde(rename = "off")]
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83583,6 +83649,14 @@ pub struct KnowledgeSourceEntry {
     pub mail_terms_line: Option<String>,
     #[serde(default = "default_knowledge_source_entry_external_senders_effective")]
     pub external_senders_effective: Option<KnowledgeSourceEntryExternalSendersEffective>,
+    #[serde(default = "default_knowledge_source_entry_external_senders")]
+    pub external_senders: Option<KnowledgeSourceEntryExternalSenders>,
+    #[serde(default = "default_knowledge_source_entry_sender_exclusions")]
+    pub sender_exclusions: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_entry_automated_senders")]
+    pub automated_senders: Option<KnowledgeSourceEntryAutomatedSenders>,
+    #[serde(default = "default_knowledge_source_entry_attachment_names")]
+    pub attachment_names: Option<KnowledgeSourceEntryAttachmentNames>,
     #[serde(default = "default_knowledge_source_entry_rate")]
     pub rate: Option<KnowledgeSourceRate>,
     #[serde(default = "default_knowledge_source_entry_progress")]

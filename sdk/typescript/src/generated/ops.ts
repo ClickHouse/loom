@@ -16240,6 +16240,14 @@ export interface KnowledgeSourceInspectOutput {
   mail_terms_line?: string | null;
   /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outs */
   external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `external_senders`. As stored, to a namespace admin; absent otherwise. */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `sender_exclusions`, in the order set, which an update replaces whole; send this list with an entry added or removed to change one. As sto */
+  sender_exclusions?: string[] | null;
+  /** Of a mail source: its `automated_senders`. As stored, to a namespace admin; absent otherwise. */
+  automated_senders?: "include" | "exclude" | null;
+  /** Of a mail source: its `attachment_names`. As stored, to a namespace admin; absent otherwise. */
+  attachment_names?: "on" | "off" | null;
   /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin  */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
@@ -16407,6 +16415,14 @@ export interface KnowledgeSourceEntry {
   mail_terms_line?: string | null;
   /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outs */
   external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `external_senders`. As stored, to a namespace admin; absent otherwise. */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `sender_exclusions`, in the order set, which an update replaces whole; send this list with an entry added or removed to change one. As sto */
+  sender_exclusions?: string[] | null;
+  /** Of a mail source: its `automated_senders`. As stored, to a namespace admin; absent otherwise. */
+  automated_senders?: "include" | "exclude" | null;
+  /** Of a mail source: its `attachment_names`. As stored, to a namespace admin; absent otherwise. */
+  attachment_names?: "on" | "off" | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */

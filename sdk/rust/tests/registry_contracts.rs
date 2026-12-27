@@ -7844,6 +7844,26 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:external_senders_effective"
     );
     assert_eq!(
+        encoded["external_senders"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:external_senders"
+    );
+    assert_eq!(
+        encoded["sender_exclusions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:sender_exclusions"
+    );
+    assert_eq!(
+        encoded["automated_senders"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:automated_senders"
+    );
+    assert_eq!(
+        encoded["attachment_names"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:attachment_names"
+    );
+    assert_eq!(
         encoded["rate_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:rate_budget"

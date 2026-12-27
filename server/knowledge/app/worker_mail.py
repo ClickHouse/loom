@@ -104,10 +104,12 @@ async def thread_of(
     loop under the source's sender rules once `gate` admits its mailbox and the list
     `access` it carries; else the answer, before anything of it is composed:
     `invalid_format` naming the first field the format refuses, `mailbox_refused` with
-    the rule, or the member check's status (`mailbox_members_unknown`, `access_missing`,
-    `access_mismatch`), then `too_large` for a thread of more than
-    `email_thread.MAX_PARTS` parts, none of which is composed. 503 when the org's verified
-    domains cannot be read (`mail_access.inside_domains`)."""
+    the rule, or the member check's status (`mailbox_members_unknown`, `access_mismatch`),
+    then `too_large` for a thread of more than `email_thread.MAX_PARTS` parts, none of
+    which is composed. A put with no list was answered `access_missing` as its list was
+    read (`source_worker_turns.upload_home`). 503 when the org's verified domains, or the
+    live processes the member check waits for, cannot be read
+    (`mail_access.inside_domains`, `mail_access.fleet_unread`)."""
     try:
         record = await asyncio.to_thread(email_thread.parse, text)
     except RecordInvalid as e:

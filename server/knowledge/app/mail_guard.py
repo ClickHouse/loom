@@ -488,8 +488,15 @@ class ThreadGate:
         status (`mail_access.check_access`). A source every reader of its namespace reads
         holds its puts to no list. A mirrored source's put is held to its mailbox's report
         once every live process runs `MAIL_TERMS_MIGRATION`: before that no worker reports
-        a mailbox's members, and the put is held to its list as any upload is."""
-        if self._src.access != MIRRORED_ACCESS or not await mail_access.mail_terms_open():
+        a mailbox's members, and the put is held to its list as any upload is. While the
+        live processes cannot be read, 503 (`mail_access.fleet_unread`): the check is
+        never skipped on a read that failed."""
+        if self._src.access != MIRRORED_ACCESS:
+            return ""
+        gate = await mail_access.mail_terms_state()
+        if gate is None:
+            raise mail_access.fleet_unread()
+        if not gate:
             return ""
         # A mirrored source's put with no list was answered `access_missing` as its list
         # was read (`source_worker_turns.put_home`, `upload_home`).

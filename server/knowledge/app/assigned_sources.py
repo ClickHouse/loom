@@ -693,16 +693,18 @@ def _wide_mail_hash(
     )
 
 
-async def _require_confirmed(plan: _Plan, sent: str, mail: Mapping[str, Any]) -> None:
+async def _require_confirmed(plan: _Plan, preview_sha256: str, mail: Mapping[str, Any]) -> None:
     """Refuse a widening sent without the `preview_sha256` of its preview, or with one
     that no longer matches what the switch does now. A new mail source every reader of
     the namespace reads is a widening too: its threads are otherwise read per thread, and
     its hash binds the call's mail fields `mail`."""
     if plan.wide_mail:
         row = plan.row
-        grants = await direct_roles.namespace_grants(row.org, row.namespace) if sent else []
+        grants = (
+            await direct_roles.namespace_grants(row.org, row.namespace) if preview_sha256 else []
+        )
         widening.require_preview(
-            sent,
+            preview_sha256,
             _wide_mail_hash(row, mail, grants),
             needs="a mail source every reader of the namespace reads needs the "
             "preview_sha256 of knowledge.source.worker_assign_preview",
@@ -713,9 +715,9 @@ async def _require_confirmed(plan: _Plan, sent: str, mail: Mapping[str, Any]) ->
         return
     held = switch.held
     # A confirm sent without the hash is refused before anything is read.
-    grants = await direct_roles.namespace_grants(held.org, held.namespace) if sent else []
+    grants = await direct_roles.namespace_grants(held.org, held.namespace) if preview_sha256 else []
     widening.require_preview(
-        sent,
+        preview_sha256,
         _hash_of(held, plan.row, grants),
         needs="widening a source to every reader of the namespace needs the preview_sha256 "
         "of knowledge.source.worker_assign_preview for the switch",

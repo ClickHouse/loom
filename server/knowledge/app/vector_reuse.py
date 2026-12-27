@@ -110,18 +110,17 @@ async def embed_reusing(
     namespace's other mirrored sources keep of those items are read with `source_uris`,
     and outside one nothing more is. Then at most `PROBE_MAX` digests still missing are
     read namespace-wide, in a namespace small enough for that read, and more are embedded
-    without it. `reuse=False` embeds every input (a writer that must re-derive), and a
-    sequence says it of each input: one that takes no stored vector is embedded, with every
-    input of the same text. Identical inputs are embedded once. The embedder's errors
-    propagate; its answer ends a hold of it (`dependency_holds.answered`)."""
+    without it. `reuse` says whether a stored vector may stand for an input, of every
+    input at once (False for a writer that must re-derive) or of each in turn: an input it
+    is False for is embedded, with every input of the same text. Identical inputs are
+    embedded once. The embedder's errors propagate; its answer ends a hold of it
+    (`dependency_holds.answered`)."""
     if not texts:
         return Embedded([], 0, 0)
     digests = [embed_input_digest(t) for t in texts]
-    if isinstance(reuse, bool):
-        reusable = digests if reuse else []
-    else:
-        anew = {d for d, r in zip(digests, reuse, strict=True) if not r}
-        reusable = [d for d in digests if d not in anew]
+    each = [reuse] * len(digests) if isinstance(reuse, bool) else reuse
+    anew = {d for d, r in zip(digests, each, strict=True) if not r}
+    reusable = [d for d in digests if d not in anew]
     stored = (
         await _lookup(org, namespace, embedder, reusable, source_uris, copies_of, path)
         if reusable

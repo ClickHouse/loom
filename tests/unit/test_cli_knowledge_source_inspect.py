@@ -1447,10 +1447,12 @@ def test_inspect_prints_a_mail_sources_terms_line_unchanged(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `inspect` words a mail source's terms itself, or leaves out the line the
-    entry answered."""
+    entry answered or the sender exclusions it stores, which an update replaces whole."""
     line = (
         "Copies kept 7 days under the provider's terms; mined decisions purge with them. "
         "Outside senders' bodies are not stored under the provider's terms"
     )
-    shown = _shown(monkeypatch, capsys, _assigned(mail_terms_line=line))
+    answer = _assigned(mail_terms_line=line, sender_exclusions=["@example.org", "ben@example.com"])
+    shown = _shown(monkeypatch, capsys, answer)
     assert f"mail_terms_line: {line}" in shown
+    assert "sender_exclusions: @example.org, ben@example.com" in shown

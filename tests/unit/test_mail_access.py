@@ -19,7 +19,11 @@ from server.core import instances, ttl_cache
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.knowledge.api.models_contract import TermsInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCommitInput
-from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignPreviewInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceEntry,
+    KnowledgeSourceInspectOutput,
+    KnowledgeSourceWorkerAssignPreviewInput,
+)
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import conformance, mail_access, mail_guard, source_windows
 from server.knowledge.app import sources as source_ops
@@ -124,7 +128,7 @@ async def test_a_source_every_reader_reads_holds_no_list_to_a_report(
 ) -> None:
     """Fails when a thread of a source every reader of its namespace reads, which carries
     no list, is held to a member report it never has."""
-    monkeypatch.setattr(mail_access, "mail_terms_open", lambda: _answer(True))
+    monkeypatch.setattr(mail_access, "mail_terms_state", lambda: _answer(True))
     src = cast(Any, SimpleNamespace(access=NAMESPACE_ACCESS))
     gate = mail_guard.ThreadGate(src, {}, lambda: _answer(Terms("allowed")))
     assert await gate.access_status(HELP, None) == ""
@@ -409,6 +413,40 @@ def test_a_thread_put_while_its_orgs_domains_are_unread_leaves_its_copy_as_store
     assert library.writes == writes
 
 
+def test_a_put_and_a_batch_entry_while_the_orgs_domains_are_unread_wait_out_the_failure(
+    world: ops._World, lane: ops._Library, heads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread refused because the router did not answer for the org's
+    verified domains does not name that cause, or asks for a shorter wait than the process
+    keeps the failure, so the worker's resend is refused again: a put answers 503, a
+    batch entry `failed` with the same code, reason and wait."""
+    world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    asked: list[str] = []
+
+    async def domains(org: str) -> list[dict[str, Any]]:
+        asked.append(org)
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(mail_access.identity_index, "on", lambda: True)
+    monkeypatch.setattr(mail_access.identity_index, "domains", domains)
+    claim = _admitted(world, HELP)
+    with pytest.raises(BackendUnavailableError) as refused:
+        ops._put(claim, _thread())
+    wait = mail_access.DOMAINS_RETRY_S
+    assert (refused.value.extra["reason"], refused.value.extra["retry_after_s"]) == (
+        "mail_domains_unread",
+        wait,
+    )
+    answer = _batch(claim, _thread(document_id="conv-3"))
+    assert [(r.status, r.error_code, r.reason, r.retry_after_s) for r in answer.results] == [
+        ("failed", BackendUnavailableError.code, "mail_domains_unread", wait)
+    ]
+    assert asked == [ops.ORG]  # the batch met the failure the put left
+    assert not lane.docs
+
+
 # ---- the terms' outside_bodies ----
 
 
@@ -488,6 +526,18 @@ def test_terms_that_bound_copies_make_a_worker_fed_source_roll(world: ops._World
             Terms("bounded", 7),
             "At most 7 days (your limit); the provider's terms are known after the worker's "
             "first pass",
+        ),
+        (
+            None,
+            Terms("allowed", outside_bodies="deny"),
+            "Terms: known after the worker's first pass. Outside senders' bodies are not "
+            "stored (your limit)",
+        ),
+        (
+            None,
+            Terms("bounded", 7, outside_bodies="deny"),
+            "At most 7 days (your limit); the provider's terms are known after the worker's "
+            "first pass. Outside senders' bodies are not stored (your limit)",
         ),
         (
             Terms("bounded", 7, outside_bodies="allow"),
@@ -606,20 +656,26 @@ async def test_a_deployment_with_no_mirrored_source_refuses_a_mail_source_sent_w
     assert registry.written == []
 
 
-async def test_the_entry_carries_the_terms_line_to_an_admin(
+async def test_the_entry_carries_the_terms_line_and_the_stored_sender_fields_to_an_admin(
     world: ops._World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when list or inspect leaves out the Terms line, or the sender fields as the
+    card stores them: an update's `sender_exclusions` replaces the whole list, so an admin
+    reads it before adding one."""
     src = world.assign()
-    _Mail(monkeypatch, HELP)
+    box = _Mail(monkeypatch, HELP)
+    box.mail = MailConfig(
+        rules.SHAPE, (HELP,), sender_exclusions=("@vendor.example", B), attachment_names="off"
+    ).as_json()
 
     class _Admin:
         async def admin(self, _src: Any) -> bool:
             return True
 
-    entry = SimpleNamespace(mailboxes=None, mail_terms_line=None, external_senders_effective=None)
+    entry = KnowledgeSourceEntry.model_construct()
     await source_ops._fill_mailboxes(
         [src],
-        [entry],  # type: ignore[list-item]
+        [entry],
         {},
         _Admin(),  # type: ignore[arg-type]
         {},
@@ -627,6 +683,14 @@ async def test_the_entry_carries_the_terms_line_to_an_admin(
     )
     assert entry.mail_terms_line == "Terms: known after the worker's first pass"
     assert entry.external_senders_effective == "omit_bodies"
+    stored = {
+        "external_senders": "include",
+        "sender_exclusions": ["@vendor.example", B],
+        "automated_senders": "exclude",
+        "attachment_names": "off",
+    }
+    assert {f: getattr(entry, f) for f in stored} == stored
+    assert set(stored) <= set(KnowledgeSourceInspectOutput.model_fields)
 
 
 # ---- the gate ----
@@ -826,6 +890,69 @@ def test_an_incomplete_listing_writes_no_thread(
     answer = ops._put(claim, _thread(access=_access(world, A, B)))
     assert answer.status == "mailbox_members_unknown"
     assert not [u for u in library.docs if src.source_id in u]
+
+
+def test_a_mirrored_source_whose_worker_reports_no_evidence_stores_no_thread(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    heads: None,
+    maps: Any,
+    inside: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread of a mail source whose worker reads neither a mailbox's
+    evidence nor its members, as a table or push profile does, is stored, or answered a
+    member status: its mailbox stays pending at every pass, whatever its access."""
+    src = world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = ops._claim().claim
+    for _ in range(2):
+        answer = ops._put(claim, _thread(access=_access(world, A, B)))
+        assert (answer.status, answer.reason) == ("mailbox_refused", "mailbox_pending")
+        ops._done(claim)  # no evidence and no member report
+        world.now += timedelta(days=1)
+        claim = ops._claim().claim
+    assert not [u for u in library.docs if src.source_id in u]
+
+
+def test_a_mirrored_thread_put_while_the_fleet_is_unread_is_refused_never_written_unchecked(
+    world: ops._World,
+    lane: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    heads: None,
+    maps: Any,
+    inside: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a mirrored source's thread is written without the member check while
+    the live processes cannot be read, which decides whether the check applies: a list
+    the report does not name would be stored, and its readers read the thread."""
+    world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _reported(world, A, B)
+    fleet_state = instances.fleet_state
+
+    async def unread(ch: Any, migration: int) -> bool | None:
+        return None if migration == rules.MAIL_TERMS_MIGRATION else await fleet_state(ch, migration)
+
+    monkeypatch.setattr(instances, "fleet_state", unread)
+    instances._fleet.clear()
+    with pytest.raises(BackendUnavailableError) as refused:
+        ops._put(claim, _thread(access=_access(world, A)))
+    assert (refused.value.extra["reason"], refused.value.extra["retry_after_s"]) == (
+        "fleet_unread",
+        mail_access.FLEET_RETRY_S,
+    )
+    answer = _batch(claim, _thread(document_id="conv-3", access=_access(world, A)))
+    assert [(r.status, r.error_code, r.reason) for r in answer.results] == [
+        ("failed", BackendUnavailableError.code, "fleet_unread")
+    ]
+    assert not lane.docs
 
 
 def test_a_list_past_the_cap_answers_acl_too_large(
