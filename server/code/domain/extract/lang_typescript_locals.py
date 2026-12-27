@@ -4,27 +4,57 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
-from server.code.domain.extract.lang_typescript_nodes import _comment_above, _signature, _unwrap
-from server.code.domain.extract.treesitter import Symbol, node_text
+from server.code.domain.extract.lang_typescript_nodes import (
+    _comment_above,
+    _key_text,
+    _signature,
+    _unwrap,
+)
+from server.code.domain.extract.treesitter import Symbol, node_text, symbol_id
 
 _DECLARATIONS = {"function_declaration", "generator_function_declaration"}
 # Bound repeated scope prefixes even in generated files with deeply nested bodies.
 _MAX_LOCAL_DEPTH = 16
 
 
-def _returned_methods(statement: Any) -> Iterator[Any]:
+@dataclass(frozen=True)
+class _LocalFunction(Symbol):
+    @property
+    def id(self) -> str:
+        # A sibling script can share the module and declare a public method at this address.
+        return symbol_id(f"local_function\0{self.path}\0{self.qualified_name}", self.signature)
+
+
+def _returned_methods(statement: Any, source: bytes) -> Iterator[tuple[str, Any]]:
     """Keep the method in the address of a helper inside a returned object."""
     value = next((n for n in statement.named_children if n.type != "comment"), None)
     obj = _unwrap(value)
     if obj is None or obj.type != "object":
         return
+    counts: Counter[str] = Counter()
+    methods = []
     for member in obj.named_children:
         if member.type == "method_definition":
             name = member.child_by_field_name("name")
             if name is not None and name.type == "property_identifier":
-                yield member
+                methods.append((node_text(name, source), member))
+        elif member.type == "pair":
+            name = member.child_by_field_name("key")
+        elif member.type == "shorthand_property_identifier":
+            name = member
+        else:
+            continue
+        if (
+            name is not None
+            and name.type == "computed_property_name"
+            and name.named_child_count == 1
+        ):
+            name = _unwrap(name.named_child(0))
+        counts[_key_text(name, source).strip("`")] += 1
+    yield from ((key, method) for key, method in methods if counts[key] == 1)
 
 
 def _children(node: Any, source: bytes) -> Iterator[tuple[str, Any]]:
@@ -37,8 +67,7 @@ def _children(node: Any, source: bytes) -> Iterator[tuple[str, Any]]:
             if name is not None:
                 yield node_text(name, source), child
         elif child.type == "return_statement":
-            for method in _returned_methods(child):
-                yield node_text(method.child_by_field_name("name"), source), method
+            yield from _returned_methods(child, source)
 
 
 def local_functions(
@@ -65,7 +94,7 @@ def local_functions(
                 continue
             pending.append((qualified, child, depth + 1))
             if child.type in _DECLARATIONS:
-                yield Symbol(
+                yield _LocalFunction(
                     qualified_name=qualified,
                     name="::".join(qualified.rsplit("::", 2)[-2:]),
                     kind="local_function",

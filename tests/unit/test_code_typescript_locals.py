@@ -6,10 +6,14 @@ from dataclasses import replace
 
 import pytest
 
+from server.code.app.index.pr_overlay import _sent_definition, symbols_named
+from server.code.app.symbol.sent import _is_named
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 from server.code.domain.extract.lang_typescript import parse_typescript
+from server.code.domain.extract.lang_typescript_refs import reference_edges, reference_sites
 from server.code.domain.extract.name_scope import gate_name_table
+from server.code.domain.extract.overlay_sites import sites_of
 from server.code.domain.extract.ts_call_sites import script_calls
 from server.code.store.index import CodeRepo
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl, view
@@ -75,6 +79,68 @@ def test_local_declarations_do_not_add_chunks_or_capture_unrelated_calls() -> No
 )
 def test_unaddressable_or_ambiguous_owners_do_not_publish_a_local(source: bytes) -> None:
     assert not [s for s in parse_typescript("lib.ts", source).symbols if s.kind == "local_function"]
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        b' "run"() {}',
+        b'["run"]() {}',
+        b"run: function() {}",
+        b"run: 5",
+        b"run",
+    ],
+)
+def test_a_shadowed_method_cannot_supply_a_helper(second: bytes) -> None:
+    source = b"function f(){ return { run(){ function h(){} }, " + second + b" } }"
+    assert not [s for s in parse_typescript("lib.js", source).symbols if s.kind == "local_function"]
+
+
+def test_lexical_identity_survives_a_public_method_in_another_script() -> None:
+    script = b"export function Factory() { function read() { return 1 } }"
+    impl = parse_typescript("src/app.js", script)
+    (helper,) = symbols_named(impl.symbols, "Factory::read")
+    methods = parse_typescript("src/app.ts", b"export class Factory { read() {} }")
+    (method,) = symbols_named(methods.symbols, "read")
+    other = parse_typescript("src/app.tsx", script)
+    (second,) = symbols_named(other.symbols, "Factory.read")
+    assert helper.qualified_name == method.qualified_name == second.qualified_name
+    assert len({helper.id, method.id, second.id}) == 3
+    assert _sent_definition(helper).symbol_id == helper.id
+    assert symbols_named(impl.symbols, "read") == []
+    assert symbols_named(impl.symbols, "Factory.read") == [helper]
+
+
+def test_sent_text_requires_the_same_explicit_parent_as_indexed_source() -> None:
+    pf = parse_typescript("src/lib.ts", _FACTORY)
+    assert not symbols_named(pf.symbols, "readFrame")
+    (helper,) = symbols_named(pf.symbols, "factory.readFrame")
+    assert helper.qualified_name == "src.lib::factory::readFrame"
+    record = {"kind": helper.kind, "qualified_name": helper.qualified_name, "name": helper.name}
+    assert not _is_named(record, "readFrame")
+    assert _is_named(record, "factory.readFrame")
+
+
+def test_type_and_jsx_references_keep_their_function_chunk_as_owner() -> None:
+    pf = parse_typescript(
+        "src/app.tsx",
+        b"""type Frame = number
+function Button() { return null }
+function factory(){
+  function readFrame(value: Frame) {
+    return <Button data={value} />
+  }
+  return readFrame
+}
+""",
+    )
+    edges = reference_edges(pf, reference_sites(pf), {})
+    (site,) = sites_of(pf, []) or ()
+    assert (site.caller, site.name) == ("src.app::factory", "Button")
+    assert {(e.edge_kind, e.from_qualified_name, e.to_qualified_name) for e in edges} == {
+        ("uses_type", "src.app::factory", "src.app::Frame"),
+        ("calls", "src.app::factory", "src.app::Button"),
+    }
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
