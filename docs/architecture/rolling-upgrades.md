@@ -23338,42 +23338,42 @@ in ClickHouse as before.
      version made of what it converted. Such a version holds a list in place of a
      `revisions` or a `rejected` that is a string or an object, and no entry of
      `revisions`, `rejected` or `runs` that is no object. N-1 reads a `runs` of more
-     than 50 entries, and its fold of a run keeps the last 50; it reads more than 16
-     revision numbers in either list and binds each of them in its ledger read. After a
-     revert or a withdrawal to an accepted graph with no step N-1 takes the row's
-     `steps` from `pending_revision.steps`: it stores the characters of a string as
-     `steps`, and for a list that holds a non-string its revert answers the 422 for
-     `steps` after its fold, where its withdrawal stores the list and then fails with an
-     internal error. A withdrawal on N-1 stores the counts and weights a
-     `pending_revision.graph` holds on the nodes and edges the serving graph lacks,
-     those outside rule 939's range too, which N reads as a graph its model refuses;
-     N-1's revert of such a row answers the 422 for `graph` after its fold. N-1's evolve
-     fails its ledger read for a `ledger_folded_through` ClickHouse cannot read as a
-     timestamp, and reads the ledger from any other spelling ClickHouse reads as one (a
-     date alone, a `T` between date and time, a number of seconds), which N refuses: a
-     fold compares the watermark with a run's timestamp as text. N-1 reads a
-     `ledger_folded_through` that is 0, `false` or an empty list or object as none,
-     which N refuses too. `procedure.record_run` on N refuses a row that holds
-     `ledger_folded_through` in another shape with the same 422 before it inserts its
-     run, and refuses for no other record; N-1 inserts the run and then fails the count
-     for a value ClickHouse cannot read as a timestamp, so the same call sent again
-     records the run a second time; for any other value N-1 records the run.
-     `run.complete` records its run of a procedure through that call and goes on where
-     the call fails: on N it records no run of a row `procedure.record_run` refuses,
-     where N-1 records one. The check of a correction plan's `procedure` item refuses a
-     row that holds a record in another shape the same way on N, with the item's name in
-     `item`; N-1 admits the plan, or fails with an internal error on the `graph` of a
-     revision under test its model refuses. A plan N-1 admitted is not published by an
-     accept on N: its item is recorded `refused` with that reason, and a row that serves
-     the item's graph and holds a record in another shape is none the plan published, so
-     N records the item `stale` where N-1 records it `applied`. `procedure.match`,
-     `procedure.list` and `procedure.locate` convert no record on either build, so no
-     read changes. Over a row that holds its records in the shape Loom writes the two
-     builds answer every call alike and write the records in that shape, so N refuses no
-     row either build wrote through these ops, and a rollback needs no step.
-     `tests/unit/test_procedure_stored_shape.py` and
-     `tests/unit/test_correction_plan.py` check N's side; the mixed-version gate does
-     not check this rule.
+     than 50 entries, and its fold of a run keeps the last 50; it binds every number of
+     a longer `same_graph_revisions` in its ledger read, and its revise copies a longer
+     `baseline_revision.revisions` there whole. After a revert or a withdrawal to an
+     accepted graph with no step N-1 takes the row's `steps` from
+     `pending_revision.steps`: it stores the characters of a string as `steps`, and for
+     a list that holds a non-string its revert answers the 422 for `steps` after its
+     fold, where its withdrawal stores the list and then fails with an internal error. A
+     withdrawal on N-1 stores the counts and weights a `pending_revision.graph` holds on
+     the nodes and edges the serving graph lacks, those outside rule 939's range too,
+     which N reads as a graph its model refuses; N-1's revert of such a row answers the
+     422 for `graph` after its fold. N-1's evolve fails its ledger read for a
+     `ledger_folded_through` ClickHouse cannot read as a timestamp, and reads the ledger
+     from any other spelling ClickHouse reads as one (a date alone, a `T` between date
+     and time, a number of seconds), which N refuses: a fold compares the watermark with
+     a run's timestamp as text. N-1 reads a `ledger_folded_through` that is 0, `false`
+     or an empty list or object as none, which N refuses too. `procedure.record_run` on
+     N refuses a row that holds `ledger_folded_through` in another shape with the same
+     422 before it inserts its run, and refuses for no other record; N-1 inserts the run
+     and then fails the count for a value ClickHouse cannot read as a timestamp, so the
+     same call sent again records the run a second time; for any other value N-1 records
+     the run. `run.complete` records its run of a procedure through that call and goes
+     on where the call fails: on N it records no run of a row `procedure.record_run`
+     refuses, where N-1 records one. The check of a correction plan's `procedure` item
+     refuses a row that holds a record in another shape the same way on N, with the
+     item's name in `item`; N-1 admits the plan, or fails with an internal error on the
+     `graph` of a revision under test its model refuses. A plan N-1 admitted is not
+     published by an accept on N: its item is recorded `refused` with that reason, and a
+     row that serves the item's graph and holds a record in another shape is none the
+     plan published, so N records the item `stale` where N-1 records it `applied`.
+     `procedure.match`, `procedure.list` and `procedure.locate` convert no record on
+     either build, so no read changes. Over a row that holds its records in the shape
+     Loom writes the two builds answer every call alike and write the records in that
+     shape, so N refuses no row either build wrote through these ops, and a rollback
+     needs no step. `tests/unit/test_procedure_stored_shape.py`,
+     `tests/unit/test_correction_plan.py` and `tests/unit/test_run_ledger.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -265,7 +265,8 @@ def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
 def _are_revision_numbers(held: Any) -> bool:
     """Whether `held` is null or a list of revision numbers, each an integer a read
     serves as the row holds it (`served_revision`), and of no more than a write keeps
-    (`procedure_evolve.MAX_REVISIONS_KEPT`): the ledger reads bind every one of them."""
+    (`procedure_evolve.MAX_REVISIONS_KEPT`): an evolve's ledger read binds every number
+    of a revision under test's list, and a revise copies a baseline's list there."""
     from server.memory.app.procedure_evolve import MAX_REVISIONS_KEPT
 
     return held is None or (
@@ -280,10 +281,9 @@ def _under_test_as_written(held: Any) -> bool:
     and, where it names the accepted revision it is judged against (`prior_revision`; a
     record without it counts as none, `procedure_evolve.pending_revision`), one that
     holds a revision number there, revision numbers in `same_graph_revisions`
-    (`_are_revision_numbers`), strings
-    in `steps` and, in `graph`, a graph the reads serve (`served_graph`, so its counts
-    are checked as a stored graph's are). Each of the last three holds nothing where it
-    is null."""
+    (`_are_revision_numbers`), strings in `steps` and, in `graph`, a graph the reads
+    serve (`served_graph`, so its counts are checked as a stored graph's are). Each of
+    the last three holds nothing where it is null."""
     if not isinstance(held, dict):
         return False
     if "prior_revision" not in held:
@@ -337,17 +337,19 @@ def _is_watermark(held: Any) -> bool:
     the empty string, which holds no watermark as null holds none: the ledger reads bind
     it as the epoch and every run's timestamp compares after it. The ledger reads bind a
     watermark as a timestamp and a fold compares it with a run's as text, so no other
-    spelling of a time is one."""
+    spelling of a time is one, nor a year of fewer than four digits, which not every
+    platform prints alike."""
     from server.memory.app.procedure_ledger import format_ts
 
     if held == "":
         return True
+    if not isinstance(held, str):
+        return False
     try:
-        return isinstance(held, str) and held == format_ts(
-            datetime.strptime(held, "%Y-%m-%d %H:%M:%S.%f")
-        )
+        at = datetime.strptime(held, "%Y-%m-%d %H:%M:%S.%f")
     except ValueError:
         return False
+    return at.year >= 1000 and held == format_ts(at)
 
 
 # Each bookkeeping record a write reads off a procedure's row, with the check that the

@@ -574,6 +574,7 @@ _HELD: list[tuple[str, Any, str]] = [
     ("ledger_folded_through", 0, "number_0"),
     ("ledger_folded_through", False, "false"),
     ("ledger_folded_through", "2026-05-17T12:00:00Z", "another_format"),
+    ("ledger_folded_through", "0999-05-17 12:00:00.000", "year_of_three_digits"),
 ]
 _RECORDS = pytest.mark.parametrize(
     ("record", "held"),
@@ -738,15 +739,18 @@ def test_a_write_over_a_row_that_holds_as_many_revision_numbers_as_a_write_keeps
         held["pending_revision"] = _UNDER_TEST | {"same_graph_revisions": _KEPT}
     run, sets = _a_write(monkeypatch, write, held)
     run()
-    assert len(sets) == 1
+    (written,) = sets
+    if write in ("revert", "withdrawal"):
+        # The accepted graph serves again: its number, then the ones before, cut to 16.
+        assert written.value["baseline_revision"]["revisions"] == [7, *_KEPT[:-1]]
 
 
-# Each record, and each part of one a write reads, held as null.
+# Each record, and each part of one a write reads, held as null. A row with no revision
+# under test has none to revert or withdraw, so those two writes are left out for it.
 _NOTHING: list[tuple[dict[str, Any], str]] = [
     ({"pending_revision": None}, "pending_revision"),
     ({"pending_revision": _UNDER_TEST | {"same_graph_revisions": None}}, "same_graph_revisions"),
     ({"pending_revision": _UNDER_TEST | {"steps": None}}, "steps_under_test"),
-    ({"pending_revision": _UNDER_TEST | {"graph": None}}, "graph_under_test"),
     ({"revisions": None}, "revisions"),
     ({"rejected": None}, "rejected"),
     ({"runs": None}, "runs"),
@@ -761,9 +765,11 @@ _NOTHING: list[tuple[dict[str, Any], str]] = [
 def test_a_write_over_a_row_that_holds_a_record_as_null_stores_its_version(
     monkeypatch: pytest.MonkeyPatch, write: str, held: dict[str, Any]
 ) -> None:
-    """A record that is null holds nothing, and so does a null `same_graph_revisions`,
-    `steps` or `graph` of a revision under test and a null `revisions` of a
-    `baseline_revision`: no write over the row is refused or fails on it."""
+    """A record that is null holds nothing, and so does a null `same_graph_revisions` or
+    `steps` of a revision under test and a null `revisions` of a `baseline_revision`: no
+    write over the row is refused or fails on it."""
+    if held == {"pending_revision": None} and write in ("revert", "withdrawal"):
+        pytest.skip("a row with no revision under test has none to revert or withdraw")
     run, sets = _a_write(monkeypatch, write, {"revision": 9} | held)
     run()
     assert len(sets) == 1

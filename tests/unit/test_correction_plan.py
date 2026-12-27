@@ -1299,14 +1299,20 @@ def test_a_procedure_held_in_another_shape_is_not_the_plan_s_own_write(
 
 def test_an_accept_records_stale_an_item_whose_row_serves_its_graph_in_another_shape() -> None:
     """A row that serves the item's graph and holds a bookkeeping record in another
-    shape is none the plan published, so the accept's recheck reads a procedure that
-    serves another graph than the item was written against and records the item `stale`.
-    Fails when the resume read takes the row as the plan's own write."""
+    shape is none the plan published: the accept's resume read finds nothing published,
+    where it finds the item `applied` over the same row in Loom's shape, and its recheck
+    then reads a procedure that serves another graph than the item was written against
+    and records the item `stale`. Fails when the resume read takes the row as the plan's
+    own write."""
     from server.knowledge.app import corrections_apply
 
     stored = _stored(_procedure("steps", value=_graph("Ask", "Refund")))
-    head = _procedure_row(pending_revision={"prior_revision": "two"})
-    assert plans.own_write("c1", stored, head) is False
+    row = {"correction_id": "c1"}
+    own, head = _procedure_row(), _procedure_row(pending_revision={"prior_revision": "two"})
+    own.version = head.version = 4
+    applied, _ = asyncio.run(corrections_apply._found_again(row, stored, own))
+    assert applied is not None and applied["state"] == "applied"
+    assert asyncio.run(corrections_apply._found_again(row, stored, head)) == (None, False)
     (stale,) = corrections_apply._judged([(stored, head)], {"steps": []})
     assert (stale["item"], stale["state"], stale["reason"]) == ("steps", "stale", "target_changed")
 

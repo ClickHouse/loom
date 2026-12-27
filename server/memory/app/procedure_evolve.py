@@ -40,9 +40,9 @@ if TYPE_CHECKING:
     from server.memory.domain.procedure_graph import ProcedureGraph
 
 MAX_REJECTED_KEPT = 8
-# Also the most revision numbers a write reads in `pending_revision.same_graph_revisions`
-# and in `baseline_revision.revisions`: a change either way needs a rolling-upgrade
-# rule, as `MAX_RUNS_KEPT`'s does.
+# not a setting: also the most revision numbers a write reads in
+# `pending_revision.same_graph_revisions` and in `baseline_revision.revisions`, so a
+# change either way needs a rolling-upgrade rule, as `MAX_RUNS_KEPT`'s does.
 MAX_REVISIONS_KEPT = 16
 
 
@@ -561,7 +561,8 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
                 else input.gate_min_runs
             ),
         )
-        # For the graph the fold and the gate left, which is in Loom's shape as they are.
+        # Called for the graph it answers: the fold and the gate leave every record in
+        # Loom's shape.
         graph = refuse_unreadable(value)
         stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
         evolved, changed = evolve_graph(graph, stats, min_runs=input.min_runs)
