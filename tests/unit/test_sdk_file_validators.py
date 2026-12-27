@@ -407,3 +407,31 @@ def build(item, mode):
     assert local and local.shortlist(_QUERY, expected_commit=_SHA) == _FILES
     assert seen.count(text) == 1
     assert seen.count(_RULE) == 1
+
+
+@pytest.mark.parametrize("member", ["EXEMPT", "FORMAT", "__call__"])
+def test_the_importing_class_cannot_overwrite_the_imported_check(member):
+    source = _FORM.replace(
+        "    def __init__", f"    builtin.GroupCode.{member} = ()\n    def __init__"
+    )
+    catalog, texts = _catalog(caller=source)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("pattern", [True, False])
+def test_building_a_diagnostic_must_not_apply_the_pattern_in_advance(pattern):
+    message = (
+        "self.FORMAT.fullmatch(item.rsplit('~', 1)[1])" if pattern else "self.error.format(item)"
+    )
+    target = (
+        _RULE.replace(
+            "    def __call__",
+            "    def explain(self, item):\n        return " + message + "\n\n    def __call__",
+        )
+        .replace("label, suffix =", "message = self.explain(code)\n        label, suffix =")
+        .replace("raise ValueError(code)", "raise ValueError(message)")
+    )
+    catalog, texts = _catalog(validator=target)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and local.shortlist(_QUERY, expected_commit=_SHA) == (() if pattern else _FILES)

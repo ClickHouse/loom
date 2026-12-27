@@ -354,6 +354,28 @@ def _guard(cls: ast.ClassDef, fn: ast.FunctionDef) -> tuple[str, str, str, str] 
     return part, _attr(allowed), _attr(rx), marker
 
 
+def _diagnostic(cls: ast.ClassDef, helper: str) -> bool:
+    """Only a direct formatting call can precede the membership check here."""
+    methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == helper]
+    if len(methods) != 1 or methods[0].decorator_list or len(methods[0].args.args) != 2:
+        return False
+    match methods[0].body:
+        case [
+            ast.Return(
+                value=ast.Call(
+                    func=ast.Attribute(value=template, attr="format"), args=args, keywords=kw
+                )
+            )
+        ]:
+            values = [*args, *(k.value for k in kw)]
+            return bool(
+                _attr(template)
+                and len(values) == 1
+                and _name(values[0]) == methods[0].args.args[1].arg
+            )
+    return False
+
+
 def _prefix(cls: ast.ClassDef, body: list[ast.stmt], part: str, value: str) -> str | None:
     """An earlier check may require a separator or validate the other half."""
     marker = first = ""
@@ -379,16 +401,7 @@ def _prefix(cls: ast.ClassDef, body: list[ast.stmt], part: str, value: str) -> s
                     keywords=[],
                 ),
             ) if arg == value and part != value:
-                # A helper preparing a diagnostic must not contain a second guard.
-                helpers = [
-                    n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == helper
-                ]
-                if (
-                    len(helpers) != 1
-                    or helpers[0].decorator_list
-                    or len(helpers[0].body) != 1
-                    or not isinstance(helpers[0].body[0], ast.Return)
-                ):
+                if not _diagnostic(cls, helper):
                     return None
             case ast.If(test=test, body=[ast.Raise()], orelse=[]):
                 match test:
@@ -452,9 +465,10 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
         or bindings["re"]
         or any(
             isinstance(n, ast.Attribute)
-            and n.attr in (exceptions, pattern)
+            and n.attr in (exceptions, pattern, "__call__", "__init__")
             and not isinstance(n.ctx, ast.Load)
-            for n in ast.walk(cls)
+            for scope in (owner, cls)
+            for n in ast.walk(scope)
         )
     ):
         return None
