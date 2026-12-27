@@ -5,6 +5,7 @@ and the rank score of one chunk hit.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from collections.abc import Sequence
@@ -13,6 +14,7 @@ from typing import Any, NamedTuple
 from server.core import pg, request_work
 from server.core.datetimes import to_naive_utc_second
 from server.core.tag_sql import excluded_where, required_where
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, RECENT_USE_S, TtlCache
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.retrieval.memory_vector_leg import ChunkPlan, chunk_candidates
 from server.memory.app.retrieval.pool import SetRowsAhead
@@ -1202,11 +1204,11 @@ async def _search_memory_chunks(
     # Neighbor expansion: for the top-3 anchors, fetch ±1 chunk_index
     # neighbors from the same session, ranked below their anchor.
     if not primary_hits or not q_tokens:
-        return _served(primary_hits, rows, int(q.top_k))
+        return _served(q.org, primary_hits, rows, int(q.top_k))
 
     anchor_keys = _chunk_anchor_keys(rows)
     if not anchor_keys:
-        return _served(primary_hits, rows, int(q.top_k))
+        return _served(q.org, primary_hits, rows, int(q.top_k))
     neighbor_rows = await _chunk_anchor_windows(
         ch,
         anchor_keys,
@@ -1225,10 +1227,27 @@ async def _search_memory_chunks(
         primary_hits.append(_chunk_neighbor_hit(r, q, q_tokens))
 
     primary_hits.sort(key=hit_sort_key)
-    return _served(primary_hits, [*rows, *neighbor_rows], int(q.top_k) * 3)
+    return _served(q.org, primary_hits, [*rows, *neighbor_rows], int(q.top_k) * 3)
 
 
-def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[SearchHit]:
+# (org, sha256 of a chunk text) -> `reads_high` of the text. The check reads only the text,
+# so a verdict holds for good, and searches serve the same chunks again and again. Keyed by
+# org too, so a search's speed tells nothing of another org's chunks.
+_CHUNK_VERDICTS: TtlCache[tuple[str, bytes], bool] = TtlCache(
+    ENTRY_LIFE_MAX_S, name="memory.chunk_reads_high", maxsize=16_384, fresh_s=RECENT_USE_S
+)
+
+
+def _chunk_reads_high(org: str, text: str) -> bool:
+    key = (org, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest())
+    high = _CHUNK_VERDICTS.get(key)
+    if high is None:
+        high = reads_high(text)
+        _CHUNK_VERDICTS.put(key, high)
+    return high
+
+
+def _served(org: str, hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[SearchHit]:
     """The first `n` hits whose chunk text does not read as high. A chunk written
     as one has no vector and never gets here; this holds back one an earlier build embedded.
     Every embedded version of a key the read returned is checked: a hit is held back when
@@ -1242,7 +1261,7 @@ def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[S
     for hit in hits:
         if len(served) >= n:
             break
-        if not any(reads_high(text) for text in versions[hit.memory_key]):
+        if not any(_chunk_reads_high(org, text) for text in versions[hit.memory_key]):
             served.append(hit)
             label = hit.label
             request_work.note_served_row(

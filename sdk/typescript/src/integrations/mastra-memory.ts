@@ -225,13 +225,16 @@ export class LoomMemoryStorage extends MemoryStorage {
           offset,
           include_duplicates: true,
           include_superseded: true,
-          fields: ["memory_key"],
+          fields: ["memory_key", "user_id"],
         },
         scope,
       );
       await this.allowed(scope);
       offset += Math.max(1, page.entries.length);
       for (const entry of page.entries) {
+        // A row kept for the token's person is filed under that person's user: this storage
+        // neither reads nor changes it, and its save warned of it.
+        if (entry.user_id !== undefined && entry.user_id !== this.resourceId) continue;
         if (seen.has(entry.memory_key)) continue;
         seen.add(entry.memory_key);
         const row = await this.readKey(scope, kind, entry.memory_key);

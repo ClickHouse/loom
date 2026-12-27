@@ -231,7 +231,7 @@ class _Memory:
 
     def __init__(self, rows: _Rows) -> None:
         self.memory = rows
-        self.transport = SimpleNamespace(session_protection=None)
+        self.transport = SimpleNamespace(session_protection=None, automatic_per_item="own")
         self.reads: list[str] = []
 
     async def automatic_read(self, op: str, body: dict[str, Any], **scope: Any) -> dict[str, Any]:
@@ -935,7 +935,10 @@ def test_the_session_reads_its_items_as_automatic_reads_and_warns_of_a_kept_addi
     ]
 
 
-def test_an_addition_warns_only_when_kept_outside_the_sessions_namespace_and_user() -> None:
+@pytest.mark.parametrize("setting", ["own", False, True])
+def test_an_addition_warns_only_when_kept_where_the_session_does_not_read_it(
+    setting: per_item.AutomaticPerItem,
+) -> None:
     kept_in: dict[str, str] = {}
 
     class Kept(_Memory):
@@ -945,17 +948,26 @@ def test_an_addition_warns_only_when_kept_outside_the_sessions_namespace_and_use
 
     rows = _Rows()
     agent = Kept(rows)
+    agent.transport.automatic_per_item = setting
     session = LoomSession(agent, "s", user_id="alice")  # type: ignore[arg-type]
+
+    def warned(text: str) -> list[str]:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            asyncio.run(session.add_items([_msg("user", text)]))
+        return [str(w.message) for w in caught if w.category is LoomKeptWriteWarning]
+
     kept_in.update(namespace="n", user_id="alice")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", LoomKeptWriteWarning)
-        asyncio.run(session.add_items([_msg("user", "hi")]))
+    assert warned("hi") == []
     assert asyncio.run(session.get_items()) == [_msg("user", "hi")]
     assert agent.reads == ["memory.list"]
-    # Under another user the session's reads, which name its user, do not find it.
+    # Under the person's user: below `True` the session's reads, which name its user, do not
+    # find it; at `True`, made on the client's own, they read its own kept rows back whatever
+    # user they name.
     kept_in.update(user_id="alice@example.com")
-    with pytest.warns(LoomKeptWriteWarning, match="under user 'alice@example.com'"):
-        asyncio.run(session.add_items([_msg("user", "again")]))
+    assert len(warned("again")) == (0 if setting is True else 1)
+    kept_in.update(namespace="personal")
+    assert [" in namespace 'personal' " in message for message in warned("more")] == [True]
 
 
 def test_pop_and_clear_read_the_items_as_the_setting_says(tmp_path: Path) -> None:

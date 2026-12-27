@@ -287,10 +287,13 @@ async def list_at(
             _cursor_scope(input), bound_time(instants.record_ns), _sealed(page.position)
         )
     preview_chars = _preview_chars(input)
+    listed = await past_time.served_answers(
+        input.org, input.namespace, {key: page.answers[key] for key in page.listed}, instants
+    )
     entries = [
         _entry(answer, row, preview_chars)
-        for key in page.listed
-        if (row := (answer := page.answers[key]).row) is not None
+        for answer in listed.values()
+        if (row := answer.row) is not None
     ]
     return _project_entries(
         MemoryListOutput(

@@ -1218,6 +1218,7 @@ FOOTPRINT_LISTINGS: tuple[_Listing, ...] = (
     _Listing("coding", "plugin"),
     _Listing("coding", "plugin", mode="memory"),
     _Listing("coding", "plugin", mode="code"),
+    _Listing("recall"),  # Both profiles carry the same short descriptions.
     *(_Listing(toolset) for toolset in _STANDARD_ONLY),
 )
 # What the other selectors make of those listings.

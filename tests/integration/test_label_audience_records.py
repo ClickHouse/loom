@@ -98,18 +98,27 @@ async def _query(w: dict[str, Any], who: str, audience: str = "") -> httpx.Respo
     return await client.post("/v1/memory.record.query", json=body, headers=headers)
 
 
-def _served(answer: httpx.Response) -> tuple[set[str], Any]:
+def _served(answer: httpx.Response) -> tuple[set[str], Any, Any]:
+    """The keys an answer serves, the legs its coverage reports and what the coverage
+    counts withheld."""
     assert answer.status_code == 200, answer.text[:400]
     out = answer.json()
-    return {row["memory_key"] for row in out["rows"]}, out.get("coverage")
+    coverage = out["coverage"]
+    return {row["memory_key"] for row in out["rows"]}, coverage["legs"], coverage["withheld"]
+
+
+def _memory_leg(hits: int) -> list[dict[str, Any]]:
+    """The one leg of a record read that served `hits` rows."""
+    return [{"leg": "memory", "state": "searched", "hits": hits}]
 
 
 async def test_a_labelled_record_is_served_only_to_a_caller_who_reads_its_label(
     world: dict[str, Any],
 ) -> None:
-    assert _served(await _query(world, "ada")) == ({"a", "b"}, None)
-    # Cy does not read `r`: `b` is no record of hers, and nothing counts it.
-    assert _served(await _query(world, "cy")) == ({"a"}, None)
+    assert _served(await _query(world, "ada")) == ({"a", "b"}, _memory_leg(2), {})
+    # Cy does not read `r`: `b` is no record of hers, and nothing counts it, neither the
+    # leg's hits nor a withheld count.
+    assert _served(await _query(world, "cy")) == ({"a"}, _memory_leg(1), {})
 
 
 @pytest.mark.parametrize("who, audience", [("ada", "cy"), ("ada", "dee"), ("cy", "dee")])

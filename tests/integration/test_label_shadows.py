@@ -301,7 +301,8 @@ async def test_a_labelled_write_waits_for_every_replica_and_stores_nothing_befor
     r1, c = f"r1-{tag}", f"c-{tag}"
     bot, both = s.bot(r1, c), s.reader(c, r1)
     incident = {"namespace": r1, "agent": "x", "memory_key": "incident", "value": VALUE}
-    await s.ok(bot, "memory.set", incident)
+    # The bot has read nothing: its seed is content from outside Loom.
+    await s.ok(bot, "memory.set", {**incident, "labels": []})
     write = {"namespace": c, "agent": "x", "memory_key": "summary", "value": VALUE, "labels": [r1]}
 
     s.behind.add(label_scope.LABEL_MIGRATION)
@@ -393,9 +394,11 @@ async def test_an_audience_is_served_a_labelled_row_only_when_it_reads_its_whole
 
     monkeypatch.setattr(reach, "_namespaces", audience_reads)
     bot = s.bot(r1, r2, c)
+    # The bot has read nothing: each seed, and the target's own row below, is content from
+    # outside Loom (`labels: []`).
     for ns in (r1, r2):
         source = {"namespace": ns, "agent": "x", "memory_key": "source", "value": VALUE}
-        await s.ok(bot, "memory.set", source)
+        await s.ok(bot, "memory.set", {**source, "labels": []})
     # Unrelated texts, so no write is folded into another's row.
     for key, label, value in (
         (plain, [], "The platform team rotates the on-call schedule every Monday."),
@@ -403,7 +406,7 @@ async def test_an_audience_is_served_a_labelled_row_only_when_it_reads_its_whole
         (both, [r1, r2], "The budget plan moves the database upgrade to the autumn."),
     ):
         write = {"namespace": c, "agent": "x", "memory_key": key, "value": value}
-        out = await s.ok(bot, "memory.set", {**write, "labels": label} if label else write)
+        out = await s.ok(bot, "memory.set", {**write, "labels": label})
         assert set(out.get("input_namespaces") or ()) == set(label), out
 
     reader = s.reader(c, r1, r2)

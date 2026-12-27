@@ -527,3 +527,113 @@ def test_an_inconsistent_removal_must_go_back_to_search(a, b):
     assert a in q
     local = catalog.with_sources(sources, expected_commit=_HEAD)
     assert local and not local.shortlist(q.replace(a, b), expected_commit=_HEAD)
+
+
+_OBSERVATION = (
+    "A request with an extension matches my path pattern even though I left the extension "
+    "out of the pattern."
+)
+_COMPARISON = "Where in the path matcher does the extension get removed before the comparison?"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OBSERVATION + " " + _COMPARISON,
+        _COMPARISON + " " + _OBSERVATION,
+        _OBSERVATION + " " + _STEP,
+        _OBSERVATION.replace(" even though I", ", but we").replace("matches", "still matches")
+        + " Before the match, where in the path matcher is the extension dropped?",
+    ],
+)
+def test_the_named_matcher_compares_the_value_from_the_observation(query):
+    catalog, sources = _files(_DISPATCH)
+    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(sources)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(query, expected_commit=_HEAD) == (_PATH,)
+
+
+def test_a_different_matcher_can_compare_a_shortened_token():
+    source = (
+        _SOURCE.replace("path", "token")
+        .replace("PathExtension", "TokenChecksum")
+        .replace("pattern", "reference")
+    )
+    catalog, sources = _files(source, owner="tokenMatcher")
+    query = (
+        "A token that contains a checksum matches our token reference though we left the "
+        "checksum out of our token reference. Where in the token matcher does the checksum "
+        "get stripped from the token before the comparison?"
+    )
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and local.shortlist(query, expected_commit=_HEAD) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("request with", "request without"),
+        ("request with", "pattern with"),
+        ("with an extension", "with a fragment"),
+        ("matches", "never matches"),
+        ("my path pattern", "my address pattern"),
+        ("my path pattern", "my path matcher"),
+        ("pattern", "template"),
+        ("I left", "I never left"),
+        ("left the extension", "left the fragment"),
+        ("left the extension", "left one"),
+        ("request with an extension", "request with one"),
+        ("out of the pattern", "out of the request"),
+        ("out of the pattern", "out of the address pattern"),
+        ("out of the pattern", "out of the pattern and the path"),
+        ("path matcher", "address matcher"),
+        ("path matcher", "path writer"),
+        ("does the", "is the"),
+        ("get removed", "is removed"),
+        ("extension get", "tag get"),
+        ("get removed", "not get removed"),
+        ("get removed", "get removed from the pattern"),
+        ("before", "after"),
+        ("the comparison", "the second comparison"),
+        ("the comparison", "matching the address"),
+        ("the comparison", "the comparison and logging"),
+    ],
+)
+def test_the_comparison_cannot_change_operands_or_order(old, new):
+    catalog, sources = _files(_DISPATCH)
+    query = _OBSERVATION + " " + _COMPARISON
+    assert old in query
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(query.replace(old, new), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("extension out", "fragment out"),
+        ("the pattern.", "the request."),
+        ("I left the extension", "I took a fragment"),
+    ],
+)
+def test_an_explicit_match_does_not_override_a_conflicting_omission(change):
+    catalog, sources = _files(_DISPATCH)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    query = _OBSERVATION.replace(*change) + " " + _ASK
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(source=_SOURCE),
+        dict(extra=_DISPATCH),
+        dict(source=_DISPATCH.replace("[:pos]", "[pos:]")),
+    ],
+)
+def test_the_report_cannot_establish_the_matched_value_without_a_unique_site(changes):
+    catalog, sources = _files(**({"source": _DISPATCH} | changes))
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVATION + " " + _COMPARISON, expected_commit=_HEAD)

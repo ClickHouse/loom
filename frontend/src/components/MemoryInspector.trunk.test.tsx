@@ -45,7 +45,7 @@ vi.mock("../api/memoryLifecycle", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/memoryLifecycle")>()),
   recordMemoryOutcome: vi.fn(),
 }));
-import { getMemory, getProvenance, pinMemory } from "../api";
+import { conflictKeys, getMemory, getProvenance, pinMemory } from "../api";
 import { recordMemoryOutcome } from "../api/memoryLifecycle";
 
 const NS = "code-shop";
@@ -409,6 +409,38 @@ describe("MemoryInspector on a trunk", () => {
     expect(pin).toHaveAccessibleDescription(MAINTAINER);
     await userEvent.click(pin);
     expect(pinMemory).not.toHaveBeenCalled();
+  });
+
+  // Fails if a code namespace's role is the namespace's until code.repos names it a trunk:
+  // a branch namespace is a repository's too, and an org admin's own reach covers none.
+  it("an org admin who is a reader by grant on a branch namespace is not offered Pin", async () => {
+    reach("ORG_ADMIN", member("viewer"));
+    vi.mocked(sharedCodeRepos).mockResolvedValue([
+      { org: "acme", namespace: NS, repo: "github.com/acme/shop", branch: "b1", primary_namespace: "code-shop-main" },
+    ] as CodeRepoSummary[]);
+    draw();
+    await screen.findByText("Retries stay under the client's budget.", {}, { timeout: 5000 });
+    const items = await menu();
+    const pin = await within(items).findByRole("menuitem", { name: "Pin and decide" });
+    expect(pin).toHaveAttribute("aria-disabled", "true");
+    expect(pin).toHaveAccessibleDescription(`Needs writer on ${NS}. An admin of it can grant that.`);
+    await userEvent.click(pin);
+    expect(pinMemory).not.toHaveBeenCalled();
+  });
+
+  // Fails if the conflict count is read on an admin claim while code.repos is unanswered, or
+  // after it: the claim is no role on the repository, and the server refuses the read.
+  it("an org admin's own token with no grant on the repository reads no conflict count", async () => {
+    reach("ORG_ADMIN", { ...member("jwt"), added: true });
+    let answer: (rows: CodeRepoSummary[]) => void = () => {};
+    vi.mocked(sharedCodeRepos).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    draw();
+    await waitFor(() => expect(getMemory).toHaveBeenCalled());
+    await act(async () => {});
+    expect(conflictKeys).not.toHaveBeenCalled();
+    act(() => answer(trunkRows()));
+    await screen.findByRole("button", { name: "More actions" }, { timeout: 5000 });
+    expect(conflictKeys).not.toHaveBeenCalled();
   });
 
   // Pins the other side: the same caller as a maintainer by grant decides and edits.

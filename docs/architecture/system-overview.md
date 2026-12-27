@@ -302,12 +302,12 @@ is a `2026-07-28` listen stream's list-changed notice (`mcp_listen.py`). A messa
 no `id` member is a notification whatever its method: it runs nothing and gets no answer
 (`_gate_and_observe`), alone or as a batch entry.
 
-| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                       | Negotiates the version and returns `instructions` with the primer and profile. On `core`, `atomic`, `readonly` and `all`, it adds the default namespace’s pins and recent memories the caller may read. Toolsets without `coding` except `assistant` shorten the rules. The `loom` prompt and `loom://primer` give the full primer alone. `loom_activate` can add [guides and pins](../features/integrations/mcp-clients.md). |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                               |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                   |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                             |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                       | Negotiates the version and returns `instructions` with the primer and profile. On `core`, `atomic`, `readonly` and `all`, it adds the default namespace’s pins and recent memories the caller may read. On `recall` the instructions cover case reads and omit the profile. Other toolsets without `coding` except `assistant` shorten the rules. The `loom` prompt and `loom://primer` give the full primer alone. `loom_activate` can add [guides and pins](../features/integrations/mcp-clients.md). |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
 but the `notifications/…` ones, whether or not the message carries an `id`),
@@ -317,11 +317,10 @@ OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
 (`server/operations/toolsets.py`). The byte size of each listing is in the
-[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). A roster is visibility
-only: every op stays callable by name, except the ops in `_MCP_HIDDEN_OPS`, which MCP
-neither lists nor calls (HTTP still
-serves them; `LOOM_MCP_CODE_UPLOAD_TOOLS` serves the two compiler-tier upload ops over MCP
-as well). The toolsets are in the [MCP reference](../reference/mcp.md). Three tools
+[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). Most rosters leave
+unlisted operations callable by name. `assistant` and `recall` accept only their own
+reads. `context` alone accepts only reads. The [MCP reference](../reference/mcp.md)
+lists each roster and the operations hidden from MCP. Three tools
 have hand-written descriptors: `loom_search` (the `search.query` op, rendered as a text
 summary plus the lean sections), `loom_op` (calls any op by name through the same path;
 `op: "help"` lists them, `server/transport/mcp_op.py`) and `loom_activate` (the primer,
@@ -334,17 +333,19 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 
 - **Discover by task.** Curated rosters list common tools; `loom_op` help discovers
   other reachable operations without loading every schema. Instructions name tools
-  the connection can use. The assistant toolset has only its listed read tools.
+  the connection can use. The `assistant` and `recall` toolsets serve only their
+  listed reads.
   Coding instructions distinguish issue investigation, known-definition reads and
   literal searches. Code-linked project knowledge explains what retrieval adds to
   a source-file read; argument descriptions carry the inputs for each workflow.
 - **Offer an entrypoint.** The `coding` toolset requests upfront schema loading
   for the pre-edit read, literal search and, outside the compact profile, the
-  definition lookup. Every other toolset, a union such as `coding+tracker`
-  included, requests it for general and code search, the definition lookup,
-  literal search and operation discovery where listed. Other tools can be
-  discovered when needed. The loading
-  setting applies to registry operations and synthetic tools. Clearing it leaves
+  definition lookup. With automatic loading, `recall` asks the client to load
+  only `loom_memory_get` up front. Other toolsets, including a union such as
+  `coding+tracker`, request general and code search, the definition lookup,
+  literal search and operation discovery where listed. The client can discover
+  the rest when needed. The loading setting applies to registry operations and
+  synthetic tools. Clearing it leaves
   loading to the client. A loading hint never invokes a tool or widens its roster.
 - **Keep one contract.** The operation registry supplies schemas and handlers for
   every transport. Descriptions explain when to call, inputs, and useful results.

@@ -388,6 +388,10 @@ guard leaves memory version rows out. Memory deletes and redactions record throu
 `removal()` on their paths (`memory.delete`, `memory.redact` and the others in
 `REMOVAL_PATHS`).
 
+The guard names a statement's unqualified table `loom.<table>`, or `content.<table>` when a
+content shard's client sent it, as the erasure census names a shard's tables
+([content shards](content-shards.md#registries)).
+
 On Postgres the guard is shown the statements of pooled connections, and reads a removal
 from a `DELETE FROM` or a `TRUNCATE` among them. It does not observe a statement on a
 dedicated connection (`pg.dedicated`), such as a take-back's delete of a head and its

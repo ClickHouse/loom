@@ -14,7 +14,6 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listTokens: vi.fn(async (): Promise<TokenEntry[]> => []),
   listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
-  countMemories: vi.fn(async () => 0),
   listCodeRepos: vi.fn(async () => []),
   listBlacklist: vi.fn(async () => ({ rows: [] })),
 }));

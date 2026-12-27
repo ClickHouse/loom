@@ -236,7 +236,7 @@ async def test_a_bulk_read_of_a_key_rewritten_on_every_round_raises() -> None:
 @pytest.mark.parametrize("strong", [False, True])
 async def test_the_relocate_is_the_first_locate_with_the_missing_keys_alone(strong: bool) -> None:
     """Fails when the re-locate is another statement than the first locate, so that an
-    open axis, `one_per_key`, the scope or the sensitivity rule would read differently
+    open axis, `pick_clause`, the scope or the sensitivity rule would read differently
     the second time, or when it is not sequentially consistent."""
     table = _Table({"a": 1, "b": 2, "c": 3}, after_locate=_once(lambda t: t.rewrite("c")))
     wide = Identity(org="o", namespace="n", agent="*")

@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 
 _REMOVE = re.compile(
     r"\b(?:(?:strip|drop|remove|trim)s? (?:the |an? )?([a-z]+)"
-    r"|([a-z]+) (?:is |gets )?(?:stripped|dropped|removed|trimmed))"
-    r"(?: from (?:the |an? )?([a-z]+))?$"
+    r"|([a-z]+) (?:(?P<aux>is|gets|get) )?(?:stripped|dropped|removed|trimmed))"
+    r"(?: from (?:the |an? )?(?P<source>[a-z]+))?$"
 )
 _MATCH = re.compile(
     r"(?:matching|testing|checking|comparing|it (?:matches|checks|compares)) (?:the |an? )?([a-z]+)"
@@ -24,9 +24,11 @@ _MATCH = re.compile(
 _FIND = r"(?:find|show|locate|identify)"
 _OMISSION = r"(?:omits|lacks|has no|(?:does not|doesn't) (?:include|contain|have))"
 _REFERENCE = r"(?:pattern|template|reference|regexp?|expression)"
-_ABSENT = re.compile(
-    rf"(?:my|our|the|an?) ([a-z]+) ({_REFERENCE}) "
-    rf"(?:without|(?:that )?{_OMISSION}) (?:the |an? )?([a-z]+)"
+_TARGET = rf"(?:my|our|the|an?) ([a-z]+) ({_REFERENCE})"
+_ABSENT = re.compile(rf"{_TARGET} (?:without|(?:that )?{_OMISSION}) (?:the |an? )?([a-z]+)")
+_LEFT_OUT = re.compile(
+    rf"{_TARGET},? (?:even though|though|but|yet) (?:i|we) left (?:the |an? )?([a-z]+) "
+    r"out of (?:my|our|the) (?:\1 )?\2"
 )
 _PRESENT = re.compile(
     r"(?:my|our|the|an?) ([a-z]+) (?:with|that (?:includes|contains|has)) "
@@ -43,17 +45,29 @@ def _operands(action: str) -> tuple[str, str, str] | None:
     if not removal:
         test, _, removal = test.partition(", ")
     cut = _REMOVE.search(removal.rstrip())
-    matched = _MATCH.fullmatch(test)
-    if not cut or not matched:
+    if not cut:
         return None
     part = cut[1] or cut[2]
-    value = matched[1] or matched[2]
-    if value == "it":
-        value = cut[3]
-    if not value or part in (value, "prefix", "it") or (cut[3] and cut[3] != value):
-        return None
     subject = re.sub(rf"^{_FIND} (?=where )", "", removal[: cut.start()].rstrip())
+    location = re.fullmatch(r"where in the ([a-z]+) matcher (does|is)(?: the| an?)?", subject)
+    if matched := _MATCH.fullmatch(test):
+        value = matched[1] or matched[2]
+        if value == "it":
+            value = cut["source"]
+    elif location and test in ("the comparison", "the match"):
+        value = location[1]
+    else:
+        return None
+    if not value or part in (value, "prefix", "it") or cut["source"] not in (None, value):
+        return None
+    if location:
+        expected = "get" if location[2] == "does" else None
+        if not cut[2] or location[1] != value or cut["aux"] != expected:
+            return None
+        return value, part, subject
     if cut[2]:
+        if cut["aux"] == "get":
+            return None
         valid = re.fullmatch(r"where(?:'s| is)?(?: the| an?)?", subject)
     else:
         valid = re.fullmatch(
@@ -67,7 +81,11 @@ def _operands(action: str) -> tuple[str, str, str] | None:
 def _context(report: str, value: str, part: str, subject: str) -> str | None:
     """A missing part belongs to the reference. The incoming value must carry it."""
     question = re.match(r"(?:how|why) (?:does|can) ", report)
-    if question:
+    observed = " out of " in report
+    if observed:
+        result, _, condition = report.partition(" matches ")
+        result = result.removesuffix(" still")
+    elif question:
         result, _, condition = report[question.end() :].partition(" match ")
     elif re.match(r"(?:if|when) ", report):
         condition, _, result = report.partition(" ")[2].partition(", ")
@@ -75,16 +93,18 @@ def _context(report: str, value: str, part: str, subject: str) -> str | None:
         condition, _, result = report.partition(", but ")
     else:
         result, _, condition = report.partition(" when ")
-    if question or re.search(rf"\b{_OMISSION}\b", condition):
-        if not question:
+    if question or observed or re.search(rf"\b{_OMISSION}\b", condition):
+        if not (question or observed):
             if not result.endswith(" matches"):
                 return None
             result = result.removesuffix(" matches").removesuffix(" still")
-        missing, present = _ABSENT.fullmatch(condition), _PRESENT.fullmatch(result)
+        missing = (_LEFT_OUT if observed else _ABSENT).fullmatch(condition)
+        present = _PRESENT.fullmatch(result)
         if (
             not missing
             or not present
             or missing[1] != value
+            or (observed and (present[2] != part or missing[3] != part))
             or (missing[3] != part and not (missing[3] == "one" and present[2] == part))
             or present[1] not in (value, "input", "request", "string", "text", "value")
             or present[1] in (missing[2], part)
@@ -94,6 +114,9 @@ def _context(report: str, value: str, part: str, subject: str) -> str | None:
             return None
         # Keep both explicit roles, even when a pronoun refers to one of them.
         return " ".join((value, missing[2], part, present[1], "match"))
+    # A comparison named only by its matcher needs an explicit match in the report.
+    if subject.startswith("where in "):
+        return None
     # A missing operand may occur only in the contrast, where matching a
     # single contextual word such as "pattern" cannot establish its identity.
     if contrast := re.search(r"\b(?:even though|though|whereas|but|yet) ", report):

@@ -2254,3 +2254,86 @@ def test_request_openings_cannot_turn_the_command_verb_into_a_declaration(
     ):
         assert local is not None
         assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+_DENIAL = (
+    "I can read the stream buffer directly in a reader, but doing the same thing in a worker throws. "
+    "Point me to the check in readFrame that disallows the worker's read."
+)
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        "Point me to the check in readFrame that disallows the worker's read.",
+        "Show me the guard in readFrame that prevents the worker's read.",
+        "Find the check in readFrame that blocks the worker's read.",
+        _CHECKED,
+    ],
+)
+def test_a_repeat_can_name_the_context_and_action_in_the_requested_check(ask):
+    query = _DENIAL.partition(". ")[0] + ". " + ask
+    view = _guarded_reader(action='throw new Error("Cannot read the stream buffer in a worker")')
+    assert not view.catalog.shortlist(query, expected_commit=_COMMIT)
+    assert view.catalog.source_paths_for(query, expected_commit=_COMMIT)
+    assert not view.shortlist(query, expected_commit="c" * 40)
+    assert view.shortlist(query, expected_commit=_COMMIT) == ("src/stream.ts",)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("worker's read", "reader's read"),
+        ("worker's read", "worker's write"),
+        ("worker's read", "worker's direct read"),
+        ("worker's read", "other worker's read"),
+        ("disallows", "allows"),
+        ("disallows", "does not prevent"),
+        ("check", "test"),
+        ("readFrame", "writeFrame"),
+        ("in a worker throws", "in a builder throws"),
+        ("in a reader", "in a worker"),
+        ("same thing", "opposite"),
+        ("same thing", "same thing twice"),
+        ("stream buffer", "stream limit"),
+        ("throws", "succeeds"),
+        ("throws", "never throws"),
+        ("worker's read.", "worker's read and list its callers."),
+    ],
+)
+def test_a_contrast_cannot_switch_the_failed_actor_or_operation(before, after):
+    view = _guarded_reader(action='throw new Error("Cannot read the stream buffer in a worker")')
+    assert before in _DENIAL
+    assert not view.shortlist(_DENIAL.replace(before, after), expected_commit=_COMMIT)
+
+
+def test_a_comment_can_repeat_a_request_without_implementing_the_check() -> None:
+    view = _guarded_reader(
+        action='throw new Error("Cannot read the stream buffer in a worker")',
+        extra="// Point to the check that disallows the worker's read of the same thing.\n",
+    )
+    plain = _DENIAL.partition(". ")[0] + ". " + _CHECKED
+    a = file_sources._source_query(_DENIAL, view.catalog)
+    b = file_sources._source_query(plain, view.catalog)
+    assert a and b and a.parts == b.parts
+    for query in (_DENIAL, plain):
+        assert view.shortlist(query, expected_commit=_COMMIT) == ("src/stream.ts",)
+    for wrong in ("read the file", "write the stream buffer"):
+        altered = _guarded_reader(action=f'throw new Error("Cannot {wrong} in a worker")')
+        assert not altered.shortlist(_DENIAL, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("object_name", "actor", "message"),
+    [
+        ("stream state", "worker", "Cannot read the stream stats in a worker"),
+        ("stream buffer", "cache", "Cannot read the stream buffer while caching"),
+        ("stream buffer", "store", "Cannot read the stream buffer while storing"),
+        ("stream buffer", "worker", "Cannot read the stream buffers in a worker"),
+        ("stream buffer", "worker", "Cannot read the stream buffer in workers"),
+    ],
+)
+def test_an_error_requires_the_named_action_object_and_context(object_name, actor, message):
+    query = _DENIAL.replace("worker", actor).replace("stream buffer", object_name)
+    view = _guarded_reader(action=f'throw new Error("{message}")')
+    assert not view.shortlist(query, expected_commit=_COMMIT)

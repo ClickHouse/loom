@@ -160,6 +160,13 @@ judge a version `loom reconcile` sent again by the copy sent first until a merge
 two. A restamp copies the label columns of the version it rewrites, so it publishes a
 version this build did not label with the defaults it carries.
 
+Under the ClickHouse authority a record carries its label columns itself, and a record
+write at a key stores the removals of its writer's memory row there on the record and its
+field rows, so a read that leaves the row out leaves the record out too. A decision's
+write and the requirement, hypothesis and experiment ops pass those of the row they wrote;
+`memory.record.write`, which writes no row, reads them from the row, deleted or not
+(`records._writer_removals`).
+
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
 removals ([Snapshots, restores and transfers](#snapshots-restores-and-transfers)). The
@@ -3013,11 +3020,11 @@ entry that lapsed). It rewrites the three tables a labelled write stores rows in
 `memory`, `working_memory` and `documents`. A record's versions in `memory_records` carry
 the label of its writer's memory row (every version a write, a close or `loom reconcile`
 publishes under the Postgres authority, where a restamp keeps the label of the version it
-rewrites; a decision's removals in both modes), and the declassification rewrites the row
-alone: under the Postgres authority it rewrites `memory_current`, so a read of the
-record's head, which judges the head by that row, serves the record, while
-`memory.record.query` and `memory.record.history` leave its published versions out until
-the record is written again or a `loom reconcile` over its key sends its head again with
+rewrites; under the ClickHouse authority that row's removals, on every record a write
+stores at a key), and the declassification rewrites the row alone: under the Postgres
+authority it rewrites `memory_current`, so a read of the record's head, which judges the
+head by that row, serves the record, while `memory.record.query` and
+`memory.record.history` leave its published versions out until the record is written again or a `loom reconcile` over its key sends its head again with
 the row's label. The record stays hidden, never served sooner than its row. The other
 labelled tables keep the label columns of the head they are built from, so no selection
 finds a labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row
@@ -3081,12 +3088,15 @@ ids, up to `declassify_rows_max`, are more than a journal record holds), also wh
 row failed, each counting those rows, and only then lowers the estimates, a failure of
 which is logged. A journal record that fails leaves the rows rewritten, logged and counted
 as any widening record written after its change is, so the confirm still answers what it
-wrote, or the refusal that stopped it. The selection and the reviewed confirm's read of
-the audit log decide what a confirm does, so they read with the decision settings and
-sequential consistency. The lists decide nothing and read with the default settings, but
-their reads of the label sets and of what waits for review (the `labelled_output` kind,
-the `namespaces` view's `pending` and the backlog) read with sequential consistency, as a
-read after the caller's own confirm does.
+wrote, or the refusal that stopped it. A reader of the target is named the namespaces the
+audit row holds in `dropped` only where it reads them, with the others counted in
+`dropped_hidden`
+([reading the trail](../features/observability/audit.md#reading-the-trail)). The selection
+and the reviewed confirm's read of the audit log decide what a confirm does, so they read
+with the decision settings and sequential consistency. The lists decide nothing and read
+with the default settings, but their reads of the label sets and of what waits for review
+(the `labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
+sequential consistency, as a read after the caller's own confirm does.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
 target's Declared complete writes of that run reviewed as they are, which rewrites

@@ -657,7 +657,12 @@ async def _heal_rounds(
         out.no_source_paths.extend(no_source)
         async with RoundReads(repo, cfg.org, cfg.namespace) as reads:
             if size > 0:
-                await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)
+                await reads.prefetch(
+                    sources,
+                    denylist,
+                    embedding_model=embedder.model_name,
+                    edge_stage=stages is None or "edge" in stages,
+                )
             await _owe_round(before_write, batch, sources, denylist, reads)
             # A held file ends the heal, its peers cancelled before the reads close.
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))

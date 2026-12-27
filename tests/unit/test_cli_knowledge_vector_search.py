@@ -14,8 +14,8 @@ fallback-only set that sends a method (which would queue a failed build again), 
 that names neither sent at all, a server that ignored the fallback sent the change or
 its apply read as a success, a documents scope line set to `hnsw` without its fallback,
 or one set to another method with it, and a copy line that prints figures or a time for
-a copy that is not being filled, or a filling copy's line without its start time or its
-reason.
+a copy in a state other than `backfilling`, or a `backfilling` copy's line without its
+start time or its reason.
 """
 
 from __future__ import annotations
@@ -345,9 +345,9 @@ def test_status_prints_one_block_per_class_that_holds_a_scope(
     assert capsys.readouterr().out.splitlines() == LAYOUT
 
 
-def test_the_copy_line_prints_a_filled_copy_by_its_state_and_a_filling_one_by_its_figures() -> None:
+def test_the_copy_line_prints_a_backfilling_copy_by_its_figures_and_another_by_its_state() -> None:
     # This server answers `ready`, with the copy's times; an older one, during a rolling
-    # upgrade, the other states. A copy that is not being filled prints its state alone.
+    # upgrade, the other states. A copy in any state but `backfilling` prints its state alone.
     ready = {
         "state": "ready",
         "copied": 10,
