@@ -1371,6 +1371,30 @@ def test_each_refusal_of_the_write_ends_as_a_turn_ends_its_item(
         assert governed["flushed"] == [governed["gate"]]
 
 
+def test_readiness_that_turns_not_green_in_the_commit_guard_makes_the_job_wait(
+    governed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connected source's commit guard reads its standing, and so mirror readiness, again
+    (`connected_accounts._require_serving`): readiness that turned not green after the
+    write began is the wait one read before it is, so the job keeps its paid transcript
+    and is never ended `write_refused`."""
+    from server.knowledge.app import discussion_writes, mirror_readiness
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), True))
+
+    async def write_item(src: KnowledgeSource, f: Any, item: Any, **_: Any) -> bool:
+        monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+        await connected_accounts._require_serving()  # what the commit guard's standing reads
+        return True
+
+    monkeypatch.setattr(discussion_writes, "write_item", write_item)
+    with pytest.raises(media_sources.SourceBusy) as waited:
+        _governed_write()
+    assert isinstance(waited.value.__cause__, connected_accounts.NotServing)
+    assert governed["flushed"] == []
+
+
 def test_a_held_lease_or_an_undecided_gate_waits_before_the_write(
     governed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

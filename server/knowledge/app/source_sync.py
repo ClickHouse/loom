@@ -1580,6 +1580,15 @@ async def _sync_turn(
     except SourceGone:
         log.info("knowledge_source_sync: %s was removed before its turn", _cursor_of(src))
         return None
+    except mirror_readiness.NotServing:
+        # Readiness turned not green since the pass read it, which a connected or crawl
+        # source's standing reads again at each write: a wait, as for a source the pass
+        # held back (`_readiness_held`). The turn ends there, its sync state as it was
+        # unless it was already written, so no file of it is given up, and the source
+        # turns at a later pass.
+        await source_passes.record(recorded)
+        log.info("knowledge_source_sync: %s waits for mirror readiness", _cursor_of(src))
+        return None
     except (NotDue, StartBusy) as e:
         # Turned within half the interval, its upstream held or paused since the pass
         # read it (NotDue), or other turns held the namespace's sources lease past the
@@ -1637,7 +1646,8 @@ async def _kind_turn(
     upstream is the kind's revalidation pass (`revalidation`), in the same gate and on the
     same budget; the links catch-up, which fetches nothing, follows on what the pass bound
     leaves, a turn's waves at most: its unchanged copies whose links are behind, then the
-    items whose record the source wrote that read `pending`. Raises SourceGone."""
+    items whose record the source wrote that read `pending`. Raises SourceGone, and
+    `mirror_readiness.NotServing` once readiness is not green (`_sync_turn`)."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1678,7 +1688,7 @@ async def _kind_turn(
     except source_gate.Blocked as b:
         turn = TurnResult()
         turn.block(b)  # nothing listed, fetched, written or retired
-    except SourceGone:
+    except (SourceGone, mirror_readiness.NotServing):
         raise
     except SealingUnavailable:
         # The deployment's key manager, not the source: the tally counts it.
@@ -2493,6 +2503,8 @@ async def open_listing(
             fields=fields,
             out_of_time=run.budget.exhausted,
         )
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, no refused credential (`_sync_turn`)
     except (ValidationError, TimeoutError):
         turn.fail("credential_invalid", "the source connection is unavailable")
         return None
@@ -3682,6 +3694,8 @@ async def _fetch_and_write(
         return "skipped"
     except ChecksRequiredError as e:
         return hold_for_checks(f, turn, e)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the commit guard read (`_sync_turn`)
     except ValidationError as e:
         # The write refuses this file whatever the pass: it will not go through.
         if e.extra.get("reason") == "too_large":  # more chunks than one source may hold

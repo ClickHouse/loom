@@ -394,3 +394,35 @@ def test_a_connected_or_crawl_source_waits_while_mirror_readiness_is_not_green(
     turned.clear()
     _pass(world, *sources)
     assert sorted(turned) == ["crawled", "mine", "shared"]
+
+
+def test_a_turn_that_meets_readiness_not_green_in_a_write_ends_with_nothing_given_up(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connected source's commit guard reads its standing, and so mirror readiness, again
+    (`connected_accounts._require_serving`), as the write here does: readiness that turns
+    not green during a turn is the wait of a pass that started on it, never the store's
+    refusal. The turn ends there with its sync state as it was, so the file is not given
+    up, and the next pass with readiness green writes it."""
+    from server.knowledge.app import connected_accounts, mirror_readiness, writes
+
+    real = writes.handle_knowledge_upsert
+    green = {"now": False}
+
+    async def _guarded(inp: Any, **kw: Any) -> Any:
+        if not green["now"]:
+            monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+            await connected_accounts._require_serving()
+        return await real(inp, **kw)
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", _guarded)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), True))
+    world.files = _files(1, permissions=READERS)
+    _pass(world, _mirrored())
+    assert world.upserts == [] and world.states == {}
+    green["now"] = True
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), True))
+    _pass(world, _mirrored())
+    assert [w.namespace for w, _ in world.upserts] == [MIRROR]
+    assert not _own(world).get("file_waits")

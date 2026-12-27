@@ -39,9 +39,11 @@ Startup only logs the state. Session admission reads the switch itself
 readiness is not green.
 
 With the switch on, readiness that is not green is a wait, never a refusal of what a source
-stands on: a connected source's standing answers `connected_accounts.NotServing`, its media
-job waits on it with its transcript kept, and the sync leaves the connected and crawl
-sources for a later pass with their sync state as it was.
+stands on: a connected or crawl source's standing raises `NotServing`, a source media job
+waits on it with its transcript kept, and the sync leaves the connected and crawl sources
+for a later pass with their sync state as it was. The standing is read again in each
+write's commit guard, so readiness that turns not green during a write is the same wait: a
+turn ends there, its sync state as it was and no file given up.
 """
 
 from __future__ import annotations
@@ -79,6 +81,14 @@ RESTART_LINE: Final = f"it is read at startup: once readiness is green, {TURN_ON
 ROLLING_WINDOW: Final = (
     "replicas of the previous release serve mirrored sources until the fleet mark"
 )
+
+
+class NotServing(Exception):
+    """This replica serves no per-item path while the switch is on and readiness is not
+    green: a wait, never a refusal of what a source stands on. Each standing raises its own
+    subclass, which also carries the refusal its readers answer with
+    (`connected_accounts.NotServing`, `crawl_authority.NotServing`); a source media job and
+    a sync turn wait on this class."""
 
 
 class State(StrEnum):

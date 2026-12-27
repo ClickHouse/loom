@@ -114,6 +114,28 @@ def _copies(world: _World, monkeypatch: pytest.MonkeyPatch, count: int) -> list[
     return checked
 
 
+async def test_readiness_that_turns_not_green_during_a_turn_ends_it_as_a_wait(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The authority's shape reads mirror readiness at each check: readiness that turns not
+    green during a turn raises the wait (`crawl_authority.NotServing`) out of the turn, for
+    the pass to hold (`source_sync._sync_turn`), never a failed turn that reads as a
+    refused credential."""
+    from server.knowledge.app import mirror_readiness
+
+    await _register(world)
+    observe = source_sync_crawl.observe
+
+    async def turned_red(*a: Any, **kw: Any) -> Any:
+        monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+        return await observe(*a, **kw)
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(source_sync_crawl, "observe", turned_red)
+    with pytest.raises(crawl_authority.NotServing):
+        await _work(world)
+
+
 async def test_missing_page_file_requires_native_positive_absence(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

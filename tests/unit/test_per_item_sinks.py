@@ -17,6 +17,7 @@ import pytest
 
 from server.code.app import answers_cache, answers_entry
 from server.core import request_work
+from server.knowledge.app import mirror_readiness
 from server.llm.cache import CachedLLMClient
 from server.llm.client import LLMResult
 from server.operations import per_item_sinks
@@ -28,15 +29,6 @@ from tests.unit.model_cache_fake import CacheTables, settle
 # mark set.
 _MARK_READS = {"mirror_marked", "mirrored", "marked"}
 _SERVER = pathlib.Path(__file__).resolve().parents[2] / "server"
-
-
-def _resolve(where: str) -> Any:
-    """The function a `Store.where` names (`module:function` or `module:Class.method`)."""
-    module, _, path = where.partition(":")
-    target: Any = importlib.import_module(module)
-    for part in path.split("."):
-        target = getattr(target, part)
-    return target
 
 
 def _reads_the_mark(fn: Any) -> bool:
@@ -95,7 +87,7 @@ def _imported(tree: ast.AST) -> set[str]:
     ids=lambda s: s.name,
 )
 def test_each_store_consults_the_mirror_mark(store: per_item_sinks.Store) -> None:
-    fn = _resolve(store.where)
+    fn = mirror_readiness.resolve(store.where)
     assert callable(fn), store.where
     assert _reads_the_mark(fn), f"{store.where} writes without consulting the mirror mark"
 

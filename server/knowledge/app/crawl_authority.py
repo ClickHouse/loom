@@ -31,6 +31,15 @@ _now = time.monotonic
 _CURRENT: ContextVar[Checkout | None] = ContextVar("crawl_checkout", default=None)
 
 
+class NotServing(mirror_readiness.NotServing, CredentialRefused):
+    """The mirrored sources switch is on and mirror readiness is not green: the source's
+    authority still holds, and this replica serves none of it until readiness is green
+    (`mirror_readiness.NotServing`). A reader is answered as for a refused authority."""
+
+    def __init__(self) -> None:
+        super().__init__("crawl source unavailable")
+
+
 def configured_bounds() -> crawl_expansion.Limits:
     return crawl_expansion.Limits(
         settings.knowledge_crawl_directory_max_response_bytes,
@@ -108,9 +117,12 @@ async def _shape(source: KnowledgeSource) -> None:
         or not source.crawl_generation
         or len(source.crawl_credential_hash) != 64
         or any(c not in "0123456789abcdef" for c in source.crawl_credential_hash)
-        or not await mirror_readiness.serving()
         or not settings.auth_actually_required()
     ):
+        raise CredentialRefused("crawl source unavailable")
+    if not await mirror_readiness.serving():
+        if mirror_readiness.asked():
+            raise NotServing()  # a wait: readiness is not green yet
         raise CredentialRefused("crawl source unavailable")
     Options.parse(source.crawl_options)
 

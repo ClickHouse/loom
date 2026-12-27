@@ -1042,9 +1042,14 @@ def test_the_settings_list_reports_mirror_readiness_as_doctor_does(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the list leaves out mirror readiness, a prerequisite's state, or the
-    line `loom doctor` prints for it."""
+    line `loom doctor` prints for it, or when its states are not readiness's own."""
+    from typing import get_args
+
     from server.core.schema import preflight
+    from server.insights.app.admin_models import MirrorState
     from server.knowledge.app import mirror_readiness as mr
+
+    assert set(get_args(MirrorState)) == {s.value for s in mr.State}
 
     async def oldest(ch: Any) -> str:
         return "26.9.18.11"

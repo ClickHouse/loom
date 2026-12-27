@@ -132,6 +132,7 @@ from server.knowledge.app import (
     document_removals,
     document_state,
     legal_holds,
+    mirror_readiness,
     native_write,
     source_sync_mirror,
 )
@@ -322,6 +323,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     await _classify(t)
     try:
         t.key = await source_ops.credential_for(src, deadline=run.budget.stop_after)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, no refused credential (`sync._sync_turn`)
     except (ValidationError, TimeoutError):
         result.fail("credential_invalid", "the source connection is unavailable")
         return result
@@ -916,6 +919,8 @@ async def _write(
         out = await native_write.write_native(t.src, doc, extra_metadata=extra)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, t.result, e)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:
         # The write refuses this node whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"

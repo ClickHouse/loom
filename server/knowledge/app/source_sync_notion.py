@@ -51,7 +51,7 @@ from server.clients import notion
 from server.clients._checked_access import Credential
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_text
-from server.knowledge.app import native_write
+from server.knowledge.app import mirror_readiness, native_write
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion_unshare as unshare
 from server.knowledge.app import sources as source_ops
@@ -164,6 +164,8 @@ async def _turn(
             src,
             deadline=run.budget.stop_after,
         )
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, no refused credential (`sync._sync_turn`)
     except (ValidationError, TimeoutError):
         result.fail("credential_invalid", "the source connection is unavailable")
         return result
@@ -656,6 +658,8 @@ async def _write(
         written = await native_write.write_native(src, doc, extra_metadata=metadata)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:
         # The write refuses this page whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"

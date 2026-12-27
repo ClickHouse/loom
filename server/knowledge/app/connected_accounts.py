@@ -96,10 +96,11 @@ class OwnerUnavailable(ValidationError):
         super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
 
 
-class NotServing(ValidationError):
+class NotServing(mirror_readiness.NotServing, ValidationError):
     """The mirrored sources switch is on and mirror readiness is not green: this replica
-    serves no per-item path until it is. A wait, never a loss of standing: a source media
-    job waits on it with its transcript kept. A caller is answered as for `unavailable`."""
+    serves no per-item path until it is. A wait, never a loss of standing, wherever the
+    standing is read, a write's commit guard included (`mirror_readiness.NotServing`). A
+    caller is answered as for `unavailable`."""
 
     def __init__(self) -> None:
         super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")

@@ -56,8 +56,8 @@ from server.core.errors import (
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.naming import is_mirror_name
 from server.knowledge.app import (
-    connected_accounts,
     ingest_jobs,
+    mirror_readiness,
     mirrors,
     source_controls,
     source_draw,
@@ -130,7 +130,7 @@ _NO_ORIGINAL = "0" * 64  # a source media job stores no original
 # acts, so the job ends and the next listing that names the item records the hold
 # (`queue_item`).
 _NOT_YET: tuple[type[Exception], ...] = (
-    connected_accounts.NotServing,
+    mirror_readiness.NotServing,
     ControlsUnreadable,
     RulesUnreadable,
     ExclusionsUnreadable,
@@ -148,7 +148,7 @@ class SourceBusy(Exception):
     """The source cannot take the copy now: its environment tier holds it or it is paused,
     its turn lease is held, its gate is blocked, a governance read failed, its org has no
     room, its credential's checkout did not answer or this replica serves no mirrored
-    source until mirror readiness is green (`connected_accounts.NotServing`). The job
+    source until mirror readiness is green (`mirror_readiness.NotServing`). The job
     waits; nothing is written."""
 
 
@@ -315,14 +315,14 @@ async def _drive_token(src: KnowledgeSource) -> Credential:
     """The source's Drive credential, as a folder turn builds it (`drive_token`), whose
     checkout outlasts the longest call: CredentialRefused when it no longer opens or its
     mode is unavailable; SourceBusy when the checkout did not answer in time or this
-    replica waits for mirror readiness (`connected_accounts.NotServing`): either passes, so
+    replica waits for mirror readiness (`mirror_readiness.NotServing`): either passes, so
     a written transcript is kept and the job waits."""
     longest = media.call_deadline_s(
         settings.knowledge_stt_max_media_seconds, settings.knowledge_stt_timeout_factor
     )
     try:
         token = await gdrive_items.drive_token(src, deadline=time.monotonic() + longest)
-    except (TimeoutError, connected_accounts.NotServing) as e:
+    except (TimeoutError, mirror_readiness.NotServing) as e:
         raise SourceBusy() from e
     except ValidationError as e:
         raise CredentialRefused("the source connection is unavailable", status=401) from e
@@ -743,7 +743,9 @@ async def _write_item(
     """`discussion_writes.write_item` inside `_write_turn`, under the gate it opened:
     `refused` when the write stored nothing (the address is another writer's, the
     exclusion list names it, a rule keeps the item out) or the store refuses the copy
-    whatever the run (a ValidationError: its secret policy, the source's chunk bound)."""
+    whatever the run (a ValidationError: its secret policy, the source's chunk bound).
+    Mirror readiness that turned not green before the commit, which the source's commit
+    guard reads again, is no refusal: `_write_turn` makes the job wait on it."""
     from server.knowledge.app import discussion_writes
 
     try:
@@ -754,6 +756,8 @@ async def _write_item(
             ingested_format="transcript",
             permissions=access_list.UNREAD if access is None else access,
         )
+    except mirror_readiness.NotServing:
+        raise
     except ValidationError:
         return "refused"
     return "written" if written else "refused"

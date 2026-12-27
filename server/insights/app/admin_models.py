@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED, names_no_namespace
-from server.knowledge.app.mirror_readiness import State as MirrorState
 from server.operations.base import GRANT_ROLES
 
 # ============================================================
@@ -511,6 +510,10 @@ class ClickHouseFloor(BaseModel):
     floor: str
     # Whether `version` is at or above `floor`; null when the version is unread.
     admitted: bool | None
+
+
+# `mirror_readiness.State`'s values.
+MirrorState = Literal["green", "red", "unknown"]
 
 
 class MirrorPrerequisite(BaseModel):
