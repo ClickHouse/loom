@@ -24226,8 +24226,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      budget's count of N-1's builds, that each statement of a scope's build reads that
      scope alone and that the chunk index follows both scopes' `method` rows, or the
      namespace-wide one alone with no scope row, and its own reset,
-     `tests/unit/test_vector_search_option.py` that every memory set waits for this migration, and
-     `tests/unit/test_schema_baseline.py` ties the constant to the file. The
+     `tests/unit/test_vector_search_option.py` that every memory set waits for this migration,
+     and `tests/unit/test_schema_baseline.py` ties the constant to the file. The
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.
 
