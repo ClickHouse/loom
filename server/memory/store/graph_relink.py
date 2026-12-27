@@ -8,12 +8,14 @@ A page is the next rows of one table in its own order, cut with `LIMIT` alone, s
 ClickHouse reads that key range in order and each part stops once it has read the page's
 size. A `LIMIT BY` between the order and the limit keeps every part reading to the end
 of the namespace, which makes a sweep's reads grow with the square of its size. The rows
-a page repeats, copies of one key a merge has not collapsed yet or a row's several
-links, are read next to each other and dropped as read (`_distinct`), so a page can hold
-fewer keys than the rows it read, and whether more follow is decided by the rows read. A
-page of row ids (`link_page`) reads as many row links as a key leg's slice and keeps at
-most a page of ids. A later statement takes the page's keys bound as parameters, each
-cut to what one form field carries (`ch_params`), and does not read them again."""
+a page repeats are a key's stored copies, which a merge collapses only inside one
+partition (a key link written again in a later month keeps a copy in each month), or a
+row's several links. They are read next to each other and dropped as read (`_distinct`),
+so a page can hold fewer keys than the rows it read, and whether more follow is decided
+by the rows read. A page of row ids (`link_page`) reads as many row links as a key leg's
+slice and keeps at most a page of ids. A later statement takes the page's keys bound as
+parameters, each cut to what one form field carries (`ch_params`), and does not read
+them again."""
 
 from __future__ import annotations
 
@@ -75,8 +77,7 @@ async def namespaces_from(
     can leave a namespace with row links alone. Each table is read from the bound, which
     the primary key takes only spelled as `org > x OR (...)`, not as a tuple. The read
     keeps `LIMIT 1 BY`, since a namespace holds many links and a plain `LIMIT` would
-    name one, so every listing, one at the start of each pass and one per `limit`
-    namespaces, reads each table on to its end."""
+    name one, so every listing reads each table from the bound to its end."""
     tables = "\n            UNION DISTINCT\n            ".join(
         f"""(SELECT org, namespace FROM {table}
             WHERE org > {{org:String}} OR (org = {{org:String}} AND namespace >= {{ns:String}})
@@ -448,7 +449,7 @@ async def retired_page(
         params["since"] = since
     retired = f"""status = 'superseded' AND tombstoned_at IS NULL AND superseded_by != ''
           {written}"""
-    keys = await ch.query_all(
+    read = await ch.query_all(
         f"""
         SELECT {ROW_KEY}
         FROM loom.memory
@@ -460,9 +461,9 @@ async def retired_page(
         """,
         params=params,
     )
-    if not keys:
+    if not read:
         return Retired(False, (), [])
-    page = _distinct([tuple(str(k[col]) for col in _KEY_COLUMNS) for k in keys])
+    page = _distinct([tuple(str(k[col]) for col in _KEY_COLUMNS) for k in read])
     keyed, bound = ch_params.one_of(f"({ROW_KEY})", page, "keys", of=_KEY_TYPE)
     rows = await ch.query_all(
         f"""
@@ -477,7 +478,7 @@ async def retired_page(
         params={**params, **bound},
     )
     pairs = [(str(r["id"]), str(r["superseded_by"])) for r in rows]
-    return Retired(len(keys) == limit, page[-1], pairs)
+    return Retired(len(read) == limit, page[-1], pairs)
 
 
 async def triple_links_of(

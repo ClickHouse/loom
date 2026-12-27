@@ -1242,7 +1242,7 @@ class _Read:
 def _copies(
     *keys: tuple[str, ...], columns: tuple[str, ...], copies: int = 2
 ) -> list[dict[str, Any]]:
-    """Each of `keys` as `copies` rows, as unmerged copies of one key are read."""
+    """Each of `keys` as `copies` rows, as a key's stored copies are read."""
     return [dict(zip(columns, key, strict=True)) for key in keys for _ in range(copies)]
 
 
@@ -1254,10 +1254,10 @@ _SORT = ("agent", "user_id", "session_id", "memory_key")
 async def test_a_page_of_key_links_names_each_key_once_and_reads_on_after_a_full_read(
     limit: int, more: bool
 ) -> None:
-    # Fails when the copies of a key a merge has not collapsed land in the page twice, or
-    # when the leg ends at a page whose keys are fewer than its size although its read
-    # filled it: a later sweep reads only the key links seen since, so the keys after it
-    # would wait for the next full sweep.
+    # Fails when a key's stored copies (one for each month it was seen in) land in the
+    # page twice, or when the leg ends at a page whose keys are fewer than its size
+    # although its read filled it: a later sweep reads only the key links seen since, so
+    # the keys after it would wait for the next full sweep.
     from server.memory.store import graph_relink as store
 
     keys = [("a", "b", "k1"), ("a", "b", "k2"), ("a", "c", "k1")]
