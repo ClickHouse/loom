@@ -34,6 +34,7 @@ from server.code.domain.connectivity import (
     unique_interior,
 )
 from server.code.domain.extract.tokenize import _subtokens, code_tokens
+from server.code.domain.index.compiler_tiers import TIERS, owns_path
 from server.code.domain.index.graph_stamp import STAMP_KEYS
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.state import REPAIR_KEYS, IndexState
@@ -47,6 +48,7 @@ from server.observability import degradations
 
 _Row = dict[str, Any]
 _Order = tuple[list[CodeUnit], frozenset[str]]
+_Build = Callable[[IndexState], Awaitable[_Order]]
 # Bounds on one query's connection walk. Past one the walk starts from fewer seeds, ranks
 # on sampled neighbors or keeps the baseline ranking, so none is a capacity to raise.
 _MAX_SEEDS = 8  # not a setting: a bound on one query's walk, the same on every deployment
@@ -273,13 +275,28 @@ async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row
 @dataclass
 class _RouteEvidence:
     request: DirectedRequest
+    pin: IndexState
+    outgoing: set[str] = field(default_factory=set)
     skipped: set[tuple[str, str]] = field(default_factory=set)
     sites: dict[tuple[str, int, str], dict[str, set[str]]] = field(default_factory=dict)
 
-    def conflicts(self, route: tuple[str, ...]) -> bool:
+    def conflicts(
+        self, route: tuple[str, ...], calls: dict[tuple[str, str], str], nodes: dict[str, _Row]
+    ) -> bool:
+        hops = dict(pairwise(route))
+        # An inbound read selects one target. It cannot show that the compiler
+        # bound the same call to a different definition.
+        for owner, target in hops.items():
+            if owner in self.outgoing or calls[owner, target] == "scip":
+                continue
+            if "scip" in calls.values() or any(
+                self.pin.get(t.watermark_key, {}).get("value")
+                and owns_path(t.producer, nodes[owner]["path"])
+                for t in TIERS
+            ):
+                return True
         # A line can call several functions. For one bare name the tiers must
         # agree on the set of targets if the route uses any of them.
-        hops = dict(pairwise(route))
         for (owner, _, _), tiers in self.sites.items():
             if owner in hops and len(tiers) == 2:
                 parser, compiler = tiers["treesitter"], tiers["scip"]
@@ -296,7 +313,7 @@ def _record(
 ) -> None:
     for edge in rows:
         u, v = edge["from_symbol_id"], edge["to_symbol_id"]
-        if u == v:
+        if u == v and evidence is None:
             continue
         owner, target = nodes.get(u), nodes.get(v)
         tier = edge["tier"]
@@ -311,15 +328,18 @@ def _record(
             or edge["to_qualified_name"] != target["qualified_name"]
             or not owner["start_line"] <= edge["line"] <= owner["end_line"]
         ):
-            if evidence is not None:
+            if evidence is not None and u != v:
                 evidence.skipped.add((u, v))
             continue
         if _indexed_commit(edge["indexed_commit"]) != _indexed_commit(owner["extent_commit"]):
+            if u == v:
+                continue
             raise _Gap("stale call")
         if evidence is not None:
             site = (u, edge["line"], _leaf(target["qualified_name"]))
             evidence.sites.setdefault(site, {}).setdefault(tier, set()).add(v)
-        if tier == "scip" or (u, v) not in calls:
+        # A recursive call can contradict the parser at this site but adds no link.
+        if u != v and (tier == "scip" or (u, v) not in calls):
             calls[u, v] = tier
 
 
@@ -339,6 +359,8 @@ async def _walk(
     sampled: set[str] = set()
     for hop in range(2):
         rows = await _edges(repo, org, ns, frontier, remaining, sampled=sampled if hop else None)
+        if evidence is not None:
+            evidence.outgoing.update(frontier)
         remaining -= len(rows)
         # An absent, ambiguous or out-of-scope symbol counts toward the node
         # limit but cannot become a candidate on a second read of this walk.
@@ -483,7 +505,7 @@ def _helpers(
     ):
         return ()
     path = unique_interior(graph, calls, source, target)
-    if path and evidence.conflicts((source, *path, target)):
+    if path and evidence.conflicts((source, *path, target), calls, nodes):
         return ()
     return path
 
@@ -600,8 +622,8 @@ async def rank_connected(
     exact.update(str(row["chunk_id"]) for row in st.definition_rows)
     work["connectivity_seeds"] = len(seeds)
 
-    async def build() -> _Order:
-        evidence = _RouteEvidence(request) if request else None
+    async def build(pin: IndexState) -> _Order:
+        evidence = _RouteEvidence(request, pin) if request else None
         nodes, calls, graph = await _walk(repo, org, ns, seeds, allowed, evidence)
         await _decorated_starts(
             repo,
@@ -662,9 +684,7 @@ def _pin(state: IndexState | None) -> IndexState:
     return {key: state[key] for key in STAMP_KEYS if key in state}
 
 
-async def _stable_walk(
-    repo: CodeRepo, org: str, ns: str, build: Callable[[], Awaitable[_Order]]
-) -> _Order:
+async def _stable_walk(repo: CodeRepo, org: str, ns: str, build: _Build) -> _Order:
     """A moved publication needs new search matches. Never retry just the walk."""
     rnd = await shipments.begin(repo, org, [ns]) if shipments.external(org, ns) else None
     if rnd is not None:
@@ -675,7 +695,7 @@ async def _stable_walk(
         before = (await repo.state_with_clock(org, [ns]))[0].get(ns)
     pin = _pin(before)
     with degradations.scoped() as noted:
-        order = await build()
+        order = await build(pin)
         kept = degradations.keepable()
     if not kept:
         degradations.restore(noted)
@@ -699,7 +719,7 @@ async def _bounded_ranking(
     st: _SearchState,
     ranked: list[CodeUnit],
     method: str,
-    build: Callable[[], Awaitable[_Order]],
+    build: _Build,
 ) -> list[CodeUnit]:
     result, work = st.result, st.work
     seconds = _MAX_SECONDS

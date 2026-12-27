@@ -295,7 +295,7 @@ async def test_research_keeps_the_route_when_only_unrelated_units_are_excluded(e
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("hop", [0, 1])
+@pytest.mark.parametrize("hop", [0, 1, 3])
 @pytest.mark.parametrize("route,other", [("treesitter", "scip"), ("scip", "treesitter")])
 async def test_route_defers_on_conflicting_tiers_at_the_same_call_site(hop, reverse, route, other):
     repo = _route_repo()
@@ -307,6 +307,61 @@ async def test_route_defers_on_conflicting_tiers_at_the_same_call_site(hop, reve
     assert [u.symbol for u in page.pool] == ["handler", "writer", "convert", "noise"]
     assert len(repo.calls) == 4
     repo.definition_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "compiler,watermark,complete",
+    [
+        (True, "", False),
+        (False, "scip_commit_py", False),
+        (False, "scip_commit_go", True),
+        (False, "", True),
+    ],
+)
+async def test_inbound_only_hop_needs_compiler_agreement_in_a_mixed_graph(
+    compiler, watermark, complete
+):
+    repo = _route_repo()
+    if not compiler:
+        for edge in repo.sites:
+            edge["tier"] = "treesitter"
+    repo.sites[2].update(tier="treesitter", confidence=0.9)
+    if not complete:
+        # The incoming lookup of serialize cannot see this competing target.
+        repo.sites.append(_site("convert", "Group::serialize", "scip"))
+    if watermark:
+        repo.state_with_clock = AsyncMock(return_value=_state_read(**{watermark: {"value": _HEAD}}))
+    page = await _page(repo)
+    expected = _ROUTE if complete else ["handler", "writer", "convert", "noise"]
+    assert [u.symbol for u in page.units] == expected
+    assert len(repo.calls) == 4 and all("convert" not in ids for ids in repo.calls)
+    repo.definition_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hop", [0, 1, 3])
+async def test_outbound_coverage_keeps_an_uncontested_parser_hop(hop):
+    repo = _route_repo()
+    repo.sites[hop].update(tier="treesitter", confidence=0.9)
+    assert [u.symbol for u in (await _page(repo)).units] == _ROUTE
+    assert len(repo.calls) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line", [3, 4])
+async def test_recursive_target_can_contradict_a_hop_without_adding_a_link(line):
+    repo = _route_repo()
+    chain = ["handler", "First::visit", "Second::visit", "serialize", "writer"]
+    repo.sites = [_site(u, v, "scip") for u, v in pairwise(chain)]
+    repo.sites[1].update(tier="treesitter", confidence=0.9)
+    repo.sites.append(dict(_site(chain[1], chain[1], "scip"), line=line))
+    page = await _page(repo)
+    expected = ["handler", "writer", chain[2]]
+    expected += ["noise"] if line == 3 else [chain[1], "serialize"]
+    assert [u.symbol for u in page.units] == expected
+    assert page.retrieval_work["connectivity_edges"] == 4
+    assert len(repo.calls) == 4
 
 
 @pytest.mark.asyncio
