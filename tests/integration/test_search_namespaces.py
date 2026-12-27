@@ -62,11 +62,15 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org, tag = unique_org("named-set"), uuid.uuid4().hex[:6]
     kb, shared, restricted, other = (f"{n}-{tag}" for n in ("kb", "shared", "restricted", "other"))
-    writer = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="named-writer")
     reader = mint_test_token(
         org=org, namespaces=[kb, shared], roles=["viewer"], subject="named-reader"
     )
     for ns in (kb, shared, restricted, other):
+        # A writer per namespace: a bot whose run read one namespace cannot declare its
+        # write to the next as content from outside Loom.
+        writer = mint_test_token(
+            org=org, namespaces=[ns], roles=["writer"], subject=f"named-writer-{ns}"
+        )
         _post(
             control_plane_url,
             writer,
@@ -77,7 +81,7 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
                 "agent": "a",
                 "memory_key": f"policy-{ns}",
                 "value": f"The retry budget in {ns} is four attempts",
-                # `labels: []`: the writer, a bot, declares content from outside Loom.
+                # `labels: []`: the writer read nothing, so its text is from outside Loom.
                 "labels": [],
             },
         )
