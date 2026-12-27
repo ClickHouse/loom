@@ -590,22 +590,6 @@ class FilesMixin(CodeRepoBase):
                 out.setdefault(str(r["path"]), []).append(r)
         return out
 
-    async def live_commits_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, str]:
-        """The commit each path's live file row was written at, for the paths that have one:
-        one statement per 100 paths."""
-        out: dict[str, str] = {}
-        for batch in _batched(sorted(set(paths)), 100):
-            rows = await self._ch.query_all(
-                """
-                SELECT path, indexed_commit AS c FROM loom.code_files FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                """,
-                {"org": org, "ns": ns, "paths": batch},
-            )
-            out.update((str(r["path"]), _hex(r.get("c"))) for r in rows)
-        return out
-
     async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
         """The next `limit` live indexed paths past `after`, in order of `path` ('' reads from
         the first): one bounded page of the namespace, for a scan that keeps its place."""

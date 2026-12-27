@@ -85,3 +85,29 @@ async def test_every_live_path_of_a_long_list_answers() -> None:
     rows = await CodeRepo(ch).file_rows_for_paths("o", "n", wanted)  # type: ignore[arg-type]
     assert set(rows) == set(live)
     assert rows[live[0]]["loc"] == 7 and rows[live[0]]["chunk_count"] == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_path_answers_the_commit_its_newest_live_row_was_written_at() -> None:
+    """What the commit walk asks before it writes a file (`newer_content`): the newest row's
+    commit, all 40 characters, and nothing for a path whose newest row is a tombstone."""
+    older, newer = "a" * 40, "b" * 40
+
+    def row(path: str, commit: str, version: int, gone: bool = False) -> str:
+        tomb = "now()" if gone else "NULL"
+        return (
+            "INSERT INTO loom.code_files (org, namespace, path, lang, indexed_commit, "
+            f"tombstoned_at, version) VALUES ('o', 'n', '{path}', 'py', '{commit}', {tomb}, "
+            f"{version})"
+        )
+
+    ch = LocalCH(
+        ddl("code_files"),
+        row("a.py", older, 1),
+        row("a.py", newer, 2),
+        row("b.py", older, 1),
+        row("b.py", older, 2, gone=True),
+    )
+    rows = await CodeRepo(ch).file_rows_for_paths("o", "n", ["a.py", "b.py"])  # type: ignore[arg-type]
+    assert {path: r["indexed_commit"] for path, r in rows.items()} == {"a.py": newer}

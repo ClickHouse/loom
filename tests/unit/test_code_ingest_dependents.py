@@ -151,12 +151,13 @@ class _Repo:
         self.symbols: dict[str, list[dict[str, Any]]] = {}
         self.live: list[str] = []
         self.refused: dict[str, str] = {}
+        self.commits: dict[str, str] = {}  # path -> the commit its live file row is at
 
     async def live_paths_page(self, org, ns, after, limit):
         return sorted(p for p in self.live if p > after)[:limit]
 
-    async def live_commits_for_paths(self, org, ns, paths):
-        return {}
+    async def file_rows_for_paths(self, org, ns, paths):
+        return {p: {"indexed_commit": self.commits[p]} for p in paths if p in self.commits}
 
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: list(self.symbols.get(p, [])) for p in paths}
@@ -524,6 +525,24 @@ def test_cap_queues_overflow_merges_and_bounds_the_pending_queue() -> None:
     assert _drain(repo, 4) == detail["paths"]
     assert _drain(repo, 1) == ["src/05.cpp"]
     assert not _drain(repo, 1)
+
+
+def test_a_dependent_a_newer_commit_wrote_is_queued_for_the_drain(monkeypatch) -> None:
+    """Its rows are past the commit, so the commit's bytes would re-resolve it against code
+    it no longer holds: the drain re-extracts it at the head instead."""
+    newer = "d" * 40
+
+    async def is_ancestor(git_dir: str, ancestor: str, descendant: str) -> bool:
+        return descendant == newer
+
+    monkeypatch.setattr(d.gitrepo, "is_ancestor", is_ancestor)
+    repo = _Repo(misses=[_miss("foo", "src/a.cpp"), _miss("foo", "src/b.cpp")], table={})
+    repo.commits = {"src/a.cpp": newer, "src/b.cpp": "b" * 40}
+    delta = d.CommitDelta(touched_paths=set(), names_removed={"foo"})
+    (_, deps), seen = _run(repo, delta, closure_enabled=False)
+    assert [p for p, _ in seen] == ["src/b.cpp"] and deps.kept_newer == 1
+    assert json.loads(repo.state[d.PENDING_KEY]["detail"])["paths"] == ["src/a.cpp"]
+    assert _drain(repo, 5) == ["src/a.cpp"]
 
 
 def _drain(repo: _Repo, budget: int) -> list[str]:

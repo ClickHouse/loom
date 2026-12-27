@@ -244,7 +244,7 @@ class _StateRepo:
     ) -> None:
         return None
 
-    async def live_commits_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, str]:
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
         return {}
 
 

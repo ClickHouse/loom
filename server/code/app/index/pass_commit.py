@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from server.code.app.index.denylist import default_denylist
 from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.index.ingest import record_oversize
+from server.code.app.index.newer_content import newer_paths
 from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult, git_text_source
 from server.core.ch import own_write_reads, stops_when_cut
 from server.core.errors import caller_text
@@ -178,20 +179,26 @@ async def _ingest_commit(
             ],
         )
         result.packs_built += 1
-        await _brief_after_pack(
-            build_brief,
-            repo,
-            org,
-            ns,
-            git_dir=git_dir,
-            pr_number=pr_number,
-            title=subject,
-            merge_sha=sha,
-            parent_sha=base_sha,
-            changed_paths=changed_paths,
-            result=result,
-            clock=clock,
+        # The brief reads the PR's files at the merge, so one with a file a newer commit
+        # wrote is built on its first read
+        newer = await newer_paths(
+            repo, org, ns, git_dir, sha, changed_paths, descends={}, gitrepo=gitrepo
         )
+        if not newer:
+            await _brief_after_pack(
+                build_brief,
+                repo,
+                org,
+                ns,
+                git_dir=git_dir,
+                pr_number=pr_number,
+                title=subject,
+                merge_sha=sha,
+                parent_sha=base_sha,
+                changed_paths=changed_paths,
+                result=result,
+                clock=clock,
+            )
     return None
 
 
@@ -227,8 +234,8 @@ async def _ingest_commit_files(
     before the pass deadline, so the pass stops between rounds (each flushed)
     and never dies holding unsaved work. With `owed`, each round's paths are
     recorded there (`reconcile.owe_symbols`) before the round writes them. A
-    file whose live row a newer commit wrote is left as it is (`newer_content`)."""
-    from server.code.app.index.newer_content import newer_paths
+    file whose live row a newer commit wrote is left as it is (`newer_content`):
+    it counts as done and among the changed paths, which the risk refresh reads."""
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     changed_paths: list[str] = []
@@ -237,14 +244,24 @@ async def _ingest_commit_files(
     done = min(max(0, skip), len(entries))
     result.files_planned += len(entries) - done
     size = round_size()
-    checked: dict[str, bool] = {}
+    descends: dict[str, bool] = {}
+    left: list[Any] = []
     for planned in rounds(entries[done:], size):
         if clock is not None and not clock.can_start(len(planned)):
             break
         round_started = time.monotonic()
-        newer = await newer_paths(repo, org, ns, git_dir, sha, [e.path for e in planned], checked)
+        newer = await newer_paths(
+            repo,
+            org,
+            ns,
+            git_dir,
+            sha,
+            [e.path for e in planned],
+            descends=descends,
+            gitrepo=gitrepo,
+        )
         round_entries = [e for e in planned if e.path not in newer]
-        _count_kept(result, ns, sha, [e for e in planned if e.path in newer])
+        left += [e for e in planned if e.path in newer]
         sources: dict[str, bytes] = {}
         oversize: dict[str, BlobTooLarge] = {}
         for entry in round_entries:
@@ -304,23 +321,27 @@ async def _ingest_commit_files(
         result.read_misses += reads.misses
         done += len(planned)
         if clock is not None:
-            clock.observe(len(planned), time.monotonic() - round_started)
+            # the time of the files it wrote: a left file costs no read and no write
+            clock.observe(len(round_entries), time.monotonic() - round_started)
         if on_round is not None and done < len(entries):
             await on_round(done)  # the round is flushed: a kill now loses nothing
+    changed_paths += [e.path for e in left]  # the risk refresh reads their live rows
+    _count_left(result, ns, sha, left)
     return changed_paths, changed_symbols, file_stats, done
 
 
-def _count_kept(result: CodeIngestResult, ns: str, sha: str, kept: list[Any]) -> None:
-    if not kept:
+def _count_left(result: CodeIngestResult, ns: str, sha: str, left: list[Any]) -> None:
+    if not left:
         return
-    deletes = sum(1 for e in kept if e.status == "D")
-    result.kept_newer_files += len(kept) - deletes
+    deletes = sum(1 for e in left if e.status == "D")
+    result.files_done += len(left)
+    result.kept_newer_files += len(left) - deletes
     result.kept_newer_deletes += deletes
     logger.info(
         "code_ingest: %s commit %s left %d files (%d deletes) a newer commit wrote",
         ns,
         sha[:12],
-        len(kept),
+        len(left),
         deletes,
     )
 
@@ -522,8 +543,8 @@ async def _brief_after_pack(
                     merge_sha=merge_sha,
                     parent_sha=parent_sha,
                     changed_paths=changed_paths,
-                    # the rows of the PR's files are at the merge this step wrote; `git_head`
-                    # moves after it
+                    # the rows of the PR's files are at the merge this step wrote (the caller
+                    # checked no newer commit wrote one); `git_head` moves after it
                     rows_at=merge_sha,
                 )
         result.briefs_built += 1

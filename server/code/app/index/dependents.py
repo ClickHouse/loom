@@ -53,7 +53,9 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import uuid4
 
+from server.code.app.index import gitrepo
 from server.code.app.index.dependent_pages import PAGE_PATHS, PYTHON_EXTS, Page, Scan, first_pages
+from server.code.app.index.newer_content import newer_paths
 from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
     candidates_for_call,
@@ -172,7 +174,7 @@ class DependentsResult:
     misses_new: int = 0
     misses_tombstoned: int = 0
     misses_refreshed: int = 0  # verdict rewritten under the same site key
-    kept_newer: int = 0  # paths a newer commit wrote, left as they are (`newer_content`)
+    kept_newer: int = 0  # paths a newer commit wrote, queued for the drain (`newer_content`)
     errors: int = 0
     deferred_paths: list[str] = field(default_factory=list)
     failed_paths: list[str] = field(default_factory=list)
@@ -580,25 +582,20 @@ async def reextract_paths(
     stop_after: float | None = None,
     denylist: Denylist | None = None,
 ) -> DependentsResult:
-    """ingest_file(edges_only=True) for each path at `commit_sha`. A path absent at that
-    commit (deleted later in the same window) is skipped, and so is one whose live row a
-    newer commit wrote (`newer_content`); one failure never stops the batch."""
+    """ingest_file(edges_only=True) for each path at `commit_sha`. A path
+    absent at that commit (deleted later in the same window) is skipped;
+    one failure never stops the batch."""
     out = DependentsResult()
     from server.settings import settings
 
     sem = asyncio.Semaphore(max(1, int(settings.code_ingest_dependents_concurrency)))
-    from server.code.app.index.newer_content import newer_paths
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     size = round_size()
-    checked: dict[str, bool] = {}
-    for planned in rounds(list(paths), size):
+    for batch in rounds(list(paths), size):
         if stop_after is not None and time.monotonic() >= stop_after:
-            out.deferred_paths.extend(planned)
+            out.deferred_paths.extend(batch)
             continue
-        newer = await newer_paths(repo, org, ns, git_dir, commit_sha, planned, checked)
-        out.kept_newer += len(newer)
-        batch = [p for p in planned if p not in newer]
         # A batch's per-path reads (edges, declined sites, guards, the call names) from
         # one statement each, like a commit's round, and its rows one INSERT per table.
         # Dependents write no symbols, so the prefetched name table holds for the whole
@@ -869,6 +866,11 @@ async def run_for_commit(
         ambiguous_edge_paths=source("ambiguous"),
     )
     now, overflow = split_by_cap(paths, max_files)
+    # A path a newer commit wrote is re-resolved at the head by the drain: its rows are
+    # past `commit_sha`, so this commit's bytes are not the ones they were built from.
+    newer = await newer_paths(repo, org, ns, git_dir, commit_sha, now, descends={}, gitrepo=gitrepo)
+    now = [p for p in now if p not in newer]
+    overflow.extend(sorted(newer))
     deps = await reextract_paths(
         repo,
         org,
@@ -884,6 +886,7 @@ async def run_for_commit(
     )
     deps.candidates = len(paths)
     deps.by_source = by_source
+    deps.kept_newer = len(newer)
     overflow.extend(deps.retry_paths)
     if overflow or any(page.more for page in pages):
         deps.enqueued = True

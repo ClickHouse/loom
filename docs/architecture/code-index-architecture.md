@@ -471,6 +471,18 @@ flowchart LR
 
 Lanes help because a lane waits on ClickHouse round trips, not CPU.
 
+**A commit the walk reaches late.** The [heal](#reconciliation) and the re-chunk write at
+head while the walk can be behind it, so a walked commit leaves each file whose live row a
+descendant of that commit wrote, by ancestry in the mirror (`newer_content.newer_paths`).
+Such a file counts as done and gets the commit's risk refresh. A dependent of the commit
+that a newer commit wrote is queued for the drain, which re-resolves it at the head. The
+merged PR's review brief is then built on its first read, and its context pack lists none of
+the file's symbols (`loom code repack` rebuilds packs from the index). A tombstone keeps the
+commit that wrote the file, so a walked commit that changed a file a later commit deleted
+writes it live again, until the walk reaches the delete or the reconcile retires it. The
+pass counts what it left as `kept_newer_files`, `kept_newer_deletes` and
+`kept_newer_dependents`.
+
 **Admission.** A file is refused before parsing when it matches the denylist
 (`code/app/index/denylist.py`, `LOOM_CODE_INGEST_EXCLUDE`,
 `LOOM_CODE_INGEST_IGNORE_FILE`), is binary, or exceeds `LOOM_CODE_INGEST_MAX_FILE_BYTES`.
@@ -1867,12 +1879,6 @@ not its to drain: each pass's drain leg takes them before the walk. By hand:
 `loom code reconcile --heal`, which re-resolves the dependents of what it healed the same
 way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
 outnumber one pass's heal.
-
-The heal and the re-chunk write at head while the commit walk can be behind it, so a walked
-commit, and the dependents it re-extracts at that commit, leave each file whose live row a
-descendant of that commit wrote, by ancestry in the mirror (`newer_content.newer_paths`);
-the pass counts what it left as `kept_newer_files`, `kept_newer_deletes` and
-`kept_newer_dependents`.
 
 The same check then lists the paths at head inside the entry's scope that have no
 `code_files` row, such as a widened prefix list or a file the commit walk never reached, and

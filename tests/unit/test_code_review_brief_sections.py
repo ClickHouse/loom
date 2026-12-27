@@ -4524,10 +4524,15 @@ async def test_keyless_request_is_a_validation_error_after_the_gate(wired: dict[
 
 
 async def _ingest_one_commit(
-    monkeypatch: pytest.MonkeyPatch, build_brief: Any, result: Any, **kw: Any
+    monkeypatch: pytest.MonkeyPatch,
+    build_brief: Any,
+    result: Any,
+    stored: str = "",
+    **kw: Any,
 ) -> tuple[int | None, list[str]]:
     """One commit of one changed file whose subject names a PR, through `_ingest_commit`:
-    what it returned and the tables its repository was asked to insert into."""
+    what it returned and the tables its repository was asked to insert into. `stored` is
+    the commit the file's live row is at, a descendant of the merge, if any."""
     from types import SimpleNamespace as NS_
 
     import server.code.app.index.ingest_pass as ci
@@ -4548,6 +4553,9 @@ async def _ingest_one_commit(
 
         async def commit_subject(self, git_dir: str, sha: str) -> str:
             return "Fix a thing (#117354)"
+
+        async def is_ancestor(self, git_dir: str, ancestor: str, descendant: str) -> bool:
+            return descendant == stored
 
     stats = NS_(
         excluded=False,
@@ -4576,8 +4584,8 @@ async def _ingest_one_commit(
         async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
             self.tables.append(table)
 
-        async def live_commits_for_paths(self, *_: Any) -> dict[str, str]:
-            return {}
+        async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+            return {"src/a.cpp": {"indexed_commit": stored}} if stored else {}
 
     repo = _Repo2()
     landed = await ingest_commit._ingest_commit(
@@ -4627,6 +4635,25 @@ async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal
     assert built[0]["title"] == "Fix a thing (#117354)" and built[0]["git_dir"] == "/mirror.git"
     # the rows of the PR's files are at the merge this step wrote, not yet at `git_head`
     assert built[0]["rows_at"] == SHA
+
+
+@pytest.mark.asyncio
+async def test_a_merge_whose_file_a_newer_commit_wrote_leaves_its_brief_to_the_first_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The file's rows are past the merge, so a brief built now would place the merge's
+    lines on newer code: the pack is written, the brief waits for its first read."""
+    from server.code.app.index import pass_budget as ingest_budget
+
+    built: list[dict[str, Any]] = []
+
+    async def build_brief(repo: Any, org: str, ns: str, **kw: Any) -> None:
+        built.append(kw)
+
+    result = ingest_budget.CodeIngestResult()
+    _, tables = await _ingest_one_commit(monkeypatch, build_brief, result, stored="d" * 40)
+    assert tables == ["code_context_packs"] and built == []
+    assert result.kept_newer_files == 1 and result.briefs_built == result.briefs_failed == 0
 
 
 class _DeadlineClock:

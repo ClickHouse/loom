@@ -430,8 +430,6 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.live_files_for_path(ORG, NS, "src/a.py")
     # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors
     await repo.live_files_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
-    # A walked commit's round: the commit each path's live row was written at
-    await repo.live_commits_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.embeddings_for_paths(
         ORG, NS, embedding_model=MODEL, paths=["src/a.py", "src/b.py"], limit=2001
     )

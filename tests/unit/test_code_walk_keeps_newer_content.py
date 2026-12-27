@@ -1,9 +1,9 @@
 """A commit the walk reaches late leaves the files a newer commit already wrote.
 
-The heal and the re-chunk write files at the head while the commit walk can be days
-behind it; each walked commit used to write its older blobs back over theirs. The
-history here: B adds f.py, g.py and h.py; C edits f.py and deletes g.py; D edits f.py
-again and adds g.py back; U is an unrelated root commit.
+The heal and the re-chunk write files at the head while the commit walk can be far behind
+it, so a walked commit writes only the files no descendant of it wrote. The history here:
+B adds f.py, g.py and h.py; C edits f.py and deletes g.py; D edits f.py again and adds
+g.py back; U is an unrelated root commit.
 """
 
 from __future__ import annotations
@@ -16,7 +16,8 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import dependents, gitrepo, pass_commit
+from server.code.app.index import gitrepo, pass_commit
+from server.code.app.index.ingest_pass import pass_outcome
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.core.ch import sequential_reads_active
 from server.settings import settings
@@ -64,10 +65,10 @@ class _Index:
         self.rows = dict(rows)
         self.writes: list[tuple[str, str]] = []
 
-    async def live_commits_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, str]:
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
         # a heal's row from a moment ago may sit on another replica
         assert sequential_reads_active()
-        return {p: self.rows[p] for p in paths if p in self.rows}
+        return {p: {"indexed_commit": self.rows[p]} for p in paths if p in self.rows}
 
     async def ingest_file(self, repo: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
         self.rows[path] = kw["commit_sha"]
@@ -80,11 +81,26 @@ class _Index:
         return SimpleNamespace(caller_moves=[], call_sources=[])
 
 
+class _Pace:
+    """The pass clock: every round may start; records the files each round is timed by."""
+
+    def __init__(self) -> None:
+        self.timed: list[int] = []
+
+    def can_start(self, files: int) -> bool:
+        return True
+
+    def observe(self, files: int, seconds: float) -> None:
+        self.timed.append(files)
+
+
 def _walk(
-    index: _Index, git_dir: str, sha: str, entries: dict[str, str], on_round: Any = None
-) -> CodeIngestResult:
+    index: _Index, git_dir: str, sha: str, entries: dict[str, str], **kw: Any
+) -> tuple[CodeIngestResult, list[str]]:
+    """The commit's files through the walk: the pass result and the changed paths it
+    returns, which the risk refresh reads."""
     result = CodeIngestResult()
-    asyncio.run(
+    changed, *_ = asyncio.run(
         pass_commit._ingest_commit_files(
             index,
             "o",
@@ -101,10 +117,10 @@ def _walk(
             gitrepo=gitrepo,
             ingest_file=index.ingest_file,
             tombstone_file=index.tombstone_file,
-            on_round=on_round,
+            **kw,
         )
     )
-    return result
+    return result, changed
 
 
 @pytest.fixture(autouse=True)
@@ -115,16 +131,19 @@ def _per_file_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_commit_older_than_the_stored_rows_writes_nothing(tmp_path: Path) -> None:
     git_dir, c = _history(tmp_path)
     index = _Index({"f.py": c["D"], "g.py": c["D"]})
-    result = _walk(index, git_dir, c["C"], {"f.py": "M", "g.py": "D"})
+    result, changed = _walk(index, git_dir, c["C"], {"f.py": "M", "g.py": "D"})
     assert index.writes == []
     assert index.rows == {"f.py": c["D"], "g.py": c["D"]}
-    assert (result.kept_newer_files, result.kept_newer_deletes) == (1, 1)
+    # both count as done, and the risk refresh reads their live rows
+    assert result.files_done == 2 and sorted(changed) == ["f.py", "g.py"]
+    outcome = pass_outcome(result)
+    assert (outcome["kept_newer_files"], outcome["kept_newer_deletes"]) == (1, 1)
 
 
 def test_a_newer_commit_writes_over_an_older_one(tmp_path: Path) -> None:
     git_dir, c = _history(tmp_path)
     index = _Index({"f.py": c["C"]})
-    result = _walk(index, git_dir, c["D"], {"f.py": "M", "g.py": "A"})
+    result, _ = _walk(index, git_dir, c["D"], {"f.py": "M", "g.py": "A"})
     assert index.writes == [("ingest", "f.py"), ("ingest", "g.py")]
     assert index.rows == {"f.py": c["D"], "g.py": c["D"]}
     assert (result.kept_newer_files, result.kept_newer_deletes) == (0, 0)
@@ -159,27 +178,6 @@ def test_a_delete_over_an_older_row_and_the_re_add_after_it_both_land(tmp_path: 
     assert index.rows == {"g.py": c["D"]}
 
 
-def test_a_dependent_a_newer_commit_wrote_is_not_re_extracted(tmp_path: Path) -> None:
-    git_dir, c = _history(tmp_path)
-    index = _Index({"f.py": c["D"], "h.py": c["B"]})
-    out = asyncio.run(
-        dependents.reextract_paths(
-            index,
-            "o",
-            "code-ns",
-            ["f.py", "h.py"],
-            commit_sha=c["C"],
-            git_dir=git_dir,
-            show_file=gitrepo.show_file,
-            ingest_file=index.ingest_file,
-            embedding_model="m",
-        )
-    )
-    assert index.writes == [("ingest", "h.py")]
-    assert index.rows == {"f.py": c["D"], "h.py": c["C"]}
-    assert out.kept_newer == 1
-
-
 def test_each_stored_commit_is_asked_of_the_mirror_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -199,9 +197,11 @@ def test_each_stored_commit_is_asked_of_the_mirror_once(
     assert index.writes == [("ingest", "h.py")]
 
 
-def test_a_round_it_leaves_whole_still_moves_the_slice_cursor(
+def test_a_round_it_leaves_whole_moves_the_cursor_and_is_not_timed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A left round takes a read and no write; timing it by its files would teach the pass
+    clock a near-zero cost per file, and a round of real files could then start too late."""
     git_dir, c = _history(tmp_path)
     monkeypatch.setattr(settings, "code_ingest_round_files", 1)
     saved: list[int] = []
@@ -209,7 +209,8 @@ def test_a_round_it_leaves_whole_still_moves_the_slice_cursor(
     async def on_round(done: int) -> None:
         saved.append(done)
 
-    index = _Index({"f.py": c["D"], "g.py": c["D"], "h.py": c["B"]})
-    _walk(index, git_dir, c["C"], {"f.py": "M", "g.py": "D", "h.py": "M"}, on_round)
-    assert saved == [1, 2]
+    index, pace = _Index({"f.py": c["D"], "g.py": c["D"], "h.py": c["B"]}), _Pace()
+    entries = {"f.py": "M", "g.py": "D", "h.py": "M"}
+    _walk(index, git_dir, c["C"], entries, on_round=on_round, clock=pace)
+    assert saved == [1, 2] and pace.timed == [0, 0, 1]
     assert index.writes == [("ingest", "h.py")]

@@ -55,8 +55,8 @@ class CodeIngestResult:
     closure_resolved: int = 0
     dependents_ms: int = 0
     closure_ms: int = 0
-    # Writes a walked commit left because a newer commit wrote the file (`newer_content`):
-    # a changed file's rows in every table, a deleted file's tombstones, a dependent's edges
+    # Files a walked commit left because a newer commit wrote them (`newer_content`): a
+    # changed file, a deleted file, a dependent queued for the drain at the head
     kept_newer_files: int = 0
     kept_newer_deletes: int = 0
     kept_newer_dependents: int = 0
