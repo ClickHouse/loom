@@ -262,13 +262,17 @@ async def _visible_private(input: LearningsQualityInput, names: list[str]) -> li
         return [] if settings.auth_actually_required() else names
     if input.namespace:
         return names if await private_candidates_visible(input.org, input.namespace) else []
-    return await private_candidates_visible_in(input.org, names)
+    return await private_candidates_visible_in(
+        input.org, names, unverified="candidate_admin_unverified"
+    )
 
 
 async def _private_quality_namespaces(
     input: LearningsQualityInput, where: str, params: dict[str, Any]
 ) -> list[str] | None:
-    """Private counts enter the rollup only in namespaces this caller administers."""
+    """Private counts enter the rollup only in namespaces this caller administers. With no
+    namespace Loom finds them itself, and one whose admin check could not be verified is
+    left out and noted (`learning_access.private_candidates_visible_in`)."""
     from server.auth.context import current_auth
     from server.settings import settings
 
@@ -277,7 +281,9 @@ async def _private_quality_namespaces(
     if input.namespace:
         return None if await private_candidates_visible(input.org, input.namespace) else []
     names = await learnings_repo.private_candidate_namespaces(where, params)
-    return await private_candidates_visible_in(input.org, names)
+    return await private_candidates_visible_in(
+        input.org, names, unverified="candidate_admin_unverified"
+    )
 
 
 async def handle_learnings_review(

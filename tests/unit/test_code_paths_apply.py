@@ -283,6 +283,30 @@ async def test_a_new_path_is_written_to_the_eight_tables_as_this_deployments_row
     assert batch["applied_at"] is not None and batch["created_at"] is not None
 
 
+async def test_a_snapshot_retags_a_chunk_without_embedding_it_again(env: Any) -> None:
+    env.embedder = _Embedder()
+    path = "src/a.py"
+    record = _file(path, "f", "g", commit=A)
+    assert await _apply(env, _ship(env, 1, [record], commit_sha=A)) == "applied"
+    asked, written = len(env.embedder.texts), len(env.store.written("code_chunks"))
+    updated = _file(path, "f", "g", commit=B)
+    # One symbol changed identity. Neither function body moved.
+    replacement = "s:revised"
+    updated.chunks[0].symbol_ids[:] = [replacement]
+    updated.symbols[0] = updated.symbols[0].model_copy(update={"symbol_id": replacement})
+    updated.chunks[1] = record.chunks[1]
+    updated.symbols[1] = record.symbols[1]
+    delta = _ship(env, 2, [updated], commit_sha=B, base_sha=A)
+    assert await _apply(env, delta) == "applied"
+    assert len(env.embedder.texts) == asked
+    (changed,) = env.store.written("code_chunks")[written:]
+    assert changed["symbol_ids"] == [replacement] and changed["embedding"]
+    actual = await _shipped_back(env.store, path)
+    # Replacing a symbol key changes insertion order in the in-memory store.
+    actual.symbols.sort(key=lambda s: s.qualified_name)
+    assert actual == updated
+
+
 async def test_a_moved_chunk_keeps_its_vector_and_gets_its_new_span(env: Any) -> None:
     env.embedder = _Embedder()
     first = _ship(env, 1, [_file("src/a.py", "f", "g", commit=A)], commit_sha=A)
@@ -505,6 +529,20 @@ async def test_a_rounds_file_rows_are_its_first_insert_and_its_file_tombstones_i
     env.store.batch(_id(2)).update(status="pending", cursor="", paths_applied=0)
     written = len(env.store.inserts)
     assert await _apply(env, _id(2)) == "applied" and len(env.store.inserts) == written
+
+
+async def test_shipped_metadata_clears_a_receivers_local_declaration_digest(env: Any) -> None:
+    records = [_file("src/a.py", "f", "g")]
+    assert await _apply(env, _ship(env, 1, records)) == "applied"
+    (file,) = env.store.live("code_files", ORG, NS)
+    await env.store.insert_rows("code_files", [{**file, "declaration_digest": "e" * 64}])
+    before = len(env.store.inserts)
+    assert await _apply(env, _ship(env, 2, records)) == "applied"
+    assert [table for table, _ in env.store.inserts[before:]] == ["code_files"]
+    (imported,) = env.store.live("code_files", ORG, NS)
+    assert imported["declaration_digest"] == ""
+    assert await _apply(env, _ship(env, 3, records)) == "applied"
+    assert len(env.store.inserts) == before + 1
 
 
 async def test_replaying_a_batch_writes_no_row(env: Any) -> None:

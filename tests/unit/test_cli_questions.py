@@ -809,6 +809,25 @@ def test_a_question_a_teammate_answered_first_exits_1(monkeypatch, tmp_path, que
     )
 
 
+def test_a_question_answered_with_no_decision_exits_1_naming_none(
+    monkeypatch, tmp_path, questions
+) -> None:
+    """An answer kept on its question records no decision: its refusal names an empty
+    key and namespace, which the sentence leaves out."""
+    taken = {
+        "detail": {
+            "code": "QUESTION_ANSWERED",
+            "message": "the question is already answered",
+            "decision_key": "",
+            "decision_namespace": "",
+        }
+    }
+    _wired(monkeypatch, tmp_path, _Server([task(1)], answer=(409, taken)))
+    code, out, err = questions("answer", "1a2b3c4d", "recommended")
+    assert (code, out) == (1, "")
+    assert err == "Already answered. loom questions show 1a2b3c4d prints the answer.\n"
+
+
 @pytest.mark.parametrize(
     ("status", "detail", "code", "said"),
     [

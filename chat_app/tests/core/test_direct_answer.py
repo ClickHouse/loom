@@ -37,7 +37,7 @@ async def test_a_direct_message_gets_one_answer_post_in_its_thread(
         "part": "answer",
         "seq": "1/1",
     }
-    assert post.payload.vars["answer"] == "Deploys freeze from Friday noon [1]."
+    assert post.text.startswith("Deploys freeze from Friday noon [1].\n")
     assert fake_loom.requests == [tid] and fake_loom.questions == [QUESTION]
     assert fake_loom.headers == [
         {

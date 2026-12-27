@@ -21,7 +21,6 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, result_size_hint_chars
 from server.core.datetimes import utc_now as _now
-from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
@@ -63,6 +62,7 @@ from server.memory.domain.context_layout import (
 )
 from server.memory.domain.cut_mark import rest_mark
 from server.memory.domain.entity_identity import hidden_name_line
+from server.memory.domain.provenance import names_copied
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import NARROW_HINTS
@@ -1043,6 +1043,40 @@ def tools_follow_loading_header(schema_profile: str | None) -> bool:
     return names_plugin_profile(schema_profile)
 
 
+def private_listing(method: str, toolset: str | None, schema_profile: str | None) -> bool:
+    """Whether a list answer follows the request's headers: the repository header
+    (`lists_follow_code_scope`), or `X-Loom-Tool-Loading` for a plugin connection's
+    `tools/list` (`tools_follow_loading_header`). Its `cacheScope` is then `private`. A
+    public one is the same for every URL whose toolset and profile resolve alike."""
+    return lists_follow_code_scope(toolset, schema_profile) or (
+        method == "tools/list" and tools_follow_loading_header(schema_profile)
+    )
+
+
+ListingKey = tuple[str, str, str, tuple[str, bool] | None]
+
+
+def listing_key(method: str, toolset: str | None, schema_profile: str | None) -> ListingKey:
+    """What a list answer follows beside the settings and the build, read in the request's
+    context: its method and the toolset and profile its URL resolves to, and for a private
+    answer (`private_listing`) what it reads of the request's headers, the plane
+    (`listing_plane`) and the tool loading (`loads_on_demand`); None for a public one. Two
+    requests under one key get one answer while the settings hold."""
+    from server.settings import settings
+
+    headers = (
+        (listing_plane(toolset, schema_profile), loads_on_demand(schema_profile))
+        if private_listing(method, toolset, schema_profile)
+        else None
+    )
+    return (
+        method,
+        resolve_toolset(toolset, settings.mcp_toolset),
+        resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
+        headers,
+    )
+
+
 def _without_dead_pointers(text: str, op_name: str, listed: Set[str], *, writes: bool) -> str:
     """``text`` without each clause pointing at an op (`OP_POINTERS`) the listing's client
     cannot call."""
@@ -1456,7 +1490,7 @@ def _memory_section_lines(
         unshown_notes(disputes),
         strict=True,
     ):
-        copied = h.get("source_class") in UNTRUSTED_CLASSES
+        copied = names_copied(h.get("source_class"))
         excerpt = _memory_excerpt(h, names_lead, copied=copied)
         if copied:
             names_lead = ""  # fenced with the excerpt
@@ -1807,7 +1841,7 @@ def _knowledge_hit_lines(
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
     # The document's title, link and source date, then the passage.
     shown = " ".join(part for part in (document_part(h), excerpt) if part)
-    copied = h.get("source_class") in UNTRUSTED_CLASSES
+    copied = _passage_copied(h)
     if copied:
         shown, labels = _untrusted(f"{labels.strip()} {shown}".strip()), ""
     # what changed in the code its section describes, before the guidance
@@ -1835,10 +1869,19 @@ def _untrusted(text: str) -> str:
     return prompt_fence.fence_data("content", text, prompt_fence.new_nonce()).replace("\n", " ")
 
 
+def _passage_copied(hit: dict[str, Any]) -> bool:
+    """Whether the text fences a knowledge hit's line: the hit names a class of text
+    copied from outside Loom, one this build does not know, or none
+    (`provenance.names_copied`). A passage names the class its document is read by
+    whenever it carries a row's text, so one that names none is not taken as Loom's own."""
+    return names_copied(hit.get("source_class"), unnamed=True)
+
+
 def _copied(hit: dict[str, Any]) -> bool:
-    """Whether the text fences what it prints of `hit`: a hit copied from outside Loom, or a
-    definition that lists another claim copied so with its body (`copied_claim`)."""
-    if hit.get("source_class") in UNTRUSTED_CLASSES:
+    """Whether the text fences what it prints of the memory hit or private note `hit`: one
+    copied from outside Loom (`provenance.names_copied`), or a definition that lists
+    another claim copied so with its body (`copied_claim`)."""
+    if names_copied(hit.get("source_class")):
         return True
     others = (dispute_of(hit.get("use_guidance")) or {}).get("others")
     return any(map(copied_claim, others or ()))
@@ -1861,18 +1904,20 @@ def _fence_note(
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
     a live hit or row or a facet count's listed values (`fenced_lines`: the live lines,
-    and of the facet lines those that fence a value), a memory or knowledge hit or
-    private note (`notes`) it fences (`_copied`), a check line under a plain memory line
-    or private note (`_fenced_checks`), or the reader block (`memory`'s) when it fences
-    any text; check lines fence on a hit of any class. None otherwise. The reader block
-    prints every memory hit, the plain lines the first `top_k`."""
+    and of the facet lines those that fence a value), a memory hit or private note
+    (`notes`) it fences (`_copied`), a knowledge hit it fences (`_passage_copied`), a
+    check line under a plain memory line or private note (`_fenced_checks`), or the
+    reader block (`memory`'s) when it fences any text; check lines fence on a hit of any
+    class. None otherwise. The reader block prints every memory hit, the plain lines the
+    first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
-    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
+    printed = [*(mem_hits if block else mem_hits[:top_k]), *notes]
     plain = [*([] if block else mem_hits[:top_k]), *notes]
     fenced = (
         bool(fenced_lines)
         or prompt_fence.has_fence(block)
         or any(_copied(h) for h in printed)
+        or any(_passage_copied(h) for h in know_hits[:top_k])
         or any(_fenced_checks(h) for h in plain)
     )
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []

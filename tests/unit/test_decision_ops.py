@@ -900,6 +900,31 @@ def test_the_writer_read_and_the_tombstone_are_sequential() -> None:
     assert records._TOMBSTONE_KIND_RECORDS.rstrip().endswith(sequential)
 
 
+@pytest.mark.parametrize(("agent", "sends"), [("loom-decisions", True), ("claude", False)])
+def test_an_outcome_on_a_mined_decision_sends_its_lineage_links(
+    env, monkeypatch, agent: str, sends: bool
+) -> None:
+    """Fails when decision.outcome writes a mined decision's new version and leaves its
+    `supersedes` link to the decision's next lineage event; a recorded decision has none."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision_lineage_links
+
+    _, _, h = env
+    sent: list[tuple[str, str, str]] = []
+
+    async def assert_set(org, namespace, memory_key, **kw):
+        sent.append((org, namespace, memory_key))
+        return True
+
+    monkeypatch.setattr(decision_lineage_links, "assert_set", assert_set)
+    d = asyncio.run(h.handle_decision_record(record_input(agent=agent)))
+    outcome = DecisionOutcomeInput(
+        org="o", namespace="n", memory_key=d.memory_key, realized_outcome="held"
+    )
+    assert asyncio.run(h.handle_decision_outcome(outcome)).updated
+    assert sent == ([("o", "n", d.memory_key)] if sends else [])
+
+
 def test_outcome_on_unknown_decision_is_not_found(env) -> None:
     from server.core.errors import NotFoundError
     from server.memory.api.models_decision import DecisionOutcomeInput
@@ -2141,11 +2166,8 @@ def test_before_the_marks_a_record_stores_no_people_key_and_reads_self(env) -> N
     assert _value(fields, "decision_maker") == "claude"
     for name in ("decision_maker_basis", "decision_maker_ref", "owner", "revision"):
         assert _value(fields, name) is None
-    assert out.people.model_dump() == {
-        "decision_maker": "claude",
-        "decision_maker_basis": "self",
-        "unlinked": ["decision_maker"],
-    }
+    # The writer itself is no person a sent address could link.
+    assert out.people.model_dump() == {"decision_maker": "claude", "decision_maker_basis": "self"}
 
 
 @pytest.mark.parametrize("people", [False, True], ids=["before", "after"])
@@ -2188,7 +2210,7 @@ def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
         "owner_basis": "asserted",
         "due": date(2031, 4, 2),
         "due_basis": "asserted",
-        "unlinked": ["decision_maker", "owner"],
+        "unlinked": ["owner"],
     }
     # A named decision maker who is not the writer is asserted too.
     other = asyncio.run(h.handle_decision_record(record_input(decision_maker="Bob Lee")))
@@ -2283,6 +2305,67 @@ def test_evidence_that_states_a_field_stores_it_stated(env, monkeypatch) -> None
     assert asked == [{"owner": "Ana Ruiz", "due": date(2031, 4, 2)}]
     assert (out.people.owner_basis, out.people.due_basis) == ("stated", "asserted")
     assert "evidence could not be checked" not in out.next
+
+
+def test_a_person_address_is_never_asked_of_the_evidence(env, monkeypatch) -> None:
+    """Fails when a field sent as a person address goes to the model with the evidence: no
+    turn says an address, so the call could never find it stated."""
+    from server.memory.app import decision_evidence, person_identity
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    asked: list[dict[str, Any]] = []
+
+    async def check(org, namespace, refs, fields):
+        asked.append(dict(fields))
+        return decision_evidence.EvidenceVerdicts()
+
+    async def keys_of_address(org, address):
+        return None
+
+    monkeypatch.setattr(decision_evidence, "check", check)
+    monkeypatch.setattr(person_identity, "keys_of_address", keys_of_address)
+    evidence = [{"source_uri": "m", "turn": 1}]
+    out = asyncio.run(
+        h.handle_decision_record(record_input(owner="entity:person/bob", evidence=evidence))
+    )
+    assert asked == [] and out.people.owner_basis == "asserted"
+    sent = record_input(owner="entity:person/bob", due="2031-04-02", evidence=evidence)
+    asyncio.run(h.handle_decision_record(sent))
+    assert asked == [{"due": date(2031, 4, 2)}]
+
+
+def test_the_person_lookup_runs_beside_the_evidence_check(env, monkeypatch) -> None:
+    """Fails when the lookup of the persons sent waits for the evidence check's model call
+    instead of running beside it, or looks up a decision maker sent where the server
+    proved another, whose answer nothing uses."""
+    from server.memory.app import decision_evidence, decision_people_resolve
+    from server.memory.domain.decision_provenance import DecisionProvenance
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    identify = decision_people_resolve.identify_sent
+    looked_up: list[list[str]] = []
+    looked = asyncio.Event()
+
+    async def identify_sent(org, values):
+        looked_up.append(list(values))
+        looked.set()
+        return await identify(org, values)
+
+    async def check(org, namespace, refs, fields):
+        await asyncio.wait_for(looked.wait(), 5.0)
+        return decision_evidence.EvidenceVerdicts(frozenset({"owner"}))
+
+    monkeypatch.setattr(decision_people_resolve, "identify_sent", identify_sent)
+    monkeypatch.setattr(decision_evidence, "check", check)
+    sent = record_input(owner="Ana Ruiz", evidence=[{"source_uri": "m", "turn": 1}])
+    out = asyncio.run(h.handle_decision_record(sent))
+    assert out.people.owner_basis == "stated"
+    proven = DecisionProvenance("cli", question_id="q1", decision_maker="process:claude")
+    sent = record_input(decision_maker="Bob Lee", owner="Ana Ruiz")
+    asyncio.run(h.handle_decision_record(sent, provenance=proven))
+    assert looked_up == [["", "Ana Ruiz"]] * 2
 
 
 def test_unread_evidence_stores_asserted_and_says_so(env, monkeypatch) -> None:

@@ -779,12 +779,17 @@ read every derivation record of the namespace, so each is cut within its lease o
 the second pass at nine tenths of what is left of the lease's block, a wave's at half of
 what is left of its claim's. A cut pass ends as a failed one does and leaves the rest of
 the block its time: the removal's is logged, and a wave's fails the wave as any of its
-failed steps does. For a day after a removal, the governance pass retracts what the
-removed source still holds ([below](#repairing-a-removed-sources-links)). A declarer's
-links survive the removal; only their item's deletion removes them. A moved item's live
-links and aliases are written again under its new address at new versions with their
-`asserted_at` kept, before the old address's tombstone retracts them (`carry_on_move`); a
-failed carry is logged and the move stands.
+failed steps does. A board listing keeps no derivation record, so neither pass reaches
+the board links a sync turn still running wrote after the first retraction: once the row
+is retired, the removal tombstones the links of the source's listing of each board its
+board state names, and a listing that writes after that reads the source retired and
+tombstones its board's links itself. For a day after a removal, the governance pass
+retracts what the removed source still holds
+([below](#repairing-a-removed-sources-links)). A declarer's links survive the removal;
+only their item's deletion removes them. A moved item's live links and aliases are
+written again under its new address at new versions with their `asserted_at` kept,
+before the old address's tombstone retracts them (`carry_on_move`); a failed carry is
+logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
@@ -1533,13 +1538,17 @@ A head is readable when the caller reaches its namespace and the address is not 
 withheld from reads (`link_targets.readable`) and its label scope admits the row
 (`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
-copy is never read. A row is kept only when its owner is live and readable and its other
-end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A decision address resolves to
-no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
-shows the namespace a reader reads an item in, a mirrored copy's registration rather than
-its mirror, and never a copy's suffix, and the kind of source that wrote it, read once for
-the seed and the nodes an answer serves.
+copy is never read. A mirrored copy the caller did not name is readable, as the other end
+of a link or as the item that asserts a link or an alias, only where search and listing
+also show it to the caller (`ReadPlan.discoverable`,
+[who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
+is found by its address, by the read check alone. A row is kept only when its owner is
+live and readable and its other end resolved, and only then is it joined into a link and
+counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
+decision address resolves to no head and its owner has none, so a lineage row is dropped
+and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
+copy's registration rather than its mirror, and never a copy's suffix, and the kind of
+source that wrote it, read once for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -2665,14 +2674,14 @@ within the turn that wrote them, or until the next turn finishes it.
 earlier build's erasure has no step for the table. A rollback to such a build leaves the
 rows unread and unerased, so the table and the worker's cursors are deleted around it
 ([upgrades](../operations/upgrades.md), [rolling upgrades](rolling-upgrades.md) rule 751).
-It also writes nothing until every live replica runs migration 465, which adds the label
+It also writes nothing until every live replica runs migration 470, which adds the label
 columns and `holder_removed`: an earlier build rewrites a check row without them. Each
 cursor write stores a digest of the state it writes. A cursor whose digest does not match
 was written last by an earlier build, so the namespace's links are walked once more,
 which rebuilds each row's removals, and the tail then replays from where that build left
 it, so a link it never saw retracted is tombstoned. `complete` is false from the first
-read of such a cursor until that walk ends. A rollback below migration 465 is refused
-while a check row carries a removal (`loom doctor --rollback-to`, rule 931).
+read of such a cursor until that walk ends. A rollback below migration 470 is refused
+while a check row carries a removal (`loom doctor --rollback-to`, rule 940).
 The worker reports `resolved`, `unresolved`, `unresolvable_skipped`, `rechecked`,
 `retracted`, `failed` and `namespaces` on its status row, with the namespaces an open
 erasure or an unreadable profile held back, the rows the fence withdrew and the pages
@@ -3081,6 +3090,8 @@ build writes is erased by this one.
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.
+- A mirrored copy its caller did not name is an owner or an end of a served link only
+  where search and listing show it to the reader.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
 - Every link read takes its authority from `authority_terms`, in the statement.

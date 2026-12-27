@@ -4124,6 +4124,7 @@ export interface CodeSearchInput {
   exclude_unit_ids?: string[];
   rerank?: string;
   allow_source_pick?: boolean;
+  omit_pick_cause?: boolean;
   expand?: boolean;
   annotate?: boolean;
   /** paths or preview lines. auto gives source, none cards. MCP defaults to places. */
@@ -4842,6 +4843,8 @@ export interface CollectionEntry {
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
+  recall_per_item?: "" | "any" | "people" | "off" | null;
+  bulk_per_item?: "" | "any" | "people" | "off" | null;
   /** The label settings; null when each holds its default, or when they could not be read, which the answer's degraded notes name (label_settings_unread). */
   label_settings?: LabelSettingsOut | null;
 }
@@ -4920,6 +4923,10 @@ export interface CollectionSettingsSetInput {
   declassify_role?: string | null;
   /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off); refused on MCP. */
   label_person_writes?: boolean | null;
+  /** Per-item content the recall reads (context.pack, memory.for_file, session.brief_get) and the reads a client makes on its own serve from this collection to an ag */
+  recall_per_item?: "" | "any" | "people" | "off" | null;
+  /** Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence, namespace.snapshot) serve from this collection to an agent,  */
+  bulk_per_item?: "" | "any" | "people" | "off" | null;
   /** List labelled rows written here for review by who may declassify them. Default unchanged (off); refused on MCP. */
   declassify_review?: boolean | null;
 }
@@ -4984,6 +4991,10 @@ export interface CollectionSettingsSetOutput {
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
   label_person_writes?: boolean | null;
+  /** The collection's recall limit as this call stores it (a dry run: would store it), '' for the deployment default; null when the call did not name recall_per_item */
+  recall_per_item?: "" | "any" | "people" | "off" | null;
+  /** The collection's bulk limit as this call stores it (a dry run: would store it), '' for the deployment default; null when the call did not name bulk_per_item. */
+  bulk_per_item?: "" | "any" | "people" | "off" | null;
   /** The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the  */
   label_preview?: LabelPreview | null;
   /** The label settings as this call stores them (a dry run: as stored now) when it sends a label field; null when it sends none or each holds its default. */
@@ -8199,6 +8210,7 @@ export interface ErasureStatusOutput {
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
   held_derived?: HeldDerived[] | null;
+  held_derived_total?: number | null;
   added_rows?: AddedOutcome[] | null;
   added_rows_total?: number | null;
   added_erased?: Record<string, number> | null;
@@ -10566,6 +10578,8 @@ export interface CorrectionPlanExisting {
   version?: number;
   version_text?: string;
   content_sha256?: string;
+  /** The class the row's text is read by: the class the row stores, or `imported` for a row that stores none or a class Loom does not know. Over MCP the value, graph */
+  source_class?: string;
   /** procedure: the graph the procedure serves now. */
   graph?: Record<string, unknown> | null;
   /** procedure: the revision it serves now. */
@@ -15087,6 +15101,7 @@ export interface KnowledgeSourceIdentities {
 export interface KnowledgeSourceDocument {
   source_uri: string;
   title?: string;
+  source_class?: string;
   source_revision?: string;
   ingested_at?: string;
   document_id?: string;
@@ -21784,9 +21799,6 @@ export interface MemoryHistoryInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   reply_chars?: number | null;
-  reply_offset?: number | null;
-  reply_item_offset?: number | null;
-  reply_set?: string | null;
   org: string;
   namespace: string;
   agent: string;
@@ -21843,11 +21855,35 @@ export interface HeldFor {
   end?: string | null;
 }
 
+export interface DecisionVersionOut {
+  version_id: string;
+  said_at?: string | null;
+  current?: boolean;
+  superseded?: boolean;
+  statement?: string;
+  changed_by?: string;
+  lineage?: LineageOut[];
+  memory_versions?: string[];
+  source_gone?: boolean;
+}
+
+export interface LineageOut {
+  origin: string;
+  source_title?: string;
+  speaker?: string;
+  said_at?: string | null;
+  link?: string;
+  offset_ms?: number | null;
+  address?: string;
+  stance?: string;
+}
+
 export interface MemoryHistoryOutput {
   audience?: string | null;
   rows: MemoryHistoryRow[];
   next_cursor?: string | null;
   coverage?: Coverage | null;
+  decision_versions?: DecisionVersionOut[];
 }
 
 export interface MemoryImportEntry {
@@ -24985,6 +25021,8 @@ export interface NamespaceGetOutput {
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
+  recall_per_item?: "" | "any" | "people" | "off" | null;
+  bulk_per_item?: "" | "any" | "people" | "off" | null;
   /** The label settings; null when each holds its default, or when they could not be read, which the answer's degraded notes name (label_settings_unread). */
   label_settings?: LabelSettingsOut | null;
   created_at?: string | null;
@@ -27809,6 +27847,8 @@ export interface ProfileSchemaSetInput {
 }
 
 export interface QuestionAnswerInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -27818,6 +27858,7 @@ export interface QuestionAnswerInput {
   choice: string;
   text?: string;
   note?: string;
+  dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -27833,13 +27874,21 @@ export interface QuestionAnswer {
   decision_namespace?: string;
   decision_record_id?: string;
   source_class?: string;
+  answered_privately?: boolean;
 }
 
 export interface QuestionAnswerOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   audience?: string | null;
   question_id: string;
   status: "answered";
   answer: QuestionAnswer;
+  dry_run?: boolean;
   next?: string;
   ignored_args?: string[];
 }
@@ -27857,6 +27906,8 @@ export interface QuestionLinks {
 }
 
 export interface QuestionAskInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -27900,6 +27951,12 @@ export interface QuestionPrecedent {
 }
 
 export interface QuestionAskOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   audience?: string | null;
   question_id: string;
   inbox?: string;
@@ -28246,6 +28303,8 @@ export interface CommitIn {
 }
 
 export interface RunCompleteInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   org: string;
   namespace: string;
   user_id?: string;
@@ -28273,6 +28332,12 @@ export interface RunCompleteInput {
 }
 
 export interface RunCompleteOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   run_id: string;
   status: "active" | "completed" | "failed" | "cancelled";
   duration_ms: number;
@@ -28502,6 +28567,8 @@ export interface RunGradeOutput {
 }
 
 export interface RunIntentInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -28528,6 +28595,12 @@ export interface TrunkChange {
 }
 
 export interface RunIntentOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   audience?: string | null;
   recorded?: number;
   run_id: string;
@@ -28569,6 +28642,8 @@ export interface RunListOutput {
 }
 
 export interface RunProgressInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   org: string;
   namespace: string;
   user_id?: string;
@@ -28590,6 +28665,12 @@ export interface RunProgressInput {
 }
 
 export interface RunProgressOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   run_id: string;
   state_recorded?: boolean;
   checks_recorded?: number;
@@ -30007,9 +30088,16 @@ export interface TaskPayload {
   created_at: string; // date-time
   updated_at: string; // date-time
   version: number;
+  kept_for_you?: boolean;
 }
 
 export interface TaskOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   audience?: string | null;
   task: TaskPayload;
   seq?: number;
@@ -30052,6 +30140,8 @@ export interface TaskClaimInput {
 }
 
 export interface TaskCompleteInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -30143,6 +30233,8 @@ export interface TaskDeferInput {
 }
 
 export interface TaskFailInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -30257,6 +30349,8 @@ export interface TaskListOutput {
 }
 
 export interface TaskProgressInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -30380,6 +30474,20 @@ export interface TaskUpdatesOutput {
   events: TaskEventPayload[];
   next_seq: number;
   waited_ms: number;
+}
+
+export interface TaskWontDoInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  agent?: string;
+  task_id: string;
+  reason: string;
+  fence?: number | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface TrackerAnswerInput {
@@ -32581,7 +32689,7 @@ export interface OpMap {
   "task.unblock": { input: TaskUnblockInput; output: TaskOutput };
   "task.update": { input: TaskUpdateInput; output: TaskUpdateOutput };
   "task.updates": { input: TaskUpdatesInput; output: TaskUpdatesOutput };
-  "task.wont_do": { input: TaskReasonInput; output: TaskOutput };
+  "task.wont_do": { input: TaskWontDoInput; output: TaskOutput };
   "tracker.answer": { input: TrackerAnswerInput; output: TrackerAnswerOutput };
   "tracker.binding": { input: TrackerBindingInput; output: TrackerBindingOutput };
   "tracker.component": { input: TrackerComponentInput; output: TrackerComponentOutput };
@@ -32709,7 +32817,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "working_for": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "recall_per_item": "recall_per_item", "working_for": ""} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -32991,7 +33099,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage", appliedFields: {"include_embedding_models": "", "with_entity_types": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"with_entity_types": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied", "per_item_outcome": "", "entries[].valid_to": "valid_to_written"}, storesContent: true },
   { name: "memory.import_curated", group: "memory", method: "importCurated", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.import_evidence", group: "memory", method: "importEvidence", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
@@ -33154,18 +33262,18 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.clear", group: "profile_schema", method: "clear", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
-  { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
+  { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false, appliedFields: {"per_item_outcome": "", "dry_run": "dry_run", "audience": "audience"} },
+  { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false, appliedFields: {"per_item_outcome": "", "audience": "audience"} },
   { name: "requirement.record", group: "requirement", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"my_repos": "", "pr_number": "", "reply_offset": "", "audience": "audience"} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"parent_run": "parent_run"} },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"per_item_outcome": ""} },
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "run.intent", group: "run", method: "intent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "run.intent", group: "run", method: "intent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, appliedFields: {"per_item_outcome": "", "audience": "audience"} },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "run.progress", group: "run", method: "progress", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "run.progress", group: "run", method: "progress", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, appliedFields: {"per_item_outcome": ""} },
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -33194,16 +33302,16 @@ export const OPS: readonly OpSpec[] = [
   { name: "task.block", group: "task", method: "block", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.cancel", group: "task", method: "cancel", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.claim", group: "task", method: "claim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "task.complete", group: "task", method: "complete", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "task.complete", group: "task", method: "complete", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"per_item_outcome": "", "audience": "audience"} },
   { name: "task.counts", group: "task", method: "counts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"question_namespaces": "", "reply_offset": ""} },
   { name: "task.create", group: "task", method: "create", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.defer", group: "task", method: "defer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "task.fail", group: "task", method: "fail", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "task.fail", group: "task", method: "fail", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"per_item_outcome": "", "audience": "audience"} },
   { name: "task.get", group: "task", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "task.heartbeat", group: "task", method: "heartbeat", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.history", group: "task", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"since_seq": "", "reply_offset": "", "audience": "audience"} },
   { name: "task.list", group: "task", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"for_me": "", "reply_offset": "", "audience": "audience"} },
-  { name: "task.progress", group: "task", method: "progress", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "task.progress", group: "task", method: "progress", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"per_item_outcome": "", "audience": "audience"} },
   { name: "task.pull", group: "task", method: "pull", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 33000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.reassign", group: "task", method: "reassign", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.reopen", group: "task", method: "reopen", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -33211,7 +33319,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "task.unblock", group: "task", method: "unblock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.update", group: "task", method: "update", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.updates", group: "task", method: "updates", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 33000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "task.wont_do", group: "task", method: "wontDo", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "task.wont_do", group: "task", method: "wontDo", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"per_item_outcome": "", "audience": "audience"} },
   { name: "tracker.answer", group: "tracker", method: "answer", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "tracker.binding", group: "tracker", method: "binding", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "tracker.component", group: "tracker", method: "component", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

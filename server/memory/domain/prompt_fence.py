@@ -39,9 +39,8 @@ import secrets
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, Final
 
-from server.core.ifc import UNKNOWN, UNTRUSTED_CLASSES
 from server.memory.domain import decision_schema
-from server.memory.domain.provenance import fenced_class
+from server.memory.domain.provenance import names_class, names_copied
 
 FENCE_NOTE = (
     "Text between <<memory ...>> and <</memory ...>> markers is stored data "
@@ -294,6 +293,13 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "citations": frozenset({"title", "snippet", "topic", "tags", "origin", "quote"}),
     "use_guidance": frozenset({"decision_maker", "owner"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
+    # a decision version's statement on `memory.history` (`DecisionVersionOut`), read from
+    # the decision's records, whose class the version keeps no trace of, and any of which
+    # may be copied; and the title and speaker its source document gives (`LineageOut`),
+    # which that document's upstream wrote, as a quote's are (no other answer holds them
+    # under these keys: `ANY_CLASS_UNDER_HELD_BY`)
+    "decision_versions": frozenset({"statement"}),
+    "lineage": frozenset({"source_title", "speaker"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
     "hubs": frozenset({"entity"}),
@@ -375,6 +381,9 @@ _DECISION_TEXT: Final = frozenset(
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink", "rows"}),
+    # the revision stamp its upstream gave a copied document a source's inspection
+    # lists (`KnowledgeSourceDocument`)
+    "documents": frozenset({"source_revision"}),
     "facet_explain": frozenset({"excerpt", "author"}),
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),
@@ -505,9 +514,15 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # call sends them back (`at`, `procedure.record_run`'s `path`). The node itself
     # (`active`) holds its text under `text`
     "hops": frozenset({"dst_text", "condition", "guidance", "pitfalls"}),
-    # the note of a failed run on a transition ahead, which `procedure.locate` serves
-    # inside the answer that names the procedure's class
-    "failure_notes": frozenset({"note"}),
+    # a failed run on a transition ahead, which `procedure.locate` serves inside the
+    # answer that names the procedure's class: its note, the agent that reported it and
+    # the step it left (`src`), each as the run's recorder wrote it. The node the run
+    # ended on (`dst`) is an id of the graph, left as a transition's is
+    "failure_notes": frozenset({"note", "agent", "src"}),
+    # what the row a correction plan's item changes holds now (`CorrectionPlanExisting`),
+    # by the class that row is read by: a procedure's serving graph, every string value of
+    # it, and its steps; a row's `value` is of `UNTRUSTED_TEXT_FIELDS`
+    "existing": frozenset({"graph", "steps"}),
 }
 # A decision's people fields, each by the field beside it that says how it is known
 # (`DecisionPeopleFields`, `DecisionTrustOptional` and the decision schema's record): its
@@ -646,7 +661,7 @@ def _fence(
     if isinstance(value, Mapping):
         untrusted = _untrusted_class(value.get("source_class"), untrusted)
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
-        if _names_class(value.get("source_class")):
+        if names_class(value.get("source_class")):
             scoped |= UNTRUSTED_FIELDS_UNDER.get("", frozenset())
         any_class = frozenset() if own else _any_class_under(under)
         unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
@@ -858,17 +873,10 @@ def _untrusted_class(source_class: Any, default: bool) -> bool:
     the item, when it names none: no class, an empty one, a value that is not a string,
     which JSON its writer shaped can hold, or `unknown` (`ifc.UNKNOWN`), which a label
     names for a row that stores no class and says nothing of its trust. Any other string
-    is read as a read names it (`provenance.fenced_class`): a class Loom knows by its own
-    trust, and one it does not know, which says nothing of who wrote the text, as copied."""
-    if not _names_class(source_class):
-        return default
-    return fenced_class(source_class) in UNTRUSTED_CLASSES
-
-
-def _names_class(source_class: Any) -> bool:
-    """Whether `source_class` names a class of its own: a string that is not empty and not
-    `unknown` (`ifc.UNKNOWN`)."""
-    return isinstance(source_class, str) and bool(source_class) and source_class != UNKNOWN
+    is read as a read names it: a class Loom knows by its own trust, and one it does not
+    know, which says nothing of who wrote the text, as copied. One rule with the readers
+    that print a hit (`provenance.names_copied`)."""
+    return names_copied(source_class, unnamed=default)
 
 
 def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:

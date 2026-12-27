@@ -316,7 +316,7 @@ def add_parser(sub: Any) -> None:
     )
     verbs = source.add_subparsers(dest="source_cmd", required=True, parser_class=SecretParser)
     add = _verb(verbs, "add", "register or change a live source", _ADD_HELP)
-    add.add_argument("--engine", metavar="NAME", help="the database engine (default: the server's)")
+    add.add_argument("--engine", metavar="NAME", help="the source's engine (default: the server's)")
     add.add_argument(
         "--tier",
         choices=(*TIERS, INHERIT),

@@ -27,6 +27,7 @@ from server.code.app.index.ingest_resolve import (
     _git_blob_paths,
     _git_text,
     _go_module_index,
+    _java_methods,
     _live_paths,
     _package_json_text,
     _py_roots_for,
@@ -303,6 +304,10 @@ async def _derive_edges(
             lane_context,
             chains,
         )
+        if pf.lang in TS_LANGS:
+            from server.code.domain.extract.ts_call_sites import script_calls
+
+            edges, misses = await off_loop(script_calls, pf, edges, misses)
         parser_count = len(edges)
         if names.member_sites:
             edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))
@@ -312,26 +317,7 @@ async def _derive_edges(
             from server.code.domain.extract.lang_typescript_imports import drop_external_misses
 
             misses = drop_external_misses(pf, misses, set(pf.includes))
-        if pf.lang == SQL_LANG and _statement_records_on():
-            edges.extend(await _sql_object_edges(repo, org, ns, pf))
-        elif pf.lang == "python" and _py_islands_on():
-            edges.extend(await _py_island_edges(repo, org, ns, pf))
-        elif pf.lang in CODE_ISLAND_LANGS:
-            edges.extend(await _py_island_edges(repo, org, ns, pf))  # same path as Python's islands
-        if pf.lang in TS_LANGS:
-            edges.extend(await _ts_island_edges(repo, org, ns, pf))
-            edges.extend(await _ts_reference_edges(repo, org, ns, pf, chains))
-            edges.extend(await _ts_barrel_edges(repo, org, ns, pf))
-        if pf.lang == "prisma":
-            from server.code.domain.extract.lang_prisma import prisma_edges
-
-            edges.extend(prisma_edges(pf))  # The relation graph
-        if pf.lang in LANE_UNIT_LANGS:
-            edges.extend(await _lane_site_edges(repo, org, ns, pf))
-        if pf.lang == "java":
-            edges.extend(await _java_heritage_edges(repo, org, ns, pf))
-        if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
-            edges.extend(await _simple_lane_edges(repo, org, ns, pf))
+        edges = await _language_pass_edges(repo, org, ns, pf, edges, names)
         # A reference such as <Label/> can share a key with Label() on this line.
         if len(edges) > parser_count:
             edges = await off_loop(dedupe_edges, edges)
@@ -343,6 +329,38 @@ async def _derive_edges(
         logger.warning("code ingest: edge extraction failed for %s: %s", path, edge_exc)
         stats.error = "; ".join(x for x in (stats.error, error_text("edges", edge_exc)) if x)
         return [], []
+
+
+async def _language_pass_edges(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    edges: list[Edge],
+    names: _EdgeNames,
+) -> list[Edge]:
+    """`edges` with the file's language passes added (Java's pass rewrites them)."""
+    if pf.lang == SQL_LANG and _statement_records_on():
+        edges.extend(await _sql_object_edges(repo, org, ns, pf))
+    elif pf.lang == "python" and _py_islands_on():
+        edges.extend(await _py_island_edges(repo, org, ns, pf))
+    elif pf.lang in CODE_ISLAND_LANGS:
+        edges.extend(await _py_island_edges(repo, org, ns, pf))  # same path as Python's islands
+    if pf.lang in TS_LANGS:
+        edges.extend(await _ts_island_edges(repo, org, ns, pf))
+        edges.extend(await _ts_reference_edges(repo, org, ns, pf, names.chains))
+        edges.extend(await _ts_barrel_edges(repo, org, ns, pf))
+    if pf.lang == "prisma":
+        from server.code.domain.extract.lang_prisma import prisma_edges
+
+        edges.extend(prisma_edges(pf))  # The relation graph
+    if pf.lang in LANE_UNIT_LANGS:
+        edges.extend(await _lane_site_edges(repo, org, ns, pf))
+    if pf.lang == "java":
+        edges = await _java_edges(repo, org, ns, pf, edges, names.calls)
+    if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
+        edges.extend(await _simple_lane_edges(repo, org, ns, pf))
+    return edges
 
 
 def _angular_relevant(pf: ParsedFile) -> bool:
@@ -927,6 +945,29 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
         # a fake without the live set: fewer edges, never a wrong one
         present = live if live is not None else set(pf.includes)
     return bind_lane_sites(pf, lane, sites, table, present)
+
+
+async def _java_edges(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    edges: list[Edge],
+    table: dict[str, list[tuple[str, str, str]]],
+) -> list[Edge]:
+    """Check at most three imported classes (192 KiB total) per caller."""
+    from server.code.domain.extract.lang_java import bind_static_calls, static_sites
+
+    try:
+        if pf.includes and table:
+            sites = await off_loop(static_sites, pf, edges)
+            if sites:
+                methods = {owner: await _java_methods(org, ns, owner) for owner in list(sites)[:3]}
+                edges = await off_loop(bind_static_calls, edges, sites, methods, table)
+    except Exception as exc:  # noqa: BLE001 — a sibling parse must not drop the caller's edges
+        logger.warning("code ingest: Java static calls failed for %s: %s", pf.path, exc)
+    edges.extend(await _java_heritage_edges(repo, org, ns, pf))
+    return edges
 
 
 async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:

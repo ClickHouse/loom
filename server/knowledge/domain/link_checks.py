@@ -37,9 +37,9 @@ from server.knowledge.domain.addresses import PERSON_KIND, parse_entity
 # for the table.
 LINK_CHECKS_MIGRATION: Final = 381
 # The migration that adds the label columns and `holder_removed`
-# (schemas/migrations/465_link_check_labels.sql). The worker writes nothing until every
+# (schemas/migrations/470_link_check_labels.sql). The worker writes nothing until every
 # live replica runs it: an older build's rewrite of a check row drops them.
-LINK_CHECK_LABELS_MIGRATION: Final = 465
+LINK_CHECK_LABELS_MIGRATION: Final = 470
 TABLE: Final = "loom.link_target_checks"
 # The state namespace of the worker's `loom.code_index_state` rows (org ''): a namespace's
 # cursor (`cursor_key`) and the keys of a page's rows, written before its first insert,

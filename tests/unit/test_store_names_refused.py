@@ -705,8 +705,10 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # reads a mirrored copy's turns as private work, the read notes and run records that keep
 # a mirrored document as a served item and a mirror read with its run, the content
 # directory's check that a name was created, which looks a name up in the mirror registry
-# only when it has a mirror's form, and the helpers themselves. Any other module that
-# reads a name's form reads both forms.
+# only when it has a mirror's form, the decision mining that refuses a mirror's document,
+# read through an access list no decision row carries, the derivation census, whose
+# docstring names that rule of the mining leg, and the helpers themselves. Any other module
+# that reads a name's form reads both forms.
 _MIRROR_ONLY = {
     # a document is labelled by the namespace that stores it; a code store holds code
     # chunks and no document, so no label is asked for one
@@ -768,11 +770,17 @@ _MIRROR_ONLY = {
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/memory/app/decision_evidence.py",  # a mirrored copy's turns are read as private work, with sequential consistency
+    # a mirror's document is not mined: it is read through its own access list, which no
+    # decision row carries; a code store holds code chunks and no document
+    "server/memory/app/decision_extract.py",
     "server/memory/app/labels.py",  # a write made from a mirror's items is refused: each item has its own readers, which no label holds
     "server/memory/app/read_receipts.py",  # a mirrored document a read holds is noted as a served item, by its mirror and address
     "server/memory/app/run_reads.py",  # a run's read of a mirror is kept with the run that read it, for a write label's item evidence
     "server/observability/events.py",  # `write_private_event`
     "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror
+    # its docstring names the helper where it states the rule of a leg that leaves out a
+    # mirror's documents; the module reads no name
+    "server/workers/derivation_census.py",
 }
 
 

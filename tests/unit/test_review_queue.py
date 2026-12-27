@@ -21,7 +21,6 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -42,6 +41,7 @@ from server.memory.app import review_queue as rq
 from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     EXTRACTOR_AGENT,
+    CheckFlag,
     LineageEdge,
     MemoryKey,
     Quote,
@@ -227,6 +227,7 @@ class _Queue:
                 for k in q.keys
                 if (f.since is None or k.item_time >= f.since)
                 and (not f.participant_mine or k.caller_item)
+                and f.has_check_flags in (None, k.has_flags)
             ]
             rows.sort(key=lambda k: (-k.item_time.timestamp(), k.memory_key))
             total, mine = len(rows), sum(k.caller_item for k in rows)
@@ -278,10 +279,10 @@ class _Queue:
             await done("decision_records")
             return [d for d in q.decisions if d.memory_key in keys]
 
-        async def stored_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
+        async def ids_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
             raising("proposals")
             return {
-                key[4]: [SimpleNamespace(key=key, proposal_id=pid) for pid in ids]
+                key: frozenset(ids)
                 for key, ids in q.proposals.items()
                 if key[0] == ns and key[4] in keys
             }
@@ -323,7 +324,7 @@ class _Queue:
         monkeypatch.setattr(rq.decision_reviews, "records_of", records_of)
         monkeypatch.setattr(rq.decision_sources, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(rq, "active_decision_records", active_decision_records)
-        monkeypatch.setattr(decision_trust.decision_proposals, "stored_of", stored_of)
+        monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
         monkeypatch.setattr(decision_trust, "row_reach", viewer_reach)
         monkeypatch.setattr(rq, "row_reach", writer_reach)
         monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
@@ -763,6 +764,40 @@ async def test_a_waiting_row_is_filtered_by_the_origin_of_the_edge_that_speaks(
     assert (await _list(origin="meeting")).rows == []
     (served,) = (await _list(origin="chat")).rows
     assert served.origin == "chat"
+
+
+async def test_a_waiting_row_is_kept_as_mine_by_the_attendees_of_the_edge_that_speaks(
+    queue: _Queue,
+) -> None:
+    """Fails when the caller's own list keeps a row by the meeting that lists it while a
+    later meeting the caller did not attend speaks for it: the row would say she is no
+    participant and offer her no confirm."""
+    row = queue.add(1, caller_item=True)
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later")
+    assert (await _list(participant_mine=True)).rows == []
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later", ANA)
+    (served,) = (await _list(participant_mine=True)).rows
+    assert (served.caller_participant, served.review_actions) == (True, ["confirm"])
+
+
+async def test_a_waiting_row_is_kept_by_the_check_flags_it_serves(queue: _Queue) -> None:
+    """Fails when `has_check_flags` keeps a row by the flags on the quote of the meeting
+    that lists it while a later meeting speaks for it and serves none: the row would be
+    listed as flagged and served with no flag."""
+    flag = CheckFlag("number", "Friday", "quote", 0, 0, 6, 1_000, None, "")
+    row = queue.add(1, check_flags=(flag,))
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later")
+    assert (await _list(has_check_flags=True)).rows == []
+    (served,) = (await _list()).rows
+    assert served.check_flags == [] and served.quote is not None and served.quote.turn_id == 7
 
 
 async def test_a_waiting_row_never_speaks_by_the_edge_of_a_proposal(queue: _Queue) -> None:

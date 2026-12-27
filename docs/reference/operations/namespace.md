@@ -312,6 +312,8 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `deny` when facet counts and facets group_by over person-typed fields are refused here (a stored value this build does not know reads as deny), else `allow`; None when not found. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads (`label_person_writes`); None when not found, or when the label settings could not be read. |
+| `recall_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | A collection's limit on the per-item content a clamped recall read serves (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default (a stored value this build does not know reads as off); None when not found. |
+| `bulk_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | A collection's limit on the per-item content a clamped bulk read serves, as `recall_per_item`; None when not found. |
 | `label_settings` | `LabelSettingsOut \| None` | The label settings; null when each holds its default, or when they could not be read, which the answer's degraded notes name (label_settings_unread). |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |
@@ -1261,7 +1263,7 @@ List what waits for a person's decision in one namespace, by kind.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_days` | `int` | `30` | Served reads are counted over this many UTC days, today included. |
 | `limit` | `int` | `10` | At most this many items or entries of each listed kind. |
-| `kinds` | `list[str] \| None` | `None` | The kinds whose items or entries are listed, by name: every kind when omitted, none for an empty list. |
+| `kinds` | `list[str] \| None` | `None` | The kinds whose items or entries are listed, by name, at most 64: every kind when omitted, none for an empty list. |
 | `upstream_key` | `str \| None` | `None` | With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting on this upstream key, each with the whole count of the key's notes. |
 | `count_only` | `bool` | `False` | Count the kinds `kinds` names (every kind when omitted) and list none, as a badge asks: the answer leaves out every other kind, and reads no item, entry or served read (`served_total` 0). |
 | `fresh` | `bool` | `False` | Read with sequential consistency, so a count asked right after a decision includes it on whichever replica answers: the dashboard asks after a decision taken in the Review queue, a draft review or a skill's page. |

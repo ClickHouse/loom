@@ -14,7 +14,7 @@ import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { appendEnvLine } from "../lib/env-file.mjs";
-import { exportRunId, runIdEnvLine } from "../lib/session-env.mjs";
+import { exportProtection, exportRunId, runIdEnvLine } from "../lib/session-env.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
@@ -50,6 +50,39 @@ function sourced(envFile) {
     child.on("close", (code) => resolve({ code, out: out.trim() }));
   });
 }
+
+test("the session rule's root is named once in the shell, for the children started there", (t) => {
+  const tmp = folder(t);
+  const envFile = path.join(tmp, "session-env.sh");
+  const root = { base: tmp, id: "0b5f0a2e-6c1d-4e8f-9a3b-7c2d1e0f4a5b" };
+  const kept = { root, protected: false };
+  const opts = { env: { CLAUDE_ENV_FILE: envFile }, platform: "linux", client: "claude-code" };
+  assert.equal(exportProtection(kept, opts), true);
+  assert.equal(exportProtection(kept, opts), true);
+  assert.equal(
+    fs.readFileSync(envFile, "utf8"),
+    `export LOOM_SESSION_PROTECTION_ROOT='${root.id}'  # loom: session protection root\n`,
+  );
+  // A start whose state could not be kept names it unkept, which its children read flagged.
+  assert.equal(exportProtection({ root: null, protected: true }, opts), true);
+  assert.equal(
+    fs.readFileSync(envFile, "utf8").split("\n").at(-2),
+    "export LOOM_SESSION_PROTECTION_ROOT='unkept'  # loom: session protection root",
+  );
+  // Nothing is due under Codex, on Windows, with no file, or where no root is kept.
+  for (const other of [
+    { ...opts, client: "codex" },
+    { ...opts, platform: "win32" },
+    { ...opts, env: {} },
+  ]) {
+    assert.equal(exportProtection(kept, other), true);
+  }
+  assert.equal(exportProtection({ root: null, protected: false }, opts), true);
+  // A value the shell would run, or a file that cannot be written: the children would start clean.
+  assert.equal(exportProtection({ root: { base: tmp, id: "x'; rm -rf ~; '" }, protected: false }, opts), false);
+  const unwritable = { ...opts, env: { CLAUDE_ENV_FILE: path.join(tmp, "missing", "env.sh") } };
+  assert.equal(exportProtection(kept, unwritable), false);
+});
 
 test("the run id line quotes the id and is marked as Loom's", () => {
   assert.equal(runIdEnvLine("cc-1234"), "export LOOM_RUN_ID='cc-1234'  # loom: session run id");
@@ -197,5 +230,7 @@ test("a session that starts off the record sets no run id", { skip: WINDOWS }, a
   });
   const r = await startSession(box);
   assert.match(r.stdout, /still off the record/);
-  assert.equal(fs.existsSync(box.envFile), false);
+  // The session rule's root still goes to the shell, for the children started there.
+  const text = fs.existsSync(box.envFile) ? fs.readFileSync(box.envFile, "utf8") : "";
+  assert.doesNotMatch(text, /LOOM_RUN_ID/);
 });

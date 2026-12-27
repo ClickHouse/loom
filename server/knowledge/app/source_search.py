@@ -279,12 +279,12 @@ async def count_left_out(
     open ranks above one it can. The legs read at once, as `discover` reads them, and the
     count is taken before the page is cut. It reads no copy's row, so a pass that decides
     by the copies it found (a private-first search, a wider width) can gather another
-    number. A failed read fails the plan and the answer names no count: the plan serves
-    no copy, so no mirror goes unread."""
+    number. A failed read names no count, and fails only a plan that serves no copy: a
+    clamped plan keeps serving the copies of the collections its limits admit
+    (`discovery_sources`), each checked by the served pass's own reads."""
     left_out = _asked(plan.left_out_sources, query)
     if not left_out or query.top_k <= 0 or plan.failed:
         return
-    pools: list[list[Admitted]] = []
     try:
         # Runs in the search's own task: the tag ends with the count.
         with query_tag("knowledge.mirror.count_left_out"), sequential_reads(), private_work():
@@ -304,9 +304,9 @@ async def count_left_out(
                     for leg in legs
                 ]
             pools = [read.result() for read in reads]
-    except Exception:  # noqa: BLE001 — a failed count serves nothing and leaves no mirror unread
-        plan.failed = True
-    if plan.failed:
+    except Exception:  # noqa: BLE001 — a failed count names no number and costs the search no copy
+        if not plan.discovery_sources:
+            plan.failed = True  # it serves nothing, and counts no more
         per_item_scope.note_uncounted()
         return
     per_item_scope.note_left_out(

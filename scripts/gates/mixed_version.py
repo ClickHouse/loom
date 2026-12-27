@@ -374,6 +374,11 @@ Then it writes from each build and reads from the other, and checks:
   lists the same or the three without `loom_query`, in that order; N answers a call to
   the former fetch name `loom_knowledge_get` as an unknown tool, and a base build
   serves `loom_fetch`, or `loom_knowledge_get` where it does not list `loom_fetch`;
+- a 2026-07-28 client's stateless `tools/list` is served by N, and a base build that
+  does not serve that revision refuses it 400 with -32022 naming the revisions it serves,
+  none of them 2026-07-28; the same client then opens a 2025-11-25 session there with
+  `initialize` and lists its tools (a base build that serves 2026-07-28 answers the
+  stateless request as N does);
 - N answers a `knowledge.get` whose `items` name two documents with both, in the
   order named; a base build without `items` refuses it with 422 for want of
   `source_uri` (a base build with `items` answers as N does);
@@ -548,7 +553,7 @@ Then it writes from each build and reads from the other, and checks:
   incomplete and N-1 complete; once N-1 stops, N's pass walks the links again, so a row
   carries its link's removals, and replays the tail from where N-1 left it, so a link
   retracted after N-1's tail is tombstoned, and N reports the namespace complete (rule
-  931; skipped where N-1 has no check pass or carries the check rows' label columns);
+  940; skipped where N-1 has no check pass or carries the check rows' label columns);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -1407,6 +1412,7 @@ class Scenario:
         self.catalog_cursor_across()
         self.continuation_across()
         self.context_listing_across()
+        self.mcp_revisions_across()
         self.fetch_items_across()
         self.fetch_fresh_across()
         self.links_across()
@@ -5711,7 +5717,7 @@ class Scenario:
             )
 
     def link_target_checks_labels_across(self) -> None:
-        """Link target checks carry their link's removals (rule 931). N-1's own check pass,
+        """Link target checks carry their link's removals (rule 940). N-1's own check pass,
         run in its tree, walks a namespace whose link carries a removal and writes its row
         without it. While N-1 serves, N's pass idles, and N reports the namespace
         incomplete, since N-1 wrote its cursor last, where N-1 reports it complete. A link
@@ -6789,6 +6795,71 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")
+
+    def mcp_revisions_across(self) -> None:
+        """A 2026-07-28 client beside both builds. N serves its stateless `tools/list`. A
+        base build that does not serve the revision refuses it 400 with -32022 naming the
+        revisions it serves, every one older; the client then opens a 2025-11-25 session
+        there with `initialize` and lists its tools. A base build that serves 2026-07-28
+        answers the stateless request with its tools."""
+        modern, session = "2026-07-28", "2025-11-25"
+        meta = {
+            "io.modelcontextprotocol/protocolVersion": modern,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name": "gate", "version": "1.0.0"},
+        }
+        auth = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
+
+        def sent(build: str, method: str, params: dict[str, Any], **headers: str) -> Any:
+            body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+            return httpx.post(
+                f"{self.builds[build].url}/mcp",
+                json=body,
+                headers={**auth, **headers},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        def stateless(build: str) -> Any:
+            stamp = {"MCP-Protocol-Version": modern, "Mcp-Method": "tools/list"}
+            return sent(build, "tools/list", {"_meta": meta}, **stamp)
+
+        tree = self.builds["N-1"].tree
+        base_serves = (tree / "server" / "transport" / "mcp_modern.py").exists()
+        try:
+            r = stateless("N")
+            tools = (r.json().get("result") or {}).get("tools") if r.status_code == 200 else None
+            self.check(bool(tools), "N serves a 2026-07-28 tools/list")
+            r = stateless("N-1")
+            if base_serves:
+                listed = (r.json().get("result") or {}).get("tools")
+                self.check(r.status_code == 200 and bool(listed), "N-1 serves it too")
+                return
+            error = r.json().get("error") or {}
+            supported = (error.get("data") or {}).get("supported") or []
+            self.check(
+                (r.status_code, error.get("code")) == (400, -32022)
+                and bool(supported)
+                and modern not in supported,
+                "N-1 refuses a 2026-07-28 tools/list with -32022 naming its revisions",
+            )
+            opened = uuid.uuid4().hex
+            hello = {
+                "protocolVersion": session,
+                "capabilities": {},
+                "clientInfo": meta["io.modelcontextprotocol/clientInfo"],
+            }
+            r = sent("N-1", "initialize", hello, **{"Mcp-Session-Id": opened})
+            agreed = (r.json().get("result") or {}).get("protocolVersion")
+            self.check(agreed == session, "N-1 opens a 2025-11-25 session for the same client")
+            opened = r.headers.get("Mcp-Session-Id") or opened
+            stamp = {"Mcp-Session-Id": opened, "MCP-Protocol-Version": session}
+            r = sent("N-1", "tools/list", {}, **stamp)
+            # Its own tools: a base build's listing may differ from N's by design.
+            listed = (r.json().get("result") or {}).get("tools")
+            self.check(bool(listed), "N-1 lists its tools in the session")
+        except (httpx.HTTPError, ValueError, AssertionError) as e:
+            print(f"  {e}")
+            self.check(False, "each build answers a 2026-07-28 client over MCP")
 
     def fetch_items_across(self) -> None:
         """`knowledge.get` with `items` naming two documents N added. N answers both, in

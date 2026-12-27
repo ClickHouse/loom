@@ -201,6 +201,26 @@ async def identify_principal(
     return PersonIdentity(email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)]))
 
 
+async def identify_principals(
+    org: str, subjects: Collection[str], *, include_inactive: bool = False
+) -> dict[str, PersonIdentity]:
+    """`identify_principal` of each of `subjects` at once: the keys of the subject itself,
+    which `identify_principal` keys too, and of the handle and verified emails of the one
+    account it names by its handle, a verified email or a verified alias
+    (`aliases.verified_ties`). `PersonIdentity()` for a subject no account, or two, hold
+    verified. One directory statement for the whole list, one more when it finds an alias
+    and one for the handles found that were not asked. `include_inactive` keys a
+    deactivated account too. Raises as `identify_principal` does."""
+    ties = await aliases.verified_ties(org, subjects, include_inactive=include_inactive)
+    if ties:
+        await entity_key.ensure()
+    found = dict.fromkeys(subjects, PersonIdentity())
+    for subject, spellings in ties.items():
+        contacts = [s for s in (subject, *spellings) if keyed_hash.contains_contact(s)]
+        found[subject] = PersonIdentity(email_keys(org, contacts))
+    return found
+
+
 async def addresses(
     org: str, identities: Sequence[PersonIdentity], *, holders: HoldersMemo | None = None
 ) -> list[str | None]:
@@ -537,6 +557,7 @@ __all__ = [
     "addresses",
     "identify",
     "identify_principal",
+    "identify_principals",
     "identities_open",
     "identity_of",
     "keys_of_address",

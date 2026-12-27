@@ -55,14 +55,20 @@ def _files(dirs: int, per_dir: int, functions: int) -> tuple[list[dict], list[di
 
 
 @asynccontextmanager
-async def _repo() -> AsyncIterator[CodeRepo]:
+async def _client() -> AsyncIterator[CHClient]:
     client = CHClient()
     with query_tag("integration.code_read_bundle"):
         try:
             await client.connect()
-            yield CodeRepo(client)
+            yield client
         finally:
             await client.disconnect()
+
+
+@asynccontextmanager
+async def _repo() -> AsyncIterator[CodeRepo]:
+    async with _client() as client:
+        yield CodeRepo(client)
 
 
 async def _seed(org: str, namespace: str, files: list[dict], symbols: list[dict]) -> None:
@@ -453,6 +459,108 @@ async def test_file_declarations_are_scoped_and_rechecked_after_a_name_repair() 
             await file_declarations.listing(repo, org, ns, listed, before, include_links=False)
             is None
         )
+
+
+async def test_a_chunk_keeps_its_vector_when_symbol_ownership_changes() -> None:
+    await _check_retag("test")
+
+
+async def test_a_mapped_table_keeps_its_vector_when_symbol_ownership_changes(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uuid
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+    from tests.integration._resources import vector_copy_settings
+
+    async with _client() as client:
+        table = f"loom.code_chunks_owner_{uuid.uuid4().hex}"
+        await client.execute(
+            f"CREATE TABLE {table} AS loom.code_chunks", settings=vector_copy_settings(ch_client)
+        )
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(settings, "code_vector_tables", json.dumps({"mapped": table}))
+                code_tables.reset()
+                await _check_retag("mapped")
+        finally:
+            code_tables.reset()
+            await client.execute(f"DROP TABLE {table} SYNC")
+
+
+async def _check_retag(model: str) -> None:
+    import uuid
+
+    from server.code.app.index.ingest_chunks import diff_chunks, rewritten_chunks
+    from server.settings import settings
+
+    org, ns, path = unique_org("chunk-owner"), "code-owner", "src/value.py"
+    cid = str(uuid.uuid4())
+    row = build_row(
+        "code_chunks",
+        org=org,
+        namespace=ns,
+        path=path,
+        chunk_id=cid,
+        embedding_model=model,
+        kind="function",
+        scope="value",
+        content="def value(): return 0",
+        start_line=1,
+        end_line=1,
+        symbol_ids=["old"],
+        indexed_commit=HEAD,
+        embedding=[0.5] * settings.embedding_dim,
+        embedding_dim=settings.embedding_dim,
+    )
+    async with _repo() as repo:
+        await repo.insert_rows("code_chunks", [row])
+        (before,) = await repo.chunks_full_by_ids(org, ns, path, model, [cid])
+        batch = await repo.live_chunk_index_for_paths(org, ns, [path], model)
+        spans = [(cid, 1, 1, "function", [], ["new"])]
+        diff = diff_chunks(batch[path], spans, HEAD)
+        changed, gone = await rewritten_chunks(repo, org, ns, path, model, diff)
+        assert len(changed) == 1 and not gone and not diff.new
+        await repo.insert_rows("code_chunks", changed)
+
+        (after,) = await repo.chunks_full_by_ids(org, ns, path, model, [cid])
+        assert after["version"] > before["version"]
+        assert after == before | {"version": after["version"], "symbol_ids": ["new"]}
+        live = await repo.live_chunk_index_for_path(org, ns, path, model)
+        assert live[0]["symbol_ids"] == ["new"]
+        assert not diff_chunks(live, spans, HEAD).moved
+
+
+async def test_an_edit_retains_declarations_at_a_verified_revision() -> None:
+    from server.code.app import file_declarations
+    from server.code.app.index.ingest import ingest_file
+
+    org, ns = unique_org("retained-declarations"), "code-declarations"
+    path = "pkg/totals.py"
+    async with _repo() as repo:
+        for head, value in (("a" * 40, 1), (HEAD, 2)):
+            stats = await ingest_file(
+                repo,
+                org,
+                ns,
+                path=path,
+                source=f"def latest():\n    return {value}\n\ndef daily():\n    return 3\n".encode(),
+                commit_sha=head,
+                embedding_model="test",
+                embedder=None,
+            )
+            assert not stats.error and stats.symbols_new == (0 if head == HEAD else 2)
+        await repo.set_state(org, ns, "git_head", HEAD)
+        before = await file_declarations.generation(repo, org, ns)
+        listed, total = await repo.list_files(org, ns, glob_re="^.*$", limit=10)
+        assert total == 1 and listed[0]["indexed_commit"] == HEAD
+        ordinary = (await repo.file_rows_for_paths(org, ns, [path]))[path]
+        assert "content_hash" not in ordinary and "declaration_digest" not in ordinary
+        result = await file_declarations.listing(repo, org, ns, listed, before, include_links=True)
+        assert result is not None and result.head == HEAD and result.linked is None
+        assert [s["name"] for s in result.plain[0]["declarations"]] == ["latest", "daily"]
+        assert "declaration_digest" not in result.plain[0]
 
 
 async def test_file_links_check_chunk_paths_when_symbol_keys_collapse(monkeypatch) -> None:

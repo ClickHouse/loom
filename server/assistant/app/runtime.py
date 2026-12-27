@@ -71,7 +71,7 @@ from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of, unnamed
 from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
-from server.auth import fail_closed, reach, sharing
+from server.auth import reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import principal_of
@@ -110,6 +110,7 @@ from server.memory.app import run_reads
 from server.observability import inflight, invocation, metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.event_args import RESULT_PREFIX
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
@@ -478,16 +479,18 @@ def _credential(auth: AuthInfo) -> str:
 async def _gate_role(auth: AuthInfo, org: str, namespace: str) -> str:
     """The highest role the gate gives the caller here, from the cached grant maps the
     listings use: viewer already passed; `unknown` when a check was refused because a
-    read it needed failed, not for the role."""
+    read it needed failed, not for the role. The line is served either way: an unverified
+    refusal answers `unknown`, never a lower role, and marks nothing."""
     gate = CachedGate(auth, org)
     for role in (Role.ADMIN, Role.WRITER):
         try:
-            if await gate.admits(namespace, role):
-                return role.name.lower()
+            verdict = await gate.verdict(namespace, role)
         except BackendUnavailableError:  # a read the gate needs failed (a 503): role unknown
             return "unknown"
-        if fail_closed.unreadable():
+        if verdict is None:
             return "unknown"
+        if verdict:
+            return role.name.lower()
     return "viewer"
 
 
@@ -1205,7 +1208,7 @@ async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> No
         )
     else:
         answer.citations, answer.unknown_names, answer.support = [], [], NONE
-    _note_trail(text, answer)
+    _note_trail(ticket.work, text, answer)
     if _may_keep_proven(ticket, answer.state):
         _keep_proven(ticket, answer.run_id, checked.receipts, answer.citations)
     if answer.state is not None:
@@ -1244,23 +1247,25 @@ def _citations_event(answer: Answer, *, held: bool) -> bytes:
     )
 
 
-def _note_trail(text: str, answer: Answer) -> None:
-    """Put the checked answer's quality trail on its ledger row and count it in
-    `loom.answer.support`: a citation or a name failed its check when a citation is
-    unverified or a name unknown. An answer held for the outbound screen is graded as the
-    model wrote it, as its row's searches and coverage are taken before the screen; its
-    row's outcome (`completion.build`) is the answer as sent. A mirrored answer's checks
-    run as private work, which notes and counts nothing. Never raises."""
+def _note_trail(work: request_work.RequestWork | None, text: str, answer: Answer) -> None:
+    """Put the checked answer's quality trail among the ledger facts of `work`, its
+    ticket's request work bag (`ledger_facts`), and count it in `loom.answer.support`: a
+    citation or a name failed its check when a citation is unverified or a name unknown.
+    An answer held for the outbound screen is graded as the model wrote it, as its row's
+    searches and coverage are taken before the screen; its row's outcome
+    (`completion.build`) is the answer as sent. A mirrored answer's row is marked and keeps
+    none of its facts, and its checks run as private work, which counts nothing. Never
+    raises."""
     try:
         abstained = is_abstention(text)
-        failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
-        request_work.note_answer_trail(
-            trail.trail_args(
-                text, support=answer.support, abstained=abstained, check_failed=failed_check
-            )
+        check_failed = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
+        columns = trail.trail_args(
+            text, support=answer.support, abstained=abstained, check_failed=check_failed
         )
+        if work is not None:
+            work.answer_facts.update({k.removeprefix(RESULT_PREFIX): v for k, v in columns.items()})
         metrics.record_answer_support(
-            grade=answer.support, check_failed=failed_check, abstain=abstained
+            grade=answer.support, check_failed=check_failed, abstain=abstained
         )
     except Exception as e:  # noqa: BLE001 — the trail must not fail an answer
         log.warning("assistant answer: trail not recorded: %s", type(e).__name__)
@@ -1327,13 +1332,16 @@ def _keep_proven(
     after the answer, in the request's context so their records are the asker's
     (`live_proven.keep`). It is handed the address each live call of `receipts` read rows
     under: if any of them read as one person or for an operation's own audience, none is
-    kept."""
-    if statements := cited_statements(evidence.cited_live_calls(receipts, citations)):
-        replies = (c for r in receipts if r.op == LIVE_OP for c in live_cites.calls(r.result))
-        create_deferred_task(
-            live_proven.keep(ticket.org, run_id, statements, read_addresses(replies)),
-            name="live.proven.keep",
-        )
+    kept. Never raises."""
+    try:
+        if statements := cited_statements(evidence.cited_live_calls(receipts, citations)):
+            replies = (c for r in receipts if r.op == LIVE_OP for c in live_cites.calls(r.result))
+            create_deferred_task(
+                live_proven.keep(ticket.org, run_id, statements, read_addresses(replies)),
+                name="live.proven.keep",
+            )
+    except Exception as e:  # noqa: BLE001 — a proven-query record must not fail the answer
+        log.warning("assistant answer: proven queries not kept: %s", type(e).__name__)
 
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:

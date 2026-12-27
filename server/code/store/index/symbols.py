@@ -19,6 +19,7 @@ from server.code.store.index.sql import SYMBOL_KEY, _batched, _hex, like_contain
 from server.code.store.index.symbol_rank import (
     SYMBOL_GENERATED_PATH_RE,
     SYMBOL_NOISE_PATH_RE,
+    _bare_name,
     _prefer_scip,
     collapse_outline_rows,
     rank_named,
@@ -450,7 +451,7 @@ class SymbolsMixin(CodeRepoBase):
         written = name
         if "." in name and "::" not in name:
             name = name.replace(".", "::")
-        bare = name.split("::")[-1]
+        bare = _bare_name(written)
         # The bare-equality disjunct only applies to BARE queries: a
         # qualified lookup (IColumn::insert) must not also match unscoped
         # symbols that happen to share the method name (found on the real
@@ -476,12 +477,17 @@ class SymbolsMixin(CodeRepoBase):
         # (ClickHouse string literals eat backslashes). The path, the line
         # and the id close the order: overloads share a qualified name and a
         # span, and the caller serves the first rows.
-        # Include the written last component for names that contain dots.
+        # A parser can key mod::Outer.Inner.run by run. Keep the dotted key
+        # for SQL objects too. The qualified predicate still checks the scope.
+        names = {bare, written.rsplit("::", 1)[-1]}
+        if "::" in name:
+            # A local function is keyed by its immediate owner and name.
+            names.add("::".join(name.rsplit("::", 2)[-2:]))
         key_limit = 4000
         params: dict[str, Any] = {
             "org": org,
             "ns": ns,
-            "names": sorted({bare, written.split("::")[-1]}),
+            "names": sorted(names),
             "bare": bare,
             "full": name,
             "suffix": "::" + name,

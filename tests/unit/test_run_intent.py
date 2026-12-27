@@ -13,11 +13,13 @@ from typing import Any
 import pytest
 
 from server.code.app.symbol.radius import Radius
+from server.core import request_work
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError, RunNotYoursError, RunRequiredError
 from server.identity.domain.read_scope import honours_read_scope
-from server.memory.app import blacklist_guard
+from server.memory.app import blacklist_guard, labels
+from server.memory.app.labels import NO_LINE, Line
 from server.observability import degradations
 from server.observability.run_context import claimed_run_var, set_claimed_run
 from server.operations.base import Role
@@ -395,6 +397,35 @@ async def test_the_rows_carry_the_runs_identity_and_the_callers_principal(world:
         "agent-7",
     )
     assert row["first_seen"] == row["last_seen"]
+
+
+@pytest.mark.asyncio
+async def test_a_declared_summary_is_stored_with_its_line_on_every_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declared call's summary is stored with the line of the write (`labels.line_label`
+    over `run.intent`), on each row that holds it, and the answer says how; an edited call
+    stores no summary and settles no line."""
+    ops: list[str] = []
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> Any:
+        return op
+
+    async def line_label(ctx: Any, *, stored: Line = NO_LINE) -> Line:
+        ops.append(ctx)
+        return Line(9, "ana@x.io", None)
+
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+    monkeypatch.setattr(labels, "line_label", line_label)
+    out = await _call(paths=["src/a.py", "src/b.py"], source="declared", summary="split invoices")
+    assert out.recorded == 2 and ops == ["run.intent"]
+    assert {(r["summary"], r["item_set_id"], r["kept_person"]) for r in world.inserted()} == {
+        ("split invoices", 9, "ana@x.io")
+    }
+    assert out.withheld is None and out.applied is None  # a line with no label: no answer
+    await _call(paths=["src/c.py"], summary="ignored")
+    assert ops == ["run.intent"]
+    assert (world.inserted()[-1]["item_set_id"], world.inserted()[-1]["kept_person"]) == (0, "")
 
 
 @pytest.mark.asyncio
@@ -803,6 +834,33 @@ async def test_an_overlap_carries_the_summary_its_run_reported_last(world: _Worl
         ("same_symbol", "switch to v2"),
         ("same_path", "switch to v2"),
     }
+
+
+@pytest.mark.asyncio
+async def test_an_overlap_notes_the_line_of_the_summary_it_shows_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's newest summary, shown on its overlaps, is read: its line's item set is noted
+    for the caller's run record. Its older summary and the summary of a run shown as
+    presence reach no reply, and note nothing. With auth off no check refuses a line."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(settings, "run_presence_scope", "maintainers")
+    world.admin = {CODE_NS}
+    older = naive_utc_now_ms() - timedelta(minutes=5)
+    world.other(
+        "r2",
+        _hit("r2", "src/b.py", o_summary="rework b", o_item_set_id=9, seen_last=older),
+        _hit("r2", "src/a.py", o_summary="move the parser", o_item_set_id=7),
+    )
+    hit = _hit("r3", "src/a.py", namespace="secret", o_summary="rewrite billing", o_item_set_id=8)
+    world.other("r3", hit, ns="secret", presence="on")
+    with request_work.collect_served() as served:
+        out = await _call(paths=["src/a.py", "src/b.py"])
+    assert {(o.run_id, o.summary) for o in out.overlaps} == {
+        ("r2", "move the parser"),
+        ("r3", None),
+    }
+    assert served.item_sets == {7}
 
 
 @pytest.mark.asyncio

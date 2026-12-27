@@ -479,6 +479,8 @@ class Table(httpx.AsyncBaseTransport):
         listed = []
         for row in found[: int(values["page_rows"])]:
             answer = {"id": row.id, "at": str(row.at), **self._marks_of(statement, row)}
+            if " AS date" in statement:
+                answer["date"] = self._ms(row.date)
             if " AS acl_at" in statement:
                 answer["acl_at"] = self._ms(row.acl_checked_at)
             if " AS content_sha256" in statement:

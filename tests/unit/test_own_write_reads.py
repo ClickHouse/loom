@@ -343,7 +343,7 @@ def test_a_centroid_read_sees_a_generation_written_just_before(read: str) -> Non
     """A re-centre, a split and a build read and number generations another holder of
     the clusters lease wrote just before: a read that missed one would keep centroids an
     erasure replaces, or write a second generation under its number."""
-    from server.knowledge.store import vector_centroids
+    from server.core.vectors.index import vector_centroids
 
     ch = _RecCH()
     scope = ("o", "n", "documents", "")

@@ -225,9 +225,10 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
     when the caller's label scope admits its label (`audit_label.served`), a copy's source
-    name, and a copy rule run's source counts, only to a caller who reads that source, and
-    a repository group edit's members, or a trunk access change's branches, only to one
-    `code.repos` lists them to."""
+    name, and a copy rule run's source counts, only to a caller who reads that source, the
+    namespaces of a changed default label only to one who reads them, and a repository
+    group edit's members, or a trunk access change's branches, only to one `code.repos`
+    lists them to."""
     shown = await audit_label.served(org, [r.subject for r in page])
     page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]

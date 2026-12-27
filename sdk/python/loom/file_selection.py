@@ -72,6 +72,13 @@ def looks_named(query: str) -> bool:
     )
 
 
+_PACKAGE = re.compile(r"(?:/\.)?[a-zA-Z_]\w*(?:[.-]\w+)*::[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)*")
+
+
+def _is_package_reference(name: str) -> bool:
+    return (name.startswith("/.") or "-" in name) and _PACKAGE.fullmatch(name) is not None
+
+
 def _complete(reply: Mapping[str, Any]) -> bool:
     coverage, state = reply.get("coverage", {}), reply.get("as_of", {})
     return (
@@ -404,10 +411,53 @@ _WHERE = re.compile(
 )
 
 
+_COUNTED_LOCATIONS = re.compile(
+    # "Which helper can find two files?" asks for the helper. Count an
+    # imperative only at a request boundary or when addressed to the reader.
+    r"(?:(?<!\.)(?<!::)\b(?:(?:which|what)(?:\s+(?:are|is))?|where\s+(?:are|is))"
+    r"|(?:(?:^|[.?!;]\s+)(?:please\s+)?|\b(?:could|can|would)\s+you\s+(?:please\s+)?)"
+    r"(?:show|find|locate|list|name|identify)(?:\s+me)?)\s+"
+    r"(?:(?:the|those|these|exactly)\s+)?"
+    r"(single|one|both|two|three|four|five|[1-9][0-9]*)\s+"
+    r"(?:(?:distinct|separate|source|implementation)\s+)?"
+    r"(files?|paths?|methods?|functions?|definitions?)\b",
+    re.I,
+)
+_LOCATION_COUNTS = {"single": "1", "one": "1", "both": "2", "two": "2", "three": "3"}
+
+
+# "Where are both paths normalized?" asks for the normalization site.
+_WHERE_TARGET = re.compile(
+    r"\s*(?:[.?!]|$|(?:for|that|which|defined|declared|located|implemented)\b)", re.I
+)
+
+
+def _requested_count(query: str) -> tuple[str, str] | None:
+    requested = None
+    for match in _COUNTED_LOCATIONS.finditer(query):
+        if match[0][:5].lower() == "where" and not _WHERE_TARGET.match(query, match.end()):
+            continue
+        if requested is not None:
+            # Separate counts can apply to different parts of the question.
+            return None
+        number, unit = match[1].lower(), match[2].lower()
+        requested = _LOCATION_COUNTS.get(number, number), unit.removesuffix("s")
+    return requested
+
+
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
-    """Hold back a short list when the query asks for more locations."""
-    if len(paths) > 1 and _EXCLUSION.search(query):
+    """Withhold suggestions that conflict with the number of requested locations."""
+    if not paths or (len(paths) > 1 and _EXCLUSION.search(query)):
         return ()
+    # Count only requested results. A decoder reading two files is one operation.
+    if requested := _requested_count(query):
+        expected, unit = requested
+        if unit in ("file", "path"):
+            if str(len(paths)) != expected:
+                return ()
+        elif expected != "1" and len(paths) == 1:
+            # A filename cannot establish that both declarations are in it.
+            return ()
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
     questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):
@@ -712,11 +762,41 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     return ()
 
 
+def _package_owner(
+    query: str, namespace: str, preview: Mapping[str, Any], files: dict[str, str]
+) -> tuple[str, ...]:
+    """One exact declaration in a complete preview can stand without a second lookup."""
+    rows = preview["results"]
+    work = preview.get("retrieval_work", {})
+    if (
+        preview.get("namespace") not in (None, "", namespace)
+        or preview.get("coverage")
+        or preview.get("note")
+        or preview.get("next_cursor")
+        or preview.get("not_covered")
+        or not isinstance(work, Mapping)
+        or work.get("preview_omitted")
+        or len(rows) != 1
+        or rows[0].get("via") != "symbol"
+        or rows[0].get("kind") != "symbol"
+        or rows[0]["symbol"] != query
+    ):
+        return ()
+    return tuple(files)
+
+
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
     if not files:
         return ()
+    if (
+        preview.get("route") == "symbol_exact"
+        and query.isascii()
+        and len(query) <= 256
+        and _is_package_reference(query)
+    ):
+        return _package_owner(query, namespace, preview, files)
     rows = preview["results"]
     choices = _choices(query, rows, files)
     if not query.isascii() or len(query) > 256:
