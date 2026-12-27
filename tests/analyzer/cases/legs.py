@@ -1319,6 +1319,43 @@ async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _waiting_batches(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The batches still waiting for extraction that the caller's session reach and the
+    request's read scope read, with and without a retention window; `narrowed` is a
+    token bounded to one session whose ask names its agent and user."""
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
+    from server.memory.app.pending_evidence import pending_batches
+
+    narrowed = c["narrowed"]
+    # A shared namespace with recording off. The reach is bound as arrays, so a caller
+    # who reads every session sends the same statement.
+    reach = Reach(
+        me="human:a@x.io",
+        mine=("human:a@x.io",),
+        by_ns={
+            NS: NamespaceReach(
+                NS,
+                everyone=False,
+                own=False,
+                recording=False,
+                not_before_s=1_700_000_000 if c["window"] else 0,
+                owner_email="",
+            )
+        },
+    )
+    own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    await pending_batches(
+        org=ORG,
+        namespace=NS,
+        scope=own if narrowed else WHOLE_NAMESPACE,
+        reach=reach,
+        agent="a" if narrowed else None,
+        user_id="u1" if narrowed else None,
+        limit=5,
+        ch=ch,
+    )
+
+
 # One link, so the evidence read runs.
 _LINK_ROWS = rows_by_substring(
     {
@@ -1935,6 +1972,12 @@ def cases() -> list[Case]:
             "server.memory.app.ask_literal_evidence",
             _literal_turns,
             {"held": (False, True), "asked": (False, True)},
+        ),
+        Case(
+            "waiting_batches",
+            "server.memory.app.pending_evidence",
+            _waiting_batches,
+            {"narrowed": (False, True), "window": (False, True)},
         ),
         Case(
             "source_bodies",

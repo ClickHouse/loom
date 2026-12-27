@@ -45,7 +45,7 @@ from server.memory.workers import extraction_queue as worker
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
-from tests.unit.session_reach_fakes import everyone, mine_only
+from tests.unit.session_reach_fakes import everyone, kept_since, mine_only
 
 pytestmark = pytest.mark.asyncio
 
@@ -222,6 +222,29 @@ async def test_an_ask_s_waiting_read_chooses_jobs_in_the_read_scope_and_the_sess
     )
     assert await read(WHOLE_NAMESPACE, mine_only(NS, BOT)) == {first}
     assert await read(WHOLE_NAMESPACE, mine_only(NS, "sa:other")) == {second}
+
+
+async def test_an_ask_s_waiting_read_chooses_no_job_enqueued_before_the_retention_window(
+    dsn: str,
+) -> None:
+    """A job enqueued before the start of its namespace's retention window is none of the
+    open jobs whose turns an ask may read, as a batch queued before it is none under the
+    ClickHouse authority. A window that starts before the job, and a namespace with no
+    window, read it."""
+    old = await _enqueue()
+    new = await _enqueue(session_id="s2")
+    await _age([old], "10 days")
+
+    async def read(days: int) -> set[str]:
+        start = int((datetime.now(UTC) - timedelta(days=days)).timestamp()) if days else 0
+        waiting = await pending_evidence.pending_batches(
+            org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=kept_since(everyone(NS), start)
+        )
+        return {batch["queue_id"] for batch in waiting}
+
+    assert await read(7) == {new}
+    assert await read(30) == {old, new}
+    assert await read(0) == {old, new}
 
 
 async def test_the_claim_serves_each_org_in_turn(dsn: str) -> None:

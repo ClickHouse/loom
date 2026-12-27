@@ -3,6 +3,7 @@ real reach of a signed-in token over a stubbed namespace directory."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -37,6 +38,13 @@ def mine_only(namespace: str, me: str = "w-me") -> Reach:
         namespace, everyone=False, own=False, recording=False, not_before_s=0, owner_email=""
     )
     return Reach(me=me, mine=(me,), by_ns={namespace: ns})
+
+
+def kept_since(reach: Reach, not_before_s: int) -> Reach:
+    """`reach` with a retention window that starts at `not_before_s`, in epoch seconds, in
+    each of its namespaces (0: no window)."""
+    by_ns = {ns: dataclasses.replace(r, not_before_s=not_before_s) for ns, r in reach.by_ns.items()}
+    return dataclasses.replace(reach, by_ns=by_ns)
 
 
 async def every_session(_org: str, namespaces: list[str]) -> Reach:

@@ -41,7 +41,7 @@ from server.memory.app import extraction_queue as q
 from server.memory.store import pg_extraction_jobs as pg_jobs
 from server.memory.store import refusals
 from server.memory.workers import extraction_queue as worker
-from tests.unit.session_reach_fakes import everyone, mine_only, reader_of
+from tests.unit.session_reach_fakes import everyone, kept_since, mine_only, reader_of
 
 JOB_ID = UUID("00000000-0000-4000-8000-0000000000ab")
 OTHER_ID = UUID("00000000-0000-4000-8000-0000000000cd")
@@ -593,6 +593,47 @@ async def test_the_pending_read_chooses_jobs_inside_the_read_scope_and_the_sessi
     assert _compared(chosen, args, "j.namespace") == ["n", every, own]
     assert _compared(chosen, args, owner) == [[me]]
     assert f"{owner} <> ''" in chosen
+
+
+@pytest.mark.parametrize(
+    ("floor_s", "bound"),
+    [(1_750_000_000, [["n"], [1_750_000_000]]), (0, [])],
+    ids=["window", "no_window"],
+)
+async def test_the_pending_read_chooses_no_job_enqueued_before_the_retention_window(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch, floor_s: int, bound: list[Any]
+) -> None:
+    """The statement that chooses an ask's waiting jobs compares a job's enqueue time
+    with the start of its namespace's retention window, as the ClickHouse authority's
+    compares a batch's, and takes no term and no argument more for a namespace with no
+    window. Fails when a job enqueued before the window is chosen."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def _fetch(statement: str, *args: Any) -> list[Any]:
+        sent.append((statement, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    await pg_jobs.pending_requests(
+        "o",
+        "n",
+        agent=None,
+        user_id=None,
+        scope=WHOLE_NAMESPACE,
+        reach=kept_since(everyone("n"), floor_s),
+        limit=20,
+    )
+    ((statement, args),) = sent
+    chosen = statement.split("(SELECT j.org, j.id FROM loom.jobs j WHERE ", 1)[1]
+    chosen = chosen.split(" ORDER BY ", 1)[0]
+    floors = re.findall(
+        r" AND j\.created_at >= to_timestamp\(COALESCE\("
+        r"\(\$(\d+)::bigint\[\]\)\[array_position\(\$(\d+)::text\[\], j\.namespace\)\], 0\)\)",
+        chosen,
+    )
+    compared = [[args[int(names) - 1], args[int(seconds) - 1]] for seconds, names in floors]
+    assert compared == ([bound] if floor_s else []) and ("created_at" in chosen) == bool(floor_s)
+    assert args == ("o", "n", ["n"], [], [], *bound, 20)
 
 
 @pytest.mark.parametrize(

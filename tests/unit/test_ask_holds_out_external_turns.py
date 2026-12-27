@@ -1038,6 +1038,35 @@ async def test_an_answer_stored_with_the_hold_off_is_keyed_apart_from_an_ask_wit
     )
 
 
+async def test_an_answer_of_a_build_that_stores_an_ask_that_read_a_turn_is_keyed_apart() -> None:
+    """Every shape a stored answer is keyed by carries the mark that its ask read no raw
+    turn. A build that stores the answer of an ask that read one hashes the same shape
+    without the mark, so its stored answers are served to no ask of this build, and this
+    build's to none of its asks. Fails when the shape of an ask is the one such a build
+    hashes for it."""
+    import hashlib
+
+    from server.core.label_scope import LabelScope
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.app.ask.handler import ask_shape_sha256
+    from server.settings import Settings
+
+    def digest(shape: dict[str, Any]) -> str:
+        canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    asked = MemoryAskInput(org="o", namespace="ns", agent="a", query=_ORDER_QUESTION)
+    scopes = {"ns": LabelScope(targets=("ns",))}
+    live = Settings(_env_file=None)  # type: ignore[call-arg]
+    excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
+    unmarked = asked.model_dump(exclude=excluded, exclude_defaults=True)
+    unmarked["label_scope"] = {"beside": []}
+    unmarked["held_turns"] = True
+    hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
+    assert hashed == digest({**unmarked, "read_no_turn": True})
+    assert hashed != digest(unmarked)
+
+
 # ---- the stored answer of an ask that read a turn ------------------------------
 
 _CITED = "She met Samantha on 21 May 2023 [m1]."

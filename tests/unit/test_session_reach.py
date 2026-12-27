@@ -119,6 +119,29 @@ def test_pg_reach_sql_binds_the_arrays_reach_sql_binds_after_the_statements_own(
     )
 
 
+def test_pg_reach_sql_adds_retention_only_with_a_window() -> None:
+    """With a time column the Postgres predicate leaves out a row before its namespace's
+    retention window and binds the floors `reach_sql` binds, after its three arrays.
+    Without a time column, or with no window, it carries no retention term and binds
+    nothing more."""
+    reach = _reach([_row("team", days=10), _row("rec", recording=True)], ["team", "rec"])
+    bound: dict[str, Any] = {}
+    reach_sql(reach, bound, time_column="ts")
+    args: list[Any] = [ORG]
+    named = {"namespace": "j.namespace", "writer": "j.owner"}
+    sql = pg_reach_sql(reach, args, **named, time_column="j.created_at")
+    assert args[4:] == [bound["reach_floor_ns"], bound["reach_floor_s"]]
+    assert args[4:] == [["team"], [NOW - 10 * DAY]]
+    assert sql.endswith(
+        " AND j.owner <> '')) AND j.created_at >= to_timestamp(COALESCE("
+        "($6::bigint[])[array_position($5::text[], j.namespace)], 0))"
+    )
+    for windowless, column in ((reach, ""), (_reach([_row("team")], ["team"]), "j.created_at")):
+        args = [ORG]
+        assert "to_timestamp" not in pg_reach_sql(windowless, args, **named, time_column=column)
+        assert len(args) == 4
+
+
 _TURNS = (
     "CREATE TABLE loom.turns (namespace String, writer LowCardinality(String), ts DateTime)"
     " ENGINE = Memory",

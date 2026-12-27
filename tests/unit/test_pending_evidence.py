@@ -124,11 +124,17 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 
 def _queued(
-    queue_id: str, *, session: str, owner: str, enqueuer: str = "", user: str = "u1"
+    queue_id: str,
+    *,
+    session: str,
+    owner: str,
+    enqueuer: str = "",
+    user: str = "u1",
+    days_ago: int = 0,
 ) -> str:
-    """A batch of `team` waiting for extraction, queued in `session` for `user`, whose
-    request was stamped with the session owner `owner` and the enqueuer `enqueuer` (''
-    for none)."""
+    """A batch of `team` waiting for extraction, queued `days_ago` days ago in `session`
+    for `user`, whose request was stamped with the session owner `owner` and the enqueuer
+    `enqueuer` ('' for none)."""
     request: dict[str, Any] = {
         "session_id": session,
         "messages": [{"role": "user", "content": f"we set the cache cap in {queue_id}"}],
@@ -139,15 +145,15 @@ def _queued(
         request["enqueued_by"] = enqueuer
     return (
         "INSERT INTO loom.memory_extraction_queue (org, namespace, agent, user_id, session_id,"
-        " queue_id, payload, message_count, content_chars, status, version) VALUES"
+        " queue_id, payload, message_count, content_chars, status, enqueued_at, version) VALUES"
         f" ('{ORG}', '{TEAM}', 'a', '{user}', '{session}', '{queue_id}',"
-        f" '{json.dumps(request)}', 1, 30, 'pending', 1)"
+        f" '{json.dumps(request)}', 1, 30, 'pending', now64(3) - toIntervalDay({days_ago}), 1)"
     )
 
 
-async def _waiting_read(*batches: str) -> list[str]:
+async def _waiting_read(*batches: str, max_batches: int = 20) -> list[str]:
     """The keys of the waiting turns the ask's read hands the pool, over a queue that
-    holds `batches`."""
+    holds `batches`, of which it reads the newest `max_batches`."""
     hits = await P.pending_evidence_for(
         CAP_QUESTION,
         org=ORG,
@@ -155,6 +161,7 @@ async def _waiting_read(*batches: str) -> list[str]:
         agent=None,
         user_id=None,
         held_out=True,
+        max_batches=max_batches,
         ch=LocalCH(ddl("memory_extraction_queue"), *batches),
     )
     return sorted(h.memory_key for h in hits)
@@ -210,6 +217,44 @@ async def test_a_waiting_turn_is_read_inside_the_requests_read_scope(
                 _queued("q3", session="s3", owner=me, user="u2"),
             )
     assert got == read
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("days", "read"),
+    [(7, ["pending:q2:0"]), (0, ["pending:q1:0", "pending:q2:0"])],
+    ids=["window", "no_window"],
+)
+async def test_a_batch_queued_before_the_retention_window_is_not_read(
+    monkeypatch: pytest.MonkeyPatch, days: int, read: list[str]
+) -> None:
+    """The waiting-batch statement run on the table: a batch queued before its
+    namespace's retention window starts is left out, as a turn said before it is, and a
+    namespace with no window reads every waiting batch. Fails when a batch older than the
+    window joins the pool."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=True, days=days) as me:
+        got = await _waiting_read(
+            _queued("q1", session="s1", owner=me, days_ago=10),
+            _queued("q2", session="s2", owner=me, days_ago=1),
+        )
+    assert got == read
+
+
+@needs_clickhouse
+async def test_the_waiting_read_is_limited_to_batches_inside_the_callers_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The waiting-batch statement run on the table, limited to one batch, newest first,
+    where the caller reads only its own sessions: its own batch is that one, though
+    another owner's batch was queued after it. Fails when the limit counts a batch
+    outside the caller's session reach."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=False) as me:
+        read = await _waiting_read(
+            _queued("q1", session="s1", owner=me, days_ago=2),
+            _queued("q2", session="s2", owner="process:sa:other", days_ago=1),
+            max_batches=1,
+        )
+    assert read == ["pending:q1:0"]
 
 
 async def test_no_waiting_turn_is_read_when_the_reach_cannot_be_read(

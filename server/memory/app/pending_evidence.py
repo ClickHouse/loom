@@ -175,12 +175,13 @@ async def pending_batches(
     ch: Any | None = None,
 ) -> list[dict[str, Any]]:
     """The newest batches not yet extracted in the asked scope that the caller may read:
-    those inside the read `scope` whose session `reach` reads. A batch's writer is whom
-    its replay stamps its turns with (`extraction_queue.replay_row`): the session owner
-    its request was stamped with, else its enqueuer; a batch that names neither is
-    nobody's. Scope rules are `extraction_queue.pending_count`'s: `agent="*"`/None and
-    `user_id` None widen the way memory.search does. Under the Postgres authority they
-    are the identity's open extraction jobs."""
+    those inside the read `scope` whose session `reach` reads, less a batch queued
+    before its namespace's retention window. A batch's writer is whom its replay stamps
+    its turns with (`extraction_queue.replay_row`): the session owner its request was
+    stamped with, else its enqueuer; a batch that names neither is nobody's. Scope rules
+    are `extraction_queue.pending_count`'s: `agent="*"`/None and `user_id` None widen the
+    way memory.search does. Under the Postgres authority they are the identity's open
+    extraction jobs."""
     from server.core.ch import get_client
     from server.memory.app.extraction_queue import ENQUEUED_BY_KEY, SESSION_OWNER_KEY, WAITING
 
@@ -201,6 +202,9 @@ async def pending_batches(
         asked += " AND user_id = {uid:String}"
         params["uid"] = user_id
     asked += scope_and(scope, params)
+    # The select names the enqueue time's text `enqueued_at`, so the retention floor
+    # compares the column by its table's name.
+    in_reach = reach_sql(reach, params, time_column="memory_extraction_queue.enqueued_at")
     rows = await ch.query_all(
         f"""
         WITH JSONExtractString(payload, '{SESSION_OWNER_KEY}') AS stamped,
@@ -209,7 +213,7 @@ async def pending_batches(
         FROM loom.memory_extraction_queue FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND status IN {{waiting:Array(String)}}{asked}
-          AND {reach_sql(reach, params)}
+          AND {in_reach}
         ORDER BY enqueued_at DESC
         LIMIT {{lim:UInt32}}
         """,

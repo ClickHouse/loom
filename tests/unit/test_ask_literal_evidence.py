@@ -181,6 +181,31 @@ async def test_literal_completion_reads_no_turn_past_the_retention_window(
 
 
 @needs_clickhouse
+async def test_the_literal_read_is_limited_to_turns_inside_the_callers_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The literal statement run on the table, limited to one row, oldest first, where
+    the caller reads only its own sessions: its own turn is that row, though another
+    writer's turn was said before it. Fails when the limit counts a turn outside the
+    caller's session reach."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=False) as me:
+        rows = await le.fetch_turns_with_literal(
+            org=ORG,
+            namespace=TEAM,
+            literal="Chicago",
+            limit=1,
+            held_out=True,
+            reach=await le.session_reach(ORG, [TEAM]),
+            ch=LocalCH(
+                ddl("memory_evidence"),
+                _said(1, THEIRS, writer="process:sa:other", session="s2"),
+                _said(2, MINE, writer=me),
+            ),
+        )
+    assert [r["content"] for r in rows] == [MINE]
+
+
+@needs_clickhouse
 @pytest.mark.parametrize(
     ("asked", "read"),
     [("u1", [MINE]), (None, [MINE, THEIRS]), ("-", [MINE, THEIRS])],

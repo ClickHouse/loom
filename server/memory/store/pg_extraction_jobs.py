@@ -255,17 +255,23 @@ async def pending_requests(
 ) -> list[Any]:
     """The newest open jobs of the identity that the caller may read, with their
     requests: the jobs inside the read `scope` whose session `reach` reads, a job's
-    writer being `_OWNER`. The jobs are chosen first, so only their requests are handed
-    back. Choosing compares the owner stamped in a job's payload: for a caller who reads
-    only its own sessions in the namespace, that decompresses the payload of every open
-    job of the identity it tests, not of the chosen ones alone. A name Postgres cannot
-    store names no job, and such a writer owns none."""
+    writer being `_OWNER`, less a job enqueued before its namespace's retention window.
+    The jobs are chosen first, so only their requests are handed back. Choosing compares
+    the owner stamped in a job's payload: for a caller who reads only its own sessions
+    in the namespace, that decompresses the payload of every open job of the identity it
+    tests, not of the chosen ones alone. A name Postgres cannot store names no job, and
+    such a writer owns none."""
     if pg.unstorable((org, namespace, agent, user_id, scope.user_id, scope.session_id)):
         return []
     where = _identity(org, namespace, agent, user_id)
     in_scope = pg_scope_and(scope, where.args)
-    storable = dataclasses.replace(reach, mine=tuple(w for w in reach.mine if not pg.unstorable(w)))
-    in_reach = pg_reach_sql(storable, where.args, namespace="j.namespace", writer=_OWNER)
+    in_reach = pg_reach_sql(
+        dataclasses.replace(reach, mine=tuple(pg.storable(reach.mine))),
+        where.args,
+        namespace="j.namespace",
+        writer=_OWNER,
+        time_column="j.created_at",
+    )
     lim = where.bind(int(limit))
     return await pg.fetch(
         "SELECT o.id, o.session_id, o.payload #> ARRAY['users', o.user_id] AS request, "
