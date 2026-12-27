@@ -358,22 +358,23 @@ async def scrub_events_by_user(
     an end user's own calls, the `subject` that names them (`user:<user_id>`) too. A call
     made with a token whose `subject` is one of `naming`, or carried for them, loses the
     `subject` that is one of `naming` in any letter case and what it pointed at, and
-    keeps a `user_id` that is not the user's id. A call a token of the user's carried for
-    another subject loses the `impersonated_by` that is one of `naming` and what it
-    pointed at, and keeps that subject; a row whose `subject` is another end user's keeps
-    its `impersonated_by`, the issuer of its token. A call another caller made and
-    answered to them loses the `audience` that names them under one of `spellings` (the
-    user's, lower-cased) and what it pointed at, since what it read was read for them,
-    and keeps its caller's `user_id` and `subject`. Any other call of the org with an
-    entry under a key of `ARGS_USER_KEYS` whose value is one of `naming`, alone or after
-    `user:`, whole or cut as the ledger stores a long identifier, loses each such entry
-    and the digest of its arguments, and keeps its caller's `user_id` and `subject`, its
-    `memory_key` and every other entry. `naming` holds the spellings that name the user
-    and nobody else, lower-cased: a `subject` holds what a token carries and an entry
-    what its caller typed, and one under a spelling another account holds stays as
-    written. Preserves aggregate cost rollups; removes the identity and what it pointed
-    at. Then the user's rows of the hourly spend rollup (`_delete_spend`), which hold the
-    user_id in their sort key."""
+    keeps a `user_id` that is not the user's id; a `subject` that starts with `user:` is
+    matched by the id alone. A call a token of the user's carried for another subject
+    loses the `impersonated_by` that is one of `naming` and what it pointed at, and keeps
+    that subject; a row whose `subject` is another end user's keeps its
+    `impersonated_by`, the issuer of its token. A call another caller made and answered
+    to them loses the `audience` that names them under one of `spellings` (the user's,
+    lower-cased) and what it pointed at, since what it read was read for them, and keeps
+    its caller's `user_id` and `subject`. Any other call of the org with an entry under a
+    key of `ARGS_USER_KEYS` whose value is one of `naming`, alone or after `user:`, whole
+    or cut as the ledger stores a long identifier, loses each such entry and the digest
+    of its arguments, and keeps its caller's `user_id` and `subject`, its `memory_key`
+    and every other entry. `naming` holds the spellings that name the user and nobody
+    else, lower-cased: a `subject` holds what a token carries and an entry what its
+    caller typed, and one under a spelling another account holds stays as written.
+    Preserves aggregate cost rollups; removes the identity and what it pointed at. Then
+    the user's rows of the hourly spend rollup (`_delete_spend`), which hold the user_id
+    in their sort key."""
     ch = ch or _default_client()
     params = {
         "org": org,

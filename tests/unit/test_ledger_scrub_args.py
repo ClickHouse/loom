@@ -601,6 +601,10 @@ async def test_a_user_erasure_rewrites_the_subject_and_the_carrier_that_name_the
     end_user = _call(
         "own-end-user", "memory.get", get, user_id="u1", subject="user:u1", impersonated_by="u1"
     )
+    # The user's own end-user row whose `impersonated_by` is no such spelling.
+    issued = _call(
+        "own-issued", "memory.get", get, user_id="u1", subject="user:u1", impersonated_by="ci"
+    )
     cut = [
         _call("grant-long", "grants.create", grant),
         _call("grant-long-principal", "grants.create", {**grant, "subject": "User:" + _LONG}),
@@ -618,25 +622,32 @@ async def test_a_user_erasure_rewrites_the_subject_and_the_carrier_that_name_the
         _call("longer", "memory.get", get, subject="u10"),
         _call("carried-other", "memory.get", get, subject="u2", impersonated_by="ci"),
         _call("grant-long-other", "grants.create", {**grant, "subject": _LONG_OTHER}),
+        # Another address that shares its first 199 characters with the one of exactly 200.
+        _call(
+            "grant-at-bound-other",
+            "grants.create",
+            {**grant, "subject": _AT_BOUND[:199] + "-of-u2.example.com"},
+        ),
         _call("org-b", "memory.get", get, subject="u1", org="org-b"),
     ]
-    selected = [*by_subject, private, *carried_by, end_user, *cut, *whole]
+    selected = [*by_subject, private, *carried_by, end_user, issued, *cut, *whole]
     kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
     kept.create(
         insert_sql("loom.agent_events", [r for r in (*selected, *others) if r is not private])
     )
     kept.create(insert_sql("loom.agent_events_private", [private]))
     before = await _rows(kept)
-    assert len(before) == len(selected) + len(others) == 22
+    assert len(before) == len(selected) + len(others) == 24
     # The projection stored each identifier of more than 200 characters cut at the
     # ledger's bound, and one of exactly 200 as typed whole.
     assert len(_LONG) == len(_LONG_OTHER) == 254
     assert (len(_AT_BOUND), len(_PAST_BOUND)) == (200, 201)
     assert (len(_DOTTED), len(_DOTTED.lower())) == (200, 201)
-    for name in (*(r["request_id"] for r in cut), "grant-long-other"):
+    for name in (*(r["request_id"] for r in cut), "grant-long-other", "grant-at-bound-other"):
         stored = before[name]["args"]["subject"]
         assert (len(stored), stored[-1]) == (200, "…"), name
     assert before["grant-past-bound"]["args"]["subject"] == _PAST_BOUND[:199] + "…"
+    assert before["grant-at-bound-other"]["args"]["subject"] == _AT_BOUND[:199] + "…"
     assert before["grant-at-bound"]["args"]["subject"] == _AT_BOUND
     assert before["grant-dotted"]["args"]["subject"] == _DOTTED
 
@@ -650,7 +661,7 @@ async def test_a_user_erasure_rewrites_the_subject_and_the_carrier_that_name_the
     naming = ["u1", "u1@example.com", _LONG, _AT_BOUND, _PAST_BOUND, _DOTTED.lower()]
     spellings = [*naming, "u2@example.com"]
     scrub = memory_steps.scrub_events_by_user
-    assert len(selected) == 15
+    assert len(selected) == 16
     assert await scrub("org-a", "u1", spellings, naming, ch=kept) == len(selected)  # type: ignore[arg-type]
     after = await _rows(kept)
 
@@ -672,6 +683,11 @@ async def test_a_user_erasure_rewrites_the_subject_and_the_carrier_that_name_the
     assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, ERASED, ERASED)
     assert (row["args"], row["impersonated_by"]) == (pointed_at, ERASED)
     assert _less(row, *columns, "impersonated_by") == _less(written, *columns, "impersonated_by")
+    # It keeps an `impersonated_by` that is no such spelling.
+    row, written = after["own-issued"], before["own-issued"]
+    assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, ERASED, ERASED)
+    assert (row["args"], row["impersonated_by"]) == (pointed_at, "ci")
+    assert _less(row, *columns) == _less(written, *columns)
     # A call the user's token carried loses the `impersonated_by`, in any letter case, and
     # what it pointed at, and keeps the subject it was carried for.
     columns = ("args", "impersonated_by", "memory_key")
@@ -694,6 +710,58 @@ async def test_a_user_erasure_rewrites_the_subject_and_the_carrier_that_name_the
     assert await _rows(kept) == after
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_subject_that_starts_with_the_end_user_prefix_is_matched_by_the_id_alone(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a user erasure whose user id starts with `user:` does not rewrite a row
+    filed under that id as a row its `user_id` selects, or a row whose `subject` is
+    `user:` and that id as the user's own end-user row; when it counts or rewrites the
+    row of the end user whose `subject` is that id as given; or when a second run counts
+    or changes a row."""
+    get = {"memory_key": "notes/one"}
+    rows = [
+        # The end user `u1`: its `subject` is the id of the erasure as given.
+        _call("end-user", "memory.get", get, user_id="u1", subject="user:u1"),
+        _call("filed", "memory.get", get, user_id="user:u1"),
+        _call("own-end-user", "memory.get", get, user_id="user:u1", subject="user:user:u1"),
+    ]
+    kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    kept.create(insert_sql("loom.agent_events", rows))
+    before = await _rows(kept)
+    assert len(before) == 3
+
+    async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
+        return 0
+
+    # The spend rollup's step needs its refreshable view.
+    monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
+    # Both lists hold the id, which starts with `user:`.
+    naming = spellings = ["user:u1"]
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("org-a", "user:u1", spellings, naming, ch=kept) == 2  # type: ignore[arg-type]
+    after = await _rows(kept)
+
+    pointed_at = {"_sha256": ERASED, "memory_key": ERASED}
+    columns = ("args", "subject", "memory_key", "user_id")
+    # The row filed under the id loses its `user_id` and what it pointed at, and keeps
+    # its caller's `subject`.
+    row, written = after["filed"], before["filed"]
+    assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, "ci", ERASED)
+    assert row["args"] == pointed_at
+    assert _less(row, *columns) == _less(written, *columns)
+    # The user's own end-user row loses its `user_id`, its `subject` and what it pointed
+    # at.
+    row, written = after["own-end-user"], before["own-end-user"]
+    assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, ERASED, ERASED)
+    assert row["args"] == pointed_at
+    assert _less(row, *columns) == _less(written, *columns)
+    # The row of the end user `u1` reads as written.
+    assert after["end-user"] == before["end-user"]
+    assert await scrub("org-a", "user:u1", spellings, naming, ch=kept) == 0  # type: ignore[arg-type]
+    assert await _rows(kept) == after
+
+
 def test_the_scrub_list_follows_the_classification() -> None:
     """Fails when the list an erasure rewrites lacks a key that names or digests what a
     call addressed, under its own name or the result prefix, or holds an identity column,
@@ -703,10 +771,11 @@ def test_the_scrub_list_follows_the_classification() -> None:
     than `subject` and `read_user_id` on each side, or one of them is not in the list;
     when the entry term, the `subject` term or the `impersonated_by` term binds another
     list than `naming`, the `audience` term binds another than `spellings`, or a column
-    term is missing from the columns that select a row; when the user scrub's statement
-    does not assign `impersonated_by`; when the entry term lacks the ledger's bound or
-    its mark of a cut identifier; or when the person scrub's statement or its predicate,
-    or the namespace scrub's statement, holds `mapExists(` or `impersonated_by`."""
+    term is missing from the columns that select a row; when the `subject` term takes a
+    subject that starts with `user:`; when the user scrub's statement does not assign
+    `impersonated_by`; when the entry term lacks the ledger's bound or its mark of a cut
+    identifier; or when the person scrub's statement or its predicate, or the namespace
+    scrub's statement, holds `mapExists(` or `impersonated_by`."""
     listed = set(memory_steps.ARGS_SCRUB_KEYS)
     assert len(listed) == len(memory_steps.ARGS_SCRUB_KEYS)
     for name in (
@@ -779,6 +848,8 @@ def test_the_scrub_list_follows_the_classification() -> None:
     for term in (predicates.EVENT_SUBJECT_USER, predicates.EVENT_CARRIED_BY_USER):
         assert "{naming:Array(String)}" in term and "{spellings:" not in term
         assert term in by_column
+    # The list matches no `subject` that starts with `user:`.
+    assert predicates.EVENT_SUBJECT_USER.startswith("(NOT startsWith(subject, 'user:') AND ")
     assert "impersonated_by = if(" in memory_steps._USER_EVENTS_SCRUB
     # An entry is matched as the ledger stored it: cut at its bound, with its mark.
     assert _clip("x" * 201) == "x" * 199 + "…"

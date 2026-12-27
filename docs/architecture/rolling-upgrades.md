@@ -23267,28 +23267,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      org, by the statement of the build that runs its step** (no migration; the stored
      form is a `loom.agent_events` or `loom.agent_events_private` row): N's step selects
      a row by the `user_id` that is the user's id, the `subject` `user:<id>` or the
-     `audience` that names the user, as N-1's does, and also by a `subject` that is a
-     spelling that names the user and nobody else (the user's id, the login handle of
-     their account, active or deactivated, an address the directory ties to them that no
-     other account holds, apart from an email their account stores unverified where the
-     account is deactivated or another person holds the address as a verified alias, or,
-     while their account holds a verified email, an address they hold as a verified
-     alias that no other account holds), in any letter case, by an `impersonated_by`
-     that is such a spelling on a row whose `subject` is the user's own `user:<id>` or
-     no end user's, and by an entry under `subject`, `read_user_id`, `out_subject` or
-     `out_read_user_id` whose value is such a spelling, alone or after `user:`, in any
-     letter case, whole or as the ledger stored it (the first 199 characters and `…` of
-     a value of more than 200). On a row it selects by its `subject` or its
-     `impersonated_by`, N writes `<erased>` over that column and over what the row
-     pointed at, and keeps a `user_id` that is not the user's id. On a row it selects by
-     an entry alone, N writes `<erased>` over each such entry and over `_sha256`, and
-     keeps the caller's `user_id` and `subject`, the `memory_key` and every other entry.
-     N-1's step selects by the `user_id`, the `subject` `user:<id>` and the `audience`.
-     Each build's step runs its own statement and both builds read a rewritten column or
-     entry as any other value: nothing is gated. Where N's form is wanted for an
-     erasure, request it once every replica runs N: a request made after an erasure of
-     the same user selects by the spellings the directory ties to the user when its step
-     runs. A rollback needs no step and rewrites nothing back.
+     `audience` that names the user, as N-1's does, and also by a `subject` that does
+     not start with `user:` and is a spelling that names the user and nobody else (the
+     user's id, the login handle of their account, active or deactivated, an address the
+     directory ties to them that no other account holds, apart from an email their
+     account stores unverified where the account is deactivated or another person holds
+     the address as a verified alias, or, while their account holds a verified email, an
+     address they hold as a verified alias that no other account holds), in any letter
+     case, by an `impersonated_by` that is such a spelling on a row whose `subject` is
+     the user's own `user:<id>` or no end user's, and by an entry under `subject`,
+     `read_user_id`, `out_subject` or `out_read_user_id` whose value is such a spelling,
+     alone or after `user:`, in any letter case, whole or as the ledger stored it (the
+     first 199 characters and `…` of a value of more than 200). On a row it selects by
+     its `subject` or its `impersonated_by`, N writes `<erased>` over that column and
+     over what the row pointed at, and keeps a `user_id` that is not the user's id. On a
+     row it selects by an entry alone, N writes `<erased>` over each such entry and over
+     `_sha256`, and keeps the caller's `user_id` and `subject`, the `memory_key` and
+     every other entry. N-1's step selects by the `user_id`, the `subject` `user:<id>`
+     and the `audience`. Each build's step runs its own statement and both builds read a
+     rewritten column or entry as any other value: nothing is gated. Where N's form is
+     wanted for an erasure, request it once every replica runs N: a request made after
+     an erasure of the same user selects by the spellings the directory ties to the user
+     when its step runs. A rollback needs no step and rewrites nothing back.
      `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py` and
      `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
      this rule.

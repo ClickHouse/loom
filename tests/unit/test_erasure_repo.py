@@ -130,7 +130,8 @@ async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPa
     # `impersonated_by` that name the user under the entry list.
     by_column = (
         f"OR subject = {{p:String}} OR {audience} "
-        "OR has({naming:Array(String)}, lowerUTF8(subject)) "
+        "OR (NOT startsWith(subject, 'user:') "
+        "AND has({naming:Array(String)}, lowerUTF8(subject))) "
         "OR ((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
         "AND has({naming:Array(String)}, lowerUTF8(impersonated_by))))"
     )

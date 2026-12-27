@@ -976,26 +976,27 @@ flowchart TD
   `user_id`, those whose `audience` names them, which is a call answered to them and
   keeps its caller's `user_id` and `subject`, and those whose `impersonated_by` is such
   a spelling, which is a call their token carried for another subject: that row loses
-  the column and what it pointed at and keeps the subject it was carried for. A row
-  selected by its `subject` keeps a `user_id` that is not the user's id, and a row whose
-  `subject` is another end user's keeps the issuer of its token in `impersonated_by`. A
-  user erasure also rewrites, on every other row of the org's request ledger, each entry
-  of `args` under `subject` or `read_user_id`, on the request side and the result side,
-  whose value is a spelling that names the user and nobody else, alone or after `user:`,
-  in any letter case, whole or as the ledger stored it, the first 199 characters and `…`
-  of a value of more than 200, and the digest of that call's arguments (`_sha256`).
-  Those spellings are the user's id and, where exactly one account holds the id as its
-  login handle or a verified email, the login handle of that account, each address the
-  directory ties to the id that no other account holds, and, while the account holds a
-  verified email, each address it holds as a verified alias that no other account holds.
-  The account is read whether it is active or deactivated, and an email it stores
-  unverified is in the list only while it is active and no other person holds the
-  address as a verified alias. Such a row keeps its caller's `user_id` and `subject`,
-  its `memory_key`, every other entry and its cost. One mutation per ledger table
-  rewrites both kinds of row and reads the `args` and the identity columns of every row
-  of the org, and the step's `rows_affected` counts both. The count before the mutation
-  reads them too, so it runs under the DDL statement deadline, `LOOM_CH_TIMEOUT_DDL_S`,
-  and under the read deadline when that is 0.
+  the column and what it pointed at and keeps the subject it was carried for. A
+  `subject` that starts with `user:` is an end user's and is matched by the id alone. A
+  row selected by its `subject` keeps a `user_id` that is not the user's id, and a row
+  whose `subject` is another end user's keeps the issuer of its token in
+  `impersonated_by`. A user erasure also rewrites, on every other row of the org's
+  request ledger, each entry of `args` under `subject` or `read_user_id`, on the request
+  side and the result side, whose value is a spelling that names the user and nobody
+  else, alone or after `user:`, in any letter case, whole or as the ledger stored it,
+  the first 199 characters and `…` of a value of more than 200, and the digest of that
+  call's arguments (`_sha256`). Those spellings are the user's id and, where exactly one
+  account holds the id as its login handle or a verified email, the login handle of that
+  account, each address the directory ties to the id that no other account holds, and,
+  while the account holds a verified email, each address it holds as a verified alias
+  that no other account holds. The account is read whether it is active or deactivated,
+  and an email it stores unverified is in the list only while it is active and no other
+  person holds the address as a verified alias. Such a row keeps its caller's `user_id`
+  and `subject`, its `memory_key`, every other entry and its cost. One mutation per
+  ledger table rewrites both kinds of row and reads the `args` and the identity columns
+  of every row of the org, and the step's `rows_affected` counts both. The count before
+  the mutation reads them too, so it runs under the DDL statement deadline,
+  `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline when that is 0.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
   `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent

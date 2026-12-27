@@ -493,10 +493,12 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
     )
     # A call made with a token whose `subject` is a spelling of the entry list, or carried
-    # for them, is named by that `subject`, and a call their token carried by its
-    # `impersonated_by`, on a row whose `subject` is the user's own `user:<id>` or no end
-    # user's.
-    by_subject = "has({naming:Array(String)}, lowerUTF8(subject))"
+    # for them, is named by that `subject`, which does not start with `user:`, and a call
+    # their token carried by its `impersonated_by`, on a row whose `subject` is the user's
+    # own `user:<id>` or no end user's.
+    by_subject = (
+        "(NOT startsWith(subject, 'user:') AND has({naming:Array(String)}, lowerUTF8(subject)))"
+    )
     carried_by = (
         "((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
         "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
