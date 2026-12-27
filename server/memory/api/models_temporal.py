@@ -308,6 +308,10 @@ class LineageOut(BaseModel):
     # Milliseconds from the start of the recording to the quoted turn; null when the
     # quote has no turn in a recording.
     offset_ms: int | None = None
+    # The 1-based recording file the quoted turn is in, which `offset_ms` counts from: each
+    # file of a meeting recorded in several plays from 0:00. 0 for chat, an export and a
+    # quote not located in a recording.
+    recording_file: int = 0
     # The document's address; '' when you cannot read the document's namespace.
     address: str = ""
     # states (it stated the decision's first version), changes (it changed the decision

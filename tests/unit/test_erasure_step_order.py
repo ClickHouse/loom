@@ -92,12 +92,16 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
-# the index table's partitions, its staging table's first: a drop in every mode, never
-# a row delete. A user erasure writes a reset request before the drops and after them; a
-# namespace erasure deletes the namespace's index state after them, lightweight.
+# the partitions of each document graph table, its staging table's first: a drop in every
+# mode, never a row delete. A user erasure writes a reset request before the drops and
+# after them; a namespace erasure deletes the namespace's index state after them,
+# lightweight.
 _DROP = (
     ("DROP PARTITION", "loom.chunk_vectors_staging"),
     ("DROP PARTITION", "loom.chunk_vectors"),
+    ("DROP PARTITION", "loom.chunk_vectors_2"),
+    ("DROP PARTITION", "loom.chunk_vectors_3"),
+    ("DROP PARTITION", "loom.chunk_vectors_4"),
 )
 _CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), *_DROP, ("OTHER", "INSERT")))
 _CHUNK_VECTORS_NS = ("chunk_vectors.drop", (*_DROP, (L, "loom.chunk_vector_state")))

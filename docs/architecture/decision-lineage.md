@@ -1875,8 +1875,9 @@ namespace the caller does not read serves no title, address or link. A failed fa
 of a namespace leaves its sources their address and chat link, with no title or document
 link, and is named `decision_trust: item_facts_unread`; a failed read of the namespaces
 the caller reads serves no title, address or link for any source, and is named
-`decision_history: source_reach_unread`. The speaker, said time and offset are the edge's
-own copy and follow the decision; a version a person erasure scrubbed serves no speaker.
+`decision_history: source_reach_unread`. The speaker, said time, offset and the recording
+file the offset counts from are the edge's own copy and follow the decision; a version a
+person erasure scrubbed serves no speaker.
 
 A decision row with a `high` version is audited as its rows are: every served statement
 adds a `memory.sensitive_read` subject (`decision_history.audit_subjects`), one for each

@@ -206,7 +206,8 @@ async def decorate(
     left of `op`'s latency budget. When no hit's namespace registers the relations sent,
     the leg is searched with no hit expanded and no scope is built. Past the budget, or
     past it in `prepare`'s relation check, the leg is cut off and no hit is expanded, so
-    the outcome names no hit. When they fail, or `prepare` could not check the
+    the outcome names no hit. When they fail, the field classes that mask the linked
+    items cannot be read (`item_links_read.expand`), or `prepare` could not check the
     relations, the leg is `unavailable` and no hit is expanded. Run it outside the
     answer's coverage tally, so the copies its reads leave out count nowhere."""
     if expanding is None or not hits:

@@ -2101,12 +2101,14 @@ Upgrading to the first release after 1.4 does not roll: it is
 
    When `loom migrate --dry-run` lists a migration and the deployment takes
    [native backups](./backup-and-recovery.md#native-backups), run
-   `loom backup run --group content --full` now: a governance or memory backup at the new
-   head restores only with a content backup at that head, and the full makes the one after
-   the deploy (step 4) an incremental of what the migration rewrote. Until that backup
-   completes a restore takes the backups from before the deploy, and `LoomBackupOld` fires
-   for governance and memory once they pass an hour; a migration that rewrites content
-   tables makes that window as long as the content backup.
+   `loom backup run --group content --full` now with the running build, since the new one
+   refuses a database its migrations have not reached
+   ([backup layouts](./backup-and-recovery.md#backup-layouts)): a governance or memory
+   backup at the new head restores only with a content backup at that head, and the full
+   makes the one after the deploy (step 4) an incremental of what the migration rewrote.
+   Until that backup completes a restore takes the backups from before the deploy, and
+   `LoomBackupOld` fires for governance and memory once they pass an hour; a migration that
+   rewrites content tables makes that window as long as the content backup.
 
    A deployment of the Postgres authority moving to a build that keeps knowledge document
    heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by hand: the newer build
@@ -3762,10 +3764,40 @@ and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md)
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
 needs no step: that build reads its own namespace caps, ignores the budget's settings,
 and begins every `queued` or `held` build again under its cache check (rule 507). A
-build held under the budget may then be built, or fail for the cache, there. Before
-rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is
-above 0, set it to 0 on every running process and wait until the table carries no TTL
-(rule 231):
+build held under the budget may then be built, or fail for the cache, there.
+
+Before rolling back below migration 482, set `vector_index_tables_per_class` to `1`.
+Then set to `brute_force` every document namespace whose
+`loom knowledge vector-search status` names an index table other than `chunk_vectors`,
+one configured `hnsw` or one whose move off its graph keeps that graph serving, and
+every one whose build is held for the part budget: its status reads `held` with the
+`budget_limit` `vector_index_part_budget` or `vector_index_parts_per_org_max`, and the
+query below lists them all. Wait until each one's state reads `off` before any
+process of the build before starts, and keep it on `brute_force` until the newer build
+serves alone. The build before searches and erases every index in `chunk_vectors`
+alone, and reads a build held before it was placed as one that holds partitions: it
+would begin every such build at once, past `vector_index_builds_in_flight`, on tables
+already at the part budget. `vector_index_tables_per_class` at `1` releases no held
+build: the build still counts the parts of the one table offered, which held it already
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 967).
+
+```sql
+SELECT org, namespace FROM loom.chunk_vector_state FINAL
+WHERE slot = 'build' AND value = 'held'
+  AND JSONExtractString(detail, 'reason') = 'vector_index_parts';
+```
+
+Under the Postgres authority the document index's state is in Postgres: run this there
+in its place:
+
+```sql
+SELECT org, namespace FROM loom.chunk_vector_state
+WHERE slot = 'build' AND value = 'held' AND detail->>'reason' = 'vector_index_parts';
+```
+
+Before rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while
+it is above 0, set it to 0 on every running process and wait until the table carries no
+TTL (rule 231):
 
 ```sql
 SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables
@@ -4297,19 +4329,20 @@ carry removals (migration 420), the release that checks a label's per-item entri
 whose writes keep a row's per-item entries (migration 463), the release that stores task
 and run lines with their per-item entries (migration 466), the release that stores a
 question's line and readers (migration 468), the release whose link target checks
-carry removals (migration 475) and the release that leaves a person's kept version
-beside the shared version of its key (migration 477). A build below migration 427
-serves a row whose label carries items to every reader its other entries admit; a build
-below the derived release serves a thread title, a link, a facet or a derivation record
-that carries removals to every reader of its namespace; a build below the block release
-reads a block under its namespace alone; a build below the writing release stores a
-bot's write without the label its reads call for; a build below the reading release
-serves labelled rows to every reader of the namespace. The lines below say what a build
-below each later release does. A target at or above migration 477 gets the target line
-alone. Before any rollback, run the check on the build you roll back from, with the
-target build's schema version: the number of its last migration, the highest-numbered
-file in that release's `schemas/migrations/`, which its processes write into
-`loom.instances` as `schema_version`:
+carry removals (migration 475), the release that leaves a person's kept version beside
+the shared version of its key (migration 477) and the release that reads a source's
+disclosure option (migration 483). A build below migration 427 serves a row whose
+label carries items to every reader its other entries admit; a build below the derived
+release serves a thread title, a link, a facet or a derivation record that carries
+removals to every reader of its namespace; a build below the block release reads a block
+under its namespace alone; a build below the writing release stores a bot's write without
+the label its reads call for; a build below the reading release serves labelled rows to
+every reader of the namespace. The lines below say what a build below each later release
+does. A target at or above migration 483 gets the target line alone. Before any rollback,
+run the check on the build you roll back from, with the target build's schema version:
+the number of its last migration, the highest-numbered file in that release's
+`schemas/migrations/`, which its processes write into `loom.instances` as
+`schema_version`:
 
 ```bash
 loom doctor --rollback-to 340
@@ -4418,6 +4451,12 @@ Follow its lines:
   worker checked once more ([links](../architecture/links.md#target-checks)). A target
   without link target checks gets no such line: the table is truncated before that
   rollback, as described above.
+- `rollback_disclosure_off`, below the release that reads a source's disclosure option
+  (migration 483), fails while a registered source turned disclosure off. The older build
+  writes a source's controls without the option on any change to them, and the source
+  allows disclosure again once the deployment rolls forward. Roll forward instead. A
+  removed source's option holds nothing back: a source added again under its name gets a
+  new id, which starts at the default.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
