@@ -154,8 +154,9 @@ Each put checks the thread's mailbox before anything of it is composed, as the c
 decides it, on the evidence the source holds and on the person stores read again: a
 thread from a mailbox the source does not name answers `mailbox_refused` with the rule
 `mailbox_unnamed`, and one from a pending or refused mailbox with that mailbox's rule.
-Nothing of it is written or logged, and the turn counts it `mailbox_refused`. So a put
-that races the pass that refuses its mailbox is refused too. A thread is taken only once
+Nothing of it is written or logged, and the turn counts it `mailbox_refused`, which the
+source's pass history adds to the pass's withheld documents. So a put that races the pass
+that refuses its mailbox is refused too. A thread is taken only once
 every live process composes email threads: until then the claim does not list
 `email_thread_put`, the worker counts each thread `withheld_n1`, and a put of one answers
 503 `OVERLOADED` (`rollout_incomplete`).

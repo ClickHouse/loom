@@ -23838,9 +23838,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      relation of N: N writes one only behind the gate, and N-1's derive keeps a link of a
      relation its registry does not name out of the store and counts it, so a copy N
      wrote and N-1 derives again keeps its text and turns without the link. **Rollback**:
-     N-1 keeps each copy N composed, parts included, and retires a first part alone; N
-     retires the parts left once a listing reports the document gone or absent again, as
-     every part keeps the document's id. N-1 measures the share a turn may retire as
+     N-1 keeps each copy N composed, parts included, and retires a first part alone. Back
+     on N, `stored` lists a thread only at its first part, so no listing reports such a
+     document absent: its later parts stay until the worker reports it gone, which
+     retires every part its first part's head counts, as every part keeps the document's
+     id, or sends it again, which writes the thread over them and retires the parts past
+     its new end. N-1 measures the share a turn may retire as
      absent against every part, where N counts a thread once, so it holds a short
      listing of such a source later. N-1's claim lists no `email_thread_put`, so the
      worker sends no record and counts each `withheld_n1`.

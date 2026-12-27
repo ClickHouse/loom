@@ -175,10 +175,11 @@ async def _copies(src: KnowledgeSource, uris: list[str]) -> dict[str, Exclusion]
     copies live: the upstream's id from the copy's metadata, the address where it names
     none, and the copy's title. An assigned source's copy that keeps the id of a document
     the source stores at another address, an email thread's later part, names that
-    document: its entry is at the document's own address, so the thread is excluded
-    whole. A mirrored copy's entry names its address alone: the list is read by every
-    reader of the namespace, and the copy's title and upstream id only by the readers its
-    access admits. A mirrored source in a namespace with no mirror holds none."""
+    document: its entry is at the document's own address, with that copy's title while it
+    is live, so the thread is excluded whole. A mirrored copy's entry names its address
+    alone: the list is read by every reader of the namespace, and the copy's title and
+    upstream id only by the readers its access admits. A mirrored source in a namespace
+    with no mirror holds none."""
     if not domain.has_home(src):
         return {}
     namespace, tag = domain.home(src)
@@ -186,15 +187,20 @@ async def _copies(src: KnowledgeSource, uris: list[str]) -> dict[str, Exclusion]
     owned: dict[str, Any] = {"prefix": assigned_prefix(src.source_id)} if assigned else {"tag": tag}
     with sequential_reads():  # a replica behind an upload would say not held
         found = await source_store.copies_named(src.org, namespace, uris, **owned)
-    if src.access == domain.MIRRORED_ACCESS:
-        return {uri: Exclusion(uri, "", "") for uri in uris if uri in found}
-    entries: dict[str, Exclusion] = {}
-    for uri in uris:
-        if uri in found:
-            title, document_id = found[uri]
-            own = assigned_uri(src.source_id, document_id) if assigned and document_id else uri
-            entries[uri] = Exclusion(own, document_id or uri, title)
-    return entries
+        if src.access == domain.MIRRORED_ACCESS:
+            return {uri: Exclusion(uri, "", "") for uri in uris if uri in found}
+        owns = {
+            uri: assigned_uri(src.source_id, found[uri][1]) if assigned and found[uri][1] else uri
+            for uri in uris
+            if uri in found
+        }
+        # A thread named by a later part is listed under its first part's title.
+        if firsts := sorted({own for own in owns.values() if own not in found}):
+            found |= await source_store.copies_named(src.org, namespace, firsts, **owned)
+    return {
+        uri: Exclusion(own, found[uri][1] or uri, found.get(own, found[uri])[0])
+        for uri, own in owns.items()
+    }
 
 
 def _encoded(src: KnowledgeSource, entries: tuple[Exclusion, ...]) -> str:
@@ -246,7 +252,13 @@ async def handle_knowledge_source_exclude(
         item = _retirement(src, domain.home(src)[0]) if copies else None
         retired = await _retired(src, item, copies) if item is not None else []
         if item is not None:
-            await legal_holds.assert_not_held(src.org, item.home, retired, verb="delete")
+            # A thread named alone is worded as the one document it is, by its title; more
+            # documents are worded by their copies, as the held count is.
+            one = len({entry.source_uri for entry in copies.values()}) == 1
+            named = 1 if one else len(retired)
+            await legal_holds.assert_not_held(
+                src.org, item.home, retired, verb="delete", named=named
+            )
         if listed.intersection(remove):
             # Before the list is written: a call that fails between the two writes is
             # sent again, and only a list that still holds the entries asks for the

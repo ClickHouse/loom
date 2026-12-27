@@ -1489,9 +1489,13 @@ written. The failed entry's `category` and `retryable` are the class the HTTP bo
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)), except that
 a dependency that cannot answer now is `dependency` and retryable whatever its code, and
 that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no class. An entry is
-written whole or not at all. On a mirrored source whose namespace has no mirror yet, the
-first entry whose list the call accepts makes the mirror, as a `put` of it would; a
-batch with no such entry, or one that ends before it, makes none.
+written whole or not at all, but for an email thread, whose parts are written in turn:
+an entry that stops at a part answers that part's status and keeps the parts before it,
+one the call's unfurl deadline defers at a later part answers `not_attempted` and keeps
+the parts already written, and `stored` lists such a thread not current, so the worker
+sends it again. On a mirrored source whose namespace has no mirror yet, the first entry
+whose list the call accepts makes the mirror, as a `put` of it would; a batch with no
+such entry, or one that ends before it, makes none.
 
 The call decides the whole batch before it writes, up to its first thread: one keyed
 read of the copies at the entries' addresses, the exclusion list and the card's

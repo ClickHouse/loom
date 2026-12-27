@@ -3626,17 +3626,7 @@ async def count_assigned_copies(
 ) -> int:
     """How many live copies the assigned source `source_id` owns (`assigned_copies`), the
     one at the address `besides` left out ('' leaves none out)."""
-    row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": assigned_prefix(source_id),
-            "actor": SYNC_WORKER_ACTOR,
-            "besides": besides,
-        },
-    )
-    return int((row or {}).get("n") or 0)
+    return await _count_assigned(org, namespace, source_id, besides, documents=False, ch=ch)
 
 
 async def count_assigned_documents(
@@ -3645,20 +3635,39 @@ async def count_assigned_documents(
     """How many documents the assigned source `source_id` holds: its live copies
     (`count_assigned_copies`) less the later parts of its email threads, so a thread
     counts once, as a listing names it."""
-    row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}} "
-        "AND NOT (JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
-        "AND JSONExtractUInt(metadata, {part_key:String}) > 0)",
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": assigned_prefix(source_id),
-            "actor": SYNC_WORKER_ACTOR,
-            "besides": besides,
+    return await _count_assigned(org, namespace, source_id, besides, documents=True, ch=ch)
+
+
+# A copy that holds a later part of an email thread.
+_LATER_PART = (
+    "(JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+    "AND JSONExtractUInt(metadata, {part_key:String}) > 0)"
+)
+
+
+async def _count_assigned(
+    org: str, namespace: str, source_id: str, besides: str, *, documents: bool, ch: _CHClient | None
+) -> int:
+    """The one statement of `count_assigned_copies` and, with `documents`, of
+    `count_assigned_documents`, which leaves an email thread's later parts out."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "prefix": assigned_prefix(source_id),
+        "actor": SYNC_WORKER_ACTOR,
+        "besides": besides,
+    }
+    later = ""
+    if documents:
+        later = f" AND NOT {_LATER_PART}"
+        params |= {
             "item_type_key": ITEM_TYPE_KEY,
             "thread": email_thread.FORMAT,
             "part_key": email_thread.PART_KEY,
-        },
+        }
+    row = await (ch or _default_client()).query_one(
+        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}}{later}",
+        params=params,
     )
     return int((row or {}).get("n") or 0)
 

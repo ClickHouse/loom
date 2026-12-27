@@ -1,16 +1,44 @@
 """What the thread records a source worker sends as one JSON document share
 (`issue_thread`, `email_thread`): the refusal of a record the format refuses, which names
-the first field that breaks it and never a value. Pure: no I/O."""
+the first field that breaks it and never a value, and the fitting of a value the upstream
+holds, which never refuses a record: a text or a list past its bound is cut (`cut`), and
+an email that is no address is left out (`Address`). Pure: no I/O."""
 
 from __future__ import annotations
 
-from typing import Final
+import re
+from typing import Annotated, Any, Final
 
+from pydantic import AfterValidator, BeforeValidator
 from pydantic import ValidationError as PydanticValidationError
 
 # The characters of each key a refusal's path keeps: a key may be an upstream's own name,
 # such as a header's.
 _PATH_KEY_CHARS: Final = 64
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+")
+_EMAIL_CHARS: Final = 320
+
+
+def cut(most: int, *, last: bool = False) -> BeforeValidator:
+    """A string past `most` characters, or a list past `most` items, cut to its first
+    `most`, or to its last `most` with `last`: a value the upstream holds too long to show
+    never refuses the record."""
+
+    def fit(value: Any) -> Any:
+        if not isinstance(value, str | list) or len(value) <= most:
+            return value
+        return value[-most:] if last else value[:most]
+
+    return BeforeValidator(fit)
+
+
+def _address(email: str) -> str:
+    """`email` when it is an address, else '': the person is then keyed by name."""
+    return email if len(email) <= _EMAIL_CHARS and _EMAIL.fullmatch(email) else ""
+
+
+# A person's email, '' for one that is no address.
+Address = Annotated[str, AfterValidator(_address)]
 
 
 class RecordInvalid(ValueError):
@@ -29,4 +57,4 @@ def refusal(error: PydanticValidationError) -> RecordInvalid:
     return RecordInvalid(path or "record")
 
 
-__all__ = ["RecordInvalid", "refusal"]
+__all__ = ["Address", "RecordInvalid", "cut", "refusal"]

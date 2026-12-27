@@ -9,26 +9,27 @@ The entries are taken in order and the call stops at the first one that fails: t
 entry answers `failed` with the code a put of it alone would be refused with, every
 later entry answers `not_attempted`, and nothing of those is written. An entry is
 written whole or not at all, but for an email thread, whose parts are written in turn:
-one that stops at a part answers that part's status and keeps the parts before it, and
-`stored` lists the thread not current, so the worker sends it again. Up to its first
-thread, the batch is read and decided before anything is written: one keyed read of the
-copies at the entries' addresses and at the listed ids moved documents name
-(`store.documents_at`), the exclusion list, the source's controls and the card's tags
-once, each entry planned (its access list, a text's payload inflated before its fields
-are checked and a document type's bytes decoded after them, the source's retention and
-first-run window, a document type extracted once its address admits it and the source's
-copy cap does, or may once the keep-out read retires a copy), one read of the person
-erasures' keep-out entries, one screen of every text to write, then the address another
-writer holds, the source's copy cap, the unchanged rule and each entry's label, as put
-decides them. The texts the call inflates or extracts, those of entries answered without
-a write included, hold at most
-`BATCH_TEXT_BYTES_MAX` bytes, however far their payloads inflate: the entry past it
-answers `failed` with `BATCH_SPLIT`. A source with an unfurl option then quotes the
-pages each entry's links point to after its text, under one deadline for the batch, less
-each page the keep-out entries it read hold, and screens the entries that quote one
-again. The entries left are written by one chunks insert and one documents commit; a
-whole-call failure of that write (the turn's guard, a store, the provider) writes none
-of them, and its first entry answers `failed`.
+one that stops at a part answers that part's status and keeps the parts before it, one
+the unfurl deadline defers at a later part answers `not_attempted` and keeps the parts
+already written, and `stored` lists the thread not current, so the worker sends it
+again. Up to its first thread, the batch is read and decided before anything is
+written: one keyed read of the copies at the entries' addresses and at the listed ids
+moved documents name (`store.documents_at`), the exclusion list, the source's controls
+and the card's tags once, each entry planned (its access list, a text's payload
+inflated before its fields are checked and a document type's bytes decoded after them,
+the source's retention and first-run window, a document type extracted once its address
+admits it and the source's copy cap does, or may once the keep-out read retires a copy),
+one read of the person erasures' keep-out entries, one screen of every text to write,
+then the address another writer holds, the source's copy cap, the unchanged rule and
+each entry's label, as put decides them. The texts the call inflates or extracts, those
+of entries answered without a write included, hold at most `BATCH_TEXT_BYTES_MAX` bytes,
+however far their payloads inflate: the entry past it answers `failed` with
+`BATCH_SPLIT`. A source with an unfurl option then quotes the pages each entry's links
+point to after its text, under one deadline for the batch, less each page the keep-out
+entries it read hold, and screens the entries that quote one again. The entries left are
+written by one chunks insert and one documents commit; a whole-call failure of that
+write (the turn's guard, a store, the provider) writes none of them, and its first entry
+answers `failed`.
 
 A copy a person erasure's keep-out holds is retired as the keep-out entries are read,
 before any entry is decided, as a put retires it before its screen. It stays retired

@@ -2590,7 +2590,7 @@ async def _stored(
     if not turn.home:
         return KnowledgeSourceWorkerStoredOutput()  # no mirror yet: the source holds no copy
     after = stored_uri(src, assigned_prefix(src.source_id) + input.after) if input.after else ""
-    with sequential_reads():  # the turn's own uploads are listed
+    with sequential_reads():  # the turn's own uploads, each part of a thread's, are listed
         if input.document_ids:
             # An address is built from the turn's own source id: an id names a copy of
             # this source or nothing.
@@ -2606,10 +2606,11 @@ async def _stored(
                 after,
                 input.limit + 1,  # one more says whether a page follows
             )
+        page = rows[: input.limit]
+        listed = await _threads_listed(turn, page)
     answer = KnowledgeSourceWorkerStoredOutput()
-    page = rows[: input.limit]
     size = taken = 0
-    for row, searchable in zip(page, await _threads_listed(turn, page), strict=True):
+    for row, searchable in zip(page, listed, strict=True):
         if searchable is not None:
             item = KnowledgeSourceWorkerStoredItem(
                 document_id=row["document_id"],

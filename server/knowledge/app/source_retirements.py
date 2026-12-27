@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from server.code.app.index.pass_budget import PassBudget
-from server.core import governance_journal, leases, pg
+from server.core import ch_params, governance_journal, leases, pg
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
@@ -1089,8 +1089,10 @@ async def copies_whole(
     part's copy, live or deleted, is at one of them, in address order: a thread is retired
     whole, also once its first part is gone, as a build that writes no thread retires a
     first part alone. The parts are those its first part's head counts
-    (`email_thread.parts_of`), read in one statement."""
-    held = await copies_at(item, list(uris))
+    (`email_thread.parts_of`), read in as few statements as one form field's bound allows
+    (`ch_params.chunks`): a page of long threads names more addresses than one field
+    holds."""
+    held = set(await copies_at(item, list(uris)))
     parts: list[str] = []
     for head in (await document_state.head_facts(src.org, item.home, uris)).values():
         document_id = head.metadata.get(DOCUMENT_ID_KEY)
@@ -1099,7 +1101,9 @@ async def copies_whole(
                 copy_uri(src, email_thread.part_id(document_id, n))
                 for n in range(1, email_thread.parts_of(head.metadata))
             )
-    return sorted({*held, *await copies_at(item, parts)}) if parts else held
+    for chunk in ch_params.chunks(parts):
+        held.update(await copies_at(item, chunk))
+    return sorted(held)
 
 
 def _aged(item: queue.Retirement) -> bool:

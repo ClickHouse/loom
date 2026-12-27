@@ -98,7 +98,8 @@ async def thread_of(
     """The record `text` holds, the thread `document_id`, read and composed off the event
     loop once `gate` admits its mailbox; else the answer: `invalid_format` naming the first
     field the format refuses, or `mailbox_refused` with the rule, before anything of it is
-    composed, then `too_large` for a thread of more than `email_thread.MAX_PARTS` parts."""
+    composed, then `too_large` for a thread of more than `email_thread.MAX_PARTS` parts,
+    none of which is composed."""
     try:
         record = await asyncio.to_thread(email_thread.parse, text)
     except RecordInvalid as e:
@@ -106,7 +107,7 @@ async def thread_of(
     if rule := await gate.rule(email_thread.mailbox_of(record)):
         return Answer(status="mailbox_refused", reason=rule)
     thread = await composed(record, document_id)
-    return Answer(status="too_large") if len(thread.parts) > email_thread.MAX_PARTS else thread
+    return Answer(status="too_large") if thread is None else thread
 
 
 async def _admitted(
@@ -139,9 +140,12 @@ async def _admitted(
         return await write(turn, copy, input.document_id, thread, declared, now)
 
 
-async def composed(record: email_thread.EmailThreadRecord, document_id: str) -> email_thread.Thread:
+async def composed(
+    record: email_thread.EmailThreadRecord, document_id: str
+) -> email_thread.Thread | None:
     """`record`, the thread `document_id`, composed off the event loop under the thread
-    window and message bound in force: a thread of thousands of messages is many turns."""
+    window and message bound in force: a thread of thousands of messages is many turns.
+    None for one of more than `email_thread.MAX_PARTS` parts (`email_thread.compose`)."""
     compose = functools.partial(
         email_thread.compose,
         record,
@@ -210,8 +214,9 @@ async def write(
     last = count
     if first == "unchanged" and count > held:
         # A part 0 a keep-out holds stays retired with the count it had, and no retirement
-        # reaches a part past that count: none is written.
-        last = await _parts_held(src.org, copy.home, copy.uri)
+        # reaches a part past that count: none is written. A concurrent put of the
+        # document may have recorded more parts than this thread has.
+        last = min(count, await _parts_held(src.org, copy.home, copy.uri))
     written = first == "stored"
     for n in range(1, last):
         status = await _write_part(turn, copy, document_id, thread, n, discussion)

@@ -2236,26 +2236,33 @@ A session whose claim answer does not list `issue_thread_put` counts the documen
 The put's `mime_type` is `application/vnd.loom.email-thread+json`, and its text the
 record as JSON:
 
-| Key               | Value                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------- |
-| `mailbox`         | The address of the mailbox the thread was read from, one the source names. Required.        |
-| `conversation_id` | The upstream's id of the conversation, up to 998 characters; the document's id without one. |
-| `messages`        | 1 to 10,000 messages. Required.                                                             |
+| Key               | Value                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `mailbox`         | The address of the mailbox the thread was read from, one the source names. Required.         |
+| `conversation_id` | The upstream's id of the conversation, cut at 998 characters; the document's id without one. |
+| `messages`        | 1 to 10,000 messages. Required.                                                              |
 
 Each message is:
 
-| Key                         | Value                                                                                       |
-| --------------------------- | ------------------------------------------------------------------------------------------- |
-| `message_id`                | The message's id, up to 998 characters. Required.                                           |
-| `sent_at`                   | When it was sent, ISO 8601 with an offset. Required.                                        |
-| `in_reply_to`, `references` | The message it answers and up to 200 message ids before it.                                 |
-| `subject`                   | Up to 998 characters.                                                                       |
-| `sender`, `to`, `cc`        | A person each, `name` and `email`; up to 500 in each list.                                  |
-| `url`                       | The message's `http` or `https` link.                                                       |
-| `body_text`                 | The plain-text body.                                                                        |
-| `headers`                   | Up to 100 headers by name. Only those that mark automated mail are read; the rest dropped.  |
-| `content_type`, `encrypted` | The message's own media type (`multipart/report` for a bounce), and an encrypted body flag. |
-| `attachments`               | Up to 200 attachments, each `name` and `bytes`. Their content is never sent.                |
+| Key                         | Value                                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `message_id`                | The message's id, cut at 998 characters. Required.                                                                 |
+| `sent_at`                   | When it was sent, ISO 8601 with an offset. Required.                                                               |
+| `in_reply_to`, `references` | The message it answers and the message ids before it, oldest first; the last 200 are kept.                         |
+| `subject`                   | Cut at 998 characters.                                                                                             |
+| `sender`, `to`, `cc`        | A person each, `name` (cut at 256 characters) and `email`; the first 500 of each list are kept.                    |
+| `url`                       | The message's `http` or `https` link.                                                                              |
+| `body_text`                 | The plain-text body.                                                                                               |
+| `headers`                   | The headers by name. Only those that mark automated mail are kept; the rest are dropped.                           |
+| `content_type`, `encrypted` | The message's own media type (`multipart/report` for a bounce), and an encrypted body flag.                        |
+| `attachments`               | Attachments, each `name` (cut at 256 characters) and `bytes`; the first 200 are kept. Their content is never sent. |
+
+A value the upstream holds never refuses the thread, so a reply whose References header
+no client trimmed is still stored: a text or a list past its bound is cut as above, each
+message id at 998 characters, and an `email` that is no address is left out, the person
+then known by name. A key the record does not name, a value of another type, a missing
+required value, a time without an offset, a `mailbox` that is no address and a link of
+another scheme refuse it.
 
 Loom composes the record with the mail composer every mail source uses: a turn per
 message, the quoted history and signature of each reply left out (counted in the copy's
@@ -2275,7 +2282,10 @@ sends it again. A thread sent again in fewer parts retires the parts past its en
 before it writes any part, and a document reported gone or absent, or excluded by any
 part's address, retires every part. The share of a source one turn may retire as absent
 counts a thread once. A thread whose every message is automated mail writes nothing,
-retires every part an earlier put wrote, and answers `unchanged`.
+retires every part an earlier put wrote, and answers `unchanged`. Such a thread, and a
+record of more than 50 parts, stores no copy, so `stored` never lists it: every full
+turn fetches it again, at the cost of its reads of the upstream, and a push session
+sends it at every session.
 
 The mailbox is checked before the thread is composed. A thread from a
 mailbox the source does not name, or one the [personal-mailbox guard](mail-sources.md#the-rules)

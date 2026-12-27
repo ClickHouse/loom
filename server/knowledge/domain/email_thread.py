@@ -11,6 +11,14 @@ whatever its reply headers say: its messages are one conversation, the record's 
 else the document's. A thread past the message bound, or whose messages span more than
 the thread window, is written as parts, part 0 at the document's address and part n at
 `part_id(document_id, n)`, each citing the part before it.
+
+The format refuses what the sender controls: an unknown key, a value of another type, a
+missing required value, a time without an offset, a mailbox that is no address and a link
+of another scheme. A value the upstream holds never refuses the thread, so one a mail
+client wrote too long is not refused on every send: a text past its bound is cut, a list
+keeps its first items (its last for the references, of which the composer reads the
+newest), a person's email that is no address is left out, and of the headers only those
+that mark automated mail are read.
 """
 
 from __future__ import annotations
@@ -19,17 +27,17 @@ from collections.abc import Collection, Mapping
 from datetime import UTC
 from typing import Annotated, Any, Final, NamedTuple
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticValidationError
 
 from server.knowledge.domain.kinds import mail
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
-from server.knowledge.domain.thread_records import refusal
+from server.knowledge.domain.thread_records import Address, cut, refusal
 
 # The media type a put, or a put_batch entry, sends an email thread's record under.
 MEDIA_TYPE: Final = "application/vnd.loom.email-thread+json"
-# The copies' `ingested_format` and their item type.
-FORMAT: Final = "email_thread"
+# The copies' `ingested_format` and their item type, the composer's.
+FORMAT: Final = mail.ITEM_TYPE
 # The word a claim answers among `server_features` once every live process composes such
 # a record: a worker sends one only then.
 PUT_FEATURE: Final = "email_thread_put"
@@ -49,8 +57,22 @@ CONTINUES: Final = "continues"
 MAX_PARTS: Final = 50  # not a setting: bounds the copy writes of one put
 
 _Url = Annotated[str, StringConstraints(max_length=2048, pattern=r"^(https?://\S+)?$")]
-_Email = Annotated[str, StringConstraints(max_length=320, pattern=r"^([^@\s]+@[^@\s]+)?$")]
-_Id = Annotated[str, StringConstraints(max_length=998)]
+_Mailbox = Annotated[str, StringConstraints(max_length=320, pattern=r"^[^@\s]+@[^@\s]+$")]
+_Id = Annotated[str, cut(998)]
+_Name = Annotated[str, cut(256)]
+
+
+def _automated(headers: Any) -> Any:
+    """Of a message's headers, an object of names to values, those that mark automated
+    mail, by lower-cased name: the composer reads no other, so no other can refuse the
+    thread."""
+    if not isinstance(headers, dict):
+        return headers  # refused as a value of another type
+    return {
+        name: value
+        for raw, value in headers.items()
+        if (name := str(raw).strip().lower()) in mail.AUTOMATED_HEADERS
+    }
 
 
 class _Record(BaseModel):
@@ -59,41 +81,38 @@ class _Record(BaseModel):
 
 class MailPerson(_Record):
     """A sender or a visible recipient: a display name and an address, either '' when the
-    header gives none; the address is stored lower-cased."""
+    header gives none or the address is no address; the address is stored lower-cased."""
 
-    name: str = Field(default="", max_length=256)
-    email: _Email = ""
+    name: _Name = ""
+    email: Address = ""
 
 
 class Attachment(_Record):
     """An attachment's name and size; its content never leaves the sender."""
 
-    name: str = Field(default="", max_length=256)
+    name: _Name = ""
     bytes: int = Field(default=0, ge=0)
 
 
 class EmailThreadMessage(_Record):
-    message_id: str = Field(..., min_length=1, max_length=998)
+    message_id: _Id = Field(..., min_length=1)
     in_reply_to: _Id = ""
-    references: list[_Id] = Field(default_factory=list, max_length=200)
-    subject: str = Field("", max_length=998)
+    references: Annotated[list[_Id], cut(200, last=True)] = Field(default_factory=list)
+    subject: Annotated[str, cut(998)] = ""
     sender: MailPerson = MailPerson()
-    to: list[MailPerson] = Field(default_factory=list, max_length=500)
-    cc: list[MailPerson] = Field(default_factory=list, max_length=500)
+    to: Annotated[list[MailPerson], cut(500)] = Field(default_factory=list)
+    cc: Annotated[list[MailPerson], cut(500)] = Field(default_factory=list)
     sent_at: AwareDatetime
     url: _Url = ""
     body_text: str = ""
-    # By name; only the headers that mark automated mail are kept, the rest dropped.
-    headers: dict[Annotated[str, StringConstraints(max_length=128)], _Id] = Field(
-        default_factory=dict, max_length=100
-    )
-    content_type: str = Field("", max_length=255)
+    headers: Annotated[dict[str, _Id], BeforeValidator(_automated)] = Field(default_factory=dict)
+    content_type: Annotated[str, cut(255)] = ""
     encrypted: bool = False
-    attachments: list[Attachment] = Field(default_factory=list, max_length=200)
+    attachments: Annotated[list[Attachment], cut(200)] = Field(default_factory=list)
 
 
 class EmailThreadRecord(_Record):
-    mailbox: _Email = Field(..., min_length=3)  # the named mailbox the thread was read from
+    mailbox: _Mailbox  # the named mailbox the thread was read from
     conversation_id: _Id = ""
     messages: list[EmailThreadMessage] = Field(..., min_length=1, max_length=10_000)
 
@@ -108,7 +127,7 @@ def parse(text: str) -> EmailThreadRecord:
 
 def mailbox_of(record: EmailThreadRecord) -> str:
     """The mailbox a record names, as a source names its mailboxes: lower-cased."""
-    return record.mailbox.strip().lower()
+    return record.mailbox.lower()
 
 
 def _address(person: MailPerson) -> mail.EmailAddress:
@@ -117,8 +136,8 @@ def _address(person: MailPerson) -> mail.EmailAddress:
 
 def messages_of(record: EmailThreadRecord, conversation: str) -> tuple[mail.EmailMessage, ...]:
     """The composer's messages of `record`, every one in `conversation`: each address
-    lower-cased, and of its headers only those that mark automated mail, by lower-cased
-    name."""
+    lower-cased, and of its headers those that mark automated mail, by lower-cased name,
+    which are all the record keeps."""
     return tuple(
         mail.EmailMessage(
             message_id=m.message_id,
@@ -132,11 +151,7 @@ def messages_of(record: EmailThreadRecord, conversation: str) -> tuple[mail.Emai
             sent_at=m.sent_at.astimezone(UTC),
             url=m.url,
             body_text=m.body_text,
-            headers={
-                name: value
-                for raw, value in m.headers.items()
-                if (name := raw.strip().lower()) in mail.AUTOMATED_HEADERS
-            },
+            headers=dict(m.headers),
             content_type=m.content_type.strip().lower(),
             encrypted=m.encrypted,
             attachments=tuple((a.name, a.bytes) for a in m.attachments),
@@ -193,21 +208,24 @@ class Thread(NamedTuple):
 
 def compose(
     record: EmailThreadRecord, document_id: str, *, window_days: int, per_thread_max: int
-) -> Thread:
+) -> Thread | None:
     """`record`, the thread `document_id`, as its parts: one conversation, the record's
     or else the document's, cut at `per_thread_max` messages and at `window_days` from a
     part's first, automated mail left out and counted, each part composed by the mail
-    composer."""
+    composer. None for a record of more than MAX_PARTS parts, before any is composed: the
+    composition is the costly step, and such a record is sent again at every full turn."""
     conversation = record.conversation_id or document_id
-    threads = mail.thread_records(
+    records = mail.thread_records(
         messages_of(record, conversation),
         window_days=window_days,
         per_thread_max=per_thread_max,
         automated_senders="exclude",
-    )
+    ).records
+    if len(records) > MAX_PARTS:
+        return None
     return Thread(
         mailbox=mailbox_of(record),
-        parts=tuple(Part(r, mail.compose_thread(r)) for r in threads.records),
+        parts=tuple(Part(r, mail.compose_thread(r)) for r in records),
     )
 
 

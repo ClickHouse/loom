@@ -1714,10 +1714,6 @@ assigned source. Every other caller gets none of the three keys:
   its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists,
   took no files or composed no issue or email threads.
-- `mailbox_refused`: email threads not stored because the source's personal-mailbox
-  guard does not admit their mailbox: the worker sent nothing of a thread from a
-  mailbox the claim withheld, or the server refused the put
-  ([mail sources](../guides/mail-sources.md#threads)).
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both
 `access_missing` and `access_stale`: once that list passes the bound, the copy is

@@ -19,7 +19,8 @@ import pydantic
 import pytest
 from loom import push_session
 
-from server.core import instances, ttl_cache
+from server.core import ch_params, instances, ttl_cache
+from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.identity.domain import relations
 from server.knowledge.api.models_source_worker import (
@@ -505,6 +506,47 @@ def test_a_record_the_format_refuses_answers_invalid_format_and_writes_nothing(
     assert box.outcomes == ["invalid_format"]
 
 
+def test_a_value_the_upstream_holds_past_its_bound_is_cut_and_the_thread_stored(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a value a mail client wrote past the record's bound, such as a
+    References header of 201 ids no client trimmed, a list of 501 recipients, a long
+    subject or name, an email that is no address or a header the composer does not read,
+    refuses the thread, which would then be refused on every send, or when a list keeps
+    other items than the composer reads: the newest references, the first recipients."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _admitted(world, HELP)
+    first, reply, auto = RECORD["messages"]
+    reply = {
+        **reply,
+        "references": [f"<old{n}@example.com>" for n in range(200)] + ["<m0@example.com>"],
+        "subject": "Re: " + "plan " * 250,
+        "sender": {"name": "B" * 300, "email": "undisclosed-recipients:;"},
+        "to": [{"name": f"Reader {n}", "email": f"r{n}@example.com"} for n in range(501)],
+        "headers": {"X-Trace": "v" * 2000, "Precedence": "list"},
+        "attachments": [{"name": "a" * 300, "bytes": 1}] * 201,
+    }
+    record = {**RECORD, "messages": [first, reply, auto]}
+    message = email_thread.parse(json.dumps(record)).messages[1]
+    assert (len(message.references), message.references[-1]) == (200, "<m0@example.com>")
+    assert (len(message.subject), len(message.to), message.to[-1].email) == (
+        998,
+        500,
+        "r499@example.com",
+    )
+    assert (len(message.sender.name), message.sender.email) == (256, "")
+    assert message.headers == {"precedence": "list"}
+    assert (len(message.attachments), len(message.attachments[0].name)) == (200, 256)
+    assert ops._put(claim, _thread(record)).status == "stored"
+    assert library.copies(src.source_id) == [assigned_uri(src.source_id, "conv-1")]
+
+
 def test_a_put_or_a_batch_that_writes_a_thread_is_held_to_its_budget(
     world: ops._World,
     lane: ops._Library,
@@ -762,6 +804,27 @@ def test_a_first_part_already_deleted_still_takes_its_later_parts_when_reported_
     assert library.copies(src.source_id) == []
 
 
+def test_a_thread_whose_parts_pass_one_form_field_is_retired_whole_in_chunks(
+    world: ops._World, library: ops._Library, heads: dict[str, dict[str, Any]]
+) -> None:
+    """Fails when the later parts of a thread reported gone are read in one statement past
+    one form field's bound, which ClickHouse refuses ("Field value too long") on every
+    commit that reports it, or when a chunk leaves a part live."""
+    src = world.assign()
+    _seed_thread(library, src, "conv-2", 1200)
+    widths: list[int] = []
+    held = world.assigned_held
+
+    async def measured(org: str, namespace: str, source_id: str, uris: list[str]) -> list[str]:
+        widths.append(2 + sum(map(ch_params.rendered_width, uris)))  # as the field renders
+        return await held(org, namespace, source_id, uris)
+
+    world.assigned_held = measured  # type: ignore[method-assign]
+    ops._done(ops._claim().claim, observations=[{"document_id": "conv-2", "kind": "gone"}])
+    assert library.copies(src.source_id) == []
+    assert sum(widths[1:]) > ch_params.FIELD_BYTES >= max(widths)
+
+
 def test_a_thread_whose_every_message_is_automated_mail_retires_the_copy_it_held(
     world: ops._World,
     library: ops._Library,
@@ -795,8 +858,9 @@ def test_stored_lists_a_thread_once_and_searchable_only_while_every_part_is(
     heads: dict[str, dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `stored` lists a thread once a part, or lists it searchable while a cut
-    write left a part's chunks unwritten, so the worker would never send it again."""
+    """Fails when `stored` lists a thread once a part, lists it searchable while a cut
+    write left a part's chunks unwritten, so the worker would never send it again, or
+    reads the later parts from a replica that may be behind the turn's own writes."""
     src = world.assign()
     _Mail(monkeypatch, HELP)
     _open(world)
@@ -804,11 +868,20 @@ def test_stored_lists_a_thread_once_and_searchable_only_while_every_part_is(
     claim = _admitted(world, HELP)
     assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
     assert ops._put(claim, _thread(document_id="conv-1")).status == "stored"
+    sequential: list[bool] = []
+    stored_at = world.assigned_stored_at
+
+    async def read_at(*args: Any) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        return await stored_at(*args)
+
+    world.assigned_stored_at = read_at  # type: ignore[attr-defined]
 
     def listed(**fields: Any) -> list[tuple[str, bool]]:
         return sorted((i.document_id, i.searchable) for i in ops._stored(claim, **fields).items)
 
     assert listed() == [("conv-1", True), ("conv-2", True)]
+    assert sequential == [True]  # the later parts' read
     second = _parts(src, "conv-2", 3)[1]
     library.chunked = {c for c in library.chunked if c[0] != second}
     assert listed() == [("conv-1", True), ("conv-2", False)]
@@ -835,9 +908,10 @@ def test_excluding_a_thread_retires_every_part_and_each_put_is_counted(
     named: int,
 ) -> None:
     """Fails when excluding a thread by the address of any of its parts leaves a part live
-    or listed, lists another address than its first part's, so a put of the thread
-    writes it again, or when a put or a batch entry of the thread answered before its
-    record is read, as an excluded document's is, is not counted in the thread metric."""
+    or listed, lists another address or title than its first part's, so a put of the
+    thread writes it again, or when a put or a batch entry of the thread answered before
+    its record is read, as an excluded document's is, is not counted in the thread
+    metric."""
     src = world.assign()
     box = _Mail(monkeypatch, HELP)
     _open(world)
@@ -845,10 +919,12 @@ def test_excluding_a_thread_retires_every_part_and_each_put_is_counted(
     claim = _admitted(world, HELP)
     assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
     uris = _parts(src, "conv-2", 3)
+    title = lane.docs[uris[0]]["title"]
+    assert lane.docs[uris[named]]["title"] == (title if named == 0 else f"{title} (part 2)")
     answer = exclusions._exclude(add=[uris[named]])
     assert sorted(answer.retired) == sorted(uris) and answer.retired[0] == uris[named]
     (entry,) = exclusions._stored(exclusion_rows)
-    assert (entry.source_uri, entry.document_id) == (uris[0], "conv-2")
+    assert entry == (uris[0], "conv-2", title)
     assert lane.copies(src.source_id) == []
     assert ops._stored(claim).items == []
     assert ops._put(claim, _thread(_long(23), "conv-2", revision="r2")).status == "unchanged"
