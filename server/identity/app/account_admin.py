@@ -338,7 +338,8 @@ async def link_plan(
     # the tie held, and when the address is another account's or another principal's
     # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
     # None goes to an account stored under the handle `public`: a row written there would
-    # be the public principal's, and no token carries that name for a row to cap.
+    # be the public principal's. The cap the old address's rows put on that account's
+    # tokens ends with the tie.
     owner = str(row["owner_email"])
     revoked = [g for g in grants if elsewhere or not unended(g)] if was else []
     if is_public(owner):

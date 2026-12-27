@@ -163,7 +163,12 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   address is linked, grant them to the account's subject and revoke them first;
   when it was never verified, they admit no one: grant them to the account's
   subject if they were meant for it, and revoke them) or a pending request to
-  join (reject it). It refuses a new address that spells another subject (such as
+  join (reject it). A row under `public` is the public principal's, whatever
+  account names it: the link reads none under an old address `public`, so it
+  neither refuses over one nor carries it, and it carries none to an account
+  whose subject is `public`, so a grant once revoked under that account's old
+  address stops capping its tokens.
+  It refuses a new address that spells another subject (such as
   `user:u-1@example.com`, `acme/user:u-1@example.com` or
   `sa:ci@example.com-0a1b2c`) as it refuses one with no `@`: an account's
   address is a spelling of its owner. It also refuses an address another
