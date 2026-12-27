@@ -234,15 +234,14 @@ class Controls:
     # Whether rows drawn from the source's items may be disclosed: `declassify_role`
     # (the default) or `off`.
     disclosure: str = "declassify_role"
+    # The source's mining options as stored (`mining_options`), '' for none: carried as it
+    # is, so a write of another control keeps them.
+    mining_json: str = ""
 
     @property
     def discloses(self) -> bool:
         """Whether a row drawn from the source's items may be disclosed."""
         return self.disclosure != "off"
-
-    # The source's mining options as stored (`mining_options`), '' for none: carried as it
-    # is, so a write of another control keeps them.
-    mining_json: str = ""
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""

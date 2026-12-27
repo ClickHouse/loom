@@ -4453,7 +4453,8 @@ async def _set_alone(
         return await _set_recheck_age(src, input, input.recheck_after_s)
     if input.group_evidence is not None:
         return await _set_group_evidence(src, input)
-    # Before the worker check: an assigned source's switch is its own change.
+    # An assigned source's mining switch, sent alone, is answered here, before
+    # `_update`'s `_require_native` refuses every other change of a worker source.
     if domain.is_assigned(src) and domain.changed_fields(input) == {"mine_decisions"}:
         return await _set_mining(src, input, bool(input.mine_decisions))
     return None

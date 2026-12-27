@@ -115,14 +115,16 @@ async def ripe_batch(
     ch: _CHClient | None = None,
 ) -> list[MiningRow]:
     """Up to `limit` open rows of each of `source_ids` that are ripe at `now`, each
-    source's newest said first: one statement for every source."""
+    source's newest said first, after any whose last try ran out of read time, so that
+    one gets the most of the pass: one statement for every source."""
     if not source_ids:
         return []
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
         f"AND source_id IN {{ids:Array(UUID)}} AND {_OPEN} "
         "AND ripe_at <= {now:DateTime64(3, 'UTC')} "
-        "ORDER BY source_id, said_at DESC, doc_namespace, source_uri "
+        "ORDER BY source_id, reason = 'out_of_time' DESC, said_at DESC, doc_namespace, "
+        "source_uri "
         "LIMIT {per:UInt32} BY source_id LIMIT {all:UInt32}",
         {
             "org": org,

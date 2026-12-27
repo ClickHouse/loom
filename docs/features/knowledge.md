@@ -5135,10 +5135,11 @@ moment, such as a busy key, or failed) and `failed:<error>`. A write refused for
 reason every run would meet (a blacklisted decision, a pinned peer it contradicts, a
 body the op does not take) is not a failure: the document is mined with its other
 decisions. A document's model reads stop 30 seconds before the pass's deadline, with
-nothing written (`out_of_time`), and it is tried again on a later pass; one that runs
-out of time with three quarters of a pass's read time or more
-is given up on at once (`too_large_for_pass`): the worker does not mine a document that
-large, and `loom decisions extract` runs it with no deadline. A document is not started
+nothing written (`out_of_time`), and it is tried again at the next pass before its
+source's other documents, its source before the org's other sources, so it gets the most
+of that pass's read time; one that runs out of time with three quarters of a pass's read
+time or more is given up on at once (`too_large_for_pass`): the worker does not mine a
+document that large, and `loom decisions extract` runs it with no deadline. A document is not started
 with less than a minute of read time left. A document retired, or held by another writer
 since, is not mined.
 

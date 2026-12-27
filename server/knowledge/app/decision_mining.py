@@ -28,8 +28,9 @@ label is the one its namespace gives every document. The org's switch, a hold on
 namespace's model calls and the namespace's share of its daily cost cap
 (`knowledge_source_sync_cap_share`) leave the rows waiting. A failed try is counted on
 the revision and given up after `failures.GIVE_UP_PASSES`; a document that ran out of a
-whole pass's read time is given up at once. Nothing runs before every live process runs
-`DECISION_MINING_MIGRATION`.
+whole pass's read time is given up at once, and one that ran out of less is mined first
+at the next pass, its source first among its org's. Nothing runs before every live
+process runs `DECISION_MINING_MIGRATION`.
 
 Counts. Once it has mined, the process that scanned an org counts each of its mining
 sources' rows by state and keeps them in a state row of the source's namespace
@@ -768,6 +769,9 @@ async def mine_batch(
             for m in sources:
                 await _wait_all(org, by_source[m.sid], why, result)
             return
+        # A source whose first row last ran out of read time (`ripe_batch` puts such a row
+        # first) starts first, so that row gets the most of the pass.
+        sources.sort(key=lambda m: by_source[m.sid][0].reason != "out_of_time")
         heads = await _heads(org, rows)
         notices = await _notices(org, sources)
     org_gate = asyncio.Semaphore(MINING_CONCURRENCY)
@@ -837,6 +841,13 @@ async def _mine_source(
         async with leases.cluster_lease(
             lease_name(src.org, src.source_id), ttl_s=MINING_LEASE_TTL_S
         ) as lease:
+            # The rows were chosen before the lease, on a read that may trail the writes:
+            # another process may have mined one since, or the scan made it pending again.
+            # Only a row no write reached since is mined; a moved one is chosen again.
+            current = await _rows(src.org, [r.key for r in rows])
+            rows = [
+                r for r in rows if (c := current.get(r.key)) is not None and c.version == r.version
+            ]
             with (
                 as_source(src, WORKER),
                 source_context.for_source(src.source_id, operation=f"worker.{WORKER}"),

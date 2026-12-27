@@ -96,7 +96,7 @@ def served_mines(src: KnowledgeSource) -> bool:
     """`mines` for a caller that reads no controls: whether `src` is a source this build
     serves (`sources.served`) that mines, by its row's switch. False for an assigned
     source, whose switch is in its controls: a caller that may hold one calls `mines`."""
-    return served(src) and eligible(src) and src.mine_decisions
+    return mines(src, "")
 
 
 def origin_of_doc(md: Mapping[str, Any]) -> str:

@@ -109,7 +109,13 @@ class _Table:
                 and r.state in mining_store.OPEN_STATES
                 and r.ripe_at <= now
             ),
-            key=lambda r: (r.source_id, -r.said_at.timestamp(), r.doc_namespace, r.source_uri),
+            key=lambda r: (
+                r.source_id,
+                r.reason != "out_of_time",
+                -r.said_at.timestamp(),
+                r.doc_namespace,
+                r.source_uri,
+            ),
         )
         per: dict[str, int] = {}
         out = []
@@ -893,6 +899,46 @@ def test_a_document_out_of_a_whole_pass_s_read_time_is_given_up_at_once(world: _
     assert (row.state, row.reason, result.given_up) == ("failed", "too_large_for_pass", 1)
 
 
+@pytest.mark.parametrize("behind", ["row", "source"])
+def test_a_document_out_of_time_from_a_late_start_goes_first_and_is_not_given_up(
+    world: _World, monkeypatch: pytest.MonkeyPatch, behind: str
+) -> None:
+    """Fails when a document that ran out of read time because it started late, behind a
+    newer document of its source or behind another source, keeps that place: it starts
+    late at every pass and is given up after its tries, though no run had the read time
+    it needs."""
+    real = time.monotonic
+    elapsed = [0.0]
+    monkeypatch.setattr(
+        dm, "time", SimpleNamespace(monotonic=lambda: real() + elapsed[0], time_ns=time.time_ns)
+    )
+    big_src = world.sources[0]
+    if behind == "source":
+        monkeypatch.setattr(dm, "MINING_CONCURRENCY", 1)
+        big_src = _drive("notes", NOTES)
+        world.sources.append(big_src)
+    _known(world)
+    world.write("big", src=big_src, said=NOW - timedelta(days=30))
+    late = [False]
+
+    def answer(uri: str) -> ExtractReport | None:
+        if uri == "big":
+            ran_out = ExtractReport(uri, False, error="out of read time", out_of_time=True)
+            return ran_out if late[0] else None
+        elapsed[0] += 200.0  # a newer document takes most of the pass's read time
+        late[0] = True
+        return None
+
+    world.answer = answer
+    for n in range(failures.GIVE_UP_PASSES):
+        late[0] = False
+        world.write(f"new{n}", said=NOW - timedelta(hours=n))
+        world.run()
+    assert world.uris_mined() == ["new0", "big", "big", "new1", "new2"]
+    big = world.table.of("big", big_src.source_id)
+    assert (big.state, big.mined_revision) == ("mined", "r1")
+
+
 def test_a_switch_turned_off_mid_pass_mines_no_later_document(world: _World) -> None:
     _known(world)
     world.write("u1", said=NOW - timedelta(hours=1))
@@ -912,6 +958,31 @@ def test_a_source_another_process_mines_is_left_to_it(world: _World) -> None:
     world.busy.add(dm.lease_name(ORG, DECKS))
     world.run()
     assert world.mined == [] and world.table.of("u1").state == "pending"
+
+
+def test_a_batch_chosen_before_the_lease_is_mined_once_whichever_process_holds_it(
+    world: _World,
+) -> None:
+    """Fails when the rows chosen before a source's lease are mined as they were read: a
+    process whose choice trailed another's run, or read a replica behind on it, takes the
+    lease once the other lets it go and mines the same documents again, a second paid
+    model call each."""
+    _known(world)
+    world.write("u1")
+    world.busy.add(dm.lease_name(ORG, DECKS))
+    world.run()  # discovered, and left pending by the busy lease
+    world.busy.clear()
+    m = dm.Mining(world.sources[0], 0)
+
+    async def two_processes() -> None:
+        rows = await world.table.ripe_batch(ORG, [DECKS], datetime.now(UTC), dm.BATCH)
+        heads = await dm._heads(ORG, rows)
+        for _ in range(2):  # one after the other, on the same batch
+            clock = dm.PassClock.starting(600.0)
+            await dm._mine_source(m, rows, heads, None, clock, dm.MiningPassResult())
+
+    asyncio.run(two_processes())
+    assert world.uris_mined() == ["u1"] and world.table.of("u1").state == "mined"
 
 
 def test_a_revision_written_while_its_document_is_mined_stays_pending(world: _World) -> None:
