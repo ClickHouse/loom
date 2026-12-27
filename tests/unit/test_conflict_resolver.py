@@ -1400,6 +1400,20 @@ async def test_a_model_cannot_clear_a_change_to_the_same_limit_as_an_elaboration
             "The timeout is 40 seconds for the billing service.",
             True,
         ),
+        ("The timeout is 1.2 ms.", "The timeout is 12 ms.", True),
+        ("The timeout is 1.2ms.", "The timeout is 12ms.", True),
+        ("The timeout is 1.20 ms.", "The timeout is 1.2 ms.", False),
+        ("The timeout is 1.2ms.", "The latency is 12ms.", False),
+        (
+            "The timeout is 1 ms. The retry delay is 1.2 ms.",
+            "The timeout is 1.0ms. The retry delay is 12 ms.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 1.2 ms for billing.",
+            "The timeout is 1.0ms. The retry delay is 12 ms for shipping.",
+            False,
+        ),
         (
             "The timeout is 5.0ms on Monday.\nThe policy is on.",
             "The timeout is 5ms on Monday.\nThe policy is off.",
@@ -2438,6 +2452,18 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12, 2025."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 12 March 2025."),
         ("The retry limit is 12.", "The retry limit is 40. It was 12."),
+        ("The timeout is 1.2 ms.", "The timeout changed from 1.2 ms to 12 ms."),
+        ("The timeout is 1.2ms.", "The timeout changed from 1.2ms to 12ms."),
+        ("The rate is 12.", "The rate changed from 12 to 1.2."),
+        ("The rate is 1.23.", "The rate changed from 1.23 to 12.3."),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry delay changed from 12 ms to 40 ms.",
+        ),
+        (
+            "The limit is 5.0. The timeout is 1 ms. The retry delay is 1.2 ms.",
+            "The limit is 5. The timeout is 1.0ms. The retry delay changed from 1.2 ms to 12 ms.",
+        ),
         (
             "The retry limit is 12 attempts per batch.",
             "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
@@ -2560,6 +2586,19 @@ async def test_a_quoted_change_still_needs_a_decision(
             False,
         ),
         ("The retry limit is 12.", "The retry limit changed from 18 to 40.", False),
+        ("The timeout is 1.2ms.", "The timeout changed from 1.3ms to 12ms.", False),
+        ("The timeout is 1.2 ms.", "The latency changed from 1.2 ms to 12 ms.", False),
+        ("The timeout is 1.2 ms.", "The timeout changed from 1.2 ms to 1.20 ms.", False),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms for billing.",
+            "The timeout is 1.0ms. The retry delay changed from 12 ms to 40 ms for shipping.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms on Monday. The retry delay is 12 ms.",
+            "The timeout is 1.0ms on Friday. The retry delay changed from 12 ms to 40 ms.",
+            False,
+        ),
         ("The retry limit is 40.", "The retry limit changed from 12 to 40.", False),
     ],
 )

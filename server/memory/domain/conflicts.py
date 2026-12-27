@@ -410,6 +410,7 @@ def _unit(value: str) -> str:
     return unit + _THOUSANDS.sub("", " ".join(rate.split()))
 
 
+_SENTENCE_GAP = re.compile(r"(?<=[.!?])\s+")
 _APPLIES = re.compile(r"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
 
 
@@ -434,7 +435,7 @@ def _ambiguous_change(text: str, peer: str = "") -> bool:
     # not negate the change. A later rollback or denial still counts.
     # “It was 12” can follow an identical present claim. Only skip
     # sentences before that claim, even when it also matches the peer.
-    start = _shared_intro(text[: change.start()], peer) if peer else 0
+    start = _shared_intro(text[: change.start()], peer)[0] if peer else 0
     end = len(statement)
     if applies := _APPLIES.match(text, end):
         end = applies.start("scope") + len(first_statement(applies["scope"]))
@@ -664,7 +665,7 @@ def _change_statement(text: str) -> str:
     “It was on” can finish it in a second sentence."""
     start = 0
     previous = ""
-    for end in re.finditer(r"(?<=[.!?])\s+", text):
+    for end in _SENTENCE_GAP.finditer(text):
         sentence = text[start : end.start()]
         if _FOR_WORD.search(sentence):
             sentence = _VALUE_SERVICE.sub(r"\g<value>", sentence)
@@ -779,7 +780,8 @@ def quotes_old_value(written: str, current: str, other: str) -> bool:
     # occurrences separately so that the shared subject cancels only one.
     numbers = Counter(_values(other)) - Counter(_values(current))
     old = Counter(canonical(other).split()) - Counter(canonical(current).split())
-    if not old:
+    # Removing punctuation makes 1.2 and 12 the same word.
+    if not old and not numbers:
         return False
     # A date or a second update can contain some of the same words.
     # One previous value must account for the whole difference.
@@ -845,17 +847,7 @@ def different_restored_values(a: str, b: str, *, old_key: str, new_key: str) -> 
 def opposing_decisions(a: str, b: str, *, old_key: str, new_key: str) -> bool:
     """Opposite decisions on one named subject, with the rest of the claim unchanged."""
     a, b = _without_shared_target(a, b)
-    start = _shared_intro(a, b)
-    a, b = a[start:], b[start:]
-    # “5.0 ms” and “5 ms” can introduce opposite decisions. Keep a
-    # different measurement or a different day as part of the claim.
-    first, second = first_statement(a), first_statement(b)
-    if (
-        first != a
-        and second != b
-        and _compare_amounts(first, second, require_context=False) == "same_current_value"
-    ):
-        a, b = a[len(first) :].lstrip(), b[len(second) :].lstrip()
+    a, b = _after_intro(a, b, for_review=True)
     left, right = _DECISION.match(a), _DECISION.match(b)
     if not left or not right or left["subject"] != right["subject"]:
         return False
@@ -888,10 +880,9 @@ _BOUND = re.compile(
 
 
 def _comparable_claims(a: str, b: str) -> tuple[str, str]:
-    """An identical introduction can precede two readings of the same property."""
+    """A shared introduction can precede two readings of the same property."""
     left, right = current_claims(plain_claim(a), plain_claim(b))
-    start = _shared_intro(left, right)
-    return _without_shared_target(left[start:], right[start:])
+    return _without_shared_target(*_after_intro(left, right))
 
 
 def compatible_bounds(a: str, b: str) -> bool | None:
@@ -1001,24 +992,32 @@ def _without_shared_target(a: str, b: str) -> tuple[str, str]:
     return (left, right) if old and old == new else (a, b)
 
 
-def _shared_intro(first: str, *others: str) -> int:
-    """Skip identical sentences before the claim. An “applies to” clause
-    belongs to the preceding sentence even when the quantities agree."""
-    start = 0
-    for gap in re.finditer(r"(?<=[.!?])\s+", first):
-        intro = first[start : gap.end()]
-        if not all(text.startswith(intro, start) for text in others):
+def _shared_intro(a: str, b: str, *, for_review: bool = False) -> tuple[int, int]:
+    """Equal readings of different lengths can precede a dispute. Only
+    identical introductions may be skipped when retiring a claim. Keep an
+    “applies to” clause with the measurement it qualifies."""
+    i = j = 0
+    for x, y in zip(_SENTENCE_GAP.finditer(a), _SENTENCE_GAP.finditer(b), strict=False):
+        if _APPLIES.match(a, x.start()) or _APPLIES.match(b, y.start()):
             break
-        if any(_APPLIES.match(text, gap.start()) for text in (first, *others)):
-            break
-        start = gap.end()
-    return start
+        if a[i : x.end()] != b[j : y.end()]:
+            if not for_review:
+                break
+            left, right = a[i : x.start()], b[j : y.start()]
+            if _compare_amounts(left, right, allow_history=False) != "same_current_value":
+                break
+        i, j = x.end(), y.end()
+    return i, j
+
+
+def _after_intro(a: str, b: str, *, for_review: bool = False) -> tuple[str, str]:
+    i, j = _shared_intro(a, b, for_review=for_review)
+    return a[i:], b[j:]
 
 
 def different_targets(a: str, b: str) -> bool:
     """A service can qualify the amount inline or in a sentence of its own."""
-    if start := _shared_intro(a, b):
-        a, b = a[start:], b[start:]
+    a, b = _after_intro(a, b)
     left, old = _split_target(a)
     right, new = _split_target(b)
     if old and new and old != new:
@@ -1096,7 +1095,7 @@ def different_readings(a: str, b: str) -> bool:
 
 def first_statement(text: str) -> str:
     """A separate sentence may follow the changed value on one side."""
-    return re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
+    return _SENTENCE_GAP.split(text, maxsplit=1)[0]
 
 
 _CLOCK = r"\d{1,2}:\d\d(?:\s*(?:am|pm))?"
@@ -1138,9 +1137,9 @@ def explicit_replacement(
     """A shared attribute can be short when the change itself names the prior value."""
     from server.memory.domain.triples_follow_rows import object_substitution
 
-    start = _shared_intro(a, b, left, right)
-    if start:
-        a, b, left, right = a[start:], b[start:], left[start:], right[start:]
+    i, j = _shared_intro(left, right, for_review=True)
+    if a.startswith(left[:i]) and b.startswith(right[:j]):
+        a, b, left, right = a[i:], b[j:], left[i:], right[j:]
     if different_targets(a, b):
         return False
     a, b = _without_shared_target(a, b)
@@ -1196,8 +1195,7 @@ def _mixed_units(text: str) -> tuple[str, str, str] | None:
 
 def compares_mixed_units(a: str, b: str) -> bool:
     """The other claim states one end of a change, on the same subject."""
-    start = _shared_intro(a, b)
-    a, b = a[start:], b[start:]
+    a, b = _after_intro(a, b)
     for change, other in ((a, b), (b, a)):
         if not (amounts := _mixed_units(change)):
             continue
@@ -1537,8 +1535,9 @@ def _qualifier(value: str) -> str:
     return ""
 
 
-def different_qualified_readings(a: str, b: str, *, old_key: str, new_key: str) -> bool:
-    """A long service name or unit can put the value outside the object matcher."""
+def different_measured_amounts(a: str, b: str, *, old_key: str, new_key: str) -> bool:
+    """Compare the quantities even when the words on either side are identical."""
+    a, b = _after_intro(a, b, for_review=True)
     a, b = _scoped_statement(a), _scoped_statement(b)
     return _different_amounts(a, b) and not _keys_name_their_values(a, b, old_key, new_key)
 
@@ -1609,7 +1608,7 @@ def reading_change(a: str, b: str) -> _Reading | None:
     reading = None
     if compact or (_MEASURE_START.search(a) and _MEASURE_START.search(b)):
         a, b = _comparable_claims(a, b)
-        reading = _compare_amounts(a, b, require_context=False)
+        reading = _compare_amounts(a, b, allow_history=False)
     if not reading and different_unit_symbols(a, b):
         return "different_values"
     if compact:
@@ -1620,11 +1619,11 @@ def reading_change(a: str, b: str) -> _Reading | None:
 
 
 def _different_amounts(a: str, b: str) -> bool:
-    """Use the full rate for review, even if no service follows it."""
-    return _compare_amounts(a, b, require_context=True) == "update"
+    """For review, compare amounts on the same scale and for the same subject."""
+    return _compare_amounts(a, b, allow_history=True) == "update"
 
 
-def _compare_amounts(a: str, b: str, *, require_context: bool) -> _Reading | None:
+def _compare_amounts(a: str, b: str, *, allow_history: bool) -> _Reading | None:
     left, right = (
         _QUALIFIED_MEASURE.search(a.rstrip(".!?")),
         _QUALIFIED_MEASURE.search(b.rstrip(".!?")),
@@ -1635,10 +1634,8 @@ def _compare_amounts(a: str, b: str, *, require_context: bool) -> _Reading | Non
         or not (_QUANTITY.search(a[: left.start()]) or _QUANTITY.search(b[: right.start()]))
     ):
         return None
-    if not require_context and any(m.end("value") != m.start("context") for m in (left, right)):
+    if not allow_history and any(m.end("value") != m.start("context") for m in (left, right)):
         # The change parser left a comparison intact. Its history can still matter.
-        return None
-    if require_context and not left["context"] and not re.search(RATE_PER, left["value"], re.I):
         return None
 
     def context(text: str) -> str:

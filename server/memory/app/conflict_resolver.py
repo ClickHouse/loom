@@ -524,7 +524,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         compares_mixed_units,
         compatible_bounds,
         current_claims,
-        different_qualified_readings,
+        different_measured_amounts,
         different_restored_values,
         different_targets,
         explicit_replacement,
@@ -589,7 +589,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         if (
             replacement
             or opposite_signs(a, b)
-            or different_qualified_readings(a, b, old_key=row.memory_key, new_key=head.memory_key)
+            or different_measured_amounts(a, b, old_key=row.memory_key, new_key=head.memory_key)
             or different_restored_values(a, b, old_key=row.memory_key, new_key=head.memory_key)
             or opposing_decisions(a, b, old_key=row.memory_key, new_key=head.memory_key)
             or updates_value(a, b, old_key=row.memory_key, new_key=head.memory_key)
