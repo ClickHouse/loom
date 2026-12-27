@@ -633,6 +633,32 @@ async def _conversation_marks(client: _SettingsRecorder) -> None:
     assert any(sql.startswith("SELECT namespace, slot, value") for sql, _ in client.sent)
 
 
+async def _entry_list(client: _SettingsRecorder) -> None:
+    """The spellings a user erasure matches an entry of another caller's ledger row by,
+    read from the saga: the ties of the user's account in any state, the accounts that
+    hold each spelling, the verified aliases of that account and at its addresses, and
+    the accounts that decide an alias's admission. The recorder answers one account for
+    the user id and one verified alias of it, so all four are sent."""
+    record = client.query_all
+    account = {"owner_email": "ada", "contact_email": "ada@example.com"}
+    alias = {"org": "acme", "person": "ada", "address": "ada@old.example.com"}
+    alias |= {"origin": alias_rows.ADMIN, "state": alias_rows.VERIFIED, "version": 1}
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await record(sql, params, settings, **kw)
+        if "FROM loom.person_aliases" in sql:
+            return [alias]
+        return [account | {"active": True, "verified": True}]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        named = await saga_steps.naming_spellings("acme", "ada", ["ada"])
+    assert named == ["ada", "ada@example.com", "ada@old.example.com"]
+    assert len(client.sent) == 4
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded, of one it kept with
     an earlier version scrubbed, a proposal deleted and the person's keys cleared, and of
@@ -2698,6 +2724,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erased user's spelling holders": lambda c: alias_rows.holders_of(
         "acme", ["ada", "ada@example.com"], c
     ),
+    # The whole entry list, as the ledger step of a user erasure asks for it.
+    "erased user's entry list": _entry_list,
     # The org identity source's directory: whose account a record's primary is, the
     # directory aliases a retirement picks and the re-read that keeps one changed since.
     "directory record persons": lambda c: alias_rows.persons_of("acme", ["ada@example.com"]),
