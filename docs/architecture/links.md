@@ -1916,21 +1916,21 @@ keeps no document.
   (`disjoint`), since a call gives a key's rows to one seed. More holders than
   `knowledge_links_traverse_max_nodes` refuses.
 
-Every refusal names the field and the narrowing to send, and the bound it passed where
-that is a count or a setting. `search.query` compiles the filters before it prepares the
-knowledge scope (`compile_links`), so a refusal answers the whole request;
-`knowledge.search` compiles them onto its input before its first leg, so the glossary's
-pass reuses them. A later page of a filtered search rebuilds its input from the call's
-arguments, so it compiles them again for the parked refs of the namespaces' own documents
-it reads, and compiles nothing when it holds none: `linked_to` as the search compiles it,
-and `not_linked` over the documents of those refs alone, in their namespaces whatever the
-source filter selects now, with no candidate read and no bound, since the page's first
-answer kept those documents under the bounds. A source gone since the first answer
-refuses no page. A later page of a `search.query` listing by date also plans its
-knowledge section from the call's arguments (`_listed_on`), for the documents past its
-cursor, its facet counts and `set_changed`: that compiles both filters over the scope
-under their bounds, as the first page does, so a filter past a bound by then refuses the
-page, its parked refs included.
+Every refusal names the field and the narrowing to send; one past a count also names the
+count, and the setting that holds it when one does. `search.query` compiles the filters
+before it prepares the knowledge scope (`compile_links`), so a refusal answers the whole
+request; `knowledge.search` compiles them onto its input before its first leg, so the
+glossary's pass reuses them. A later page of a filtered search rebuilds its input from
+the call's arguments, so it compiles them again for the parked refs of the namespaces'
+own documents it reads, and compiles nothing when it holds none: `linked_to` as the
+search compiles it, and `not_linked` over the documents of those refs alone, in their
+namespaces whatever the source filter selects now, with no candidate read and no bound,
+since the page's first answer kept those documents under the bounds. A source gone since
+the first answer refuses no page. A later page of a `search.query` listing by date also
+plans its knowledge section from the call's arguments (`_listed_on`), for the documents
+past its cursor, its facet counts and `set_changed`: that compiles both filters over the
+scope under their bounds, as the first page does, so a filter past a bound by then
+refuses the page, its parked refs included.
 
 The terms ride on `HybridSearchQuery` beside `docset`, not in `DocSetFilter`: a list
 of documents is bound across several parameters (`ch_params.one_of`, `none_of`), and
