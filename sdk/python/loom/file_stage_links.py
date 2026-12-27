@@ -221,6 +221,41 @@ def _verified(node: Node, row: _Declaration | None, path: str) -> bool:
     )
 
 
+def _boolean(node: Node | None) -> bool | None:
+    """A literal, possibly grouped or negated. Do not evaluate user expressions."""
+    negate = False
+    while node and node.type in (
+        "parenthesized_expression",
+        "unary_expression",
+        "block",
+        "const_block",
+    ):
+        if node.type == "unary_expression":
+            if node.children[0].type != "!":
+                return None
+            negate = not negate
+        parts = [n for n in node.named_children if not n.is_extra]
+        if len(parts) != 1:
+            return None
+        node = parts[0]
+    if node and node.type == "boolean_literal":
+        return (_text(node) == "true") != negate
+    return None
+
+
+def _constant_branch(node: Node) -> bool:
+    if node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        if not op or op.type not in ("&&", "||"):
+            return False
+        left = _boolean(node.child_by_field_name("left"))
+        return left is False if op.type == "&&" else left is True
+    if node.type == "let_chain":
+        return any(_boolean(part) is False for part in node.named_children)
+    field = "value" if node.type == "match_expression" else "condition"
+    return _boolean(node.child_by_field_name(field)) is not None
+
+
 def _facts(node: Node) -> tuple[set[tuple[str, str]], set[str]]:
     """Only field uses, variants and direct local calls in this function count."""
     words: set[tuple[str, str]] = set()
@@ -231,6 +266,10 @@ def _facts(node: Node) -> tuple[set[tuple[str, str]], set[str]]:
         child = stack.pop()
         if child.type in ("function_item", "use_declaration", "attribute_item"):
             return set(), set()
+        if child.type in ("const_item", "static_item"):
+            # Item names shadow module functions even before their declaration.
+            bindings[_text(child.child_by_field_name("name")).removeprefix("r#")] = 0
+            continue
         if (
             child.type == "expression_statement"
             and child.named_children
@@ -239,7 +278,7 @@ def _facts(node: Node) -> tuple[set[tuple[str, str]], set[str]]:
             and child.next_named_sibling
         ):
             return set(), set()
-        if (guard := child.child_by_field_name("condition")) and guard.type == "boolean_literal":
+        if _constant_branch(child):
             return set(), set()
         if child.type in (
             "closure_expression",

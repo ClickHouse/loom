@@ -299,6 +299,58 @@ def test_a_misbound_call_or_unreachable_clue_does_not_establish_a_pair(path, old
     assert local and not local.shortlist(_TRACE, expected_commit=_HEAD)
 
 
+@pytest.mark.parametrize("item", ["const", "static"])
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("name", ["verify", "r#verify"])
+def test_local_function_pointers_hide_the_module_function(item, before, name):
+    pointer = f"{item} {name}: fn(&Chunk, u32) -> bool = |_, _| false;"
+    body = f"{pointer} verify(c, n)" if before else f"let ok = verify(c, n); {pointer} ok"
+    texts = {**_TEXT, _GET: _TEXT[_GET].replace("verify(c, n)", body)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_TRACE, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if (false) { verify(c, n) } else { true }",
+        "if ((/* disabled */ true)) { true } else { verify(c, n) }",
+        "if !true { verify(c, n) } else { true }",
+        "while (false) { verify(c, n); } true",
+        "match false { true => verify(c, n), false => true }",
+        "if false && let Some(v) = Some(verify(c, n)) { v } else { true }",
+        "false && verify(c, n)",
+        "true || verify(c, n)",
+        "(( /* off */ false )) && verify(c, n)",
+        "!((false)) || verify(c, n)",
+        "{ false } && verify(c, n)",
+        "(const { false }) && verify(c, n)",
+        "match n { _ if (false) => verify(c, n), _ => false }",
+    ],
+)
+def test_a_branch_skipped_by_a_literal_supplies_no_evidence(body):
+    texts = {**_TEXT, _GET: _TEXT[_GET].replace("verify(c, n)", body)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_TRACE, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if n > 0 { verify(c, n) } else { false }",
+        "true && verify(c, n)",
+        "false || verify(c, n)",
+        "!false && verify(c, n)",
+        "const BASE: u32 = 1; verify(c, n + BASE)",
+        "static BASE: u32 = 1; verify(c, n + BASE)",
+    ],
+)
+def test_reachable_helpers_can_supply_both_clues(body):
+    texts = {**_TEXT, _GET: _TEXT[_GET].replace("verify(c, n)", body)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and local.shortlist(_TRACE, expected_commit=_HEAD) == (_PUT, _GET)
+
+
 @pytest.mark.parametrize("case", ["same", "foreign", "missing", "conditional"])
 def test_a_shared_variant_needs_the_same_enum_and_import(case):
     texts = dict(_TEXT)
