@@ -18,18 +18,23 @@ extractor stamp with the other lane parsers.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, NamedTuple
 
 from server.code.domain.extract import bounded_parse, jvm_imports
-from server.code.domain.extract.edges_treesitter import Edge
+from server.code.domain.extract.edges_treesitter import (
+    REPO_WIDE_CONFIDENCE,
+    TYPED_RECEIVER_CONFIDENCE,
+    Edge,
+)
 from server.code.domain.extract.lane_tree import SITE_HERITAGE
 from server.code.domain.extract.lane_units import SiteRule, bind_sites, lane_symbols
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
 from server.code.domain.extract.lang_python import module_scope
-from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
+from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text, symbol_id
 
 LANG_JAVA = "java"
 
@@ -302,6 +307,211 @@ def java_package(pf: ParsedFile) -> str:
 
 def java_sql_units(pf: ParsedFile) -> CodeSqlUnits:
     return code_sql_units(pf, JAVA_ISLANDS, java_file_dialect(pf))
+
+
+class StaticOwner(NamedTuple):
+    path: str
+    package: str
+    candidates: tuple[str, ...]
+
+
+class StaticSite(NamedTuple):
+    edge: int
+    member: str
+    arity: int
+
+
+def _single_package(pf: ParsedFile) -> str:
+    # Unicode escapes are processed before Java lexing, even inside comments.
+    if not pf.tree or pf.tree.root_node.has_error or b"\\u" in pf.source:
+        return ""
+    if sum(n.type == "package_declaration" for n in pf.tree.root_node.named_children) != 1:
+        return ""
+    return java_package(pf)
+
+
+def _plain_class(n: Any) -> bool:
+    # A base can supply a method overload or shadow a caller's imported type with a field.
+    return (
+        n.type == "class_declaration"
+        and n.parent.type == "program"
+        and not any(child.type in _HERITAGE_LISTS for child in n.children)
+    )
+
+
+def _static_imports(pf: ParsedFile, owners: set[str]) -> dict[str, StaticOwner]:
+    """Explicit single-type imports whose possible owners share one reverse lookup."""
+    package = _single_package(pf)
+    root, missing = jvm_imports.source_root(pf.path, package)
+    if not package or missing or "." in root:
+        return {}
+    imports: dict[str, StaticOwner] = {}
+    blocked: set[str] = set()
+    includes = set(pf.includes)
+    for dotted, static, wildcard in _import_decls(pf):
+        if static and wildcard:
+            return {}
+        if wildcard:
+            continue
+        name = dotted.rpartition(".")[2]
+        if name not in owners:
+            continue
+        if static or name in imports or jvm_imports.is_platform(dotted):
+            blocked.add(name)
+            continue
+        specs = jvm_imports.import_specs(pf.path, package, dotted)
+        path = specs[0] + ".java"
+        if path in includes:
+            choices = tuple(jvm_imports.wanted_paths(pf.path, specs, LANG_JAVA))
+            # A test source set also sees main. A nested type may live in an outer file.
+            # A change to either would miss this importer's reverse lookup.
+            if len(choices) <= 9 and all(jvm_imports.java_binding_path(p) == path for p in choices):
+                imports[name] = StaticOwner(path, dotted.rpartition(".")[0], choices)
+                continue
+        blocked.add(name)
+    return {name: path for name, path in imports.items() if name not in blocked}
+
+
+def _static_caller(pf: ParsedFile, method: Any) -> str:
+    # The edge walk assigns the caller by line. Check the actual containing method too.
+    cls = method.parent.parent
+    if cls is None or not _plain_class(cls):
+        return ""
+    typ = node_text(cls.child_by_field_name("name"), pf.source)
+    name = node_text(method.child_by_field_name("name"), pf.source)
+    return symbol_id(f"{module_scope(pf.path)}::{typ}.{name}", _params(method, pf.source))
+
+
+def static_sites(pf: ParsedFile, edges: list[Edge]) -> dict[StaticOwner, list[StaticSite]]:
+    """Check weak edges with one observed call. A line can group several receivers."""
+    if not pf.includes or len(pf.source) > 128 * 1024:
+        return {}
+    wanted = {
+        edge.site_ranges[0]: i
+        for i, edge in enumerate(edges)
+        if edge.edge_kind == "calls"
+        and edge.confidence == REPO_WIDE_CONFIDENCE
+        and len(edge.site_ranges) == 1
+    }
+    owners = {
+        edges[i].to_qualified_name.partition("::")[2].rpartition(".")[0] for i in wanted.values()
+    }
+    if not owners or not (imports := _static_imports(pf, owners)):
+        return {}
+    callers = Counter(s.id for s in pf.symbols if s.kind == "function")
+    sites: dict[str, list[StaticSite]] = {}
+    blocked: set[str] = set()
+    pending = [(pf.tree.root_node, "")]
+    while pending:
+        node, caller = pending.pop()
+        if node.type in {"identifier", "type_identifier"}:
+            # A possible shadow anywhere in the file rules out the import. This covers
+            # fields, local types, patterns and lambda parameters regardless of scope.
+            name = node_text(node, pf.source)
+            if not name.isascii():
+                return {}
+            if name in imports and node.parent.type not in {
+                "scoped_identifier",
+                "method_invocation",
+            }:
+                blocked.add(name)
+        elif node.type in {"method_declaration", "constructor_declaration"}:
+            caller = _static_caller(pf, node)
+        elif node.type == "class_body" or node.type in _TYPE_KINDS:
+            caller = ""
+        elif node.type == "method_invocation" and caller:
+            i = wanted.get((node.start_byte, node.end_byte))
+            if i is not None and caller == edges[i].from_symbol_id and callers[caller] == 1:
+                member, owner = java_callee(node, pf.source)
+                obj = node.child_by_field_name("object")
+                if (
+                    owner in imports
+                    and obj is not None
+                    and obj.type == "identifier"
+                    and not any(c.type in {"super", "type_arguments"} for c in node.children)
+                    and edges[i].to_qualified_name
+                    == f"{module_scope(imports[owner].path)}::{owner}.{member}"
+                ):
+                    args = node.child_by_field_name("arguments")
+                    arity = sum(not c.type.endswith("comment") for c in args.named_children)
+                    sites.setdefault(owner, []).append(StaticSite(i, member, arity))
+        pending.extend((c, caller) for c in reversed(node.named_children))
+    return {imports[name]: calls for name, calls in sites.items() if name not in blocked}
+
+
+def _modifiers(node: Any) -> set[str]:
+    return {c.type for mod in node.children if mod.type == "modifiers" for c in mod.children}
+
+
+def static_methods(path: str, package: str, source: bytes) -> dict[tuple[str, int], str]:
+    """The unique public static overload at each fixed argument count in this class."""
+    if b"\xef\xbf\xbd" in source:
+        return {}
+    pf = parse_java(path, source)
+    root = pf.tree.root_node
+    owner = path.rsplit("/", 1)[-1].removesuffix(".java")
+    if (
+        not package
+        or package != _single_package(pf)
+        or any(not s.name.isascii() for s in pf.symbols)
+    ):
+        return {}
+    classes = [
+        c
+        for c in root.named_children
+        if c.type in _TYPE_KINDS and node_text(c.child_by_field_name("name"), source) == owner
+    ]
+    if len(classes) != 1 or not _plain_class(classes[0]) or "public" not in _modifiers(classes[0]):
+        return {}
+    # Anonymous members may share their enclosing type's qualified name. Every declaration
+    # of the name must be accounted for here, including inaccessible or instance overloads.
+    counts = Counter(s.name for s in pf.symbols if s.kind == "function")
+    by_arity: dict[tuple[str, int], list[Any]] = {}
+    for n in classes[0].child_by_field_name("body").named_children:
+        if n.type != "method_declaration":
+            continue
+        name = node_text(n.child_by_field_name("name"), source)
+        params = [
+            p
+            for p in n.child_by_field_name("parameters").named_children
+            if not p.type.endswith("comment")
+        ]
+        if all(p.type == "formal_parameter" for p in params):
+            counts[name] -= 1
+            by_arity.setdefault((name, len(params)), []).append(n)
+    result: dict[tuple[str, int], str] = {}
+    for key, methods in by_arity.items():
+        name, _ = key
+        modifiers = _modifiers(methods[0])
+        if (
+            counts[name]
+            or len(methods) != 1
+            or methods[0].child_by_field_name("body") is None
+            or not {"public", "static"} <= modifiers
+            or modifiers & {"private", "protected", "abstract"}
+        ):
+            continue
+        result[key] = symbol_id(
+            f"{module_scope(path)}::{owner}.{name}", _params(methods[0], source)
+        )
+    return result
+
+
+def bind_static_calls(
+    edges: list[Edge],
+    sites: dict[StaticOwner, list[StaticSite]],
+    methods: dict[StaticOwner, dict[tuple[str, int], str]],
+    table: dict[str, list[tuple[str, str, str]]],
+) -> list[Edge]:
+    """Overloads share a qualified name. The selected id must be in the live table."""
+    out = edges.copy()
+    for owner, declarations in methods.items():
+        for index, name, arity in sites[owner]:
+            edge = edges[index]
+            sid = declarations.get((name, arity))
+            if sid and (sid, edge.to_qualified_name, "function") in table.get(name, ()):
+                out[index] = replace(edge, to_symbol_id=sid, confidence=TYPED_RECEIVER_CONFIDENCE)
+    return out
 
 
 # The kinds a Java base lands on: a class or an interface; an enum or a record is final
@@ -579,6 +789,9 @@ __all__ = [
     "LANG_JAVA",
     "Heritage",
     "HeritageSite",
+    "StaticOwner",
+    "StaticSite",
+    "bind_static_calls",
     "heritage_edges",
     "heritage_sites",
     "java_callee",
@@ -590,4 +803,6 @@ __all__ = [
     "java_sql_units",
     "java_string_value",
     "parse_java",
+    "static_methods",
+    "static_sites",
 ]

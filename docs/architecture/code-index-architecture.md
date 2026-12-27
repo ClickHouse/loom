@@ -613,6 +613,7 @@ graded:
 | Confidence | Rule                                                                    |
 | ---------- | ----------------------------------------------------------------------- |
 | 1.0        | Unique definition in the same file                                      |
+| 0.9        | Typed receiver or verified static call on an imported Java class        |
 | 0.8        | Method of the enclosing class                                           |
 | 0.6        | Unique match in the repository-wide symbol name table                   |
 | none       | Ambiguous or unknown: no edge; recorded in `code_call_sites_unresolved` |
@@ -622,6 +623,15 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `T::T`. Receiver-type modules (`cpp_receivers.py`, `py_receivers.py`, `ts_receivers.py`,
 `go_receivers.py`) bind member calls. Edge kinds are `calls`, `includes`, `inherits`,
 `overrides`, `uses_type`, `fixture_use`, `reads` and `writes`.
+
+For a Java `Type.method(...)` call at 0.6, the ingest checks the explicit import and the
+owner's source at the indexed commit. A public static method with one matching fixed
+argument count gets 0.9 and the matching overload's symbol id. The check requires an
+unshadowed type, a single indexed class file under the same source root and a live method
+id. Each caller up to 128 KiB checks at most three class files of up to 64 KiB each.
+The check probes up to nine exact paths per class in the pinned Git tree. A competing
+Java, Kotlin or Scala file or an incomplete probe leaves the original grade in place.
+The cache holds method ids by revision.
 
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
@@ -641,9 +651,17 @@ cause disclosed when the compiler tier cannot rule it out.
 **Dependents.** Edges resolve against a repository-wide name table, so a commit that
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
 A Python, TypeScript or JavaScript module can also re-export a different definition
-without changing any symbol. Loom follows live `includes` edges back to importers of
-each changed module. This can revisit an importer after a body-only edit. It cannot
-find an import that never resolved to a file.
+without changing any symbol. A Java method can lose `static` without changing its id.
+Loom follows live `includes` edges back to importers of each changed file. This can revisit
+an importer after a body-only edit. A changed JVM source also triggers one lookup for
+the Java file of the same name in the corresponding source root. Java calls keep their
+original grade when the possible owners would require different reverse lookups.
+With dependent repair on, an unresolved Java call whose name gains a definition goes
+through the parser so it can check the import and overloads.
+
+Reverse lookups cannot find an import that never resolved to a file. If the first pass
+or the cached path list missed the owner, run `loom code backfill --paths-file` on the
+Java callers after the owner is indexed.
 
 `server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
 targets at a time. The ambiguous targets, every definition of a name the commit adds that

@@ -2467,8 +2467,9 @@ class CodeSettings(BaseModel):
     # item could not be written.
     ontology_code_refs_reconcile_interval_seconds: int = Field(default=3_600, ge=60, le=86_400)
     # --- dependents, closure repair and call guards ---------------------------
-    # Recompute edges for files that depend on changed symbols or import changed
-    # Python, JavaScript or TypeScript modules. Each ingest pass drains the overflow.
+    # Recheck callers of changed symbols and importers of changed Java, Python,
+    # JavaScript or TypeScript files. A competing Kotlin or Scala file also
+    # triggers a Java import check. Each ingest pass drains the overflow.
     code_ingest_dependents_enabled: bool = True
     # Dependent files re-extracted per commit; the overflow queues for the drain.
     code_ingest_dependents_max_files: int = 200
@@ -2481,9 +2482,9 @@ class CodeSettings(BaseModel):
     # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
     # of the pass time; also what a first index slice's drains share.
     code_ingest_dependents_drain_per_pass: Annotated[int, LIVE] = Field(default=2000, ge=1)
-    # Closure repair: a bare function name the commit added with exactly ONE
-    # live definition repo-wide binds its `unresolved` sites at 0.6 without
-    # re-parsing; several definitions leave them declined. Capped per commit.
+    # Bind unresolved calls at 0.6 when a name the commit adds has one live
+    # definition in the repository. With dependent repair on, Java callers
+    # go through the parser to check imports and overloads. Capped per commit.
     code_closure_repair_enabled: bool = True
     # Added and removed names per commit closure repair considers; the rest are skipped.
     code_closure_repair_max_names: int = 500
