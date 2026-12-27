@@ -68,6 +68,9 @@ def _measure(text: str) -> str:
     if not found:
         return ""
     words = set(found["label"].split())
+    # An earlier clause can disagree even when the final measurements coexist.
+    if words & {"and", "but", "or", "is", "are", "was", "were", "equals"}:
+        return ""
     counts = bool(words & {"count", "quantity", "number"})
     duration = bool(words & {"duration", "delay", "interval", "timeout", "latency", "wait"})
     if counts == duration:

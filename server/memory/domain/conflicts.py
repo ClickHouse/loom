@@ -283,7 +283,9 @@ _VALUE_WORD = r"(?:[^\s.,;!?()]|\.(?=\w)|,(?=\d)){1,128}"
 # A rate can repeat on both sides of a change. Keep each denominator
 # with its amount, including when the number has no separate unit word.
 _AMOUNT = (
-    _VALUE_RE.pattern + r"(?:\s+(?!(?:per|each|every)\b)°?[^\W\d_]{1,20})?(?:/[^\W\d_]{1,20})?"
+    _VALUE_RE.pattern
+    + rf"(?:\s+(?!(?:per|each|every)\b|{VALUE_QUALIFIER}\s+\S)°?[^\W\d_]{{1,20}})?"
+    + r"(?:/[^\W\d_]{1,20})?"
 )
 _RATE = _AMOUNT + RATE_PER + r"{0,3}"
 _OLD_VALUE = rf"(?:{_AMOUNT}{RATE_PER}{{1,3}}|{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}})"
@@ -628,6 +630,19 @@ def _applied_targets(text: str) -> Iterator[str]:
         start = match.end()
 
 
+def _leading_targets(text: str) -> Iterator[str]:
+    """In “for billing changed from 1ms to 2ms in production” the site
+    follows the second reading, even though the service precedes both."""
+    for sentence in _SENTENCE_GAP.split(text):
+        claim = sentence.rstrip(".!?")
+        for match in _SERVICE_BEFORE_VALUE.finditer(claim):
+            site = match["site"]
+            if not site and _CHANGE_WORD.search(claim, match.end()):
+                if trailing := _TRAILING_SITE.search(claim, match.end()):
+                    site = trailing["site"]
+            yield _service_name(match["scope"] + (site or ""))
+
+
 def multiple_targets(text: str) -> bool:
     """A decision about one reading or service cannot retire a whole record."""
     if _compound_site(text):
@@ -639,10 +654,10 @@ def multiple_targets(text: str) -> bool:
         return False
     if not targets and not _FOR_WORD.search(text, mention.end()):
         return False
-    for pattern in (_SERVICE_BEFORE_VALUE, _SERVICE_AFTER_VALUE):
-        targets.update(
-            _service_name(m["scope"] + (m["site"] or "")) for m in pattern.finditer(text)
-        )
+    targets.update(_leading_targets(text))
+    targets.update(
+        _service_name(m["scope"] + (m["site"] or "")) for m in _SERVICE_AFTER_VALUE.finditer(text)
+    )
     return len(targets) > 1
 
 
@@ -1011,6 +1026,33 @@ def _has_other_reading(text: str) -> bool:
     return bool(_READING.search(_LOCATION_FIELD.sub(" ", text)))
 
 
+_JOIN = re.compile(r"\s+(?:and|but|while|whereas)\s+", re.I)
+
+
+def _joined_readings(text: str) -> set[str]:
+    claims = set()
+    for sentence in _SENTENCE_GAP.split(text):
+        for clause in _JOIN.split(sentence):
+            field = _READING_FIELD.search(clause)
+            if not field or not _SERVICE_VALUE.match(clause, field.end()):
+                continue
+            subject = clause[: field.start()].strip().casefold()
+            if subject and subject not in {"it", "they", "now", "now it", "now they"}:
+                claims.add(clause.strip(" ,;.!?"))
+    return claims
+
+
+def several_changes(left: str, right: str) -> bool:
+    """A gate and a retry count can share a sentence. An unchanged
+    baseline beside a new reading still leaves only one change."""
+    if multiple_targets(left) or multiple_targets(right):
+        return True
+    if not (_JOIN.search(left) or _JOIN.search(right)):
+        return False
+    a, b = _joined_readings(left), _joined_readings(right)
+    return len(a - b) > 1 or len(b - a) > 1
+
+
 def _compound_site(text: str) -> bool:
     """A station or coordinate locates one reading, not an independent claim."""
     if not _PLACE_NUMBER.search(text):
@@ -1123,6 +1165,9 @@ def _inline_target(text: str) -> tuple[str, str]:
             body = body.removesuffix(qualifier)
     elif not _VALUE_RE.match(stated):
         return text, ""
+    elif site := _TRAILING_SITE.search(stated):
+        scope += site["site"]
+        body = body.removesuffix(site["site"])
     return body + text[len(claim) :], _service_name(scope)
 
 
@@ -1131,10 +1176,9 @@ def _split_target(text: str) -> tuple[str, str]:
     match = _APPLIES.search(text)
     if not match:
         return _inline_target(text)
-    if _STATE.search(text, 0, match.start()):
-        body, scope = _inline_target(_with_target(text))
-        if scope:
-            return body, scope
+    body, scope = _inline_target(_with_target(text))
+    if scope:
+        return body, scope
     body = text[: match.start()] + text[match.end("scope") :]
     return body, _service_name(match["scope"].rstrip(".!?"))
 
@@ -1285,7 +1329,7 @@ def _reading_subject(text: str) -> str:
 
 def different_readings(a: str, b: str) -> bool:
     """A minus alone can change a reading only on the same scale and subject."""
-    if multiple_targets(plain_claim(a)) or multiple_targets(plain_claim(b)):
+    if several_changes(plain_claim(a), plain_claim(b)):
         return False
     if compatible_bounds(a, b) is not None or not values_differ(a, b) or restates_current(a, b):
         return False
@@ -1956,7 +2000,7 @@ def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
     ):
         return False
     first, second = plain_claim(old), plain_claim(new)
-    if multiple_targets(first) or multiple_targets(second):
+    if several_changes(first, second):
         return False
     left, right = current_claims(first, second)
     if left == right or separate_facts_reason(old, new) or compatible_bounds(old, new) is not None:

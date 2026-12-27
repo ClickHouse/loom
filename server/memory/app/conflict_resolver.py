@@ -529,11 +529,11 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         explicit_replacement,
         first_statement,
         mixed_unit_change,
-        multiple_targets,
         opposing_decisions,
         opposite_signs,
         reading_change,
         separate_facts_reason,
+        several_changes,
         shares_last_unit,
         updates_value,
     )
@@ -541,8 +541,8 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
     left = plain_claim(memory_repo.stored_value_text(row))
     right = plain_claim(memory_repo.stored_value_text(head))
     linked = str(head.memory_id) in row.conflict_with or str(row.memory_id) in head.conflict_with
-    if multiple_targets(left) or multiple_targets(right):
-        # No single judgement covers both services. Keep existing links,
+    if several_changes(left, right):
+        # No single judgement covers both claims. Keep existing links,
         # and let a person consider a proposed replacement.
         return (cr.FLAG if action in (cr.FLAG, cr.RETIRE) else cr.NOTHING), "different_targets"
     a, b = current_claims(left, right)

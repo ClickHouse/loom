@@ -116,6 +116,26 @@ def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_curren
             "2",
         ),
         (
+            "The retry delay for billing is {}ms in production. The retry delay for billing is 3ms in staging",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay for billing changed from 4ms to {}ms at station 1. The retry delay for billing is 3ms at station 2",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay for billing is {}s, down from 4s on node 1. The retry delay for billing is 3s on node 2",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay for billing was 4 ms, now {} ms in production. The retry delay for billing is 3 ms in staging",
+            "1",
+            "2",
+        ),
+        (
             "The retry delay is {}ms in production for billing. The retry policy is off in staging for billing",
             "1",
             "2",

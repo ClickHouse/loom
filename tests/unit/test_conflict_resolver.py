@@ -2031,6 +2031,16 @@ async def test_a_change_of_unit_leaves_other_properties_and_services_alone(
         ("The request count is 20 requests.", "The delay is 5 seconds.", True),
         ("The request count is 20 requests.", "The delay is 5ms.", True),
         ("The timeout is 5 seconds.", "The number of workers is 12 workers.", True),
+        (
+            "The gate is off and the retry count is 3 attempts.",
+            "The gate is on and the retry delay is 5 seconds.",
+            False,
+        ),
+        (
+            "The connection limit is 10 and the retry count is 3 attempts.",
+            "The connection limit is 20 and the retry delay is 5 seconds.",
+            False,
+        ),
         ("The retry count is 12 attempts.", "The retry count is 3 attempts.", False),
         ("The retry delay is 12 seconds.", "The retry delay is 30 minutes.", False),
         ("The number of seconds is 12 seconds.", "The delay is 40 seconds.", False),
@@ -2535,6 +2545,30 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry delay is 2ms in production. This applies to billing. The retry policy is off in staging. It applies to billing.",
         ),
         (
+            "The gate is off and the retry count is 3 attempts.",
+            "The gate is on and the retry delay is 5 seconds.",
+        ),
+        (
+            "The connection limit is 10 and the retry count is 3 attempts.",
+            "The connection limit is 20 and the retry delay is 5 seconds.",
+        ),
+        (
+            "The retry delay for billing is 1ms in production. The retry delay for billing is 3ms in staging.",
+            "The retry delay for billing is 2ms in production. The retry delay for billing is 3ms in staging.",
+        ),
+        (
+            "The retry delay for billing changed from 4ms to 1ms at station 1. The retry delay for billing is 3ms at station 2.",
+            "The retry delay for billing changed from 4ms to 2ms at station 1. The retry delay for billing is 3ms at station 2.",
+        ),
+        (
+            "The retry delay for billing is 1s, down from 4s on node 1. The retry delay for billing is 3s on node 2.",
+            "The retry delay for billing is 2s, down from 4s on node 1. The retry delay for billing is 3s on node 2.",
+        ),
+        (
+            "The retry delay for billing was 4 ms, now 1 ms in production. The retry delay for billing is 3 ms in staging.",
+            "The retry delay for billing was 4 ms, now 2 ms in production. The retry delay for billing is 3 ms in staging.",
+        ),
+        (
             "The retry delay is 1ms in production for billing. The retry policy is off in staging for billing.",
             "The retry delay is 2ms in production for billing. The retry policy is off in staging for billing.",
         ),
@@ -2593,7 +2627,7 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
         ),
     ],
 )
-async def test_a_change_naming_two_services_needs_a_person(
+async def test_a_change_naming_two_targets_needs_a_person(
     row_env: NS, reverse: bool, verdict: str, first: str, second: str
 ) -> None:
     from server.memory.domain.conflicts import same_content_words, updates_value
@@ -2607,6 +2641,25 @@ async def test_a_change_naming_two_services_needs_a_person(
     await _resolve("newest_wins")
     assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if verdict == "update" else [])
     assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("agrees", [True, False])
+@pytest.mark.parametrize("site", ["in production", "at station 1", "on node 2"])
+async def test_a_measurement_keeps_its_service_and_site_across_clauses(
+    row_env: NS, reverse: bool, agrees: bool, site: str
+) -> None:
+    peer = 1 if agrees else 2
+    first = f"The retry delay is {peer}ms for billing {site}."
+    second = f"The retry delay changed from 2ms to 1ms {site}. This applies to billing."
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update" if agrees else "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == (
+        "same_current_value" if agrees else "different_values"
+    )
 
 
 @pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])

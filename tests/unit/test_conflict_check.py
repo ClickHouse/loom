@@ -1691,6 +1691,14 @@ async def test_a_measurement_keeps_its_history_between_shared_sentences(
             "The retry delay is 1ms, down from 2ms in production. This applies to billing. The retry policy is off in production for billing.",
         ),
         (
+            "The retry delay is 1ms for billing in production.",
+            "The retry delay changed from 2ms to 1ms in production. This applies to billing.",
+        ),
+        (
+            "The retry delay for billing is 1ms at station 1.",
+            "The retry delay is 1ms, down from 2ms for billing at station 1.",
+        ),
+        (
             "The retry delay is 1ms for billing in production. The retry policy is off in production for billing.",
             "The retry delay is 1ms, down from 2ms for billing in production. The retry policy is off in production for billing.",
         ),
@@ -1758,6 +1766,34 @@ async def test_a_shared_scoped_opening_does_not_hide_a_new_delay(
     result = await _check(new, memory_key="records/next", resolved_policy=policy)
     assert result.verdict == ("duplicate" if limit == "40ms" else "conflict")
     assert result.review == (limit != "40ms")
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The gate is off and the retry count is 3 attempts.",
+            "The gate is on and the retry delay is 5 seconds.",
+        ),
+        (
+            "The connection limit is 10 and the retry count is 3 attempts.",
+            "The connection limit is 20 and the retry delay is 5 seconds.",
+        ),
+        (
+            "The retry delay is 2ms for billing in production.",
+            "The retry delay changed from 2ms to 1ms in production. This applies to billing.",
+        ),
+    ],
+)
+async def test_a_measurement_cannot_hide_a_dispute(
+    env: NS, reverse: bool, policy: str, first: str, second: str
+) -> None:
+    old, new = map(json.dumps, (second, first) if reverse else (first, second))
+    env.rows[:] = [_row(_P1, "records/first", old, 0.001)]
+    result = await _check(new, memory_key="records/next", resolved_policy=policy)
+    assert result.verdict == "conflict" and result.review
 
 
 @pytest.mark.parametrize("station", ["5", "−5"])
