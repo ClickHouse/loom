@@ -570,3 +570,38 @@ def test_the_parse_budget_applies_before_reading_or_constructing_a_parser(monkey
     assert not catalog.source_paths_for(_TRACE, expected_commit=_HEAD)
     local = catalog.with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_TRACE, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Why does render read both fields?",
+        "Why does the renderer read both checksum and offset?",
+        "Why does a read succeed on both render and save?",
+        "Why does the filter read both inputs?",
+    ],
+)
+def test_a_third_named_subject_cannot_be_dropped_from_a_comparison(prefix):
+    catalog = _catalog(_TEXT)
+    q = prefix + " " + _ROUTE
+    local = catalog.with_sources(_TEXT, expected_commit=_HEAD)
+    assert local and not local.shortlist(q, expected_commit=_HEAD)
+    assert not catalog.source_paths_for(q, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "pattern,ok", [("7.x", True), ("8.x", False), ("7.4", False), ("7.*.*", False)]
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_both_word_orders_check_every_pattern_component(pattern, ok, first):
+    sources = {**_TEXT, _LIB: _TEXT[_LIB].replace("fn read(", "fn matches(")}
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    prefix = (
+        f"Why does the pattern {pattern} match both 7.3 and 7.4?"
+        if first
+        else f"Why do both 7.3 and 7.4 match the pattern {pattern}?"
+    )
+    q = prefix + " " + _ROUTE.replace("reader", "matcher")
+    assert local and local.shortlist(q, expected_commit=_HEAD) == ((_PUT, _GET) if ok else ())
+    assert catalog.source_paths_for(q, expected_commit=_HEAD) == (tuple(sources) if ok else ())

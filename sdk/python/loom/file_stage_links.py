@@ -46,16 +46,20 @@ _OTHER = re.compile(
     r"test\w*|document\w*|before|after|which|where|files?|paths?|fails?|errors?|crash(?:es)?)\b"
 )
 _COMPARISON = re.compile(
-    r"why (?:does|do|can) (?:(?:an?|the) )?"
-    r"(?:([a-z]+) (?:succeed|work) (?:on|for|with)|[a-z]+(?: [a-z0-9.]+)? ([a-z]+)) "
-    r"(?:both|all) [a-z0-9.]+(?: and [a-z0-9.]+)?"
+    r"why (?:does|do|can) (?:(?:an?|the) )?([a-z]+) (?:succeed|work) (?:on|for|with) "
+    r"(?:both|all) (?:inputs|examples|cases|values)"
 )
 _NUMBER = r"[0-9]+(?:\.[0-9]+)*"
-_INPUTS = re.compile(
-    rf"(?:what (?:makes|lets)|why (?:can|do|would)) (?:both )?({_NUMBER}) and ({_NUMBER}) "
-    r"([a-z]+)(?: (?:the |an? )?(?:condition|constraint|format|pattern|requirement|rule|template) "
-    r"((?:[0-9]+|[a-z*])(?:\.(?:[0-9]+|[a-z*]))+))?"
+_OPERANDS = rf"(?:both )?(?P<left>{_NUMBER}) and (?P<right>{_NUMBER})"
+_PATTERN = (
+    r"(?:the |an? )?(?:condition|constraint|format|pattern|requirement|rule|template) "
+    r"(?P<pattern>(?:[0-9]+|[a-z*])(?:\.(?:[0-9]+|[a-z*]))+)"
 )
+_INPUTS = re.compile(
+    rf"(?:what (?:makes|lets)|why (?:can|do|would)) {_OPERANDS} "
+    rf"(?P<verb>[a-z]+)(?: {_PATTERN})?"
+)
+_PATTERN_FIRST = re.compile(rf"why (?:does|can|would) {_PATTERN} (?P<verb>[a-z]+) {_OPERANDS}")
 _Key = tuple[str, str]
 
 
@@ -66,14 +70,16 @@ class Stage(NamedTuple):
 
 def _compares(text: str, roles: tuple[str, str]) -> bool:
     if example := _COMPARISON.fullmatch(text):
-        return _root(example[1] or example[2]) + "er" in roles
-    inputs = _INPUTS.fullmatch(text)
-    if not inputs or inputs[1] == inputs[2] or _root(inputs[3]) + "er" not in roles:
+        return _root(example[1]) + "er" in roles
+    inputs = _INPUTS.fullmatch(text) or _PATTERN_FIRST.fullmatch(text)
+    if not inputs or _root(inputs["verb"]) + "er" not in roles:
         return False
-    if inputs[4]:
+    if inputs["left"] == inputs["right"]:
+        return False
+    if inputs["pattern"]:
         # Both values must fit the same pattern, including every literal part.
-        pattern = inputs[4].split(".")
-        for value in (inputs[1], inputs[2]):
+        pattern = inputs["pattern"].split(".")
+        for value in (inputs["left"], inputs["right"]):
             parts = value.split(".")
             if len(parts) != len(pattern) or any(
                 p.isdigit() and p != v for p, v in zip(pattern, parts, strict=True)
