@@ -556,6 +556,8 @@ async def _absorb(row: dict[str, Any], run: _LedgerRun | _JobRun) -> dict[str, A
             out = await _saving(
                 row, run, lines, lambda stop: ia.absorb(request, lines.append, stop)
             )
+            if row["apply"]:
+                await ia.give_rows_back(lines.append)
         if appeared := sorted(set(out.orgs) - set(orgs)):
             await store.index_orgs(row["id"], appeared, row["expires_at"])
     except ia.AbsorbRefused as e:
@@ -585,6 +587,8 @@ async def _abandon(
                 lines,
                 lambda _stop: ia.abandon(absorb_id, dry_run=not row["apply"], say=lines.append),
             )
+            if row["apply"]:
+                await ia.give_rows_back(lines.append)
     except ia.AbsorbRefused as e:
         return {"status": "failed", "error": str(e)[:2000], "result": json.dumps(result)}
     return {"status": "done", "orgs": out.orgs, "result": json.dumps(result)}

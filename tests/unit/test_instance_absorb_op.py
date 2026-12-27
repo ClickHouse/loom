@@ -39,6 +39,7 @@ from server.identity.api.models_instance import (
 )
 from server.identity.app import instance_transfers as h
 from server.identity.domain import absorb_source, transfer_jobs
+from server.identity.store import instance_transfers as transfers_store
 from server.identity.store import pg_transfers
 from server.operations.base import Role
 from server.settings import settings
@@ -65,9 +66,19 @@ def _first_checks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def fleet(ledger: _Store) -> _Store:  # noqa: F811 — the fixture imported above
-    """Every replica runs the absorb's columns."""
+def fleet(
+    ledger: _Store,  # noqa: F811 — the fixture imported above
+    monkeypatch: pytest.MonkeyPatch,
+) -> _Store:
+    """Every replica runs the absorb's columns, and a run that applies finds every
+    configured org's directory row in place (`ia.give_rows_back`, which
+    test_a_worker_run_that_applies_gives_rows_back_under_the_lease_once_it_ended runs)."""
+
+    async def give_rows_back(say: Any) -> None:
+        pass
+
     ledger.fleet = h.ABSORB_MIGRATION
+    monkeypatch.setattr(ia, "give_rows_back", give_rows_back)
     return ledger
 
 
@@ -1216,6 +1227,73 @@ async def test_a_pass_cut_off_stops_the_copy_and_waits_for_its_thread() -> None:
     assert ended.is_set()
 
 
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("kind", ["pass", "abandon"])
+async def test_a_worker_run_that_applies_gives_rows_back_under_the_lease_once_it_ended(
+    monkeypatch: pytest.MonkeyPatch, kind: str, apply: bool
+) -> None:
+    """A worker's pass or abandon that applies gives the configured orgs their directory row
+    back once it ended, still holding `ABSORB_LEASE` (`instance_absorb.give_rows_back`), and
+    the transfer's result holds the line that names them. A dry run gives none back."""
+    from server.core import secrets_at_rest
+
+    held: list[bool] = []
+    events: list[tuple[str, bool]] = []
+
+    @contextlib.asynccontextmanager
+    async def alone(ch: Any = None) -> Any:
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    def ran(say: Callable[[str], None]) -> ia.Outcome:
+        events.append(("ran", bool(held)))
+        say("  ran")
+        return ia.Outcome(["acme"])
+
+    async def give_rows_back(say: Callable[[str], None]) -> None:
+        events.append(("given back", bool(held)))
+        say("  gave acme the directory row a start gives a configured org")
+
+    async def index_orgs(*args: Any) -> None:
+        pass
+
+    class Run:
+        async def progress(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
+            pass
+
+    secrets = {"clickhouse": "pw", "postgres": "", "source_root": ""}
+    monkeypatch.setattr(ia, "alone", alone)
+    monkeypatch.setattr(ia, "give_rows_back", give_rows_back)
+    monkeypatch.setattr(ia, "abandon", lambda key, *, dry_run, say: ran(say))
+    monkeypatch.setattr(ia, "absorb", lambda request, say, stop: ran(say))
+    monkeypatch.setattr(instance_jobs, "absorb_egress_refusal", lambda ch, pg: "")
+    monkeypatch.setattr(secrets_at_rest, "unseal", lambda purpose, sealed: json.dumps(secrets))
+    monkeypatch.setattr(transfers_store, "index_orgs", index_orgs)
+    source = {"clickhouse": URL, "postgres": "", "live": False, "abandon": ""}
+    if kind == "abandon":
+        source["abandon"] = "absorb:d:acme"
+    row = {
+        "id": "t",
+        "source": json.dumps(source),
+        "sealed": "sealed",
+        "orgs": ["acme"],
+        "apply": apply,
+        "requested_by": "root",
+        "expires_at": None,
+    }
+    done = await instance_jobs._absorb(row, Run())  # type: ignore[arg-type]
+    assert done["status"] == "done"
+    lines = json.loads(done["result"])["lines"]
+    if apply:
+        assert events == [("ran", True), ("given back", True)]
+        assert lines == ["  ran", "  gave acme the directory row a start gives a configured org"]
+    else:
+        assert (events, lines) == ([("ran", False)], ["  ran"])
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_copy_closes_both_clients_whether_it_copies_or_refuses(
     monkeypatch: pytest.MonkeyPatch, fails: bool
@@ -1644,12 +1722,13 @@ class _Records:
     """This deployment's absorb records, key -> orgs, as the absorb writes, deletes and
     reads them: the orgs each claims (`claims`), which other absorbs read, and those whose
     checks passed (`orgs`); every absorb not landed. `dropped` lists the orgs of each
-    deletion of a start's directory rows."""
+    deletion of a start's directory rows, of which those in `start_rows` held one."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.orgs: dict[str, list[str]] = {}
         self.claims: dict[str, list[str]] = {}
         self.dropped: list[list[str]] = []
+        self.start_rows: set[str] = set()
         monkeypatch.setattr(cc, "drop_started", self.drop_started)
         monkeypatch.setattr(cc, "record_orgs", self.record)
         monkeypatch.setattr(cc, "claim_orgs", self.claim)
@@ -1676,10 +1755,10 @@ class _Records:
         """An absorb whose checks of `orgs` passed: its claim and its record."""
         self.claims[key] = self.orgs[key] = sorted(orgs)
 
-    def drop_started(self, dst: Any, database: str, orgs: list[str]) -> int:
+    def drop_started(self, dst: Any, database: str, orgs: list[str]) -> list[str]:
         assert not set(orgs) & {o for named in self.orgs.values() for o in named}
         self.dropped.append(list(orgs))
-        return 0
+        return sorted(self.start_rows & set(orgs))
 
     def record(self, dst: Any, database: str, key: str, orgs: Any) -> None:
         self.orgs[key] = sorted(set(orgs))
@@ -1953,6 +2032,13 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
     monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
     monkeypatch.setattr(_ch, "run_control_connected", connected)
     seen: list[tuple[bool, bool, bool]] = []
+    given_back: list[tuple[bool, int]] = []
+
+    async def give_rows_back(say: Any) -> None:
+        assert say is print
+        given_back.append((bool(held), len(seen)))
+
+    monkeypatch.setattr(ia, "give_rows_back", give_rows_back)
 
     def work(stop: Any) -> str:
         seen.append((bool(held), threading.current_thread() is threading.main_thread(), stop()))
@@ -1971,6 +2057,8 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
         with pytest.raises(ia.AbsorbRefused, match=f"^{re.escape(refusals[fails])}$"):
             ia._run_alone(work, why="copies")
     assert seen == ([] if fails in ("busy", "unavailable") else [(True, False, False)])
+    # Once the work ended, still under the lease: the configured orgs' rows come back.
+    assert given_back == ([] if fails in ("busy", "unavailable") else [(True, 1)])
     assert held == []
 
 
@@ -2017,6 +2105,7 @@ def test_a_pass_whose_step_is_cancelled_holds_the_lease_until_its_thread_ends(
     monkeypatch.setattr(
         _ch, "run_control_connected", lambda go, *, org_free: asyncio.run(shut_down(go))
     )
+    monkeypatch.setattr(ia, "give_rows_back", lambda say: pytest.fail("rows given back"))
     ia._run_alone(work, why="copies")
     assert ended_holding == [True]
     assert held == []
@@ -2093,18 +2182,24 @@ def test_a_pass_deletes_a_starts_rows_of_its_new_orgs_under_clickhouse_alone(
 ) -> None:
     """A start writes an org a directory row under the ClickHouse authority alone
     (`local_orgs.configure`): a pass under the Postgres authority deletes none, and reads
-    nothing for it."""
+    nothing for it. The pass names the orgs whose row it deleted."""
     own = "absorb:d:*"
     records = _Records(monkeypatch)
+    records.start_rows = {"acme"}
     monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {})
     monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, but_started=False: {})
     side = _HeldSide(set()) if postgres else None
-    landing = ia._Landing(  # type: ignore[arg-type]
-        _checked(side, held=("acme",)), ["acme"], own, None, None
+    checked = _checked(side, held=("acme", "globex"))
+    landing = ia._Landing(checked, ["acme", "globex"], own, None, None)  # type: ignore[arg-type]
+    lines: list[str] = []
+    landing._track_orgs({}, False, lines.append)
+    assert records.orgs == {own: ["acme", "globex"]}
+    assert records.dropped == ([] if postgres else [["acme", "globex"]])
+    said = (
+        "  deleted the directory row a start gave acme here: org.update and org.admin.add "
+        "refuse them until the absorb lands them or lets them go"
     )
-    landing._track_orgs({}, False, lambda line: None)
-    assert records.orgs == {own: ["acme"]}
-    assert records.dropped == ([] if postgres else [["acme"]])
+    assert lines == ([] if postgres else [said])
 
 
 @pytest.mark.parametrize("resuming", [False, True])

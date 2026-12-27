@@ -78,9 +78,9 @@ IDENTITY_LAST: tuple[str, ...] = (
 # The `org_directory` row a start gives each org its configuration names
 # (`local_orgs.configure`): version 1, origin `config`, with no owner claim. It shows no use
 # of the org, so the checks that an org is new here leave it out (`held_orgs`, `held_rows`),
-# as the fence does on the source (`started`). Once an absorb's claim names the org and its
-# checks passed, the pass deletes it (`drop_started`): until the absorb lands, the org has
-# no row here, so the writes that read one refuse it, as before a start wrote it. Every
+# as the fence does on the source (`is_start_row`). Once an absorb's claim names the org and
+# its checks passed, the pass deletes it (`drop_started`): until the absorb lands, the org
+# has no row here, so the writes that read one refuse it, as before a start wrote it. Every
 # other row of the org here is then the absorb's copy. The start's audit row is the
 # deployment's (org '-'), which no absorb reads.
 STARTED = "origin = 'config' AND version = 1"
@@ -238,7 +238,7 @@ FRESH_READS: Mapping[str, Any] = {
 }
 
 
-def started(row: Mapping[str, Any]) -> bool:
+def is_start_row(row: Mapping[str, Any]) -> bool:
     """Whether a directory row, read whole, is the one a start writes (`STARTED`)."""
     return (row["origin"], row["version"]) == ("config", 1)
 
@@ -980,20 +980,26 @@ def copied_objects(dst: Any, database: str, orgs: Sequence[str], root: str) -> l
     return sorted(out)
 
 
-def drop_started(dst: Any, database: str, orgs: Sequence[str]) -> int:
+def drop_started(dst: Any, database: str, orgs: Sequence[str]) -> list[str]:
     """Delete the directory rows a start wrote here of `orgs` (`STARTED`), once an absorb's
-    claim names them and their checks passed, and say how many: the org has no row here
-    until the absorb lands, or, should it no longer bring the org, until a server's next
-    start writes it again. Read first, so a pass with none to delete runs no mutation."""
+    claim names them and their checks passed; the orgs it deleted one of, in name order.
+    The org has no row here until the absorb lands it, or lets it go and the pass or abandon
+    that did so ends, which gives a configured org its row back
+    (`instance_absorb.give_rows_back`). Read first, so a pass with none to delete runs no
+    mutation."""
     where, params = _where(orgs, None, (STARTED, {}))
-    held = dst.query(
-        f"SELECT count() FROM {move_ch.quoted(database)}.org_directory WHERE {where}",
-        parameters=params,
-        settings=dict(FRESH_READS),
-    ).result_rows[0][0]
+    held = [
+        str(org)
+        for (org,) in dst.query(
+            f"SELECT DISTINCT org FROM {move_ch.quoted(database)}.org_directory "
+            f"WHERE {where} ORDER BY org",
+            parameters=params,
+            settings=dict(FRESH_READS),
+        ).result_rows
+    ]
     if held:
-        _delete_orgs(dst, database, "org_directory", orgs, None, (STARTED, {}))
-    return int(held)
+        _delete_orgs(dst, database, "org_directory", held, None, (STARTED, {}))
+    return held
 
 
 def drop_orgs(dst: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:

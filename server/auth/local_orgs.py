@@ -8,12 +8,13 @@ gate and worker pass (`org_registry.gates_locally`). A deleted org's row stays, 
 tombstone, so its name is never used again.
 
 With auth on, each process gives every org its configuration names a row with no owner claim
-when it starts (`configure`), and the host's `loom org admin add` gives one to an org in use
-that has none (`register`); a platform admin's org.update or that command's --claim issues
-its claim. A platform admin's org.create of another org already in use (it holds a tenant
-row) registers it with an owner claim; a sign-up refuses such a name. Each write reads the
-org's row and writes its next version under the org's lease, one writer at a time across
-replicas, so two redeems never both spend one claim.
+when it starts (`configure`), as an absorb's pass or abandon does once it ends, and the
+host's `loom org admin add` gives one to an org in use that has none (`register`); a
+platform admin's org.update or that command's --claim issues its claim. A platform admin's
+org.create of another org already in use (it holds a tenant row) registers it with an owner
+claim; a sign-up refuses such a name. Each write reads the org's row and writes its next
+version under the org's lease, one writer at a time across replicas, so two redeems never
+both spend one claim.
 """
 
 from __future__ import annotations
@@ -214,16 +215,14 @@ async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
 
 
 async def _write(
-    row: dict[str, Any], actor: str, action: str, *, started: bool = False, **detail: Any
+    row: dict[str, Any], actor: str, action: str, *, audit_org: str | None = None, **detail: Any
 ) -> dict[str, Any]:
-    """Write `row`, and its audit row in the org. A start's (`started`) audit row is the
-    deployment's, org '-' with the org in its subject, as the org deletion's last one is:
-    the configuration made the row, and no absorb copies or deletes the audit row
-    (`consolidate_ch.STARTED`)."""
+    """Write `row`, and its audit row in the org, or in `audit_org` with the org in its
+    subject."""
     await get_client().insert(TABLE, [{c: row[c] for c in COLUMNS}])
     org = row["org"]
-    if started:
-        org, detail = "-", {"org": org, **detail}
+    if audit_org is not None:
+        org, detail = audit_org, {"org": org, **detail}
     await audit.emit(f"org.{action}", org=org, namespace="-", actor=actor, subject=detail)
     return answer(row)
 
@@ -320,16 +319,16 @@ def _first_row(
 
 
 async def _give_row(
-    org: str, origin: org_names.OrgOrigin, actor: str, *, started: bool = False
+    org: str, origin: org_names.OrgOrigin, actor: str, *, audit_org: str | None = None
 ) -> bool:
     """Write `org` a row with no owner claim unless it has one, under the org's lease, so
-    concurrent calls write one; `started` for a start's (`_write`). Whether this call wrote
+    concurrent calls write one, and its audit row as `_write` does. Whether this call wrote
     it."""
     async with _changing(org) as row:
         if row is not None:
             return False
         new = _first_row(org, org_names.display_for(org), origin)
-        await _write(new, actor, "create", started=started, origin=origin)
+        await _write(new, actor, "create", audit_org=audit_org, origin=origin)
     return True
 
 
@@ -338,14 +337,16 @@ async def configure(orgs: Iterable[str]) -> list[str]:
     none: origin `config`, active, with no owner claim, so no redeem matches it before a
     claim is issued. An existing row is kept, and an org an absorb begun here and not landed
     brings gets none: the absorb deleted the start's row once it claimed the org, so that
-    nothing here changes the org before its own row lands. The orgs written, in name
-    order."""
+    nothing here changes the org before its own row lands. The audit row is the
+    deployment's, org '-' with the org in its subject, as the org deletion's last one is:
+    the configuration made the row, and no absorb copies or deletes it
+    (`consolidate_ch.STARTED`). The orgs written, in name order."""
     # A read first: once the row exists, a start takes no lease for it and reads no absorb.
     missing = [o for o in sorted(set(orgs) - cell.ORG_FREE) if await _read(o) is None]
     absorbed = await absorbs_here.unlanded(get_client(), missing)
     written = []
     for org in missing:
-        if org not in absorbed and await _give_row(org, "config", "-", started=True):
+        if org not in absorbed and await _give_row(org, "config", "-", audit_org="-"):
             written.append(org)
     return written
 

@@ -147,6 +147,51 @@ async def test_a_start_gives_no_row_to_a_configured_org_an_absorb_not_landed_bri
     assert await local_orgs.configure({"acme", "beta"}) == ["acme"]
 
 
+async def test_an_absorb_run_gives_a_configured_org_left_with_no_row_the_starts_row(
+    tables: _Tables, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass deletes the start's row of each org it claims (`consolidate_ch.drop_started`).
+    Once a pass or an abandon ends, each configured org, the orgs of the operator's entries
+    included, that has no row and that no absorb begun here brings gets the row a start
+    writes, and the run names them (`instance_absorb.give_rows_back`). A failed write leaves
+    the run done and says what writes the rows; where the process does not gate orgs on its
+    own directory it reads nothing."""
+    from server.cli import instance_absorb as ia
+    from server.core.errors import OverloadedError
+
+    monkeypatch.setattr(cell, "_operator_orgs", None)  # the run hands in its reader
+    monkeypatch.setattr(boot, "operator_orgs", lambda: {"code-org"})
+    for name in ("oidc_jit_org", "code_org"):
+        monkeypatch.setattr(settings, name, "")
+    monkeypatch.setattr(settings, "self_signup_org", "dev")
+    await local_orgs.configure({"dev"})
+    tables.absorbing["absorb:d2:code-org"] = ["code-org"]
+    lines: list[str] = []
+    await ia.give_rows_back(lines.append)
+    assert lines == [] and [r["org"] for r in tables.inserts[local_orgs.TABLE]] == ["dev"]
+    del tables.absorbing["absorb:d2:code-org"]  # abandoned, or the source let it go
+    await ia.give_rows_back(lines.append)
+    assert lines == ["  gave code-org the directory row a start gives a configured org"]
+    row = await local_orgs.get("code-org")
+    assert (row["origin"], row["version"], row["owner_claim_sha256"]) == ("config", 1, None)
+    assert tables.audited[-1][1]["org"] == "-"  # the deployment's, as a start's
+
+    async def busy(orgs: Any) -> list[str]:
+        raise OverloadedError("another change of org 'x' is running; retry", retry_after_s=1)
+
+    monkeypatch.setattr(local_orgs, "configure", busy)
+    await ia.give_rows_back(lines.append)
+    assert lines[-1] == (
+        "  the directory rows of configured orgs that have none were not written (OVERLOADED: "
+        "another change of org 'x' is running; retry): a server's next start or "
+        "`loom org admin add` writes them"
+    )
+    monkeypatch.setattr(local_orgs, "configure", lambda orgs: pytest.fail("configured"))
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: False)
+    await ia.give_rows_back(lines.append)
+    assert len(lines) == 2
+
+
 async def test_org_create_of_a_configured_org_names_the_reissue_and_the_reissue_serves_it(
     tables: _Tables,
 ) -> None:

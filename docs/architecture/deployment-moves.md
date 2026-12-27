@@ -325,19 +325,22 @@ instead of replacing:
   here for it), as the Postgres side refuses its rows (`consolidate_pg.held`), but for the
   directory row a start gives each org its configuration names, at version 1 with no claim
   (`consolidate_ch.STARTED`), which shows no use of the org. Once the claim names the org
-  and its checks passed, the pass deletes that row (`consolidate_ch.drop_started`), so until
-  the absorb lands the org has no directory row here and the writes that read one refuse it,
-  as before the start wrote it: `org.update`, `org.admin.add`, a claim's redeem and the
-  host's `loom org admin add`, and no start writes it again. An org whose source holds no
-  directory row of it, as on a deployment with auth off, lands with none, as an org the
-  absorb no longer brings is left with none: a server's next start writes a configured one
-  its row, and the host's command any one in use. The start's audit row is the deployment's
-  (org `-`), so no absorb copies or deletes it. A later pass refuses the same of each org
-  new to the absorb's record, one the source took on since, before the claim names it, and
-  one another absorb of the source began here (`_refuse_beside_named`): each pass deletes
-  the orgs' rows in the units it copies as its own (`instance_absorb._preflight`). Every
-  pass also refuses an org new to its record that an absorb from another deployment claims
-  here and has not landed (`_refuse_begun_elsewhere`): that absorb claims an org before its
+  and its checks passed, the pass deletes that row (`consolidate_ch.drop_started`), so
+  until the absorb lands the org has no directory row here and the writes that read one
+  refuse it, as before the start wrote it: `org.update`, `org.admin.add`, a claim's redeem
+  and the host's `loom org admin add`, and no start writes it again; the pass says so. Once
+  a pass or an abandon ends, still holding the absorb's lease, each configured org with no
+  row that no absorb begun here brings gets the start's row back
+  (`instance_absorb.give_rows_back`), and the run names them: an org the absorb no longer
+  brings, every org of an abandoned absorb, and an org that landed from a source that held
+  no directory row of it, as on a deployment with auth off. The host's command gives an org
+  in use that is not configured its row. The start's audit row is the deployment's (org
+  `-`), so no absorb copies or deletes it. A later pass refuses the same of each org new to
+  the absorb's record, one the source took on since, before the claim names it, and one
+  another absorb of the source began here (`_refuse_beside_named`): each pass deletes the
+  orgs' rows in the units it copies as its own (`instance_absorb._preflight`). Every pass
+  also refuses an org new to its record that an absorb from another deployment claims here
+  and has not landed (`_refuse_begun_elsewhere`): that absorb claims an org before its
   first rows land, and until it lands each of its passes deletes the org's rows here, those
   of an org of the same name another absorb landed meanwhile included. Once it landed, the
   org's rows are held here, refused as above. The refusal names that absorb's source. Under
@@ -536,7 +539,8 @@ instead of replacing:
   and its row takes state `copied`, which no boot reads. An org of the source suspended
   there counts as given away only when this deployment holds it; one suspended for another
   reason keeps the source serving its rows, and so does an active org of its directory
-  with no namespace yet. Either is written after this deployment's record, so a run that
+  with no namespace yet, unless its only row is a start's (`consolidate_ch.is_start_row`),
+  which shows no use of it. Either is written after this deployment's record, so a run that
   stopped between the two finishes the fence on its rerun. A rerun of an absorb that
   recorded the source `copied` judges the absorbed orgs too, so one reactivated there
   (once this deployment let it go, one deployment serving each org) keeps it serving, and

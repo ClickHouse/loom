@@ -177,10 +177,10 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
     assert [(r["kind"], r["jti"]) for r in listed] == [("revocation", end_user)]
 
 
-def _host(*argv: str) -> subprocess.CompletedProcess[str]:
+def _host(*argv: str, **more: str) -> subprocess.CompletedProcess[str]:
     """A `loom` command as the installer runs it on the host: on the suite's ClickHouse and
-    signing key, with no router under the ClickHouse authority."""
-    env = {**os.environ, "LOOM_CELL": "", "LOOM_STORAGE_AUTHORITY": "clickhouse"}
+    signing key, with no router under the ClickHouse authority, and `more` set."""
+    env = {**os.environ, "LOOM_CELL": "", "LOOM_STORAGE_AUTHORITY": "clickhouse", **more}
     return subprocess.run(
         [sys.executable, "-m", "server.cli", *argv],
         env=env,
@@ -358,24 +358,34 @@ async def test_an_absorb_counts_an_org_that_holds_only_its_start_row_as_new_here
 
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
 async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_changes_it(
-    ch: Any, ch_client: Any
+    ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The pass deletes the start's directory row once its claim names the org and its
     checks passed (`consolidate_ch.drop_started`). Until the absorb lands, the host's
     command in both forms, org.update, org.admin.add, a reissue and a start find no row and
     refuse or write nothing, so the landing replaces nothing done here meanwhile. The
-    start's audit row, the deployment's, stays."""
+    start's audit row, the deployment's, stays. Once the absorb no longer claims the org,
+    the run that let it go gives it the start's row back
+    (`instance_absorb.give_rows_back`)."""
+    from server import boot
     from server.cli import consolidate_ch as cc
     from server.cli import instance_absorb as ia
+    from server.core import cell
 
     org = unique_org("claimed")
     key = f"absorb:d2:{org}"
+    # The org is the one this deployment's configuration names.
+    for name in ("oidc_jit_org", "code_org"):
+        monkeypatch.setattr(settings, name, "")
+    monkeypatch.setattr(settings, "self_signup_org", org)
+    monkeypatch.setattr(boot, "operator_orgs", set)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     await local_orgs.configure({org})
     ia._target_checks(ch_client, "loom", None, [org])
     cc.claim_orgs(ch_client, "loom", key, [org])
     try:
-        assert cc.drop_started(ch_client, "loom", [org]) == 1
-        assert cc.drop_started(ch_client, "loom", [org]) == 0
+        assert cc.drop_started(ch_client, "loom", [org]) == [org]
+        assert cc.drop_started(ch_client, "loom", [org]) == []
         # An account a sign-up wrote meanwhile, so `--subject` reaches the org's row.
         await self_signup.provision_account(
             org=org, namespace="ann", subject="ann", contact_email="ann@example.test"
@@ -393,7 +403,9 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
         with acting_as(ADMIN), pytest.raises(NotFoundError):
             await org_admin_changes.handle_add(OrgAdminChangeInput(org=org, subject="ann"))
         assert await local_orgs.configure({org}) == []
-        assert not await local_orgs.recorded(org)
+        lines: list[str] = []
+        await ia.give_rows_back(lines.append)
+        assert lines == [] and not await local_orgs.recorded(org)
         assert not await org_admins.is_admin(org, "ann")
     finally:
         cc.forget_claim(ch_client, "loom", key)
@@ -404,8 +416,38 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
         params={"org": org},
     )
     assert [(str(r["actor"]), str(r["origin"])) for r in started] == [("-", "config")]
-    # Once the absorb no longer claims it, the next start writes the row again.
-    assert await local_orgs.configure({org}) == [org]
+    await ia.give_rows_back(lines.append)
+    assert lines == [f"  gave {org} the directory row a start gives a configured org"]
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert (got.origin, got.version, got.owner_claim_version) == ("config", 1, 0)
+
+
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+async def test_the_hosts_abandon_gives_a_configured_org_its_starts_row_back(
+    ch_client: Any,
+) -> None:
+    """An absorb whose pass deleted a configured org's start row (`drop_started`) is
+    abandoned on the host: once the abandon ends, still under the absorb's lease, the org
+    has the start's row again, so org.update and org.admin.add serve it, and the command
+    names it."""
+    from server.cli import consolidate_ch as cc
+
+    org = unique_org("abandoned")
+    key = f"absorb:d2:{org}"
+    await local_orgs.configure({org})
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        assert cc.drop_started(ch_client, "loom", [org]) == [org]
+        configured = {"LOOM_SELF_SIGNUP_ORG": org, "LOOM_CODE_ORG": "", "LOOM_OIDC_JIT_ORG": ""}
+        done = _host("instance", "absorb", "--abandon", key, "--apply", **configured)
+        assert done.returncode == 0, done.stderr
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    assert f"gave {org} the directory row a start gives a configured org" in done.stdout
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert (got.origin, got.version, got.owner_claim_version) == ("config", 1, 0)
 
 
 async def test_a_bots_revocations_follow_the_org_of_its_registry_row() -> None:
