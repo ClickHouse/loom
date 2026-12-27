@@ -22984,7 +22984,7 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` check N's side; the mixed-version gate does
      not check this rule.
 
-938. **Citation credits** (`loom.citation_credits`, migration `469_citation_credits.sql`):
+940. **Citation credits** (`loom.citation_credits`, migration `470_citation_credits.sql`):
      N-1's erasure saga has no step for the table, and neither its census nor its
      `loom erasure-re-verify` counts it. So while any live replica's schema version is
      below 464, or no heartbeat has been read, N queues no credit: the citing call answers

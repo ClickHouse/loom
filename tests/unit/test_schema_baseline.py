@@ -579,7 +579,7 @@ def test_the_journal_files() -> None:
         "467_collection_per_item_limits.sql",
         "468_question_readers.sql",
         "469_memory_ivf.sql",
-        "469_citation_credits.sql",
+        "470_citation_credits.sql",
     ]
 
 
