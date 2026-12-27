@@ -23713,15 +23713,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      dashboard and `loom audit document` word a move whose `to_namespace` is blank "Moved
      to another namespace"; a dashboard bundle or an SDK a release behind words it with
      the namespace the documents were in. Both builds store the same rows of the two
-     events, so a rollback leaves nothing behind
+     events, so a rollback leaves nothing of them behind
      ([reading the trail](../features/observability/audit.md#reading-the-trail)). The
      `namespace.restricted_access` row a read of a restricted namespace leaves differs:
      N's snapshot writes it with the transport `op` for a namespace its audit tail or a
      memory row's lineage names, where N-1's writes `copy_lineage`, and N's three readers
      write one for a restricted namespace a row of either event names, where N-1 writes
-     none. No reader of either build reads the transport.
-     `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
-     check this rule.
+     none. Those rows stay after a rollback, and no reader of either build reads the
+     transport. `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

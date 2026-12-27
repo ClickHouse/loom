@@ -531,8 +531,8 @@ describe("NamespaceSettingsDialog document vector search", () => {
   });
 
   // Fails when the copy line computes a figure of its own instead of printing the
-  // status's, or when a copy that fills is read once and never again.
-  it("a filling copy shows the status's progress figure and is read again until ready", async () => {
+  // status's, or when a backfilling copy is read once and never again.
+  it("a backfilling copy shows the status's progress figure and is read again until ready", async () => {
     vi.useFakeTimers();
     const filling = {
       state: "backfilling" as const,
