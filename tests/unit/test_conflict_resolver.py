@@ -2787,6 +2787,14 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "For billing, the retry delay is 1ms in production instead of 4ms in staging.",
             "For billing, the retry delay is 2ms in production instead of 4ms in staging.",
         ),
+        (
+            "The retry delay is 1ms in production for billing, down from 2ms in production for shipping.",
+            "The retry delay is 4ms in production for billing, down from 2ms in production for shipping.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing, down from 2ms for billing in staging.",
+            "The retry delay is 4ms in production for billing, down from 2ms for billing in staging.",
+        ),
     ],
 )
 async def test_a_change_naming_two_targets_needs_a_person(
@@ -2908,6 +2916,22 @@ async def test_a_limit_after_another_change_keeps_its_summary(
         (
             "For billing, the retry delay is {n}ms {site}.",
             "For billing, the retry delay is 1ms {site} instead of 2ms {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site}, down from 2ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site} instead of 2ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site} for billing, down from 2ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "For billing {site}, the retry delay is 1ms. It was 2ms {site} for billing.",
         ),
         (
             "For billing, the retry delay is {n}ms {site}.",

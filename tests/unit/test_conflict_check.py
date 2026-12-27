@@ -1167,6 +1167,22 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
     assert not result.duplicate_of_id
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("amount", [1, 2, 4])
+@pytest.mark.parametrize("where", ["in production for billing", "for billing in production"])
+async def test_a_repeated_location_can_name_the_service_on_the_earlier_amount(
+    env: NS, reverse: bool, amount: int, where: str
+) -> None:
+    note = f"The retry delay is {amount}ms in production for billing."
+    change = f"The retry delay is 1ms in production, down from 2ms {where}."
+    old, new = (change, note) if reverse else (note, change)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.10)]
+    result = await _check(
+        json.dumps(new), memory_key="records/next", resolved_duplicate_threshold=0.85
+    )
+    assert result.verdict == ("duplicate" if amount == 1 else "conflict")
+
+
 @pytest.mark.parametrize("distance", [0.01, 0.08])
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize(

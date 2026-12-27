@@ -780,11 +780,16 @@ def _one_service(text: str) -> str:
 
 
 def _without_repeated_site(text: str) -> str:
-    """In “1ms in production instead of 4ms in production” the
-    second location repeats the first. Keep it if either site is unclear."""
-    if not _CHANGE_WORD.search(text) or not (site := _TRAILING_SITE.search(text.rstrip(".!?"))):
+    """In “1ms in production instead of 4ms in production for billing”
+    the site repeats but the service can occur just once."""
+    if not _CHANGE_WORD.search(text) or not (site := _SITE_WITH_SERVICE.search(text.rstrip(".!?"))):
         return text
     body = text[: site.start()]
+    service = site["scope"]
+    if not service and (before := _FOR_TARGET.search(body)):
+        # “4ms for billing in production” puts the service first.
+        service = before["scope"]
+        body = body[: before.start()]
     tail = _HISTORY_END.search(body)
     if not tail or not _MEASURED_VALUE.fullmatch(tail["previous"]):
         return text
@@ -792,14 +797,18 @@ def _without_repeated_site(text: str) -> str:
     location = _service_name(site["site"])
     if _FOR_WORD.search(claim):
         _, scope = _inline_target(claim)
+        if service:
+            return body if scope == _target_at(service, site["site"]) else text
         if scope.endswith(" " + location):
             return body
     place = _reading_site(claim)
     if not place and (current := _SITE_WITH_SERVICE.search(claim)):
         place = current["site"]
-    if _service_name(place) == location:
-        return body
-    return text
+    if _service_name(place) != location:
+        return text
+    if service:
+        return claim + " for " + service + body[tail.start() :]
+    return body
 
 
 def _history_target(text: str) -> tuple[str, str]:
@@ -1388,7 +1397,7 @@ def _inline_target(text: str) -> tuple[str, str]:
     elif not _VALUE_RE.match(stated):
         return text, ""
     elif site := _TRAILING_SITE.search(stated):
-        scope += site["site"]
+        scope = _target_at(scope, site["site"])
         body = body.removesuffix(site["site"])
     # “Delay in production for billing is 1ms” names the same target as
     # “delay for billing is 1ms in production”.
