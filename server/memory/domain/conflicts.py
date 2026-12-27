@@ -395,11 +395,9 @@ def _ambiguous_change(text: str) -> bool:
     """A reversed, denied or multi-service change does not establish one new value."""
     if multiple_targets(text):
         return True
-    if applies := _APPLIES.search(text):
-        text = text[: applies.start()]
-    text = _one_service(text)
-    claim, _ = _history_target(text)
-    change = _CHANGE_FROM.search(text) or _WAS_NOW.search(text) or _HISTORY_END.search(claim)
+    head = _one_service(_change_statement(text))
+    claim, _ = _history_target(head)
+    change = _CHANGE_FROM.search(head) or _WAS_NOW.search(head) or _HISTORY_END.search(claim)
     return bool(change and (_REVERSAL.search(text) or "not" in negations(text)))
 
 
@@ -593,15 +591,31 @@ def _trailing_target(text: str) -> tuple[str, str]:
     return text, ""
 
 
+def _change_statement(text: str) -> str:
+    """Keep any preface and the whole change. “It is now off” and
+    “It was on” can finish it in a second sentence."""
+    start = 0
+    previous = ""
+    for end in re.finditer(r"(?<=[.!?])\s+", text):
+        sentence = text[start : end.start()]
+        if _FOR_WORD.search(sentence):
+            sentence = _VALUE_SERVICE.sub(r"\g<value>", sentence)
+        # Look through a service only to find the boundary. Keep the
+        # original wording for the checks of the subject and the unit.
+        pair = previous + sentence
+        if _CHANGE_FROM.search(sentence) or _WAS_NOW.search(pair) or _HISTORY_END.search(pair):
+            return text[: end.start()]
+        previous = sentence + end[0]
+        start = end.end()
+    return text
+
+
 def _stated_values(text: str) -> tuple[str, list[str]]:
     """The current claim and the values explicitly named as earlier ones."""
-    # Read the history up to the end of its sentence. Keep the following
-    # service on the claim when comparing it with another current value.
     original = text
-    suffix = ""
-    if applies := _APPLIES.search(text):
-        suffix = text[applies.start() - 1 :]
-        text = text[: applies.start()]
+    text = _change_statement(text)
+    suffix = original[len(text) - 1 :] if text != original else ""
+    applies = _APPLIES.match(original, len(text))
     text, target = _history_target(_one_service(text))
     previous: list[str] = []
     date = ""
@@ -854,7 +868,9 @@ def _locations(text: str) -> dict[str, set[Decimal]]:
 _CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
 
 
-_FOR_SERVICE = r"\s+for\s+(?P<scope>[^\W\d_][\w-]*(?:\s+(?!(?:to|is|are|for)\b)[\w-]+){0,7})"
+_FOR_SERVICE = (
+    r"\s+for\s+(?P<scope>[^\W\d_][\w-]*(?:\s+(?!(?:to|is|are|for|instead\s+of)\b)[\w-]+){0,7})"
+)
 _FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
 _FOR_WORD = re.compile(r"\bfor\b", re.I)
 _VALUE_SERVICE = re.compile(
@@ -899,8 +915,24 @@ def _without_shared_target(a: str, b: str) -> tuple[str, str]:
     return (left, right) if old and old == new else (a, b)
 
 
+def _shared_intro(first: str, *others: str) -> int:
+    """Skip identical sentences before the claim. An “applies to” clause
+    belongs to the preceding sentence even when the quantities agree."""
+    start = 0
+    for gap in re.finditer(r"(?<=[.!?])\s+", first):
+        intro = first[start : gap.end()]
+        if not all(text.startswith(intro, start) for text in others):
+            break
+        if any(_APPLIES.match(text, gap.start()) for text in (first, *others)):
+            break
+        start = gap.end()
+    return start
+
+
 def different_targets(a: str, b: str) -> bool:
     """A service can qualify the amount inline or in a sentence of its own."""
+    if start := _shared_intro(a, b):
+        a, b = a[start:], b[start:]
     left, old = _split_target(a)
     right, new = _split_target(b)
     if old and new and old != new:
@@ -999,12 +1031,28 @@ def _same_schedule(a: str, b: str) -> bool:
     )
 
 
+def _first_with_history(text: str) -> str:
+    """An immediately following sentence can finish this change. A change
+    to another subject later in the note cannot supply the old value."""
+    first = first_statement(text)
+    if first == text:
+        return text
+    pair = first + first_statement(text[len(first) :])
+    probe = _VALUE_SERVICE.sub(r"\g<value>", pair)
+    match = _WAS_NOW.search(probe) or _HISTORY_END.search(probe)
+    boundary = len(first_statement(probe))
+    return pair if match and match.start() < boundary < match.end() else first
+
+
 def explicit_replacement(
     a: str, b: str, left: str, right: str, *, old_key: str, new_key: str
 ) -> bool:
     """A shared attribute can be short when the change itself names the prior value."""
     from server.memory.domain.triples_follow_rows import object_substitution
 
+    start = _shared_intro(a, b, left, right)
+    if start:
+        a, b, left, right = a[start:], b[start:], left[start:], right[start:]
     if different_targets(a, b):
         return False
     a, b = _without_shared_target(a, b)
@@ -1013,9 +1061,9 @@ def explicit_replacement(
     # another subject says nothing about which value this change replaced.
     # Preserve a second sentence when it supplies the history ("It was 12").
     if a != first_statement(a):
-        a, left = first_statement(a), first_statement(left)
+        a, left = first_statement(a), _first_with_history(left)
     if b != first_statement(b):
-        b, right = first_statement(b), first_statement(right)
+        b, right = first_statement(b), _first_with_history(right)
     return (
         (quotes_old_value(left, a, b) or quotes_old_value(right, b, a))
         and (
@@ -1037,15 +1085,22 @@ def values_differ(a: str, b: str) -> bool:
 
 def _rate_unit_changed(text: str) -> bool:
     """A change of denominator can include every word of the earlier rate."""
-    change = _CHANGE_FROM.search(text)
-    if not change or not _MEASURED_VALUE.fullmatch(change["old"]):
+    if not re.search(DENOMINATOR, text, re.I):
         return False
-    current = _MEASURED_VALUE.match(text, change.end())
-    return bool(
-        current
-        and re.search(DENOMINATOR, change["old"], re.I)
-        and _unit(change["old"]) != _unit(current[0])
-    )
+    # Only compare units here. A service after either amount is not part
+    # of the unit, even when the two rates are not interchangeable.
+    body = _VALUE_SERVICE.sub(r"\g<value>", _change_statement(text))
+    if change := _CHANGE_FROM.search(body) or _WAS_NOW.search(body):
+        old = change["old"]
+        current = _MEASURED_VALUE.match(body, change.end())
+        if not current or not _MEASURED_VALUE.fullmatch(old):
+            return False
+        return _unit(old) != _unit(current[0])
+    tail = _HISTORY_END.search(body)
+    if tail and _MEASURED_VALUE.fullmatch(tail["previous"]):
+        measure = _MEASURE.search(body[: tail.start()])
+        return bool(measure and _unit(measure["value"]) != _unit(tail["previous"]))
+    return False
 
 
 def same_content_words(a: str, b: str) -> bool:
@@ -1324,9 +1379,8 @@ _NAMED_VALUE = re.compile(r"\b(?:is|are)\s+(?:(?:now|currently)\s+)?", re.I)
 
 def _with_target(text: str) -> str:
     """Put the service on the claim and keep any sentences that follow it."""
-    first = first_statement(text)
-    if applies := _APPLIES.match(text, len(first)):
-        return first.rstrip(".!?") + " for " + applies["scope"]
+    if applies := _APPLIES.search(text):
+        return text[: applies.start()].rstrip(".!?") + " for " + applies["scope"]
     return text
 
 

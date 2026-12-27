@@ -881,6 +881,51 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The retry limit is 40 attempts per batch for billing.",
             "The retry limit changed from 12 attempts per batch to 40 attempts per batch. This applies to Billing.",
         ),
+        (
+            "The retry policy is off for billing. Contact Pat.",
+            "The retry policy was on for billing, now off. Contact Pat.",
+        ),
+        (
+            "The retry policy is off for billing. Contact Pat.",
+            "The retry policy was on for Billing. It is now off for billing. Contact Pat.",
+        ),
+        (
+            "The retry policy is off for billing. Contact Pat.",
+            "The retry policy is off for Billing. It was on for billing. Contact Pat.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing. Contact Pat.",
+            "The retry limit changed from 12 attempts per batch for billing to 40 attempts per batch. Contact Pat.",
+        ),
+        (
+            "The retry policy is off for billing. Contact Pat.",
+            "The retry policy was on, now off for billing. Contact Pat.",
+        ),
+        (
+            "Contact Pat. The retry limit is 40 attempts per day.",
+            "Contact Pat. The retry limit changed from 12 attempts per day to 40 attempts per day.",
+        ),
+        (
+            "Contact Pat. The retry policy is off.",
+            "Contact Pat. The retry policy was on. It is now off.",
+        ),
+        (
+            "Contact Pat. The retry limit is 40.",
+            "Contact Pat. The retry limit is 40. It was 12.",
+        ),
+        (
+            "Test plan. Ask first. The retry policy is off for billing. Contact Pat.",
+            "Test plan. Ask first. The retry policy was on for billing, now off. Contact Pat.",
+        ),
+        (
+            "Read the note. The retry limit is 40 attempts per batch for billing. Contact Pat.",
+            "Read the note. The retry limit changed from 12 attempts per batch to 40 attempts per batch."
+            " This applies to Billing. Contact Pat.",
+        ),
+        (
+            "The retry policy is off for billing. Contact Pat.",
+            "The retry policy is off for billing instead of on. Contact Pat.",
+        ),
         ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
         (
             "The altitude rose from 1200 ft to 1700 ft.",
@@ -968,6 +1013,22 @@ async def test_only_the_restatement_leaves_the_disputed_pairs(
             "The retry limit changed from 12 events per 1000 calls to 40 events per 1000 clients.",
         ),
         (
+            "The retry limit is 12 attempts per day for billing.",
+            "The retry limit changed from 12 attempts per day for Billing to 40 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 12 events per 1000 calls for billing.",
+            "The retry limit changed from 12 events per 1000 calls for billing to 40 events per 100 calls.",
+        ),
+        (
+            "The retry limit is 12 attempts per day for billing.",
+            "The retry limit was 12 attempts per day for billing, now 40 attempts per batch.",
+        ),
+        (
+            "The retry limit is 12 events per 1000 calls for billing.",
+            "The retry limit is 40 events per 100 calls for billing. It was 12 events per 1000 calls.",
+        ),
+        (
             "The retry limit is 12 attempts per day.",
             "The retry limit changed from 12 attempts per day to 40 attempts per batch.",
         ),
@@ -983,6 +1044,23 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
     )
     assert result.review and result.verdict == "conflict"
     assert not result.duplicate_of_id
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "The retry policy was on for billing, now off. Contact Lee.",
+        "The retry policy was on for billing. It is now off for billing. Contact Lee.",
+        "The retry policy was on for billing. It is now off for shipping. Contact Pat.",
+        "The retry policy was on for billing. It is now off. Contact Pat. It went back on.",
+    ],
+)
+def test_a_current_service_match_still_requires_the_following_sentences(other: str) -> None:
+    from server.memory.domain.conflicts import restates_current
+
+    claim = "The retry policy is off for billing. Contact Pat."
+    assert not restates_current(claim, other)
+    assert not restates_current(other, claim)
 
 
 @pytest.mark.parametrize(

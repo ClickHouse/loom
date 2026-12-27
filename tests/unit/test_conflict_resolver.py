@@ -1786,6 +1786,13 @@ async def test_a_restatement_of_the_current_claim_is_not_another_update(
             "40 attempts per batch",
             "changed from 12 attempts per batch to 40 attempts per batch. This applies to Billing",
         ),
+        ("retry policy", "on", "off", "is off for billing instead of on"),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "is 40 attempts per batch for billing instead of 12 attempts per batch",
+        ),
         ("retry policy", "on", "off", "was on for billing. Now it is off for billing"),
         ("retries", "on", "off", "were on for billing. They are now off for billing"),
         (
@@ -1804,12 +1811,22 @@ async def test_a_restatement_of_the_current_claim_is_not_another_update(
     ],
 )
 @pytest.mark.parametrize("agrees", [True, False])
+@pytest.mark.parametrize("before", ["", "Read the note. "])
+@pytest.mark.parametrize("after", ["", " Contact Pat."])
 async def test_a_service_named_in_the_change_preserves_the_decision(
-    row_env: NS, reverse: bool, subject: str, old: str, current: str, change: str, agrees: bool
+    row_env: NS,
+    reverse: bool,
+    subject: str,
+    old: str,
+    current: str,
+    change: str,
+    agrees: bool,
+    before: str,
+    after: str,
 ) -> None:
     verb = "are" if subject == "retries" else "is"
-    first = f"The {subject} {verb} {current if agrees else old} for billing."
-    second = f"The {subject} {change}."
+    first = f"{before}The {subject} {verb} {current if agrees else old} for billing.{after}"
+    second = f"{before}The {subject} {change}.{after}"
     _pair_values(row_env, *((second, first) if reverse else (first, second)))
     row_env.mem.conflict_with = ["m2"]
     row_env.answer = _answer(_entry("p1", "update" if agrees else "unrelated", 1.0))
@@ -2304,6 +2321,15 @@ async def test_a_quoted_change_can_only_flag_when_the_judge_missed_the_subject(
         (
             "The retry limit is 12. This applies to billing.",
             "The retry limit changed from 12 to 40. This applies to shipping.",
+        ),
+        (
+            "Read the note. The retry policy is on for billing. Contact Pat.",
+            "Read the note. The retry policy changed from on to off for shipping. Contact Pat.",
+        ),
+        (
+            "Read the note. The retry limit is 12 attempts per batch for billing.",
+            "Read the note. The retry limit changed from 12 attempts per batch to 40 attempts per batch."
+            " This applies to shipping.",
         ),
         (
             "The retry limit changed from 20 to 12. This applies to billing.",
