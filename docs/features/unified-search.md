@@ -1174,6 +1174,11 @@ A value its writer rewrote under the same key is read with `memory.history`. For
 ([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read the field, and a later
 page keeps the replaced facts its first page found.
 
+When a replaced fact needs a stronger match to qualify, the current fact must have appeared in the results.
+A session note the reader left out or a result dropped by the similarity margin cannot bring an older fact onto
+a later page. A continuation after such a skip records which positions were omitted and refers back to the original
+ranking. If that ranking has expired, run the search again.
+
 ## `loom_search` or `memory.search`
 
 | You need                                      | Call                                                                             |

@@ -1197,6 +1197,11 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # Identities of earlier answers that explain a requested historical result.
     # A later page uses them only for ranking. They stay off the wire.
     _page_successors: tuple[dict[str, Any], ...] = ()
+    # Position of each potential answer or link before search.query trims
+    # this page. A skipped row has no model. None of this is sent to the caller.
+    _page_positions: dict[int, _MemorySearchHit | None] = {}
+    _history_base: str = ""
+    _history_omitted: frozenset[int] = frozenset()
     # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
     # as served (False for a search or a page of its ranked tail). Private, never on the wire.
     _reply_cut: bool = False

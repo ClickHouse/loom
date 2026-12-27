@@ -797,6 +797,10 @@ sends the field: a row whose review was revoked since the first page is dropped 
 counted in `stale_dropped`, and the page fills from the rows after it. A page call that
 sends `reviewed_only: true` for a page searched without it answers 422.
 
+When the unified search includes [replaced facts](../unified-search.md#replaced-facts), a weak older result can
+follow a stronger result from an earlier page. A result the reader did not see cannot qualify it. The continuation
+keeps the same expiry as the original ranking.
+
 ### Example
 
 ```python

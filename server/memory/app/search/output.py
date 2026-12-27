@@ -348,8 +348,9 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     denied, tail_denied = await _label_withheld_rows(
         input, first_page, payload.get("hits") or [], readable, same_scope
     )
+    served_at: list[int] = []
     hits, nxt, stale_dropped = await _parked_slice(
-        input, payload, offset, readable, label_denied=tail_denied
+        input, payload, offset, readable, label_denied=tail_denied, served_at=served_at
     )
     withheld = len(denied) + sum(
         1
@@ -393,8 +394,22 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters.from_payload(payload)
     out._page_query = str(payload.get("query") or "")
+    omitted = frozenset(payload.get("history_omitted") or ())
     if any(h.superseded_by for h in hits):
-        out._page_successors = await _page_successors(input, payload, offset, readable, denied)
+        out._page_successors = await _page_successors(
+            input, payload, offset, readable, denied | omitted
+        )
+    if nxt >= 0 and (positions := set(payload.get("answer_positions") or ())):
+        # The offset advances past skipped rows as well as the rows returned.
+        start = len(first_page)
+        models = dict(zip(served_at, hits, strict=True))
+        out._page_positions = {
+            i: models.get(i - start)
+            for i in range(start + offset, start + nxt)
+            if i in positions or parked_rows[i].get("superseded_by")
+        }
+        out._history_base = payload.get("history_base", blob_key)
+        out._history_omitted = omitted
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
     out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
@@ -1254,6 +1269,13 @@ async def _finish_search_output(
                     get_client(), **_pages.page_owner(input), content=_content
                 )
                 _output.next_page = _pages.make_handle(_blob_key, 0)
+                if positions := set(history.get("answer_positions") or ()):
+                    _output._history_base = _blob_key
+                    _output._page_positions = {
+                        i: h
+                        for i, h in enumerate(_output.results)
+                        if i in positions or h.superseded_by
+                    }
             _output.retrieval_work["page_tail_rows"] = len(tail)
         except Exception as e:  # noqa: BLE001 — a page handle is a courtesy, never a failure
             _degradations.partial("memory.search", "next_page_dropped", e)

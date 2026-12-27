@@ -125,6 +125,7 @@ from server.memory.app.loom_search.sections import (
 from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.app.search.hit_labels import label_memory_hits
+from server.memory.app.search_pages import keep_visible_history
 from server.memory.app.serve_line import drop_off_line_search_hits
 from server.memory.app.served_superseded import replaced_facts
 from server.memory.app.type_filter import EntityTypesUnread, OntologyUnread
@@ -1386,6 +1387,13 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
         if memory_result is not None and memory_result.leg.state in SERVED_STATES:
             payload[SERVED_PASS_TYPE_CHECK] = memory_result.value._pass_type_check
+            await keep_visible_history(
+                plan.input,
+                home,
+                memory_result.value,
+                payload["memory"],
+                payload[SERVED_MEMORY_HITS],
+            )
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]

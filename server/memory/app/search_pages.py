@@ -66,7 +66,12 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from server.auth.jwt import AuthInfo
-    from server.memory.api.models_search import MemorySearchInput, TypeCheck, _MemorySearchHit
+    from server.memory.api.models_search import (
+        MemorySearchInput,
+        MemorySearchOutput,
+        TypeCheck,
+        _MemorySearchHit,
+    )
 
 PAGE_PREFIX = "page/"
 _PAGE_DIGITS = 20
@@ -694,6 +699,45 @@ async def store_page(
     return key
 
 
+async def keep_visible_history(
+    input: BaseModel,
+    namespace: str,
+    output: MemorySearchOutput,
+    section: dict[str, Any],
+    shown: Sequence[_MemorySearchHit],
+) -> None:
+    """A result removed by the final answer cannot qualify a later predecessor.
+    When that happens, keep only a reference and the omitted positions. The
+    original page still owns all the content, access checks and expiry.
+    """
+    if not output._page_positions or not section.get("cut"):
+        return
+    kept = {id(h) for h in shown}
+    omitted = {i for i, row in output._page_positions.items() if id(row) not in kept}
+    if not omitted:
+        return
+    args = section["cut"]["next"]["arguments"]
+    parsed = parse_handle(args.get("page", ""))
+    if parsed is None:
+        return
+    content = json.dumps(
+        {
+            "v": PAGE_VERSION,
+            "history_base": output._history_base,
+            "history_omitted": sorted(output._history_omitted | omitted),
+        }
+    )
+    owner = page_owner(input)
+    owner["namespace"] = namespace
+    try:
+        key = await store_page(get_client(), **owner, content=content)
+    except Exception as e:  # noqa: BLE001 — a missing continuation must not lose this answer
+        degradations.partial("search.query", "next_page_dropped", e)
+        section.pop("cut")
+        return
+    args["page"] = make_handle(key, parsed[1])
+
+
 async def read_parked(ch: Any, org: str, namespace: str, handle: str) -> ParkedPage | None:
     """The `memory.search` page `handle` names (`read_page` at `PAGE_VERSION`); None for
     a page another op's cut parked (`park_op_hits`), which that op alone serves."""
@@ -735,6 +779,34 @@ async def read_page(
             op=op,
             reply_namespace=reply_namespace,
         )
+        if payload and payload.get("v") == PAGE_VERSION and "history_base" in payload:
+            # Follow one reference in the same namespace. Never refresh the
+            # ranking or extend its lifetime when the reader skips a result.
+            base = payload["history_base"]
+            omitted = payload.get("history_omitted")
+            if not (
+                not payload.get("op")
+                and isinstance(base, str)
+                and base.startswith(PAGE_PREFIX)
+                and len(base) == len(PAGE_PREFIX) + _PAGE_DIGITS
+                and all(c in "0123456789abcdef" for c in base[len(PAGE_PREFIX) :])
+                and isinstance(omitted, list)
+                and omitted
+                and all(type(i) is int and i >= 0 for i in omitted)
+            ):
+                return None
+            original = await load_page(
+                ch, org=org, namespace=namespace, blob_key=base, version=PAGE_VERSION, op=op
+            )
+            if (
+                not original
+                or original.get("op")
+                or "history_base" in original
+                or not original.get("answer_positions")
+                or max(omitted) >= len(original.get("first_page_scope") or []) + offset
+            ):
+                return None
+            payload = {**original, "history_base": base, "history_omitted": omitted}
     if payload is None:
         return None
     if payload.get("v") == PAGE_VERSION and (

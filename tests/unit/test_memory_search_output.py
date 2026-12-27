@@ -772,6 +772,80 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("rule", ["session", "included", "margin", "later_margin"])
+@pytest.mark.parametrize("size", [1, 2, 4])
+async def test_only_a_visible_decision_can_explain_a_later_result(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    rule: str,
+    size: int,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from tests.unit._search_plan import NO_DEADLINE, plan_of
+
+    async def empty(self: Any, *args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.6)
+    monkeypatch.setattr(PageStore, "query_all", empty, raising=False)
+    scoped = rule in ("session", "included")
+    _hold(
+        world, first=(HERE,), new=(HERE, SESSION) if scoped else (HERE,), spare=(HERE,), old=(HERE,)
+    )
+    world.heads["old"] = {"status": "superseded"}
+    first, new, spare, old = world.hits_by_ns["ns"]
+    rows = [
+        replace(first, memory_type="decision", status="active", distance=0.09, rank_score=0.91),
+        replace(
+            new,
+            memory_type="decision",
+            status="active",
+            distance=0.12 if scoped else 0.35,
+            rank_score=0.88,
+        ),
+        replace(spare, memory_type="decision", status="active", distance=0.16, rank_score=0.84),
+        replace(old, memory_type="decision", status="superseded", distance=0.90, rank_score=0.10),
+    ]
+    if rule == "later_margin":
+        rows[:0] = [
+            replace(
+                rows[0],
+                memory_key=k,
+                content_sha256=k,
+                content_excerpt=k,
+                rank_score=s,
+                distance=1.0 - s,
+            )
+            for k, s in [("earlier", 0.98), ("second", 0.96)]
+        ]
+    world.hits_by_ns["ns"] = rows
+    shown: list[str] = []
+    page = ""
+    for _ in range(len(rows)):
+        asked = SearchInput(
+            org="o",
+            namespace="ns",
+            query="AccountSweep",
+            top_k=size,
+            sections=["memory"],
+            include_superseded=True,
+            include_scoped=rule == "included",
+            page=page,
+        )
+        plan = replace(plan_of(asked), sections=frozenset({"memory"}))
+        payload, _ = await fanout.search_sections(plan, NO_DEADLINE)
+        section = payload["memory"]
+        shown.extend(hit["memory_key"] for hit in section["results"])
+        if not section.get("cut"):
+            break
+        page = section["cut"]["next"]["arguments"]["page"]
+    assert "first" in shown and "spare" in shown
+    assert ("new" in shown) == (rule == "included" or (not scoped and size == 1))
+    assert ("old" in shown) == ("new" in shown)
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("state", ["live", "deleted", "edited", "stale", "chain"])
 async def test_a_refill_cannot_vouch_for_a_skipped_successor(
     world: SimpleNamespace,

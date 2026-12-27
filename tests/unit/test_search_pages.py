@@ -263,6 +263,84 @@ async def test_load_page_reads_by_namespace_and_rejects_foreign_shapes() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lost", ["none", "gone", "wrong_operation", "other_reference", "old_scope", "wrong_position"]
+)
+async def test_a_history_reference_requires_the_original_ranking(
+    monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    ch = PageStore()
+    monkeypatch.setattr(sp, "_PAGE_RETRY_DELAYS", ())
+    root = json.loads(_encode(1, 2, [search_hit("old", 0.1)], first_page=[search_hit("now", 0.9)]))
+    root["answer_positions"] = [0]
+    if lost == "wrong_operation":
+        root["op"] = "memory.ask"
+    elif lost == "other_reference":
+        root["history_base"] = sp.page_blob_key("another page")
+    elif lost == "old_scope":
+        del root["first_page_scope"]
+    base = sp.page_blob_key(json.dumps(root))
+    if lost != "gone":
+        ch.by_key[base] = json.dumps(root)
+    ref = json.dumps(
+        {
+            "v": sp.PAGE_VERSION,
+            "history_base": base,
+            "history_omitted": [False] if lost == "wrong_position" else [0],
+        }
+    )
+    key = sp.page_blob_key(ref)
+    ch.by_key[key] = ref
+    found = await sp.read_page(
+        ch, "o", "n", sp.make_handle(key, 0), version=None, op="search.query"
+    )
+    if lost == "none":
+        assert found and found[2]["history_omitted"] == [0]
+        assert found[2]["hits"] == root["hits"]
+        assert [p for _, p in ch.queries] == [
+            {"org": "o", "ns": "n", "key": ref_key} for ref_key in (key, base)
+        ]
+    else:
+        assert found is None
+
+
+@pytest.mark.asyncio
+async def test_two_skipped_answers_still_refer_directly_to_the_original_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_search import MemorySearchInput
+
+    ch = PageStore()
+    monkeypatch.setattr(sp, "get_client", lambda: ch)
+    request = MemorySearchInput(org="o", namespace="n", agent="*", query="current")
+    out = cut_answer("latest", "middle", "old")
+    original = _encode(
+        1, 3, out.results[1:], first_page=out.results[:1], extra={"answer_positions": [0]}
+    )
+    base = sp.page_blob_key(original)
+    ch.by_key[base] = original
+    out._history_base = base
+    key = base
+    for position in (0, 1):
+        args = {"page": sp.make_handle(key, position)}
+        section = {"cut": {"next": {"arguments": args}}}
+        out._page_positions = {position: out.results[position]}
+        await sp.keep_visible_history(request, "n", out, section, [])
+        found = await sp.read_parked(ch, "o", "n", args["page"])
+        assert found
+        key, offset, payload = found
+        assert offset == position
+        assert json.loads(ch.by_key[key]) == {
+            "v": sp.PAGE_VERSION,
+            "history_base": base,
+            "history_omitted": list(range(position + 1)),
+        }
+        out._history_base = payload["history_base"]
+        out._history_omitted = frozenset(payload["history_omitted"])
+    assert len(ch.queries) == 4
+
+
+@pytest.mark.asyncio
 async def test_previous_build_cannot_load_a_parked_governed_definition(monkeypatch) -> None:
     hit = search_hit("definition/mrr", 0.9).model_copy(update={"governed": True})
     content = _encode(1, 2, [hit])
