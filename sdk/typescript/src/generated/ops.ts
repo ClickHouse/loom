@@ -133,7 +133,7 @@ export interface AssistantCitation {
   quote?: string;
   ref?: string;
   anchor?: string;
-  /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
+  /** The cited item's title; for a decision, the title of the source its quote is from, which a `memory.history` source or a `search.query` hit serves. */
   title?: string;
   /** The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens. */
   link?: string;
@@ -228,17 +228,17 @@ export interface DocSetWindow {
 }
 
 export interface CitationDecision {
-  /** Where the decision came from: meeting, chat, email, issue, document or recorded. */
+  /** Where the decision's quote was said, else where the decision came from: meeting, chat, email, issue, document or recorded. */
   origin: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   /** The title of the source the decision's quote is from, on one line. */
   source_title?: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker?: string;
-  /** When the quote was said, else when the decision was made, ISO UTC. */
+  /** When the quote was said, else when its decision version was, else when the decision was made, ISO UTC. */
   said_at?: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offset_ms?: number | null;
-  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote. */
+  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 of a search hit or a history source. */
   recording_file?: number;
   /** Who made the decision, as its row names them. */
   decision_maker?: string;
@@ -440,7 +440,7 @@ export interface HistoryVersion {
   namespace?: string;
   /** The memory version cited, as a decimal string. */
   version?: string;
-  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  /** When the version's quote was said, else when the version was, else when the decision was made, ISO UTC; '' when unknown. */
   said_at?: string;
   /** current or superseded, as its read gave it; '' when it did not. */
   state?: "current" | "superseded" | "";
@@ -3520,6 +3520,15 @@ export interface CodeRepoAddInput {
   include_contrib?: boolean;
   include_contrib_paths?: string[];
   ignore_file?: string | null;
+  forge?: "" | "forgejo" | "git";
+  depends_on?: string[];
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm">;
+  scip_ts_projects?: string[];
+  org_readable?: boolean;
+  git_extra_branches?: string;
+  git_fetch_pr_heads?: boolean;
+  trunk?: boolean;
+  embed_reuse_from?: string;
   branches?: string[];
   indexer?: "local" | "external";
   index_namespace?: string;
@@ -3546,6 +3555,13 @@ export interface CodeRepoAddBranchInput {
   namespace: string;
   branch: string;
   inherits_trunk_access?: boolean;
+  forge?: "" | "forgejo" | "git" | null;
+  depends_on?: string[] | null;
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm"> | null;
+  scip_ts_projects?: string[] | null;
+  org_readable?: boolean;
+  trunk?: boolean;
+  embed_reuse_from?: string | null;
 }
 
 export interface CodeRepoRemoteBranchesInput {
@@ -3834,6 +3850,39 @@ export interface CodeRepoSetSourceOutput {
   effective_within_s: number;
   not_covering?: string[];
   warning?: string;
+}
+
+export interface CodeRepoUpdateInput {
+  org: string;
+  namespace: string;
+  forge?: "" | "forgejo" | "git" | null;
+  depends_on?: string[] | null;
+  org_readable?: boolean | null;
+  /** A rotation of the stored token for the entry's remote. */
+  access_token?: string | null;
+  scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm" | null;
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm"> | null;
+  scip_ts_projects?: string[] | null;
+  repo?: string | null;
+  branch?: string | null;
+  path_prefixes?: string[] | null;
+  exclude?: string[] | null;
+  exclude_generated?: boolean | null;
+  embed_exclude?: string[] | null;
+  include_contrib?: boolean | null;
+  include_contrib_paths?: string[] | null;
+  ignore_file?: string | null;
+}
+
+export interface CodeRepoUpdateOutput {
+  org: string;
+  namespace: string;
+  repo: string;
+  changed?: string[];
+  applies_at_once?: string[];
+  applies_next_pass?: string[];
+  effective_within_s: number;
+  refresh_pending?: boolean;
 }
 
 export interface CodeRepoGroupDeleteInput {
@@ -5652,6 +5701,8 @@ export interface Turn {
   speaker?: string;
   /** Who wrote the turn: person, bot (an integration, app or webhook account) or agent; '' when unknown, as for a meeting. */
   author_kind?: "" | "person" | "bot" | "agent";
+  /** message for a comment, a chat message or a spoken turn; event for a tracker's field change, whose text names the field, its old and new value and who changed it */
+  turn_kind?: "message" | "event";
   /** Milliseconds from the start of the recording file the turn is in (recording_file); null for chat and when only the 5-minute section is known. */
   offset_start_ms?: number | null;
   /** Milliseconds from the start of the same recording file to the turn's end; null for chat and at marker precision. */
@@ -14019,6 +14070,8 @@ export interface KnowledgeSourceKindOptions {
   private_teams?: KnowledgeSourcePrivateAccess | null;
   /** linear, add only: a person attests that every reader of the namespace may read the private teams' issues; required for private_teams access namespace; refused o */
   private_teams_attested?: boolean | null;
+  /** github, and linear team and workspace sources: the issue fields whose changes each issue document lists as History turns after its comments, by default status,  */
+  issue_event_fields?: string[] | null;
 }
 
 export interface KnowledgeSourcePrivateAccess {
@@ -16914,7 +16967,7 @@ export interface KnowledgeSourceWorkerCounts {
   access_missing?: number;
   /** Documents the worker sent nothing of because their access list was read upstream longer ago than the source's permission lag. */
   acl_stale?: number;
-  /** Documents the worker kept back from a server that cannot store them: one that carries an access list where the server stores none, or a file where the server ta */
+  /** Documents the worker kept back from a server that cannot store them: one that carries an access list where the server stores none, a file where the server takes */
   withheld_n1?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;
@@ -17129,7 +17182,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   table_contract?: KnowledgeSourceWorkerTableContract | null;
   /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left` */
   held?: boolean;
-  /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol,  */
+  /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_format, invalid_text, not_f */
   failed_reasons?: Record<string, number>;
   /** The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does  */
   dropped_elements?: Record<string, number>;
@@ -17172,7 +17225,7 @@ export interface KnowledgeSourceWorkerPutInput {
   title: string;
   /** An https link to the document at the host, with no user name; '' for none. */
   source_link?: string;
-  /** What the text is: text/plain or text/markdown; required with `text` and refused with the other kinds. */
+  /** What the text is: text/plain, text/markdown, or an issue thread's record (application/vnd.loom.issue-thread+json); required with `text` and refused with the oth */
   mime_type?: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
@@ -17246,7 +17299,7 @@ export interface KnowledgeSourceWorkerBatchEntry {
   title: string;
   /** An https link to the document at the host, with no user name; '' for none. */
   source_link?: string;
-  /** What the payload is: text/plain or text/markdown, or a document type the extractor converts (such as application/pdf), sent as base64. */
+  /** What the payload is: text/plain or text/markdown, an issue thread's record (application/vnd.loom.issue-thread+json), or a document type the extractor converts ( */
   mime_type: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
@@ -17283,7 +17336,7 @@ export interface KnowledgeSourceWorkerPutBatchInput {
   name: string;
   /** The claim the turn was answered with. */
   claim: string;
-  /** 1-500 documents, at most 4 of a document type, each document id once. */
+  /** 1-500 documents, at most 4 of a document type and 20 issue threads, each document id once. */
   entries: KnowledgeSourceWorkerBatchEntry[];
 }
 
@@ -18580,7 +18633,8 @@ export interface KnowledgeVectorSearchSetInput {
   namespace: string;
   vector_class?: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
   scope?: string;
-  method: "exact" | "codes_first" | "hnsw" | "ivf" | "brute_force" | "default";
+  method?: "exact" | "codes_first" | "hnsw" | "ivf" | "brute_force" | "default" | null;
+  fallback?: "copy" | "exact" | null;
   dry_run?: boolean;
 }
 
@@ -18614,6 +18668,7 @@ export interface ScopeStatus {
   reason?: string;
   detail?: string;
   progress?: number | null;
+  fallback?: "copy" | "exact" | null;
   recall?: number | null;
   clusters?: number | null;
   generation?: number | null;
@@ -18631,6 +18686,8 @@ export interface ScopeStatus {
   built_at?: string | null;
   verified_at?: string | null;
   replicas?: ReplicaWarmth[];
+  table?: string | null;
+  part_budget?: VectorPartBudget | null;
   ivf?: VectorIvfStatus | null;
   refused?: Record<string, string>;
   warnings?: ScopeWarning[];
@@ -18641,6 +18698,13 @@ export interface ReplicaWarmth {
   warm: boolean;
   warmed_at?: string | null;
   warmup_seconds?: number | null;
+}
+
+export interface VectorPartBudget {
+  table: string;
+  parts: number;
+  budget: number;
+  share: number;
 }
 
 export interface VectorIvfStatus {
@@ -18679,7 +18743,16 @@ export interface DryRun {
   org_share?: number | null;
   deployment_share?: number | null;
   clusters?: number | null;
+  fallback_cost?: FallbackCost | null;
   warnings?: DryRunWarning[];
+}
+
+export interface FallbackCost {
+  share: number;
+  searches_per_second: number;
+  cpu_seconds_per_search: number;
+  cpu_seconds_per_second: number;
+  source: "measured" | "estimated";
 }
 
 export interface DryRunWarning {
@@ -21956,6 +22029,7 @@ export interface LineageOut {
   said_at?: string | null;
   link?: string;
   offset_ms?: number | null;
+  recording_file?: number;
   address?: string;
   stance?: string;
 }
@@ -32043,6 +32117,7 @@ export type OpName =
   | "code.repo.set_documents"
   | "code.repo.set_pr_decisions"
   | "code.repo.set_source"
+  | "code.repo.update"
   | "code.repo_group.delete"
   | "code.repo_group.list"
   | "code.repo_group.set"
@@ -32679,6 +32754,7 @@ export interface OpMap {
   "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
   "code.repo.set_pr_decisions": { input: CodeRepoSetPrDecisionsInput; output: CodeRepoSetPrDecisionsOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
+  "code.repo.update": { input: CodeRepoUpdateInput; output: CodeRepoUpdateOutput };
   "code.repo_group.delete": { input: CodeRepoGroupDeleteInput; output: CodeRepoGroupDeleteOutput };
   "code.repo_group.list": { input: CodeRepoGroupListInput; output: CodeRepoGroupListOutput };
   "code.repo_group.set": { input: CodeRepoGroupSetInput; output: CodeRepoGroupSetOutput };
@@ -33315,6 +33391,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": "", "description": "card", "item_descriptions": "card", "tags": "card", "audience": "audience"} },
   { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"read_back": "read_back"} },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "code.repo.update", group: "code", method: "repoUpdate", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.repo_group.set", group: "code", method: "repoGroupSet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -34424,6 +34501,7 @@ export const NO_DEFAULT_NAMESPACE_OPS: ReadonlySet<string> = new Set([
   "code.repo.set_documents",
   "code.repo.set_pr_decisions",
   "code.repo.set_source",
+  "code.repo.update",
   "code.repo_group.delete",
   "code.repo_group.list",
   "code.repo_group.set",

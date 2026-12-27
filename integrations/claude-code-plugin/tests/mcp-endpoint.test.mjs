@@ -30,6 +30,11 @@ test("the endpoint keeps a proxy base and the server's union spelling", () => {
   assert.equal(parseEndpoint("http://[::1]:7777/mcp?toolset=readonly").base, "http://[::1]:7777");
 });
 
+test("recall is a standalone reader", () => {
+  assert.equal(parseEndpoint("https://loom.example/mcp?toolset=recall").toolset, "recall");
+  assert.equal(parseToolset("recall+coding"), null);
+});
+
 test("the endpoint knows the read surface, alone and joined to the coding tools", () => {
   for (const query of ["coding%2Bcontext", "coding+context"]) {
     const endpoint = parseEndpoint(`https://loom.example/mcp?toolset=${query}&schema_profile=plugin&mode=code`);

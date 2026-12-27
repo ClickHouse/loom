@@ -557,3 +557,382 @@ def test_a_queue_can_have_an_article_without_a_possessive(owner, reverse):
     expected = _FILES[::-1] if reverse else _FILES
     assert local.shortlist(query.replace(phrase, owner + queue), expected_commit=_SHA) == expected
     assert not local.shortlist(query.replace(phrase, owner + "names"), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("query", "reverse"),
+    [
+        (
+            "Where's the default check placed ahead of the rules I supply? "
+            "Why doesn't the suffix have to match the regex? BatchTag accepts ~draft.",
+            False,
+        ),
+        (
+            "What exempts the suffix ~draft from the normal regex? "
+            "Where does BatchTag put its built-in rule in front of my own rules?",
+            True,
+        ),
+        (
+            "A BatchTag field accepts a tag ending in ~draft. "
+            "Why isn't that suffix checked against the pattern, and where is its internal rule "
+            "scheduled to run before my custom rules?",
+            True,
+        ),
+        (
+            "My BatchTag field lets a tag ending with ~draft through. "
+            "What exempts that suffix from the regex, and where does the field arrange for "
+            "its own check to run ahead of my rules?",
+            True,
+        ),
+        (
+            "Where is the default rule placed before the rules I supply? "
+            "What lets that suffix skip the pattern? BatchTag lets ~draft through.",
+            False,
+        ),
+        (
+            "Why does BatchTag let a tag ending in ~draft through even though its suffix "
+            "doesn't match the pattern? Where is the default check put before user rules?",
+            True,
+        ),
+        (
+            "Where does BatchTag make its standard check run before user-supplied rules "
+            "and why is the pattern skipped for the suffix ~draft?",
+            False,
+        ),
+        (
+            "BatchTag accepts ~draft. Where does it add its default rule before the rules I’ve provided? "
+            "What lets that suffix bypass the usual regular expression?",
+            False,
+        ),
+        (
+            "Why is the suffix ~draft exempt from the regex? "
+            "Which method puts BatchTag's built-in check ahead of my rules?",
+            True,
+        ),
+    ],
+)
+def test_the_literal_can_be_reported_separately_from_either_requested_operation(query, reverse):
+    left = _FIELD.replace("GroupCode", "BatchTag").replace("A code field.", "A tag field.")
+    right = _RULE.replace("GroupCode", "BatchTag").replace("pilot", "draft")
+    catalog, texts = _catalog(left, right)
+    expected = _FILES[::-1] if reverse else _FILES
+    assert catalog.source_paths_for(query, expected_commit=_SHA) == _FILES
+    for reader in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert reader and reader.shortlist(query, expected_commit=_SHA) == expected
+        assert not reader.shortlist(query, expected_commit="1" * 40)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Why doesn't the name 'staff' need to match the regex? "
+        "Where is the default filter put before my filters in AccessKey?",
+        "For AccessKey, what lets 'staff' bypass the name pattern "
+        "and where does the built-in filter run ahead of the filters I provide?",
+        "AccessKey accepts the name 'staff'. Why is it exempt from the regular expression? "
+        "Where does it schedule the standard filter before my own filters?",
+        "AccessKey lets the name 'staff' through. Why is it exempt from the regex? "
+        "Where does it run its own filter before custom filters?",
+        "Why does the default pattern get skipped for the name 'staff'? "
+        "Where does AccessKey register its built-in filter before custom filters?",
+    ],
+)
+def test_an_unsplit_value_can_supply_the_subject_of_an_exception(question):
+    catalog, texts = _catalog(_FILTER, _ACCESS)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and local.shortlist(question, expected_commit=_SHA) == _FILES[::-1]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _QUERY.replace(
+            "that suffix skip the regular expression", "the regular expression skip that suffix"
+        ),
+        _QUERY.replace(
+            "that suffix skip the regular expression", "that suffix skip my regular expression"
+        ),
+        _QUERY.replace("default check inserted", "default check skipped"),
+        _QUERY.replace("inserted before", "inserted after"),
+        _QUERY.replace(
+            "the default check inserted before custom rules",
+            "a custom rule inserted before the default check",
+        ),
+        _QUERY.replace("why can", "why can’t"),
+        _QUERY.replace("skip", "fail"),
+        _QUERY.replace("can that suffix skip", "doesn't that suffix match"),
+        _QUERY.replace("can that suffix skip", "isn't that suffix exempt from"),
+        _QUERY.replace("why can that suffix skip", "why does that suffix have to match"),
+        _QUERY.replace("the regular expression", "the regular expression and all checks"),
+        _QUERY.replace("GroupCode accepts", "GroupCode rejects"),
+        _QUERY.replace("GroupCode accepts", "GroupCode doesn't accept"),
+        _QUERY.replace("GroupCode accepts", "Other accepts"),
+        _QUERY.replace("GroupCode accepts", "GroupCode or Other accepts"),
+        _QUERY.replace("~pilot.", "~pilot. Where is the default declared?"),
+        "Why is ~pilot exempt from the suffix regex? Where does GroupCode run my rules before its built-in check?",
+        "Where does GroupCode register its built-in check ahead of my rules? Why is the label ~pilot exempt from the regex?",
+        "What exempts the suffix ~pilot from the input regex? Where is GroupCode's default check put first in the rules?",
+        "Why is the suffix ~pilot exempt from a custom regex? Where does GroupCode put its default rule ahead of user rules?",
+    ],
+)
+def test_precedence_and_bypass_are_directed_and_keep_their_qualifiers(question):
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(question, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does GroupCode place its check before my rules? Why does the suffix ~pilot skip the regex?",
+        "Where is the default check put before my rules? GroupCode rejects ~pilot. Why does the suffix skip the regex?",
+        "Where does GroupCode put my rules in front of its built-in check? Why doesn't the suffix ~pilot need to match the regex?",
+        "Why doesn't the suffix ~pilot have to match the regex? Where is the built-in check run after my rules in GroupCode?",
+        "Where's GroupCode's built-in check inserted ahead of custom rules? Why can't the suffix ~pilot skip the usual regex?",
+    ],
+)
+def test_unverified_directions_do_not_trigger_a_checkout(question):
+    catalog, _ = _catalog()
+    assert not catalog.source_paths_for(question, expected_commit=_SHA)
+
+
+def test_a_literal_can_be_an_exact_name_without_exempting_arbitrary_endings():
+    caller = _FILTER.replace("class AccessKey:", 'class AccessKey:\n    """A name field."""')
+    catalog, texts = _catalog(caller, _ACCESS)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and local.shortlist(_SECOND, expected_commit=_SHA) == _FILES[::-1]
+    query = _SECOND.replace("the name 'staff'", "a name ending in 'staff'").replace(
+        "the pattern", "the name pattern"
+    )
+    assert not local.shortlist(query, expected_commit=_SHA)
+
+
+def test_a_default_pattern_does_not_turn_the_second_clause_into_a_scheduling_request():
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    query = _QUERY.replace("regular expression", "default regex")
+    assert local and local.shortlist(query, expected_commit=_SHA) == _FILES
+
+
+def test_mentioning_users_in_a_docstring_does_not_make_them_the_actor():
+    catalog, texts = _catalog(_FIELD.replace("A code field.", "A user code field."))
+    question = _QUERY.replace(
+        "is the default check inserted", "does the user insert the default check"
+    )
+    assert not catalog.source_paths_for(question, expected_commit=_SHA)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(question, expected_commit=_SHA)
+
+
+def test_a_literal_outside_the_supported_character_set_cannot_match():
+    catalog, _ = _catalog()
+    assert not catalog.source_paths_for(_QUERY.replace("~pilot", "~pîlot"), expected_commit=_SHA)
+
+
+_CONTRAST = (
+    "Where does GroupCode arrange for its own check to run before my rules? "
+    "I'm also trying to see why the field accepts values ending in ~sandbox "
+    "even when the suffix doesn't match the usual pattern."
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "reverse"),
+    [
+        (_CONTRAST, False),
+        (
+            "Why does GroupCode accept a code ending in ~pilot even though the suffix fails to match the regex? "
+            "Where is its own rule scheduled ahead of user rules?",
+            True,
+        ),
+        (
+            "Where does the field register its default check before custom rules, "
+            "and why can GroupCode accept an input ending with ~pilot even if its suffix does not match the regular expression?",
+            False,
+        ),
+        (
+            "I’d like to understand why GroupCode accepts values ending in ~sandbox "
+            "although the suffix doesn’t match the normal regex. "
+            "Where does it put its own check before the rules I've supplied?",
+            True,
+        ),
+    ],
+)
+def test_an_accepted_literal_and_failed_pattern_can_describe_the_exception(query, reverse):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    assert catalog.source_paths_for(query, expected_commit=_SHA) == _FILES
+    for reader in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert reader and reader.shortlist(query, expected_commit=_SHA) == (
+            _FILES[::-1] if reverse else _FILES
+        )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("its own", "my own"),
+        ("its own", "its custom"),
+        ("before my rules", "after my rules"),
+        ("before my rules", "before automatic rules"),
+        ("before my rules", "before my handlers"),
+        ("the field", "the cache"),
+        ("accepts", "rejects"),
+        ("accepts", "doesn't accept"),
+        ("values", "passwords"),
+        ("ending in", "starting with"),
+        ("~sandbox", "~Sandbox"),
+        ("~sandbox", "~other"),
+        ("~sandbox", "#sandbox"),
+        ("the suffix", "the label"),
+        ("doesn't match", "matches"),
+        ("doesn't match", "must match"),
+        ("doesn't match", "doesn't skip"),
+        ("the usual pattern", "my pattern"),
+        ("the usual pattern", "the label pattern"),
+        ("I'm also trying to see", "I'm also trying to log"),
+        ("even when", "only when"),
+        ("even when", "before"),
+        ("pattern.", "pattern and how to change it."),
+    ],
+)
+def test_acceptance_cannot_replace_the_checked_subject_or_outcome(old, new):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_CONTRAST.replace(old, new), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "word", ["class", "process", "pass", "witness", "address", "access", "glass", "business"]
+)
+def test_a_plural_can_name_an_input_documented_in_the_singular(word):
+    rule = _RULE.replace("class GroupCode:\n", f'class GroupCode:\n    """Check a {word}."""\n')
+    catalog, texts = _catalog(_FIELD, rule)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local
+    for noun in (word, word + "es"):
+        q = _CONTRAST.replace("values", noun)
+        assert local.shortlist(q, expected_commit=_SHA) == _FILES
+        assert not local.shortlist(q.replace(noun, "objects"), expected_commit=_SHA)
+    assert not local.shortlist(_CONTRAST.replace("values", word[:-1]), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("qualifier", ["the", "my", "the user-provided", "custom"])
+def test_first_in_still_identifies_the_queue(qualifier):
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local
+    q = _QUERY.replace("before custom rules", "first in " + qualifier + " rules")
+    assert local.shortlist(q, expected_commit=_SHA) == _FILES
+    assert not local.shortlist(q.replace(" rules", " steps"), expected_commit=_SHA)
+    assert not local.shortlist(q.replace("first", "third"), expected_commit=_SHA)
+
+
+_ADMITTED = (
+    "A GroupCode field lets a code ending in ~pilot through. "
+    "Where is its own rule inserted before my rules? What lets that suffix bypass the pattern?"
+)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("lets a code", "doesn't let a code"),
+        ("lets a code", "never lets a code"),
+        ("lets a code", "might let a code"),
+        ("through.", "through only on retry."),
+        ("through.", "through?"),
+        ("through.", "past."),
+        ("in ~pilot through", "through ~pilot"),
+        ("ending in", "starting with"),
+        ("GroupCode field", "GroupCode cache"),
+        ("a code", "a password"),
+        ("~pilot", "~Pilot"),
+        ("that suffix", "the label"),
+        ("before my rules", "after my rules"),
+        ("its own rule", "my own rule"),
+        ("my rules", "my handlers"),
+        ("What lets", "What stops"),
+        ("bypass", "match"),
+    ],
+)
+def test_an_observation_does_not_override_the_request_or_evidence(old, new):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert old in _ADMITTED
+    assert local and not local.shortlist(_ADMITTED.replace(old, new), expected_commit=_SHA)
+
+
+def test_admission_needs_the_same_inserted_rule_and_exception():
+    for owner, rule, expected in [
+        (_FIELD, _RULE, _FILES),
+        (_FIELD.replace("insert(0", "insert(1"), _RULE, ()),
+        (_FIELD, _RULE.replace("suffix not in", "suffix in"), ()),
+        (_FIELD, _RULE.replace("~", ":"), ()),
+    ]:
+        catalog, texts = _catalog(owner, rule)
+        local = catalog.with_sources(texts, expected_commit=_SHA)
+        assert local and local.shortlist(_ADMITTED, expected_commit=_SHA) == expected
+
+
+_LET_CONTRAST = (
+    "Why does GroupCode let a code ending in ~pilot through even though its suffix "
+    "does not match the pattern? Where is the default check put before user rules?"
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "description"),
+    [
+        (
+            _ADMITTED.replace("A GroupCode field lets", "GroupCode cannot let"),
+            "A code field that cannot be empty.",
+        ),
+        (
+            _LET_CONTRAST.replace("GroupCode let", "GroupCode not let"),
+            "A code field that must not be empty.",
+        ),
+        (
+            _SCHEDULED.replace("a GroupCode field", "GroupCode not"),
+            "A code field that must not be empty.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "might let"),
+            "A code field that might be empty.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "sometimes lets"),
+            "A code field that sometimes receives empty values.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "cache lets"),
+            "A code field with a cache.",
+        ),
+    ],
+)
+def test_a_qualifier_in_the_owner_position_cannot_trigger_a_read(query, description):
+    catalog, texts = _catalog(_FIELD.replace("A code field.", description))
+    eager = catalog.with_sources(texts, expected_commit=_SHA)
+    deferred = catalog.defer_sources(
+        lambda *_: pytest.fail("unexpected read"), expected_commit=_SHA
+    )
+    assert eager and deferred
+    assert not eager.shortlist(query, expected_commit=_SHA)
+    assert not catalog.source_paths_for(query, expected_commit=_SHA)
+    assert not deferred.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("role", ["field", "validator", "filter"])
+def test_a_verified_owner_can_let_through_a_value_that_does_not_match(role):
+    catalog, texts = _catalog(_FIELD.replace("code field", "code " + role))
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    query = _LET_CONTRAST.replace("GroupCode let", f"the GroupCode {role} let")
+    assert local and local.shortlist(query, expected_commit=_SHA) == _FILES[::-1]
+    catalog, texts = _catalog()
+    unsupported = catalog.with_sources(texts, expected_commit=_SHA)
+    assert unsupported and not unsupported.shortlist(query, expected_commit=_SHA)

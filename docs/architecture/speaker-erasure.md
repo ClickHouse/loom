@@ -100,9 +100,10 @@ A document's `match_basis` is `email` when anything in it matched by email, else
 them first. Each document's `role` says what the person is to it: `participant` when no
 turn of it is theirs (an attendee, a mail thread's recipient), else `spoke` in a meeting
 or a chat, and in a written thread `authored` when its first turn, the body, is theirs,
-else `commented`. An issue's map lists its author first and holds no body turn when the
-body is empty, so its first turn is taken as the body only when that author wrote it: a
-first comment by someone else never makes them the issue's author. A participant marked as
+else `commented`. An issue's map lists its author first, as a participant no key names
+when the record names them by nothing, and holds no body turn when the body is empty, so
+its first turn is taken as the body only when that author wrote it: a first comment by
+someone else never makes them the issue's author. A participant marked as
 the last editor of a passage another author created (`Participant.edits_unattributed`) has
 no unit of their own there: the source credits the edit to the passage's author, so the
 document is not listed for that edit and is counted under `edits_unattributed`.

@@ -760,8 +760,9 @@ def test_no_read_set_does_not_block_a_pass_but_none_anywhere_exits_2(capsys: Any
 
 
 def test_the_knowledge_scan_measures_only_derived_shadows(capsys: Any) -> None:
-    """Every namespace but a derived shadow keeps its vectors in the copy alone, which
-    knowledge_copy probes: the chunks of no other namespace form a read set."""
+    """The knowledge scan reads the vectors of every namespace but a derived shadow, an
+    access mirror's too, from the copy, which knowledge_copy probes: the chunks of no
+    other namespace form a read set."""
     ch = FakeCH()
     counting(ch, "loom.chunks")
     run(ch, "--read", "knowledge_scan", capsys=capsys)

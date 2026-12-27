@@ -307,22 +307,24 @@ async def republish(
     """The reconcile's repair of one namespace, in one transaction under the keys' record
     locks, its rows in a ready `record.publish` job. Each of `heads` (with the newest
     version the projection holds of it) is raised above that version and sent again with
-    its field rows and its writer's label, unless a write replaced it since. Each of
-    `relabelled` is sent again at its version with its field rows and its writer's label
-    as the key's head holds them now, unless a write replaced it since: both record tables
-    keep the last row inserted of a version under FINAL. Each `closed` version is sent
-    with its own label unless its key's head changed since the repair read it (it comes
-    with that head's record id, None for none). Returns the heads sent and the records
-    closed."""
-    closed_keys = [_key_of(r) for r, _ in closed]
-    reread = closed_keys + [_key_of(p.record) for p in relabelled]
+    its field rows and its writer's label as the key's head holds them now, unless a write
+    replaced it since. Each of `relabelled` is sent again at its version with its field
+    rows and its writer's label as the key's head holds them now, unless a write replaced
+    it since: both record tables keep the last row inserted of a version under FINAL. Each
+    `closed` version is sent with its own label unless its key's head changed since the
+    repair read it (it comes with that head's record id, None for none). Returns the heads
+    sent and the records closed."""
+    reread = [
+        *(_key_of(r) for r, _ in closed),
+        *(_key_of(p.record) for p in relabelled),
+        *(_key_of(p.record) for p, _ in heads),
+    ]
     records: list[dict[str, Any]] = []
     fields: list[dict[str, Any]] = []
     labels: dict[str, Mapping[str, Any] | None] = {}
     async with pg.transaction() as conn:
-        locked = [_key_of(p.record) for p, _ in heads] + reread
-        await pg_records.lock_keys(conn, org, namespace, locked)
-        now = await heads_of_keys(org, namespace, reread, conn=conn) if reread else {}
+        await pg_records.lock_keys(conn, org, namespace, reread)
+        now = await heads_of_keys(org, namespace, reread, conn=conn)
         ids = {key: head.record["record_id"] for key, head in now.items()}
         bare, own = pg_records.labels_beside(
             [r for r, seen in closed if ids.get(pg_records.head_key(r)) == seen]
@@ -336,17 +338,19 @@ async def republish(
             if held is not None and (held.record["record_id"], held.record["version"]) == read:
                 _send(held, held.record["version"], records, fields, labels)
         for prior, above in heads:
+            held = now.get(pg_records.head_key(prior.record))
+            if held is None or held.record["record_id"] != prior.record["record_id"]:
+                continue  # replaced since the read: its writer's job carries it
             version = max(next_version(), above + 1)
-            raised = await conn.fetchval(
+            await conn.execute(
                 "UPDATE loom.records SET version = $4 WHERE org = $1 AND namespace = $2 "
-                "AND record_id = $3::uuid RETURNING 1",
+                "AND record_id = $3::uuid",
                 org,
                 namespace,
                 prior.record["record_id"],
                 version,
             )
-            if raised is not None:  # else replaced since the read: its writer's job carries it
-                _send(prior, version, records, fields, labels)
+            _send(held, version, records, fields, labels)
         if records:
             payload = pg_records.encode_payload(records, fields, labels=labels)
             await jobs.enqueue(org, pg_records.KIND, payload, namespace=namespace, conn=conn)

@@ -49,15 +49,15 @@ SCOPED = {
 
 
 def _read(readable: set[str], stored: str = STORED) -> Any:
-    answered = caller_audit_subject(EVENT, stored, readable_sources=frozenset(readable))
+    answered = caller_audit_subject(EVENT, stored, readable_names=frozenset(readable))
     return json.loads(answered)
 
 
 def test_a_reader_of_every_label_namespace_gets_the_row_as_stored() -> None:
     # Byte for byte: no key is added, sorted or spaced again.
-    assert caller_audit_subject(EVENT, STORED, readable_sources=frozenset(NAMES)) == STORED
+    assert caller_audit_subject(EVENT, STORED, readable_names=frozenset(NAMES)) == STORED
     more = frozenset({*NAMES, "other"})
-    assert caller_audit_subject(EVENT, STORED, readable_sources=more) == STORED
+    assert caller_audit_subject(EVENT, STORED, readable_names=more) == STORED
 
 
 def test_a_label_namespace_the_reader_does_not_read_is_counted_never_named() -> None:
@@ -86,7 +86,7 @@ def test_a_label_namespace_the_reader_does_not_read_is_counted_never_named() -> 
 def test_a_reader_of_no_label_namespace_and_the_default_get_the_counts_alone() -> None:
     answers = (
         caller_audit_subject(EVENT, STORED),
-        caller_audit_subject(EVENT, STORED, readable_sources=frozenset({"other"})),
+        caller_audit_subject(EVENT, STORED, readable_names=frozenset({"other"})),
         # The names `code.repos` lists to a caller are not names it reads.
         caller_audit_subject(EVENT, STORED, listed_namespaces=frozenset(NAMES)),
     )
@@ -138,7 +138,7 @@ def test_a_change_that_names_no_label_namespace_is_answered_as_stored(
 @pytest.mark.parametrize("stored", ["not json", "[1, 2]", '"legal"', "", "null"])
 def test_a_subject_that_is_not_an_object_is_withheld_whole(stored: str) -> None:
     for readable in (frozenset(), frozenset(NAMES)):
-        assert caller_audit_subject(EVENT, stored, readable_sources=readable) == "{}"
+        assert caller_audit_subject(EVENT, stored, readable_names=readable) == "{}"
 
 
 @pytest.mark.parametrize("side", ['["legal"]', '"legal"', "null", "7"])
@@ -147,7 +147,7 @@ def test_a_subject_whose_side_is_not_an_object_is_withheld_whole(side: str) -> N
         f'{{"from": {side}, "to": {{"default_label": ["legal"]}}}}',
         f'{{"from": {{"default_label": ["legal"]}}, "to": {side}}}',
     ):
-        assert caller_audit_subject(EVENT, stored, readable_sources=frozenset(NAMES)) == "{}"
+        assert caller_audit_subject(EVENT, stored, readable_names=frozenset(NAMES)) == "{}"
 
 
 def test_a_label_of_another_shape_names_only_what_the_reader_reads() -> None:
@@ -201,7 +201,7 @@ async def test_the_row_the_writer_stores_is_the_row_a_reader_is_scoped(
     [(event, subject)] = emitted
     assert event == EVENT
     stored = json.dumps(subject)
-    assert caller_audit_subject(event, stored, readable_sources=frozenset(NAMES)) == stored
+    assert caller_audit_subject(event, stored, readable_names=frozenset(NAMES)) == stored
     assert _read({"legal"}, stored) == {
         "from": {
             "default_label": ["legal"],
@@ -215,7 +215,14 @@ async def test_the_row_the_writer_stores_is_the_row_a_reader_is_scoped(
 
 
 @pytest.fixture
-def asked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def noted() -> list[tuple[str, str, str]]:
+    """The restricted-access note of each check that passed: its op, the namespace and
+    the tag that says what named it."""
+    return []
+
+
+@pytest.fixture
+def asked(monkeypatch: pytest.MonkeyPatch, noted: list[tuple[str, str, str]]) -> list[str]:
     """A caller who reads `legal` alone: the namespaces whose viewer check ran."""
     checked: list[str] = []
 
@@ -224,7 +231,8 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         checked.append(namespace)
         return namespace == "legal"
 
-    async def note(auth: Any, **_: Any) -> bool:
+    async def note(auth: Any, *, op: str, namespace: str, transport: str, **_: Any) -> bool:
+        noted.append((op, namespace, transport))
         return False
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
@@ -240,14 +248,14 @@ async def test_a_row_that_names_no_label_namespace_costs_no_check(asked: list[st
         (EVENT, json.dumps({"from": {"working_for": []}, "to": {"working_for": ["x"]}})),
         (EVENT, json.dumps({"from": {"default_label": []}, "to": {"default_label": [7]}})),
     ]
-    assert await copy_rule_audit.readable_sources(ORG, others, op="audit.list") == frozenset()
+    assert await copy_rule_audit.readable_names(ORG, others, op="audit.list") == frozenset()
     assert asked == []
     # A change and a copy that name the same namespace make one check of it.
     copied = ("memory.copy_to", json.dumps({"from_namespace": "legal"}))
-    readable = await copy_rule_audit.readable_sources(
+    readable = await copy_rule_audit.readable_names(
         ORG, [*others, (EVENT, STORED), copied, (EVENT, STORED)], op="erasure.export"
     )
-    assert readable == frozenset({"legal"}) and asked == ["board", "finance", "legal"]
+    assert readable == frozenset({"legal"}) and sorted(asked) == ["board", "finance", "legal"]
 
 
 async def test_audit_list_names_only_the_label_namespaces_the_caller_reads(
@@ -271,7 +279,7 @@ async def test_audit_list_names_only_the_label_namespaces_the_caller_reads(
     rows = await handler._caller_rows(ORG, page)
     assert [json.loads(r.subject) for r in rows] == [SCOPED, SCOPED]
     # One check for each distinct name of the page.
-    assert asked == ["board", "finance", "legal"]
+    assert sorted(asked) == ["board", "finance", "legal"]
 
 
 async def test_erasure_export_names_only_the_label_namespaces_the_caller_reads(
@@ -282,11 +290,11 @@ async def test_erasure_export_names_only_the_label_namespaces_the_caller_reads(
     rows: list[dict[str, object]] = [{"event_type": EVENT, "namespace": NS, "subject": STORED}]
     ledger, audited = await handlers._as_the_caller_reads(ORG, [], rows)
     assert ledger == [] and [json.loads(str(r["subject"])) for r in audited] == [SCOPED]
-    assert asked == ["board", "finance", "legal"]
+    assert sorted(asked) == ["board", "finance", "legal"]
 
 
 async def test_the_snapshot_tail_names_only_the_label_namespaces_the_caller_reads(
-    monkeypatch: pytest.MonkeyPatch, asked: list[str]
+    monkeypatch: pytest.MonkeyPatch, asked: list[str], noted: list[tuple[str, str, str]]
 ) -> None:
     import server.identity.app.namespace as registry
     import server.identity.app.namespace_snapshot as ns_handlers
@@ -317,4 +325,7 @@ async def test_the_snapshot_tail_names_only_the_label_namespaces_the_caller_read
         NamespaceSnapshotInput(org=ORG, namespace=NS, include_audit_tail_n=5)
     )
     assert [json.loads(a.subject_json) for a in out.audit_tail] == [SCOPED]
-    assert asked == ["board", "finance", "legal"]
+    assert sorted(asked) == ["board", "finance", "legal"]
+    # A restricted namespace the caller reads is recorded as one the op named, the tag
+    # `audit.list` and `erasure.export` record it with: an audit row named it here.
+    assert noted == [("namespace.snapshot", "legal", "op")]

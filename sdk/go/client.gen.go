@@ -1031,6 +1031,12 @@ type CodeRepoSetSourceOutput = wire.CodeRepoSetSourceOutput
 // CodeRepoSummary is a model used by Loom operations.
 type CodeRepoSummary = wire.CodeRepoSummary
 
+// CodeRepoUpdateInput is the request to code.repo.update.
+type CodeRepoUpdateInput = wire.CodeRepoUpdateInput
+
+// CodeRepoUpdateOutput is the response from code.repo.update.
+type CodeRepoUpdateOutput = wire.CodeRepoUpdateOutput
+
 // CodeReposInput is the request to code.repos.
 type CodeReposInput = wire.CodeReposInput
 
@@ -2356,6 +2362,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 
 // FailedCountsOut is a model used by Loom operations.
 type FailedCountsOut = wire.FailedCountsOut
+
+// FallbackCost is a model used by Loom operations.
+type FallbackCost = wire.FallbackCost
 
 // FamilySpec is a model used by Loom operations.
 type FamilySpec = wire.FamilySpec
@@ -7649,6 +7658,9 @@ type VectorIvfStatus = wire.VectorIvfStatus
 // VectorLeg is a model used by Loom operations.
 type VectorLeg = wire.VectorLeg
 
+// VectorPartBudget is a model used by Loom operations.
+type VectorPartBudget = wire.VectorPartBudget
+
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput = wire.VectorSearchSetInput
 
@@ -9183,6 +9195,19 @@ func (s CodeService) RepoSetSource(ctx context.Context, in CodeRepoSetSourceInpu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetSourceOutput](s.client, ctx, "code.repo.set_source", in)
+}
+
+// RepoUpdate calls code.repo.update.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoUpdate(ctx context.Context, opts ...Option[CodeRepoUpdateInput]) (*CodeRepoUpdateOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoUpdateOutput](s.client, ctx, "code.repo.update", in)
 }
 
 // RepoGroupDelete calls code.repo_group.delete.
@@ -12338,9 +12363,8 @@ func (s KnowledgeService) Upsert(ctx context.Context, in KnowledgeUpsertInput) (
 
 // VectorSearchSet calls knowledge.vector_search_set.
 // Use WithInput to supply additional request fields.
-func (s KnowledgeService) VectorSearchSet(ctx context.Context, method string, opts ...Option[KnowledgeVectorSearchSetInput]) (*KnowledgeVectorSearchSetOutput, error) {
+func (s KnowledgeService) VectorSearchSet(ctx context.Context, opts ...Option[KnowledgeVectorSearchSetInput]) (*KnowledgeVectorSearchSetOutput, error) {
 	in := applyOptions(opts)
-	in.Method = method
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -16652,6 +16676,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.set_documents":                {idempotent: true, readOnly: false, replays: true},
 	"code.repo.set_pr_decisions":             {idempotent: true, readOnly: false, replays: true},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false, replays: true},
+	"code.repo.update":                       {idempotent: true, readOnly: false, replays: true},
 	"code.repo_group.delete":                 {idempotent: true, readOnly: false, replays: true},
 	"code.repo_group.list":                   {idempotent: true, readOnly: true, replays: true},
 	"code.repo_group.set":                    {idempotent: true, readOnly: false, replays: true},

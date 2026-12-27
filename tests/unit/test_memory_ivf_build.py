@@ -1,13 +1,16 @@
 """The `ivf` build of memory's coded copies (`server/memory/app/vector_ivf_build.py`):
-which namespaces a pass takes, the hourly audit's walk, and the deletes of dead rows.
+which namespaces a pass takes, the hourly audit's walk and the band its back-fill files
+rows under, and the deletes of dead rows.
 
 A defect these fail on: a namespace set to `ivf` whose build never begins, because the
 `queued` row `knowledge.vector_search_set` writes names what serves now and reads as a
 move; a clear of a scope that queues the namespace-wide row over the other scope's
 ready build; an audit that walks the base table from its start each pass, so on a
 namespace larger than a pass it never ends, never deletes a dead row and is never
-stamped done; a dead-row delete issued again for keys an earlier unapplied delete named;
-and a fill whose dead-row delete is not applied before the training that follows it.
+stamped done; a back-fill that files a head outside the band its namespace's copy holds;
+a pass whose turns do not see the bands of the copy; a dead-row delete issued again for
+keys an earlier unapplied delete named; and a fill whose dead-row delete is not applied
+before the training that follows it.
 """
 
 from __future__ import annotations
@@ -75,11 +78,15 @@ async def test_a_namespace_set_to_ivf_takes_its_build_from_the_queued_row(
     # The row names what serves now, as a move's does: no memory move is checked.
     assert (state.build, state.method) == (vi.QUEUED, vi.IVF) and state.move() is not None
 
-    turned: list[tuple[str, ivf_build.Kind]] = []
+    turned: list[tuple[str, ivf_build.Kind, dict[tuple[str, str], int]]] = []
 
     async def turn(state: vi.IndexState, env: ivf_build.Pass) -> str:
-        turned.append((state.namespace, env.kind))
+        turned.append((state.namespace, env.kind, env.bands))
         return vi.CLUSTERING
+
+    async def read_slots(spec: Any, slots: Any, **kw: Any) -> list[dict[str, Any]]:
+        assert (spec, list(slots)) == (MEMORY_INDEX, ["band"])
+        return [{"org": ORG, "namespace": "other", "value": "64", "detail": {}}]
 
     async def read_below(client: Any, migration: int) -> tuple[int, bool]:
         return 0, False
@@ -93,11 +100,12 @@ async def test_a_namespace_set_to_ivf_takes_its_build_from_the_queued_row(
     monkeypatch.setattr(budget, "switched_off", lambda: False)
     monkeypatch.setattr(instances, "read_below", read_below)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setitem(ivf_build._swept, store.FACTS.table, time.monotonic())
     after = build.AfterPass([unit], time.monotonic(), [], flights)
 
     assert await ivf_build.run_once(ivf_build.FACTS, after) == {"ivf.clustering": 1}
-    assert turned == [(NS, ivf_build.FACTS)]
+    assert turned == [(NS, ivf_build.FACTS, {(ORG, "other"): 64})]
 
 
 async def test_a_cleared_scope_leaves_the_other_scopes_ready_ivf_build(
@@ -149,6 +157,9 @@ class _World:
         self.walked: list[str] = []
         self.writes: list[tuple[str, dict[str, Any], tuple[str, ...]]] = []
         self.limit = 0
+        # The heads each range lacks, and the band of each fill of one.
+        self.lacking: dict[str, int] = {}
+        self.filled: list[tuple[str, int]] = []
 
     def state(self, detail: dict[str, Any]) -> vi.IndexState:
         """The build row of a copy last audited over an hour ago."""
@@ -164,9 +175,17 @@ class _World:
             }
         )
 
-    def env(self, limit: int) -> ivf_build.Pass:
+    def env(self, limit: int, band: int = 0) -> ivf_build.Pass:
+        """A pass that holds the namespace's `band`, and whose budget lasts `limit`
+        ranges."""
         self.limit = len(self.walked) + limit
-        env = ivf_build.Pass(ivf_build.FACTS, model=MODEL, dim=3, flights=budget.Flights())
+        env = ivf_build.Pass(
+            ivf_build.FACTS,
+            model=MODEL,
+            dim=3,
+            flights=budget.Flights(),
+            bands={(ORG, NS): band} if band else {},
+        )
         env.spent = lambda: len(self.walked) >= self.limit  # type: ignore[method-assign]
         return env
 
@@ -180,8 +199,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.walked.append(after)
         return ends[after]
 
-    async def missing(*args: Any, **kw: Any) -> int:
-        return 0
+    async def missing(*args: Any, after: str, **kw: Any) -> int:
+        return w.lacking.get(after, 0)
+
+    async def fill(*args: Any, after: str, band: int, **kw: Any) -> None:
+        w.filled.append((after, band))
 
     async def cluster_sizes(*args: Any, **kw: Any) -> dict[int, int]:
         return {0: 10}
@@ -197,6 +219,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(store, "batch_end", batch_end)
     monkeypatch.setattr(store, "missing", missing)
+    monkeypatch.setattr(store, "fill", fill)
     monkeypatch.setattr(store, "cluster_sizes", cluster_sizes)
     monkeypatch.setattr(store, "counts", counts)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
@@ -217,6 +240,21 @@ async def test_the_audit_walks_on_from_its_cursor_and_is_stamped_once_it_ends(
     value, detail, stamp = world.writes[-1]
     assert value == vi.READY and "cursor" not in detail and stamp == (vi.AUDITED_AT,)
     assert world.walked == ["", "c1", "c2"]  # the second pass did not start over
+
+
+async def test_the_audit_files_the_heads_a_write_left_out_under_the_copys_band(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = {"method": vi.IVF, "reset": 0, "model": MODEL, "width": 3, "reason": "one_cluster"}
+    world.lacking = {"c1": 2}
+
+    async def copy_state(spec: Any, org: str, ns: str) -> vi.IndexState:
+        return vi.index_state({"org": org, "namespace": ns, "method": vi.IVF, "build": vi.READY})
+
+    monkeypatch.setattr(index_state, "copy_state", copy_state)
+
+    assert await ivf_build.turn(world.state(built), world.env(limit=10, band=72)) == vi.READY
+    assert world.filled == [("c1", 72)]
 
 
 @pytest.mark.parametrize("fill", [True, False])

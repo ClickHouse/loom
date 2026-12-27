@@ -13,8 +13,10 @@ the server embeds to the centre. Each of those clusters also holds ten near memb
 first chunks of documents 0 to 999, at a tenth of the noise (0.997 cosine from the centre):
 a query's ten true neighbours, far from any tie with the cluster's other members, so
 recall@10 of an approximate method, read against the exact method's answers, measures the
-index and not how it breaks near-ties. No provider is called: the server runs
-`fake-ngram-3072`.
+index and not how it breaks near-ties. The load writes each chunk's copy row
+(`loom.chunk_ivf`), which holds the vector the method legs search or build their index
+from, before the chunk, which stores none of its own, as a write stores them (`load`). No
+provider is called: the server runs `fake-ngram-3072`.
 
 Under the Postgres authority each document's head is generated in Postgres by the same
 row-number functions (`INSERT … SELECT FROM generate_series`), in the slim shape a head
@@ -58,13 +60,14 @@ the deletion leg when the job's record names such a wait. A hosted service runs 
 quota, which ClickHouse publishes (`service_size`).
 
 The legs, in order, at each point: `postgres-bytes` at rest, `method-ivf` (whose build
-completes the namespace's coded copy, which the other methods then read), `method-exact`,
-`method-codes-first` and `method-hnsw` (each method set by `knowledge.vector_search_set`, an
-index built and serving first, then one search a second and ten a second for `--seconds`
-each), `ingest` (`knowledge.bulk_add` of `--ingest-docs` new documents), `postgres-bytes`
-again, then `namespace-erasure`, which `postgres-bytes` needs: each point is measured alone
-in the stores. Once every point ran, the largest is loaded again and `org-deletion` deletes
-the org, measured by the time the org_delete job worked on it (`deletion_work`); where the
+clusters the copy the load wrote once the namespace is past the scan threshold, and the
+legs after it find the copy as it left it), `method-exact`, `method-codes-first` and
+`method-hnsw` (each method set by `knowledge.vector_search_set`, an index built and serving
+first, then one search a second and ten a second for `--seconds` each), `ingest`
+(`knowledge.bulk_add` of `--ingest-docs` new documents), `postgres-bytes` again, then
+`namespace-erasure`, which `postgres-bytes` needs: each point is measured alone in the
+stores. Once every point ran, the largest is loaded again and `org-deletion` deletes the
+org, measured by the time the org_delete job worked on it (`deletion_work`); where the
 deployment has no org directory (the Postgres authority with no router), the leg is
 recorded as not run and nothing is loaded again. The permission-filtered leg over a mirror
 is `documents_scale --leg permissioned`, which measures the ClickHouse authority: it loads
@@ -157,9 +160,9 @@ INGEST_IN_FLIGHT = 4
 POLL_S = 5.0
 INDEX_WAIT_S = 3 * 3600
 SEARCH = "knowledge.search"
-# The `ivf` build completes the namespace's coded copy, which the server's back-fill
-# reaches only once it reads its order of namespaces again, daily: its leg runs first, so
-# the other methods read the copy a namespace has in steady state.
+# The `ivf` leg runs first: its build clusters the copy rows the load wrote in the fresh
+# tier once the namespace is past the scan threshold (`vector_ivf_build`), and the legs
+# after it find the copy as it left it.
 METHOD_LEGS = tuple(fits.leg_of(m) for m in ("ivf", "exact", "codes_first", "hnsw"))
 LEGS = ("postgres-bytes", *METHOD_LEGS, "ingest", "namespace-erasure", "org-deletion")
 METHOD_OF = {fits.leg_of(m): m for m in fits.METHODS}
@@ -361,8 +364,11 @@ _TEXT = (
     f"arrayStringConcat(arrayMap(i -> {_WORD_SQL}, arrayMap(j -> {_RANK}, "
     f"range({WORDS_PER_CHUNK}))), ' ')"
 )
-# Each loom.chunks column the load writes, from chunk `c` of document `d`, its `text` and
-# its vector `vec`.
+# Each column of a chunk as its write carries it, from chunk `c` of document `d`, its `text`
+# and its vector `vec`: `stored_chunk_columns` stores it in loom.chunks without the vector,
+# and `copy_columns` takes its copy row from it. Among them are the identity and label
+# columns of a document no one user holds and the retention stamps of a namespace and org
+# with no retention row (`retention_stamp`).
 CHUNK_COLUMNS = {
     "org": "{org:String}",
     "namespace": "{ns:String}",
@@ -382,7 +388,64 @@ CHUNK_COLUMNS = {
     "content_sha256": "lower(hex(SHA256(text)))",
     "source_class": "'asserted'",
     "embed_input_sha256": f"lower(hex(SHA256(concat({_TITLE}, '\\n', text))))",
+    "agent": "'-'",
+    "user_id": "'-'",
+    "session_id": "'-'",
+    "hidden": "0",
+    "label_set_id": "0",
+    "reach_removed": "CAST([] AS Array(String))",
+    "retention_days": "0",
+    "org_retention_days": "0",
+    "warm_days": "0",
 }
+
+
+def copy_columns(chunk: dict[str, str]) -> dict[str, str]:
+    """Each loom.chunk_ivf column a write sets (`vector_copy.COPY_COLUMNS`) and the
+    retention stamps, as the copy row of the chunk whose columns `chunk` generates
+    (`vector_copy.copy_rows`): the chunk's own, in the fresh tier (`set_id`, `cid` and
+    `band` 0), since a namespace the load writes serves no centroid generation.
+    `part_key` takes its default, which places the row in its namespace's partition."""
+    from server.core.retention_stamps import STAMP_COLUMNS
+    from server.knowledge.domain.vector_copy import COPY_COLUMNS
+
+    fresh = dict.fromkeys(("set_id", "cid", "band"), "0")
+    return {c: fresh[c] if c in fresh else chunk[c] for c in (*COPY_COLUMNS, *STAMP_COLUMNS)}
+
+
+def carries_sql(chunk: dict[str, str]) -> str:
+    """Whether the chunk whose columns `chunk` generates holds a vector, a width and as
+    many values (`vector_copy.carries_vector`): the chunks that take a copy row."""
+    dim = chunk["embedding_dim"]
+    return f"({dim}) > 0 AND length({chunk['embedding']}) = ({dim})"
+
+
+def stored_chunk_columns(ch: Any, db: str, namespace: str) -> dict[str, str]:
+    """`CHUNK_COLUMNS` as a write stores the chunks of `namespace`
+    (`chunk_writes.insert_chunks`) once every server of the deployment runs
+    `VECTORS_IN_COPY_MIGRATION` (`chunk_writes.vectors_dropped`): a local rung's servers
+    are of this build, and a run on `--env` stores refuses a database that has not applied
+    it (`check_vectors_in_copy`). The ladder's namespaces are ordinary ones, whose copy
+    row holds the vector and whose chunk drops it (`vector_copy.drops_vector`), so the
+    chunk stores none of its own: an empty array in a plain column, and in a coded one the
+    zeros of the width its codec names, read as the server reads it (`codes_state`), which
+    is what an insert pads an empty vector to (`placeholders.no_vector_sql`). A stub,
+    which holds no vector, stores that value from its own empty one, and the load writes
+    no other chunk without a vector, so every chunk takes it."""
+    from server.core.schema.vector_codec_ddl import codec_width
+    from server.core.vectors.codes_state import CODED_COLUMNS_SQL
+    from server.core.vectors.placeholders import no_vector_sql
+    from server.knowledge.domain.vector_copy import drops_vector
+
+    assert drops_vector(namespace), f"{namespace}: the copy row does not hold its vector"
+    coded = {
+        (table, column): codec
+        for table, column, codec, _patches in ch.query(
+            CODED_COLUMNS_SQL, parameters={"db": db}
+        ).result_rows
+    }
+    width = codec_width(str(coded.get(("chunks", "embedding")) or ""))
+    return {**CHUNK_COLUMNS, "embedding": no_vector_sql(width)}
 
 
 _NEAR = f"c = 0 AND d < {NEAR_DOCS}"
@@ -504,10 +567,12 @@ def centres() -> list[list[float]]:
 # --- the guards ---------------------------------------------------------------------------
 
 GB = 1e9
-# A chunk row's bytes, as the smoke rung measured them: 8.5 KB in loom.chunks (a
-# 3,072-dimension BFloat16 vector and 1.6 KB of text), 6.6 KB in loom.chunk_ivf and 6.7 KB
-# in loom.chunk_vectors once an hnsw graph is built, and loom.chunks again while its final
-# merge rewrites it; and a document's, in both stores, also while they are rewritten.
+# A bound on a chunk row's bytes at their peak: in loom.chunks its 1.6 KB of text and their
+# text index, with no vector of its own; in loom.chunk_ivf its copy row, which holds the
+# vector, 3,072 BFloat16 values (6.1 KB), and their RaBitQ codes (384 bytes) where the
+# column is coded; the vector again in loom.chunk_vectors once an hnsw graph is built;
+# and a table's row again while its final merge rewrites it. And a document's, in both
+# stores, also while they are rewritten.
 CHUNK_PEAK_BYTES = 30_000
 DOC_PEAK_BYTES = 3_000
 DISK_STOP_GB = 35.0
@@ -623,11 +688,18 @@ def chunked_documents(ch: Any, chunks: int) -> int:
 
 
 def _insert(
-    ch: Any, table: str, columns: dict[str, str], rows: str, namespace: str, db: str
+    ch: Any,
+    table: str,
+    columns: dict[str, str],
+    rows: str,
+    namespace: str,
+    db: str,
+    where: str = "",
 ) -> None:
     ch.command(
         f"INSERT INTO {db}.{table} ({', '.join(columns)}) "
-        f"SELECT {', '.join(columns.values())} FROM ({rows})",
+        f"SELECT {', '.join(columns.values())} FROM ({rows})"
+        + (f" WHERE {where}" if where else ""),
         parameters={"org": ORG, "ns": namespace},
         settings={"max_block_size": 2048, "max_insert_threads": 2, "max_threads": 4},
     )
@@ -644,9 +716,10 @@ def _insert_heads(stores: Stores, namespace: str, first: int, last: int) -> None
 def load(
     stores: Stores, point: Point, guard: Guard | None, *, final: bool, batch: int = 50_000
 ) -> dict[str, Any]:
-    """`point`'s documents (and heads under the Postgres authority) and chunk rows, then
-    with `final` a merge (a local rung's: a hosted rung's stores merge as they do): the
-    seconds of each and the rows written."""
+    """`point`'s documents (and heads under the Postgres authority) and chunk rows, each
+    chunk's copy row first, as a write stores them (`stored_chunk_columns`), then with
+    `final` a merge (a local rung's: a hosted rung's stores merge as they do): the seconds
+    of each and the rows written."""
     ch, db, ns = stores.ch, stores.loom_db, point.namespace
     stage_centres(ch)
     out: dict[str, Any] = {}
@@ -669,31 +742,34 @@ def load(
     t0 = time.monotonic()
     # A point of more chunk rows than its documents draw holds every document's chunks.
     carriers = min(point.docs, chunked_documents(ch, point.chunks))
+    copy, carries = copy_columns(CHUNK_COLUMNS), carries_sql(CHUNK_COLUMNS)
+    chunk = stored_chunk_columns(ch, db, ns)
     step = max(1, batch // 10)  # about 40,000 chunk rows an insert
     for first in range(0, carriers, step):
         if guard:
             guard.check()
-        _insert(
-            ch, "chunks", CHUNK_COLUMNS, chunk_rows_sql(first, min(step, carriers - first)), ns, db
-        )
+        rows = chunk_rows_sql(first, min(step, carriers - first))
+        _insert(ch, "chunk_ivf", copy, rows, ns, db, where=carries)
+        _insert(ch, "chunks", chunk, rows, ns, db)
         print(
             f"  {ns}: chunks of {min(carriers, first + step):,}/{carriers:,} documents", flush=True
         )
     out["chunks_s"] = round(time.monotonic() - t0, 1)
     if final:
         t0 = time.monotonic()
-        for table in ("documents", "chunks"):
+        for table in ("documents", "chunks", "chunk_ivf"):
             if guard:
                 guard.check()
             ch.command(f"OPTIMIZE TABLE {db}.{table} FINAL", settings={"alter_sync": 2})
         out["merge_s"] = round(time.monotonic() - t0, 1)
-    out["chunk_rows"] = int(
-        ch.query(
-            f"SELECT count() FROM {db}.chunks WHERE org = {{org:String}} "
-            "AND namespace = {ns:String}",
-            parameters={"org": ORG, "ns": ns},
-        ).result_rows[0][0]
-    )
+    for key, table in (("chunk_rows", "chunks"), ("copy_rows", "chunk_ivf")):
+        out[key] = int(
+            ch.query(
+                f"SELECT count() FROM {db}.{table} WHERE org = {{org:String}} "
+                "AND namespace = {ns:String}",
+                parameters={"org": ORG, "ns": ns},
+            ).result_rows[0][0]
+        )
     out["documents_carrying_chunks"] = carriers
     return out
 
@@ -1151,6 +1227,16 @@ def _landed(
         time.sleep(1)
 
 
+def knowledge_tables() -> tuple[str, ...]:
+    """The ClickHouse tables of the documents and their chunks, without the database: the
+    documents, the chunks, the coded copy and every document graph table, any of which
+    may hold a namespace's index."""
+    from server.core.vectors.index.classes import graph_tables
+
+    graphs = tuple(t.removeprefix("loom.") for t in graph_tables("documents"))
+    return ("documents", "chunks", "chunk_ivf", *graphs)
+
+
 def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any]:
     """The stores' bytes, read while they hold `namespace` alone (`postgres-bytes` runs with
     `namespace-erasure`): Postgres's document heads (heap, TOAST and indexes) a head, with
@@ -1161,7 +1247,7 @@ def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any
     them, which are the earlier point's."""
     db = stores.loom_db
     out: dict[str, Any] = {}
-    tables = ("documents", "chunks", "chunk_ivf", "chunk_vectors")
+    tables = knowledge_tables()
     if final:
         for table in tables:
             stores.ch.command(f"OPTIMIZE TABLE {db}.{table} FINAL", settings={"alter_sync": 2})
@@ -1190,7 +1276,7 @@ def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any
         )
         for table in ("documents", "chunks")
     }
-    chunk_bytes = sum(int(parts.get(t, 0)) for t in ("chunks", "chunk_ivf", "chunk_vectors"))
+    chunk_bytes = sum(int(parts.get(t, 0)) for t in tables if t != "documents")
     out["clickhouse_bytes"] = {t: int(v) for t, v in parts.items()}
     out["clickhouse_bytes_per_doc"] = round(
         int(parts.get("documents", 0)) / max(1, counts["documents"])
@@ -1295,7 +1381,7 @@ def own_residue(stores: Stores, namespace: str | None) -> dict[str, int]:
     db = stores.loom_db
     scope = "org = {org:String}" + (" AND namespace = {ns:String}" if namespace else "")
     out: dict[str, int] = {}
-    for table in ("documents", "chunks", "chunk_ivf", "chunk_vectors"):
+    for table in knowledge_tables():
         out[table] = int(
             stores.ch.query(
                 f"SELECT count() FROM {db}.{table} WHERE {scope}",
@@ -1754,6 +1840,26 @@ def server_settings(stores: Stores) -> dict[str, Any]:
     return settings
 
 
+def check_vectors_in_copy(stores: Stores) -> None:
+    """Refuse stores whose migration ledger does not record `VECTORS_IN_COPY_MIGRATION`
+    (`vector_copy.VECTORS_IN_COPY_RECORDED`): the load stores each chunk as a server that
+    applied it does (`stored_chunk_columns`), and the servers of a run on `--env` stores,
+    every hosted rung's, are of whatever build their deployment runs."""
+    from server.knowledge.domain.vector_copy import (
+        VECTORS_IN_COPY_MIGRATION,
+        VECTORS_IN_COPY_RECORDED,
+    )
+
+    ledger = VECTORS_IN_COPY_RECORDED.replace("loom._migrations", f"{stores.loom_db}._migrations")
+    if not int(stores.ch.query(ledger).result_rows[0][0]):
+        raise SystemExit(
+            f"the database of {stores.base_url} has not applied migration "
+            f"{VECTORS_IN_COPY_MIGRATION} (chunk_vectors_in_copy.sql), and the load stores "
+            "each chunk as a server that applied it does, its vector in its copy row alone: "
+            "run the rung against a server whose build applied it"
+        )
+
+
 def check_stop_wait(stores: Stores) -> None:
     """Refuse a server whose org deletion would wait more than STOP_WAIT_LIMIT_S before it
     erases anything: its revocation staleness and D, which the org_delete job reads as the
@@ -1872,6 +1978,7 @@ def main(argv: list[str] | None = None) -> int:
         for stores in remote.values():
             # every server is the run's before any spend
             server_settings(stores)
+            check_vectors_in_copy(stores)
             if rung.hosted and not service_size(stores.ch)["cpus"]:
                 raise SystemExit(
                     f"the ClickHouse of {stores.base_url} publishes no CGroupMaxCPU, so its "

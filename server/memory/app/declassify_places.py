@@ -2,7 +2,9 @@
 (`store.declassify.TABLES`): each stores the row with its new label under the name the
 label selects, the target's derived shadow while it names a namespace and the target once
 it is empty, and retires the version under the other name, so the key keeps one current
-version. A row that moved since the selection is left as it is."""
+version. A row that moved since the selection is left as it is. A memory row whose key
+holds a newer live version under the other name, which that version's write failed to
+supersede, is superseded now and not rewritten, so no later dry run selects it again."""
 
 from __future__ import annotations
 
@@ -56,8 +58,11 @@ async def _memory(
     both names read with sequential consistency, the new version held to the head under
     the name it is stored in, the version under the other name superseded. A head that
     moved before the write refuses it (503 `ADMISSION_CONTENDED`, nothing written), so
-    the row is left. A row that stays where it is keeps its vectors and chunks,
-    relabelled; a row that moves is queued for the embedding worker, as a copy is."""
+    the row is left. A row whose key holds a newer live version under the other name,
+    left live by a supersede that failed (reads serve the newer), is superseded as that
+    write would have done, and not counted: writing it over the newer version would serve
+    older text. A row that stays where it is keeps its vectors and chunks, relabelled; a
+    row that moves is queued for the embedding worker, as a copy is."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -68,6 +73,12 @@ async def _memory(
     )
     current = heads.get((org, namespace, agent, user_id, session_id, key))
     if current is None or current.tombstoned_at is not None or current.version != row.version:
+        return
+    if any(
+        h is not None and h.tombstoned_at is None and h.version > current.version
+        for h in heads.values()
+    ):
+        await labels.supersede_other_name([current], "governance.declassify")
         return
     head = heads.get(keys[0])
     version = version_over(head) if head is not None else next_version()

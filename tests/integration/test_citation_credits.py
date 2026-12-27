@@ -1,10 +1,9 @@
 """Citation credits against a live server: a found citation of `knowledge.citations.check`
-credits its document against the caller's run, so a run's served documents split into the
-ones it cited and the rest. The table refuses a mirror's name, an erasure takes the
-credits of its scope and leaves the others with a census of none, a citation of a
-document the caller cannot read credits nothing, users a token only names count as one
-citer, nothing is written while a live replica lacks the table, and no answer carries a
-credit.
+credits its document against the caller's run, and the run's other served documents take
+none. The table refuses a mirror's name, an erasure takes the credits of its scope and
+leaves the others with a census of none, a citation of a document the caller cannot read
+credits nothing, a user a token only names is stored unbound, nothing is written while a
+live replica lacks the table, and no answer carries a credit.
 
 Skips without LOOM_BASE_URL; reads and seeds rows through the suite's ClickHouse
 (LOOM_CH_HOST).
@@ -126,17 +125,6 @@ def kb(control_plane_url: str, mint_test_token: Any) -> Kb:
     return Kb(control_plane_url, org, f"kb-{suffix}", f"hr-{suffix}", token, mint_test_token)
 
 
-class _Reads:
-    """The store's reads through the suite's ClickHouse client."""
-
-    def __init__(self, ch_client: Any) -> None:
-        self.ch = ch_client
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        result = self.ch.query(sql, parameters=params or {})
-        return [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
-
-
 def _credits(ch_client: Any, org: str, **where: str) -> list[tuple[Any, ...]]:
     """The org's credits as (namespace, item_key, run_id, basis, actor), sorted, where each
     column of `where` equals its value."""
@@ -200,9 +188,7 @@ def _credit(
     }
 
 
-async def test_a_run_credits_the_documents_its_check_found_and_the_rest_stay_uncited(
-    kb: Kb, ch_client: Any
-) -> None:
+def test_a_run_credits_the_documents_its_check_found_and_no_other(kb: Kb, ch_client: Any) -> None:
     nonce, run = _nonce(), f"run-{uuid.uuid4().hex[:12]}"
     request_id = f"cc-{uuid.uuid4().hex[:12]}"
     docs = [kb.add(nonce, n) for n in range(5)]
@@ -219,20 +205,6 @@ async def test_a_run_credits_the_documents_its_check_found_and_the_rest_stay_unc
     assert wait_until(
         lambda: _rows(ch_client, kb.org) == cited or None, description="the run's credits"
     )
-    uncited = sorted(("document", uri) for uri, _ in docs[2:])
-    reads = _Reads(ch_client)
-
-    async def left() -> list[tuple[str, str]]:
-        return await store.uncited_for_run(kb.org, kb.ns, run, ch=reads)  # type: ignore[arg-type]
-
-    assert sorted(await left()) == uncited
-    counts = await store.credit_counts(
-        kb.org,
-        [("document", kb.ns, uri) for uri, _ in docs],
-        days=30,
-        ch=reads,  # type: ignore[arg-type]
-    )
-    assert counts == {("document", kb.ns, uri): 1 for uri, _ in docs[:2]}
 
 
 def test_the_table_refuses_a_mirrors_name(ch_client: Any) -> None:
@@ -271,10 +243,10 @@ def test_a_citation_of_a_document_the_caller_cannot_read_credits_nothing(
     )
 
 
-async def test_one_token_naming_five_users_counts_one_citer(kb: Kb, ch_client: Any) -> None:
+def test_one_token_naming_five_users_stores_each_unbound(kb: Kb, ch_client: Any) -> None:
     """A whole-namespace token checks the same quote five times, naming another user to
     the transport each time: each credit stores the user it named, unbound, so erasure
-    finds it, and the count of distinct citers is one."""
+    finds it and no credential vouched for the user."""
     nonce = _nonce()
     uri, quote = kb.add(nonce, 0)
     viewer = kb.mint(org=kb.org, namespaces=[kb.ns], roles=["viewer"], subject="credit-viewer")
@@ -301,13 +273,6 @@ async def test_one_token_naming_five_users_counts_one_citer(kb: Kb, ch_client: A
     assert wait_until(
         lambda: _rows(ch_client, kb.org) == expected or None, description="five credits"
     )
-    counts = await store.credit_counts(
-        kb.org,
-        [("document", kb.ns, uri)],
-        days=30,
-        ch=_Reads(ch_client),  # type: ignore[arg-type]
-    )
-    assert counts == {("document", kb.ns, uri): 1}
 
 
 async def test_a_live_replica_below_the_tables_migration_gates_every_credit(

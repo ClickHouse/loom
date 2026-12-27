@@ -1,8 +1,8 @@
 /**
  * A GitHub add: the App's id, the installation's id and its private key, the repositories
  * and their ignore lists, and a dry run that answers a checklist. A refused line keeps Add
- * off, a private repository needs the person's statement before Add, and the key is never
- * shown.
+ * off, a private repository needs the person's statement before Add, the History fields
+ * start at the kind's default, and the key is never shown.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addKnowledgeSource } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS } from "../lib/discussion";
 import {
   sourceAddBody,
   type AccessRule,
@@ -340,5 +341,28 @@ describe("a GitHub add", () => {
     open(vi.fn(), false);
     expect(screen.queryByRole("radio", { name: "GitHub issues" })).toBeNull();
     expect(screen.queryByLabelText(/^App private key/)).toBeNull();
+  });
+});
+
+describe("the history fields of a GitHub add", () => {
+  it("ticks the kind's default and sends the fields only once they change", async () => {
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("stop"));
+    const { container } = open();
+    fill();
+    const group = screen.getByRole("group", { name: "History fields" });
+    const boxes = within(group).getAllByRole("checkbox");
+    const defaults: readonly string[] = DEFAULT_EVENT_FIELDS.github;
+    expect(boxes.map((b) => b.getAttribute("aria-checked"))).toEqual(
+      EVENT_FIELDS.github.map((f) => String(defaults.includes(f))),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
+    expect(lastBody().kind_options).toBeUndefined();
+    fireEvent.click(within(group).getByRole("checkbox", { name: "Labels" }));
+    fireEvent.click(within(group).getByRole("checkbox", { name: "Resolution" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(lastBody().kind_options).toEqual({ issue_event_fields: ["status", "assignee", "labels"] });
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

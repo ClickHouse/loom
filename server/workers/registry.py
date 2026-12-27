@@ -1605,7 +1605,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "purges documents removed for privacy, at their owner's instruction"
     ),
     "chunk_vector_clear": (
-        "empties chunk vectors every namespace's copy already holds; removes no row"
+        "empties the chunk vectors of every namespace but an access mirror and a derived"
+        " shadow; removes no row"
     ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",

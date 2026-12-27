@@ -4,10 +4,11 @@ prints, and what a viewer of the status may see.
 
 A set names one of the four methods, `brute_force` (the class's scan method, named in
 the reply) or `default` (the scope's override cleared, so it reads the class default
-and follows a later change of it). A scope is `''` (the whole namespace) for every
-class but memory, or `agent:<agent>` for conversations; memory's are `private` and
-`shared`, and its status lists `chunks` beside them, which follows them and no set
-writes (`READ_ONLY`).
+and follows a later change of it), what a documents scope reads while its graph cannot
+serve (`fallback`), or both. A scope is `''` (the whole namespace) for every class but
+memory, or `agent:<agent>` for conversations; memory's are `private` and `shared`, and
+its status lists `chunks` beside them, which follows them and no set writes
+(`READ_ONLY`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -16,7 +17,7 @@ and of a budget only the setting it would pass: the budget's remainder is other 
 data.
 
 Fail closed: a fact that could not be read (a ClickHouse replica's version, the vector
-index memory budget) refuses `hnsw`.
+index memory budget, the index tables' part counts) refuses `hnsw`.
 
 Pure: no I/O.
 """
@@ -35,10 +36,15 @@ from server.settings import (
     VECTOR_BUILDS_SETTING,
     VECTOR_MIN_CHUNKS_SETTING,
     VECTOR_ORG_BUILDS_SETTING,
+    VECTOR_ORG_PARTS_SETTING,
     VECTOR_ORG_SHARE_SETTING,
+    VECTOR_PART_BUDGET_SETTING,
 )
 
 RequestedMethod = Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]
+# What a documents scope reads while its graph cannot serve: its coded copy, through its
+# clusters once they are verified, or a full-precision scan.
+RequestedFallback = Literal["copy", "exact"]
 # The warnings a dry run or a scope's status gives; a change that adds one widens this.
 WarningCode = Literal[
     "below_min_size",
@@ -77,6 +83,11 @@ _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
 }
 
 # Refusals of a set, raised before any write.
+NOTHING_TO_SET: Final = "Name a method, a fallback or both."
+FALLBACK_NOT_OFFERED: Final = (
+    "Only document namespaces read a coded copy when their graph cannot serve; other "
+    "scopes take the exact path."
+)
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
 # The memory scope `chunks`, which takes the method its two scopes name
 # (`classes.chunks_method`).
@@ -113,6 +124,22 @@ RESERVED: Final = (
     "rows. It takes no graph or cluster index."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
+PARTS_UNREAD: Final = "The active parts of the vector index tables could not be read."
+PART_BUDGET_REFUSAL: Final = (
+    "Every index table of this class is at its part budget ({budget} active parts, "
+    f"{VECTOR_PART_BUDGET_SETTING}). Ask a platform admin to raise it, or move another "
+    "scope off a graph."
+)
+SERVICE_PARTS_REFUSAL: Final = (
+    "The ClickHouse service's tables together hold four times the part budget ({budget} "
+    f"active parts). Ask a platform admin to raise {VECTOR_PART_BUDGET_SETTING}, or move "
+    "another scope off a graph."
+)
+ORG_PARTS_REFUSAL: Final = (
+    "Your organization holds its share of this class's index parts "
+    f"({VECTOR_ORG_PARTS_SETTING} is {{share}}). Ask a platform admin to raise it, or "
+    "move another of your scopes off a graph."
+)
 
 # The reasons a scope's status can carry besides the read path's skip words.
 REASON_ERASURE: Final = "erasure"
@@ -121,6 +148,8 @@ REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
 REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
 REASON_DELETES_PENDING: Final = "deletes_pending"
+# A graph past the class's scan threshold whose coded copy is not clustered and verified.
+REASON_COPY_NOT_CLUSTERED: Final = "copy_not_clustered"
 # A documents whole-namespace scope that follows the class default, a graph, with no
 # build asked for: below the graph minimum (the read path's `below_min_size`), or past
 # it while a source of the namespace has not completed its first full listing or while
@@ -234,6 +263,11 @@ DETAIL: Final[Mapping[str, str]] = {
         "The build waits for ClickHouse to apply {deletes} deletes of the rows it moved "
         "into their clusters."
     ),
+    REASON_COPY_NOT_CLUSTERED: (
+        "The namespace holds at least {rows} rows ({setting}): its graph serves once its "
+        "coded copy is clustered and passes its recall check, so a search the graph "
+        "cannot serve reads the nearest clusters; {serving} serves until then."
+    ),
     KEPT_BY_UPGRADE: (
         "Kept on {configured} by the upgrade although past the minimum size; choose the "
         "class default ({default}) to adopt it."
@@ -278,6 +312,19 @@ HELD_FOR_SLOT: Final = (
 )
 _SLOT_SETTINGS: Final = frozenset({VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING})
 _METHOD_KEYS: Final = ("serving", "configured", "default")
+# A build held before it is placed: every index table it could take is at the part
+# budget, or at the org's share of it.
+HELD_FOR_PARTS: Final = (
+    "The build is held: every index table it could be placed in is at {limit}; {serving} "
+    "serves until a table has room or the limit is raised."
+)
+# The same held by a managed service whose tables together hold four times the budget.
+HELD_FOR_SERVICE_PARTS: Final = (
+    "The build is held: the ClickHouse service's tables together hold four times "
+    f"{VECTOR_PART_BUDGET_SETTING} in active parts; {{serving}} serves until the service "
+    "has room or the limit is raised."
+)
+_PART_SETTINGS: Final = frozenset({VECTOR_PART_BUDGET_SETTING, VECTOR_ORG_PARTS_SETTING})
 
 
 def words(method: str) -> str:
@@ -305,7 +352,8 @@ def ivf_read(generation: int) -> str:
 def detail(reason: str, **facts: Any) -> str:
     """The sentence of `reason` formatted with the scope's `facts`, each method through
     METHOD_WORDS; '' for no reason, or one with no sentence. A failed `ivf` build's
-    sentence (`read` given) also says what its searches read."""
+    sentence (`read` given) also says what its searches read; a build held for the part
+    budget by the managed service's parts over all its tables (`service` true) says so."""
     limit = str(facts.get("limit") or "")
     if reason in IVF_FAILED and facts.get("read"):
         template = IVF_FAILED[reason]
@@ -315,6 +363,10 @@ def detail(reason: str, **facts: Any) -> str:
         template = HELD_UNNAMED
     elif reason == vi.HELD and limit in _SLOT_SETTINGS:
         template = HELD_FOR_SLOT
+    elif reason == vi.HELD and limit == VECTOR_PART_BUDGET_SETTING and facts.get("service"):
+        template = HELD_FOR_SERVICE_PARTS
+    elif reason == vi.HELD and limit in _PART_SETTINGS:
+        template = HELD_FOR_PARTS
     else:
         template = DETAIL.get(reason, "")
     named = {k: words(str(facts.get(k) or "")) for k in _METHOD_KEYS}
@@ -437,15 +489,27 @@ class Facts(NamedTuple):
     clickhouse_refusal: str
     # Whether the vector index memory budget could be read.
     budget_read: bool
+    # The setting a new placement of the namespace's index would be held behind:
+    # vector_index_part_budget or vector_index_parts_per_org_max, '' when a table has
+    # room or the namespace keeps the table it is in, None when the parts could not be
+    # read.
+    part_refusal: str | None = ""
+    # vector_index_part_budget and vector_index_parts_per_org_max, for the sentence.
+    part_budget: int = 0
+    org_parts_max: float = 1.0
+    # The active parts a managed service may hold over all its tables, when its parts
+    # hold the placement under vector_index_part_budget; 0 otherwise.
+    service_part_budget: int = 0
 
 
 def refusal(facts: Facts, method: Method) -> str:
     """Why `method` may not be set for a namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
-    a reserved name, an unread budget, in that order. `ivf`: a reserved name, then an
-    unread budget. A graph in place is none: the move keeps it serving until its check
-    passes, and the index build drops it then. A budget or share the change would pass
-    depends on the change, so it is no refusal here: the set answers it."""
+    a reserved name, an unread budget, the part budget, in that order. `ivf`: a reserved
+    name, then an unread budget. A graph in place is none: the move keeps it serving
+    until its check passes, and the index build drops it then. A budget or share the
+    change would pass depends on the change, so it is no refusal here: the set answers
+    it."""
     if method == vi.HNSW:
         if facts.clickhouse_version is None:
             return VERSION_UNREAD
@@ -456,6 +520,15 @@ def refusal(facts: Facts, method: Method) -> str:
             return RESERVED
         if not facts.budget_read:
             return BUDGET_UNREAD
+    if method == vi.HNSW:
+        if facts.part_refusal is None:
+            return PARTS_UNREAD
+        if facts.part_refusal == VECTOR_ORG_PARTS_SETTING:
+            return ORG_PARTS_REFUSAL.format(share=facts.org_parts_max)
+        if facts.part_refusal and facts.service_part_budget:
+            return SERVICE_PARTS_REFUSAL.format(budget=f"{facts.service_part_budget:,}")
+        if facts.part_refusal:
+            return PART_BUDGET_REFUSAL.format(budget=f"{facts.part_budget:,}")
     return ""
 
 
@@ -536,6 +609,12 @@ def memory_share(limit: int, share: float, org: int) -> float | None:
     return org / allowance if allowance else None
 
 
+def parts_share(limit: int, share: float, org: int) -> float:
+    """The org's active parts `org` in a graph table over its allowance there, `share`
+    (vector_index_parts_per_org_max) of the part budget `limit`, which is never 0."""
+    return org / (share * limit)
+
+
 # --- What a viewer of the status sees ---
 
 # The scope fields a viewer reads on every scope, besides the scope's id and label.
@@ -549,12 +628,14 @@ VIEWER_FIELDS: Final = frozenset(
         "detail",
         "progress",
         "recall",
+        "fallback",
         "warnings",
     }
 )
 # The sizes a viewer reads besides on documents' whole-namespace scope alone: the
-# namespace's own document vectors, which its readers already count, and whether each
-# replica holds its graph, by the replica's place (`ReplicaWarmth.replica`).
+# namespace's own document vectors, which its readers already count, whether each
+# replica holds its graph, by the replica's place (`ReplicaWarmth.replica`), and the
+# index table the graph is in. A table's part figures are a platform admin's alone.
 WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
     {
         "rows",
@@ -566,6 +647,7 @@ WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
         "clusters",
         "ivf",
         "replicas",
+        "table",
     }
 )
 # The `ivf` block's fields a viewer never reads, at the value it reads in their place.

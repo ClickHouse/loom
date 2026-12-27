@@ -376,21 +376,29 @@ async def test_a_key_postgres_cannot_store_leaves_the_other_keys_read(
     assert ["vendor:acme"] in reads[0] and ["vendor:acme"] in reads[1]
 
 
-async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
+async def test_a_finding_s_record_read_answers_each_storable_keys_head_its_reader_may_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A finding's head read under the Postgres authority: one statement binds the keys
-    column by column, sorted and once each, leaving out a key Postgres cannot store, and
-    keeps the newest version of each key (DISTINCT ON the key, `version DESC`); its rows
-    come back as record heads, each with the class it stores ('' for a head an older build
-    wrote). The fake answers the statement as Postgres would over `stored`."""
+    """A finding's record read under the Postgres authority: one statement binds the keys
+    column by column, sorted and once each, leaving out a key Postgres cannot store, keeps
+    the newest version of each key (DISTINCT ON the key, `version DESC`) with its writer's
+    memory row label (`_WRITER_LABEL`), and serves a head only when the request's label
+    scope admits it by that label, as the record write judges the head it folds onto; a
+    finding's record write (`for_write`) keeps every head and loads no scope. The rows come
+    back as record heads, each with the class it stores ('' for a head an older build
+    wrote) and its writer row's removal entries. The fake answers the statement as
+    Postgres would over `stored`, `labels` holding each writer row's label fields."""
     other = "00000000-0000-0000-0000-0000000000a3"
+    hidden = "00000000-0000-0000-0000-0000000000a4"
+    lapsed, held = "ops#1:everyone", "hr#2:everyone"
     stored = [
         _record(PRIOR, version=1, source_class="imported"),
         _record(NEW, version=2, source_class="external"),
         _record(other, memory_key="vendor:globex", version=1, source_class=""),
+        _record(hidden, memory_key="vendor:initech", version=1),
         _record(other, namespace="ops", version=3),
     ]
+    labels = {NEW: [held], hidden: [lapsed]}
     reads: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -413,37 +421,62 @@ async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
                 "session_id": r["session_id"],
                 "record_json": r["record_json"],
                 "source_class": r["source_class"],
+                "input_namespaces": None,
+                "reach_removed": labels.get(str(r["record_id"])),
+                "label_set_id": None,
+                "derived_from_run": None,
             }
             for r in newest.values()
         ]
 
+    scopes: list[list[str]] = []
+
+    async def scope_of(org: str, targets: Any) -> LabelScope:
+        scopes.append(sorted(targets))
+        return LabelScope(targets=tuple(sorted(targets)), unheld={"team": (lapsed,)})
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(label_scope, "scope", scope_of)
     keys = [
         ("team", "vendor", "vendor:globex"),
         ("team", "vendor", "vendor:acme"),
         ("team", "vendor", "vendor:acme"),
+        ("team", "vendor", "vendor:initech"),
         ("team", "vendor", "k\x00"),
         ("team", "vendor", "vendor:none"),
     ]
-    heads = await records.key_heads("acme", keys)
+    heads = await records.target_records("acme", keys)
 
     ((sql, args),) = reads
-    assert "DISTINCT ON (namespace, schema_name, memory_key)" in sql
-    assert sql.endswith("ORDER BY namespace, schema_name, memory_key, version DESC")
+    assert "DISTINCT ON (r.namespace, r.schema_name, r.memory_key)" in sql
+    assert "LEFT JOIN LATERAL" in sql
+    assert sql.endswith("ORDER BY r.namespace, r.schema_name, r.memory_key, r.version DESC")
     assert args == (
         "acme",
-        ["team", "team", "team"],
-        ["vendor", "vendor", "vendor"],
-        ["vendor:acme", "vendor:globex", "vendor:none"],
+        ["team", "team", "team", "team"],
+        ["vendor", "vendor", "vendor", "vendor"],
+        ["vendor:acme", "vendor:globex", "vendor:initech", "vendor:none"],
     )
-    assert "source_class" in sql
-    assert {k: (h.record_id, h.agent, h.source_class) for k, h in heads.items()} == {
-        ("team", "vendor", "vendor:acme"): (NEW, "agent-1", "external"),
-        ("team", "vendor", "vendor:globex"): (other, "agent-1", ""),
+    assert scopes == [["team"]]
+    assert {
+        k: (h.record_id, h.agent, h.source_class, h.reach_removed) for k, h in heads.items()
+    } == {
+        ("team", "vendor", "vendor:acme"): (NEW, "agent-1", "external", (held,)),
+        ("team", "vendor", "vendor:globex"): (other, "agent-1", "", ()),
     }
-    assert await records.key_heads("acme", [("team", "vendor", "k\x00")]) == {}
+    assert await records.target_records("acme", [("team", "vendor", "k\x00")]) == {}
     assert len(reads) == 1
+
+    loaded = len(scopes)
+    written = await records.target_records("acme", keys, for_write=True)
+
+    assert len(reads) == 2 and len(scopes) == loaded
+    assert {k[2]: h.reach_removed for k, h in written.items()} == {
+        "vendor:acme": (held,),
+        "vendor:globex": (),
+        "vendor:initech": (lapsed,),
+    }
 
 
 async def test_a_record_read_by_id_names_the_class_its_postgres_head_stores(
@@ -1137,26 +1170,42 @@ async def test_the_copy_keeps_a_head_postgres_holds_and_closes_the_rest_by_names
 async def test_the_reconcile_raises_a_head_above_the_projection_unless_it_was_replaced(
     monkeypatch: pytest.MonkeyPatch, written: list[Any]
 ) -> None:
-    raised: list[Any] = []
+    """The heads are read again under the keys' locks: a head still standing is raised
+    above the projection's version and sent with the label its writer's row carries now,
+    and one a write replaced since is neither raised nor sent. Fails when the repair sends
+    the label it read before the locks."""
 
     class _Conn(_WriteConn):
-        async def fetchval(self, sql: str, *args: Any) -> Any:
-            if not sql.startswith("UPDATE loom.records"):
-                return await super().fetchval(sql, *args)
-            raised.append(args)
-            return None if args[2] == NEW else 1
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            self.log.append(("fetch", sql, args))
+            if "FROM loom.record_fields" in sql:
+                return [{**_stored_field(), "rid": PRIOR}]
+            # Now: `a` still holds the head read, with a removal its writer's row took
+            # since, and `b` a record written since.
+            label = _label_with(_REMOVAL)
+            return [
+                _replaced_head(record_id=PRIOR, memory_key="a", **label),
+                _replaced_head(record_id=str(uuid4()), memory_key="b", **label),
+            ]
 
     conn = _Conn(written)
     _transaction(monkeypatch, conn)
-    # Read back from Postgres: the ids as text.
-    kept = pg_records.Prior(_record(PRIOR, version=3, record_id=PRIOR), [_field(PRIOR)])
-    replaced = pg_records.Prior(_record(NEW, version=3, record_id=NEW), [])
+    # Read back from Postgres: the ids as text, with the label read before the locks.
+    defaults = label_scope.head_defaults()
+    kept = pg_records.Prior(
+        _record(PRIOR, version=3, record_id=PRIOR, memory_key="a"), [_field(PRIOR)], defaults
+    )
+    replaced = pg_records.Prior(_record(NEW, version=3, record_id=NEW, memory_key="b"), [])
     sent = await records_copy.republish("acme", "team", [(kept, 50), (replaced, 2)], [])
     assert sent == (1, 0)
-    assert [a[3] for a in raised] == [51, 11]  # above the projection's version, or a new one
+    lock, heads = _statements(written)[:2]
+    assert lock[2][3] == heads[2][3] == ["a", "b"]
+    raised = [s[2] for s in _statements(written) if s[1].startswith("UPDATE loom.records")]
+    assert [(a[2], a[3]) for a in raised] == [(PRIOR, 51)]  # above the projection's version
     (job,) = [s for s in _statements(written) if "INSERT INTO loom.jobs" in s[1]]
     records, fields, _ = pg_records.decode_payload(_jsonb(_payload_of(job)))
     assert [(r["record_id"], r["version"]) for r in records] == [(PRIOR, 51)]
+    assert label_scope.carried(records[0]) == label_scope.carried(_label_with(_REMOVAL))
     assert [(f["record_id"], f["version"]) for f in fields] == [(PRIOR, 51)]
 
 
@@ -1416,6 +1465,62 @@ async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_h
     assert asked == [("acme", "team", [PRIOR])]
 
 
+async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of two records, one whose head the request may not read (`hidden_heads`): the
+    versions and field rows of the other are read and served. Fails when one hidden head
+    empties the whole read."""
+    from server.memory.app import records as h
+
+    asked: list[list[str]] = []
+    version = {"rid": NEW, "schema_name": "vendor", "memory_key": "vendor:globex"}
+    version |= {"mid": "", "record_json": "{}", "status": "active", "version": "5"}
+
+    async def hidden_heads(org: str, namespace: str, ids: list[str]) -> set[str]:
+        return {PRIOR}
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_k: Any) -> list[Any]:
+            asked.append(params["ids"])
+            return [version] if "memory_record_versions" in sql else []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
+    monkeypatch.setattr(h, "get_client", _CH)
+    rows = await h._records_by_ids("acme", "team", [PRIOR, NEW], history=True)
+    assert [(r.record_id, r.version) for r in rows] == [(NEW, "5")]
+    assert asked == [[NEW], [NEW]]  # the versions, then their field rows
+
+
+@pytest.mark.parametrize("spelled", [PRIOR.upper(), PRIOR.replace("-", ""), "{" + PRIOR + "}"])
+async def test_a_history_under_postgres_hides_a_record_whatever_its_ids_spelling(
+    monkeypatch: pytest.MonkeyPatch, spelled: str
+) -> None:
+    """A history asked for a hidden record by a spelling of its id other than the
+    canonical text Postgres answers with reads none of its versions: `hidden_heads`
+    matches the ids as UUIDs and answers the caller's own spelling. Fails when the check
+    compares the spelling with Postgres's text, which keeps the id in the read."""
+    from server.memory.app import records as h
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"team": (_REMOVAL,)})
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert UUID(PRIOR) in args[2]
+        return [{"rid": PRIOR}]  # Postgres's text, lowercase and hyphenated
+
+    def no_client() -> Any:
+        raise AssertionError("no version is read")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(h, "get_client", no_client)
+    assert await pg_records.hidden_heads("acme", "team", [spelled, NEW]) == {spelled}
+    assert await h._records_by_ids("acme", "team", [spelled], history=True) == []
+
+
 @pytest.mark.parametrize("hidden", [False, True])
 async def test_a_past_time_record_query_under_postgres_drops_a_record_its_head_hides(
     monkeypatch: pytest.MonkeyPatch, hidden: bool
@@ -1602,13 +1707,12 @@ def _label_with(*removals: str) -> dict[str, Any]:
 async def test_a_record_any_op_writes_is_published_with_its_writers_row_label(
     monkeypatch: pytest.MonkeyPatch, written: list[Any]
 ) -> None:
-    """A memory.record.write that names no removals, as a requirement, hypothesis or
-    experiment op and a direct write do, over another writer's unlabelled head with
-    another rating. Under Postgres the writer's memory row at the key carries a label, and
-    reads judge the head by that row. Fails when the record or its field rows go to
-    ClickHouse without that label, where memory.record.query judges each row by its own
-    columns, or when the fold quotes the record in a conflict row, which every reader of
-    the namespace reads."""
+    """A direct memory.record.write, which names no removals, over another writer's
+    unlabelled head with another rating. Under Postgres the writer's memory row at the key
+    carries a label, and reads judge the head by that row. Fails when the record or its
+    field rows go to ClickHouse without that label, where memory.record.query judges each
+    row by its own columns, or when the fold quotes the record in a conflict row, which
+    every reader of the namespace reads."""
     from server.memory.app import records as h
 
     sent: list[jobs.Job] = []

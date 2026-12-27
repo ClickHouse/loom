@@ -22,7 +22,6 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: () => auth.off,
     listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
     listMemories: vi.fn(async () => ({ entries: [], truncated: false, total: 0, today: 0 })),
-    countMemories: vi.fn(async () => 0),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listTokens: vi.fn(async () => []),

@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
 from server.core import instances
@@ -385,26 +386,22 @@ def _scope_rows(terms: Sequence[str] = ()) -> str:
 GRAPH_ROWS = f"SELECT count() + countIf({_KEY_WIDTH}) AS n FROM {_SOURCE} AND {_INDEXABLE}"
 
 
-# The build's statements that read or fill the index table, and those of its staging
-# table, and the same in a namespace whose rows expire: a walk's read of missing rows
-# and its fill leave out the heads past their expiry (`_reads`).
-_INDEX_READS: Final = staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE)
-_STAGING_READS: Final = staging.BuildReads(
-    _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
-)
+# The build's statements that read or fill one table, by table, the index table or its
+# staging table, and the same in a namespace whose rows expire: a walk's read of missing
+# rows and its fill leave out the heads past their expiry.
+_BUILD_READS: Final = {
+    _INDEX: staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
+    _STAGING: staging.BuildReads(
+        _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
+    ),
+}
 _WALK_READS: Final = staging.WalkReads(
-    {False: _INDEX_READS, True: _STAGING_READS},
+    _BUILD_READS,
     {
-        staged: reads._replace(missing=_missing(reads.table, True), fill=_fill(reads.table, True))
-        for staged, reads in ((False, _INDEX_READS), (True, _STAGING_READS))
+        table: reads._replace(missing=_missing(table, True), fill=_fill(table, True))
+        for table, reads in _BUILD_READS.items()
     },
 )
-
-
-def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
-    """The build's statements on the staging table with `staged`, else the index table's,
-    in a namespace whose rows expire `days` after their `created_at` (0: never)."""
-    return _WALK_READS.of(staged, days)
 
 
 # The namespaces that hold a row of the index table, each with whether it holds a
@@ -431,29 +428,29 @@ class Targets(NamedTuple):
     """Where a batch's index rows go: the model and width each build unit of an org,
     (namespace, scope), takes index rows of, by org, whether a version takes its key row
     beside its value row (`key_leg`), and the (org, namespace) pairs one of whose memory
-    scopes takes `ivf`, whose rows of both scopes the coded copy `loom.memory_ivf` holds
-    (`copies`)."""
+    scopes takes `ivf`, whose rows of both scopes the coded copy `loom.memory_ivf` holds,
+    each with the band they take there (`copy_bands`)."""
 
     orgs: dict[str, dict[tuple[str, str], tuple[str, int]]]
     key_leg: bool = False
-    copies: frozenset[tuple[str, str]] = frozenset()
+    copy_bands: Mapping[tuple[str, str], int] = MappingProxyType({})
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index and copy targets of the orgs of a batch of `loom.memory_embeddings`
     rows, from each org's cached state (`index_state.index_targets`,
-    `copy_writes.ivf_namespaces`), the orgs read concurrently, and, when one takes rows,
-    the key leg's gate (`key_leg`). While a process that builds each namespace whole is
-    live (`index_state.whole_builds_live`, read once for the batch and only when an org
-    has a scope whose method is `hnsw`), a scope with no target of its own takes the one
-    of the graph that process serves for it, so that process's searches propose the
-    batch's keys too. An org whose state cannot be read takes none: the build's walk, and
-    the `ivf` build's audit, copy its rows. With the index turned off for the deployment
-    the copies' targets alone are read. A caller that holds locks to write the batch
-    reads these once before it takes them, to warm the caches, and again inside them
-    right before the index insert, which reads no state of its own."""
+    `copy_writes.ivf_bands`), the orgs read concurrently, and, when one takes rows, the
+    key leg's gate (`key_leg`). While a process that builds each namespace whole is live
+    (`index_state.whole_builds_live`, read once for the batch and only when an org has a
+    scope whose method is `hnsw`), a scope with no target of its own takes the one of the
+    graph that process serves for it, so that process's searches propose the batch's keys
+    too. An org whose state cannot be read takes none: the build's walk, and the `ivf`
+    build's audit, copy its rows. With the index turned off for the deployment the
+    copies' targets alone are read. A caller that holds locks to write the batch reads
+    these once before it takes them, to warm the caches, and again inside them right
+    before the index insert, which reads no state of its own."""
     orgs = sorted({str(r["org"]) for r in rows})
-    copies = await copy_writes.ivf_namespaces(rows, MEMORY_INDEX)
+    copy_bands = await copy_writes.ivf_bands(rows, MEMORY_INDEX, band_slot=copy_writes.BAND_SLOT)
     targets: dict[str, dict[tuple[str, str], tuple[str, int]]] = {}
     if not switched_off():
         found = await asyncio.gather(
@@ -464,9 +461,9 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
             whole = await index_state.whole_builds_live(MEMORY_INDEX)
             chosen = ((org, t.whole if whole else t.own) for org, t in indexed)
             targets = {org: of_org for org, of_org in chosen if of_org}
-    if not targets and not copies:
+    if not targets and not copy_bands:
         return Targets({})
-    return Targets(targets, await key_leg(), copies)
+    return Targets(targets, await key_leg(), copy_bands)
 
 
 async def write_index_rows(
@@ -476,10 +473,10 @@ async def write_index_rows(
     the batch itself: every row that meets the row predicate, of a build unit `targets`
     names, with its key row when `targets` takes the key leg (`read_targets`,
     `vector_index.index_rows`), and of a namespace whose copy takes its rows
-    (`vector_copy.copy_rows`). Copy rows go in the fresh tier, which the namespace's `ivf`
-    build moves into its clusters."""
-    if targets.copies:
-        copies = copy_rows(rows, namespaces=targets.copies, key_leg=targets.key_leg)
+    (`vector_copy.copy_rows`). Copy rows go in the fresh tier, under the namespace's band,
+    and its `ivf` build moves them into its clusters."""
+    if targets.copy_bands:
+        copies = copy_rows(rows, bands=targets.copy_bands, key_leg=targets.key_leg)
         await copy_writes.insert_copy_rows(COPY_TABLE, copies, ch=ch)
     out: list[dict[str, Any]] = []
     for org, of_org in targets.orgs.items():
@@ -581,16 +578,16 @@ class ScopeStore:
         dim: int,
         after: str,
         upto: str,
-        staged: bool = False,
+        table: str,
         days: int = 0,
         ch: _CHClient | None = None,
     ) -> int:
-        """The index rows a range lacks, or rows of the staging table with `staged`:
-        each servable head's value row, and its key row for a key vector of the width;
-        in a namespace whose rows expire `days` after their `created_at`, those of heads
-        not past it."""
+        """The index rows a range lacks in `table`, the index table or its staging
+        table: each servable head's value row, and its key row for a key vector of the
+        width; in a namespace whose rows expire `days` after their `created_at`, those of
+        heads not past it."""
         params = self._range(org, namespace, model, dim, after, upto, days)
-        return await index_store.source_count(_reads(staged, days).missing, params, ch)
+        return await index_store.source_count(_WALK_READS.of(table, days).missing, params, ch)
 
     async def fill(
         self,
@@ -602,16 +599,16 @@ class ScopeStore:
         after: str,
         upto: str,
         rows: int,
-        staged: bool = False,
+        table: str,
         days: int = 0,
         ch: _CHClient | None = None,
     ) -> None:
-        """Copy at most `rows` of those index rows into the index table, or the staging
-        table with `staged`, inside ClickHouse: no vector passes through the process,
-        and the part is written without its graph. The statement runs at the
-        `background` traffic class's priority, below every read a request makes."""
+        """Copy at most `rows` of those index rows into `table`, the index table or its
+        staging table, inside ClickHouse: no vector passes through the process, and the
+        part is written without its graph. The statement runs at the `background`
+        traffic class's priority, below every read a request makes."""
         params = self._range(org, namespace, model, dim, after, upto, days)
-        await index_store.fill(_reads(staged, days).fill, {**params, "rows": rows}, ch)
+        await index_store.fill(_WALK_READS.of(table, days).fill, {**params, "rows": rows}, ch)
 
     async def counts(
         self,
@@ -623,12 +620,14 @@ class ScopeStore:
         upto: str | None,
         days: int = 0,
         grace_s: int = 0,
+        table: str,
         ch: _CHClient | None = None,
     ) -> dict[str, int]:
-        """The index rows of the cursors after `after` up to `upto`, or of every cursor
-        after `after` for None: how many (`n`), their distinct keys (`keys`), the dead
-        rows among them (`dead`) and, in a namespace whose rows expire `days` after their
-        `created_at`, those past it by `grace_s` too (`expired`)."""
+        """The rows of the index table `table` of the cursors after `after` up to
+        `upto`, or of every cursor after `after` for None: how many (`n`), their distinct
+        keys (`keys`), the dead rows among them (`dead`) and, in a namespace whose rows
+        expire `days` after their `created_at`, those past it by `grace_s` too
+        (`expired`)."""
         params: dict[str, Any] = {
             **self._of(org, namespace, model),
             "after": parse_cursor(after),
@@ -636,18 +635,19 @@ class ScopeStore:
         }
         if upto is not None:
             params["upto"] = parse_cursor(upto)
+        MEMORY_INDEX.checked_table(table)
         return await index_store.walk_counts(_COUNTS[upto is None, days > 0], params, ch)
 
     async def _partitions(
-        self, org: str, namespace: str, model: str, staged: bool, ch: _CHClient
+        self, org: str, namespace: str, model: str, table: str, ch: _CHClient
     ) -> dict[str, str]:
-        """The scope's partitions of `model` in the index table, or the staging table
-        with `staged`, each id with the scope it holds, read under the scope's own
-        predicate and checked to be hexadecimal before it names a partition."""
-        reads = _reads(staged)
+        """The scope's partitions of `model` in `table`, the index table or its staging
+        table, each id with the scope it holds, read under the scope's own predicate and
+        checked to be hexadecimal before it names a partition."""
+        reads = _WALK_READS.of(table)
         rows = await ch.query_all(reads.partition_ids, params=self._of(org, namespace, model))
         partitions = {str(r["partition_id"]): str(r["scope"]) for r in rows}
-        staging.checked_ids(reads.table, partitions)
+        staging.checked_ids(table, partitions)
         return partitions
 
     async def partition_ids(
@@ -656,17 +656,15 @@ class ScopeStore:
         namespace: str,
         *,
         model: str,
-        staged: bool = False,
+        table: str,
         ch: _CHClient | None = None,
     ) -> list[str]:
-        """The ids of the scope's partitions of `model` in the index table, or the
-        staging table with `staged`."""
-        return sorted(
-            await self._partitions(org, namespace, model, staged, ch or _default_client())
-        )
+        """The ids of the scope's partitions of `model` in `table`, the index table or
+        its staging table."""
+        return sorted(await self._partitions(org, namespace, model, table, ch or _default_client()))
 
     async def parts(
-        self, org: str, namespace: str, *, model: str, ch: _CHClient | None = None
+        self, org: str, namespace: str, *, model: str, table: str, ch: _CHClient | None = None
     ) -> dict[str, Any]:
         """The index's active parts on the replica that answers: how many (`parts`),
         their rows (`n`), the rescoring estimate (`estimate`), their bytes on disk
@@ -675,7 +673,9 @@ class ScopeStore:
         partition ids are read under the scope's own predicate and checked to be
         hexadecimal before they name a partition."""
         ch = ch or _default_client()
-        partitions = await self._partitions(org, namespace, model, False, ch)
+        partitions = await self._partitions(
+            org, namespace, model, MEMORY_INDEX.checked_table(table), ch
+        )
         names = ("parts", "n", "estimate", "disk_bytes")
         out: dict[str, Any] = dict.fromkeys(names, 0)
         out["part_rows"] = []
@@ -703,13 +703,13 @@ class ScopeStore:
         namespace: str,
         *,
         model: str,
-        staged: bool = False,
+        table: str,
         ch: _CHClient | None = None,
     ) -> Key | None:
-        """The key of one stored vector of the index, or of the staging table with
-        `staged`; None when it holds none."""
+        """The key of one stored vector of the scope in `table`, the index table or its
+        staging table; None when it holds none."""
         params = self._of(org, namespace, model)
-        return await index_store.first_key(_reads(staged).sample_one, params, _key, ch)
+        return await index_store.first_key(_WALK_READS.of(table).sample_one, params, _key, ch)
 
     async def staging_sample(
         self, org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
@@ -757,12 +757,14 @@ class ScopeStore:
         count: int,
         candidate_list: int,
         seconds: int,
+        table: str,
         ch: _CHClient | None = None,
     ) -> dict[str, float]:
-        """Load the scope's graphs on every replica with a candidate read of the stored
-        vector of the key `of`; each replica that returned candidates, with its clock's
-        time then. A replica that does not answer is left out
-        (`skip_unavailable_shards`). The read has `seconds`."""
+        """Load the scope's graphs in the index table `table` on every replica with a
+        candidate read of the stored vector of the key `of`; each replica that returned
+        candidates, with its clock's time then. A replica that does not answer is left
+        out (`skip_unavailable_shards`). The read has `seconds`."""
+        MEMORY_INDEX.checked_table(table)
         return await index_store.warm(
             WARM_EACH,
             {**self._stored(org, namespace, model, of), "c": count},
@@ -840,10 +842,12 @@ class ScopeStore:
         return await index_store.exact_read(EXACT_NEIGHBOURS_STAGING[of[6]], params, _key, ch)
 
 
-async def indexed(*, ch: _CHClient | None = None) -> dict[tuple[str, str], bool]:
-    """Every (org, namespace) that holds a row of the index table, in order, and whether
-    a `method` row of any build unit names it."""
-    return await index_store.indexed(INDEXED_NAMED, ch)
+async def indexed(*, ch: _CHClient | None = None) -> list[tuple[str, str, str, bool]]:
+    """Each (index table, org, namespace) where the index table holds a row of the
+    namespace, and whether a `method` row of any build unit names it: a method written
+    before the read keeps its namespace's partitions. The memory index has one graph
+    table."""
+    return await index_store.indexed(INDEXED_NAMED, _INDEX, ch)
 
 
 # --- A search's reads ---

@@ -620,8 +620,8 @@ A token whose read scope is narrowed to one user or session gets in a row's
 
 All five are HTTP, SDK (`agent.conflicts.*`) and dashboard operations. `conflicts.list`
 and `conflicts.resolve` are MCP tools too: the `all` toolset lists both, `readonly` lists
-`conflicts.list`, and every other toolset except `assistant` reaches them through
-`loom_op`.
+`conflicts.list`, and `core` reaches both through `loom_op`. The `assistant` and
+`recall` toolsets serve neither operation.
 
 `conflicts.resolve` needs `admin`, with one exception: an agent of a workload trust
 settles the conflicts of its own namespace. It holds that namespace's owner grant, its
@@ -1176,9 +1176,9 @@ within 14 days. A restored duplicate is a duplicate of its canonical again, back
 back `active`.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
-A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
-consolidation run. A merging call asks the model again, so its merges can differ from the
-preview.
+A `dry_run` call makes the same LLM call per cluster, writes no memory, and records no
+consolidation run and no `loom.memory_drops` row. A merging call asks the model again, so
+its merges can differ from the preview.
 
 `memory.consolidate` leaves alone a cluster one of whose keys a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:

@@ -42,7 +42,6 @@ from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendUnavailableError, DerivationPendingError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
-from server.core.set_ids import set_id
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_working_memory import (
@@ -310,11 +309,7 @@ def _new_set(stored: LabelSet, label: LabelSet, head: dict[str, Any] | None) -> 
         return False
     if stored.attributed:
         return True
-    known = (
-        label.label_set_id,
-        set_id(label_rules.row_label(head or {})[0]),
-        int((head or {}).get("label_set_id") or 0),
-    )
+    known = (label.label_set_id, int((head or {}).get("label_set_id") or 0))
     return stored.label_set_id not in known
 
 

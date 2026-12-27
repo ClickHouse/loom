@@ -387,16 +387,17 @@ async def test_every_statement_of_a_scopes_build_reads_that_scope_alone(
     store = repo.ScopeStore(SHARED)
     key = (SHARED, "a", "u", "s", "k", 1, "value")
     of: dict[str, Any] = {"model": "m", "ch": ch}
+    graph, staged = MEMORY_INDEX.index_table, MEMORY_INDEX.staging_table
     await store.batch_end("o", "n", after="", rows=10, **of)
-    await store.missing("o", "n", dim=4, after="", upto="", **of)
-    await store.fill("o", "n", dim=4, after="", upto="", rows=10, staged=True, **of)
-    await store.counts("o", "n", after="", upto=None, **of)
-    await store.partition_ids("o", "n", staged=True, **of)
-    await store.parts("o", "n", **of)
-    await store.stored_key("o", "n", **of)
+    await store.missing("o", "n", dim=4, after="", upto="", table=graph, **of)
+    await store.fill("o", "n", dim=4, after="", upto="", rows=10, table=staged, **of)
+    await store.counts("o", "n", after="", upto=None, table=graph, **of)
+    await store.partition_ids("o", "n", table=staged, **of)
+    await store.parts("o", "n", table=graph, **of)
+    await store.stored_key("o", "n", table=graph, **of)
     await store.staging_sample("o", "n", vectors=10, **of)
     await store.staging_held_keys("o", "n", keys=[key], **of)
-    await store.warm("o", "n", of=key, count=10, candidate_list=10, seconds=1, **of)
+    await store.warm("o", "n", of=key, count=10, candidate_list=10, seconds=1, table=graph, **of)
     await store.staging_load_probe("o", "n", of=key, count=10, candidate_list=10, seconds=1, **of)
     await store.staging_nearest_keys(
         "o", "n", of=key, count=10, candidate_list=10, seconds=1, keys=5, **of
@@ -695,7 +696,7 @@ async def test_a_pass_counts_a_whole_namespace_build_in_flight_while_it_may_be_l
     monkeypatch.setattr(index_state, "whole_build_states", whole_build_states)
     monkeypatch.setattr(index_state, "copy_states", copy_states)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
-    flights = await engine.pass_flights(memory_build.MEMORY, [unit], {}, [])
+    flights = await engine.pass_flights(memory_build.MEMORY, [unit], {}, [], [])
     assert dict(flights.by_org) == ({"w": 1} if live else {"o": 1})
 
 

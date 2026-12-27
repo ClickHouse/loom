@@ -1849,11 +1849,11 @@ def test_a_configuration_sealed_under_the_key_managers_root_is_graded_once_it_un
 
 @pytest.fixture
 def copy_census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The reads `vector_copy_state` makes, stubbed: whether the ledger records the
-    migration from which every copy is complete (`whole`), the (ready, total) the census
-    answers (`counts`, or an exception to raise), the model and connect keywords it was
-    asked with, and whether a cut read would stop in ClickHouse (`cut`). The environment's
-    settings serve until a test sets `served` (`_doctor_models_served`)."""
+    """The reads `vector_copy_state` makes, stubbed: whether the ledger records the migration
+    from which every copy is complete as `vector_copy` defines it (`whole`), the (ready,
+    total) the census answers (`counts`, or an exception to raise), the model and connect
+    keywords it was asked with, and whether a cut read would stop in ClickHouse (`cut`). The
+    environment's settings serve until a test sets `served` (`_doctor_models_served`)."""
     from server.cli import doctor
     from server.core import ch as ch_module
     from server.knowledge.app import vector_copy_state
@@ -1899,7 +1899,7 @@ def test_the_vector_copy_line_counts_the_ready_copies_before_the_upgrade(
     than a pass that says the migration copies it, when the line is another count than the
     census's, when the read skips the deployment check, when a read the doctor's bound
     cuts runs on in ClickHouse, or when the line counts once the ledger records the
-    migration, from which every copy is complete."""
+    migration, from which every copy is complete as `vector_copy` defines it."""
     from server.cli import doctor
     from server.settings import settings
 

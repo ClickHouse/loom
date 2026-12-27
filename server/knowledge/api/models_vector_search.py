@@ -15,15 +15,22 @@ or set its method. Memory's scopes are `private` and `shared`, and `chunks`, the
 namespace's memory chunks, which takes the first of `hnsw`, `ivf`, `codes_first` and
 `exact` that either is configured with.
 
-A search ranks a document namespace with no `method` row by the documents default, and
-`hnsw` or `ivf` there by the scan: a graph or clusters are built only for a namespace
-set to one. A filtered search reads a namespace's `hnsw` index while its filters keep at
-least `vector_filter_postfilter_min_share` of the namespace's rows, and its scan
-otherwise. A memory search and a write's conflict check candidate read rank a scope
-with no memory `method` row by the memory default, and `hnsw` there by the scan; an
-`exact` memory default also turns the codes-first read of a memory search's main fact
-leg off. A search of another class ranks a scope with no `method` row by its class's
-default, and `hnsw` there by the scan.
+A search ranks a document namespace with no `method` row by the documents default: `ivf`
+there by the scan, since a namespace that follows an `ivf` default gets no clusters
+build, and `hnsw` by the scan until the namespace passes the graph minimum and its graph
+is built. A document namespace whose graph is asked for, set to `hnsw` or built by
+default, reads its fallback while that graph cannot serve a search: `copy`, its coded
+copy (through its clusters once they are verified), or `exact`, a full-precision scan;
+the scope's choice, else the deployment's `vector_graph_fallback`. Past the class's scan
+threshold its coded copy is clustered, and a graph that did not serve when its first
+clusters build was queued serves only once they are verified. A filtered search reads a
+namespace's `hnsw` index while its filters keep at least
+`vector_filter_postfilter_min_share` of the namespace's rows, and its scan otherwise. A
+memory search and a write's conflict check candidate read rank a scope with no memory
+`method` row by the memory default, and `hnsw` there by the scan; an `exact` memory
+default also turns the codes-first read of a memory search's main fact leg off. A search
+of another class ranks a scope with no `method` row by its class's default, and `hnsw`
+there by the scan.
 """
 
 from __future__ import annotations
@@ -37,7 +44,11 @@ from server.core.read_envelope import Applied
 from server.core.vectors.index.classes import Method, VectorClass
 from server.core.vectors.index.methods import MethodPhase
 from server.knowledge.domain.vector_copy import CopyState
-from server.knowledge.domain.vector_search_option import RequestedMethod, WarningCode
+from server.knowledge.domain.vector_search_option import (
+    RequestedFallback,
+    RequestedMethod,
+    WarningCode,
+)
 from server.operations.reply_shape import ReplyResume
 
 
@@ -52,9 +63,10 @@ class VectorSearchStatusInput(ReplyResume):
 
 
 class VectorSearchSetInput(BaseModel):
-    """Set the vector search method of one class and scope of a namespace. Setting the
-    method a scope holds changes nothing, except on a failed build, which is begun
-    again."""
+    """Set the vector search method of one class and scope of a namespace, what a
+    documents scope reads while its graph cannot serve, or both. Setting the method a
+    scope holds changes nothing, except on a failed build, which is begun again; a call
+    that sets only the fallback writes nothing else."""
 
     org: str
     namespace: str
@@ -64,8 +76,14 @@ class VectorSearchSetInput(BaseModel):
     # agent's conversations.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
-    # to clear the scope's override, so it follows the class default.
-    method: RequestedMethod
+    # to clear the scope's override, so it follows the class default. Null leaves the
+    # method as it is.
+    method: RequestedMethod | None = None
+    # What a documents scope reads while its graph cannot serve a search: copy, its coded
+    # copy (through its clusters once they are verified), or exact, a full-precision
+    # scan. Null leaves it as it is. Refused for any other class, whose scopes take the
+    # exact path.
+    fallback: RequestedFallback | None = None
     # True states what the change costs and writes nothing.
     dry_run: bool = False
 
@@ -78,6 +96,23 @@ class DryRunWarning(BaseModel):
     setting: str | None = None
     # One sentence on it.
     text: str
+
+
+class FallbackCost(BaseModel):
+    """What the searches a graph cannot serve cost through the fallback a call names."""
+
+    # The share of the namespace's searches of the last 24 hours its fallback answered.
+    share: float = Field(ge=0, le=1)
+    # The namespace's searches per second over the last 24 hours.
+    searches_per_second: float = Field(ge=0)
+    # CPU seconds one search through the fallback takes, from the scope's live rows and
+    # vector width.
+    cpu_seconds_per_search: float = Field(ge=0)
+    # share x searches_per_second x cpu_seconds_per_search.
+    cpu_seconds_per_second: float = Field(ge=0)
+    # measured from the last 24 hours' searches; estimated while they number fewer than
+    # 100.
+    source: Literal["measured", "estimated"]
 
 
 class DryRun(BaseModel):
@@ -118,6 +153,8 @@ class DryRun(BaseModel):
     # ivf: the clusters the build trains; null below the class's scan threshold, where
     # the scope is read as one cluster, and for another method.
     clusters: int | None = None
+    # What the fallback the call names costs; null for a call that names none.
+    fallback_cost: FallbackCost | None = None
     warnings: list[DryRunWarning] = Field(default_factory=list)
 
 
@@ -187,6 +224,22 @@ class ReplicaWarmth(BaseModel):
     warmup_seconds: float | None = None
 
 
+class VectorPartBudget(BaseModel):
+    """The active parts of the index table that holds, or would hold, the namespace's
+    index, against the part budget. A platform admin's read alone: the figures are the
+    deployment's."""
+
+    # The index table, named without its database.
+    table: str
+    # Its active parts, on the ClickHouse replica that answered.
+    parts: int
+    # vector_index_part_budget: the active parts one index table may take.
+    budget: int
+    # The share, 0 and up, of the org's allowance in that table its partitions' parts
+    # take: they over vector_index_parts_per_org_max times the budget.
+    share: float
+
+
 class ScopeStatus(BaseModel):
     """One scope's method and the state of its index. A viewer reads the sizes of the
     documents class's whole-namespace scope only."""
@@ -216,6 +269,10 @@ class ScopeStatus(BaseModel):
     detail: str = ""
     # Whole percent while the index builds; null otherwise.
     progress: int | None = Field(default=None, ge=0, le=100)
+    # documents: what a search reads while the scope's graph cannot serve it: copy, its
+    # coded copy (through its clusters once they are verified), or exact, a
+    # full-precision scan; null for another class.
+    fallback: RequestedFallback | None = None
     # recall@10 of the index against the exact scan, from its last check; for ivf, the
     # check of the serving generation or of a build under way or failed, so null while a
     # ready build serves no generation.
@@ -253,6 +310,14 @@ class ScopeStatus(BaseModel):
     # may read, which searches read only while every replica holds it: the documents
     # class's whole-namespace scope configured hnsw; empty otherwise.
     replicas: list[ReplicaWarmth] = Field(default_factory=list)
+    # The index table the graph is in, named without its database: the documents class's
+    # whole-namespace scope configured hnsw, or moving off it while its graph serves;
+    # null otherwise.
+    table: str | None = None
+    # The part figures of that table, or for a namespace not placed yet of the table it
+    # would take, or of the one with the most room while its build is held; null for
+    # anyone but a platform admin, for a scope not configured hnsw, and when unread.
+    part_budget: VectorPartBudget | None = None
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
     # Method -> the sentence a set to it is refused with now, whatever the scope's
@@ -286,7 +351,9 @@ class OrgBudget(BaseModel):
     # The org's loaded bytes over its share of the memory budget; null while the budget
     # is switched off (vector_index_memory_budget_bytes is 0).
     memory_share: float | None = None
-    # The org's index parts over its part allowance; null where it is not counted.
+    # The org's active parts in the index table the namespace's document index is in,
+    # over its allowance there (vector_index_parts_per_org_max times
+    # vector_index_part_budget); null before the index is placed, and when unread.
     parts_share: float | None = None
 
 

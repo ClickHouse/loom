@@ -408,7 +408,7 @@ async def test_the_merged_issue_leg_and_the_hydration_share_link_scopes(stub, mo
 
 @pytest.mark.asyncio
 async def test_handler_reads_issue_urls_in_the_namespaces_repository(stub, monkeypatch) -> None:
-    entries = {(ORG, NS): SimpleNamespace(repo="acme/widgets")}
+    entries = {(ORG, NS): SimpleNamespace(remote_repo="acme/widgets")}
     monkeypatch.setattr(h, "repo_for_namespace", lambda org, ns: entries.get((org, ns)))
     body = (
         "Fixes https://github.com/acme/widgets/issues/120\n"

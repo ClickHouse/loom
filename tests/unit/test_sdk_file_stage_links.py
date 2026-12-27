@@ -605,3 +605,381 @@ def test_both_word_orders_check_every_pattern_component(pattern, ok, first):
     q = prefix + " " + _ROUTE.replace("reader", "matcher")
     assert local and local.shortlist(q, expected_commit=_HEAD) == ((_PUT, _GET) if ok else ())
     assert catalog.source_paths_for(q, expected_commit=_HEAD) == (tuple(sources) if ok else ())
+
+
+_FILTER = {
+    _LIB: """mod build;
+mod apply;
+pub enum Mode { Exact, Mask, Other }
+pub struct Filter { mode: Mode, group: u32, lane: Option<u32> }
+pub struct Record { group: u32, lane: u32 }
+impl Filter {
+    pub fn parse(text: &str) -> Self {
+        build::create(text)
+    }
+    pub fn matches(&self, record: &Record) -> bool {
+        apply::accept(self, record)
+    }
+}
+""",
+    "src/build.rs": """use crate::{Filter, Mode};
+pub(crate) fn create(text: &str) -> Filter {
+    let lane = text.parse().ok();
+    Filter { mode: Mode::Mask, group: 3, lane }
+}
+""",
+    "src/apply.rs": """use crate::{Filter, Mode, Record};
+pub(crate) fn accept(f: &Filter, record: &Record) -> bool {
+    match f.mode {
+        Mode::Exact | Mode::Mask => same(f, record),
+        Mode::Other => false,
+    }
+}
+fn same(f: &Filter, record: &Record) -> bool {
+    if f.group != record.group { return false; }
+    if let Some(n) = f.lane {
+        if n != record.lane { return false; }
+    }
+    true
+}
+""",
+}
+_OBSERVED = (
+    "Both 3.1 and 3.8 satisfy my 3.* rule. How does the parser encode the mask, "
+    "and what does the matcher use to decide whether to compare the lane field?"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OBSERVED,
+        "3.2 and 3.6 match the 3.x pattern. How does the parser represent the mask "
+        "and what does the matcher use to determine whether to check the lane?",
+    ],
+)
+@pytest.mark.parametrize("condition", ["n != record.lane", "record.lane != n"])
+@pytest.mark.parametrize("prior", ["f.group != record.group", "record.group != f.group"])
+def test_the_reported_pattern_reaches_the_optional_comparison(query, condition, prior):
+    sources = dict(_FILTER)
+    sources["src/apply.rs"] = (
+        sources["src/apply.rs"]
+        .replace("n != record.lane", condition)
+        .replace("f.group != record.group", prior)
+    )
+    catalog = _catalog(sources)
+    reads = []
+    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(sources)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: reads.append(1) or sources, expected_commit=_HEAD),
+    ):
+        assert view
+        assert not view.shortlist(query, expected_commit="b" * 40)
+        assert view.shortlist(query, expected_commit=_HEAD) == ("src/build.rs", "src/apply.rs")
+    assert reads == [1]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("3.1", "4.1"),
+        ("3.8", "3.1"),
+        ("3.*", "3.1"),
+        ("3.*", "3.*.*"),
+        ("3.*", "3.q"),
+        ("satisfy", "violate"),
+        ("my 3.* rule", "my 3.* settings"),
+        ("my 3.* rule", "my 3.* rule after a retry"),
+        ("matcher", "parser"),
+        ("matcher", "reader"),
+        ("encode", "delete"),
+        ("compare", "ignore"),
+        ("mask", "lane"),
+        ("whether to", "whether not to"),
+        ("lane field", "lane field or rank"),
+    ],
+)
+def test_conflicting_stage_observations_do_not_request_the_checkout(old, new):
+    catalog = _catalog(_FILTER)
+    assert not catalog.source_paths_for(_OBSERVED.replace(old, new), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("if n != record.lane { return false; }", "let _ = (n, record.lane);"),
+        ("n != record.lane", "n != record.group"),
+        ("n != record.lane", "f.group != record.lane"),
+        ("f.group != record.group", "record.group != other.group"),
+        ("f.group != record.group", "record.group != f.region"),
+        ("return false; }\n    }", "let _ = false; }\n    }"),
+        (
+            "Mode::Exact | Mode::Mask => same(f, record)",
+            "Mode::Mask => true, Mode::Exact => same(f, record)",
+        ),
+        ("Mode::Mask =>", "Mode::Mask if false =>"),
+        ("same(f, record)", "same(record, f)"),
+        ("Some(n) = f.lane", "Some(n) = other.lane"),
+        ("if let Some", "let record = other; if let Some"),
+    ],
+)
+def test_a_field_mention_or_another_variant_cannot_establish_a_decision(old, new):
+    sources = dict(_FILTER)
+    assert old in sources["src/apply.rs"]
+    sources["src/apply.rs"] = sources["src/apply.rs"].replace(old, new)
+    local = _catalog(sources).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+
+
+def test_the_observed_variant_must_belong_to_one_shared_enum():
+    sources = dict(_FILTER)
+    sources[_LIB] += "pub enum Profile { Mask }\n"
+    for path, before in (("src/build.rs", "let lane ="), ("src/apply.rs", "true\n}")):
+        sources[path] = "use crate::Profile;\n" + sources[path].replace(
+            before, "let _ = Profile::Mask;\n    " + before
+        )
+    local = _catalog(sources).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("name", ["parse", "accept", "same"])
+def test_the_observed_comparison_requires_current_spans(name):
+    local = _catalog(_FILTER, stale=name).with_sources(_FILTER, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
+
+
+def _observation(sources, accepted):
+    catalog = _catalog(sources)
+    expected = ("src/build.rs", "src/apply.rs") if accepted else ()
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert view and view.shortlist(_OBSERVED, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(
+    ("route", "accepted"),
+    [
+        ("inner(f, record)", True),
+        ("inner(f, record) && (record.group > 0 || record.lane == 0)", True),
+        ("match f.mode { Mode::Mask => true, _ => inner(f, record) }", False),
+        ("inner(&Filter { mode: Mode::Other, group: 3, lane: None }, record)", False),
+        ("inner(f, &Record { group: 3, lane: 2 })", False),
+        ("let _ = inner(f, record); true", False),
+    ],
+)
+def test_an_observed_switch_must_receive_the_entry_operands(route, accepted):
+    sources = dict(_FILTER)
+    sources["src/apply.rs"] = sources["src/apply.rs"].replace(
+        "    match f.mode {",
+        f"    {route}\n}}\nfn inner(f: &Filter, record: &Record) -> bool {{\n    match f.mode {{",
+    )
+    _observation(sources, accepted)
+
+
+@pytest.mark.parametrize(
+    ("setup", "stored", "accepted"),
+    [
+        ("let _ = Mode::Mask;", "Mode::Other", False),
+        ("let unused = Mode::Mask;", "Mode::Other", False),
+        ("let _ = Filter { mode: Mode::Mask, group: 3, lane: None };", "Mode::Other", False),
+        ("let selected = Mode::Mask;", "selected", True),
+        ("let selected = Mode::Mask; let selected = Mode::Other;", "selected", False),
+        ("let mut selected = Mode::Mask; selected = Mode::Other;", "selected", False),
+    ],
+)
+def test_the_reported_variant_must_reach_the_returned_field(setup, stored, accepted):
+    sources = dict(_FILTER)
+    sources["src/build.rs"] = (
+        sources["src/build.rs"]
+        .replace("mode: Mode::Mask", "mode: " + stored)
+        .replace("let lane =", setup + "\n    let lane =")
+    )
+    _observation(sources, accepted)
+
+
+def test_the_switch_must_read_the_same_field_even_when_two_have_the_same_enum():
+    sources = dict(_FILTER)
+    sources[_LIB] = sources[_LIB].replace("mode: Mode,", "backup: Mode, mode: Mode,")
+    sources["src/build.rs"] = sources["src/build.rs"].replace(
+        "mode: Mode::Mask,", "backup: Mode::Mask, mode: Mode::Other,"
+    )
+    _observation(sources, False)
+
+
+_PARTIAL = """use crate::{Filter, Mode};
+pub(crate) fn create(text: &str) -> Result<Filter, ()> {
+    let text = text.trim();
+    let (filter, rest) = build(text)?;
+    if !rest.is_empty() {
+        return Err(());
+    }
+    Ok(filter)
+}
+fn build(text: &str) -> Result<(Filter, &str), ()> {
+    let (mut mode, rest) = start(text);
+    let lane = if rest.is_empty() {
+        if text.ends_with('*') {
+            mode = Mode::Mask;
+        }
+        None
+    } else {
+        rest.parse().ok()
+    };
+    let filter = Filter { mode, group: 3, lane };
+    Ok((filter, rest))
+}
+fn start(s: &str) -> (Mode, &str) {
+    (Mode::Exact, s.strip_suffix(".*").map_or(s, |_| ""))
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "accepted"),
+    [
+        ("mode = Mode::Mask;", "mode = Mode::Mask;", True),
+        ("let text = text.trim();", "", True),
+        ("let text = text.trim();", "let text = text.trim_start_matches(' ');", True),
+        ("let text = text.trim();", 'let text = "";', False),
+        ("let text = text.trim();", 'let text = text.trim(); let text = "";', False),
+        ("let text = text.trim();", "let text = text.trim_end_matches('*');", False),
+        ("let (mut mode", 'let text = ""; let (mut mode', False),
+        ("        None\n", "        return Err(());\n", False),
+        ("        None\n", "        return Err(())\n", False),
+        ("        None\n", "        panic!()\n", False),
+        ("        None\n", "        { return Err(()); }\n", False),
+        ("start(", "mode(", True),
+        ("let filter = Filter", "// Keep mode\n    let filter = Filter", True),
+        (
+            "let filter = Filter",
+            "if text.starts_with('3') { mode = Mode::Mask; }\n    let filter = Filter",
+            True,
+        ),
+        ("Filter { mode, group:", "Filter { mode: mode, group:", True),
+        (
+            "Filter { mode, group: 3, lane }",
+            "Filter { group: { mode = Mode::Other; 3 }, mode, lane }",
+            False,
+        ),
+        ("mode = Mode::Mask;", "let _ = Mode::Mask;", False),
+        ("mode = Mode::Mask;", "let mode = Mode::Mask;", False),
+        ("mode = Mode::Mask;", "mode = Mode::Mask; return Err(());", False),
+        (
+            "let filter = Filter",
+            "let _ = std::mem::replace(&mut mode, Mode::Other); let filter = Filter",
+            False,
+        ),
+        (
+            "let (filter, rest) = build(text)?;",
+            'let alternate = ""; let (filter, rest) = build(alternate)?;',
+            False,
+        ),
+        ("mode, group:", "mode: Mode::Other, group:", False),
+        ("Ok(filter)", "Ok(Filter { mode: Mode::Other, group: 3, lane: None })", False),
+    ],
+)
+def test_a_partial_parse_can_forward_the_constructed_value(old, new, accepted):
+    assert old in _PARTIAL
+    sources = dict(_FILTER)
+    sources[_LIB] = sources[_LIB].replace("-> Self", "-> Result<Self, ()>")
+    sources["src/build.rs"] = _PARTIAL.replace(old, new)
+    _observation(sources, accepted)
+
+
+@pytest.mark.parametrize(
+    "intervening",
+    [
+        "(mode, _) = (Mode::Other, ());",
+        "(mode) = Mode::Other;",
+        "r#mode = Mode::Other;",
+        "let backup = &mut (mode); *backup = Mode::Other;",
+        "(|| mode = Mode::Other)();",
+        "(|| { if rest.is_empty() { mode = Mode::Other; } })();",
+        "let _ = stringify!(mode);",
+        "let _ = &mode;",
+    ],
+)
+def test_the_guarded_local_must_flow_directly_to_the_final_field(intervening):
+    sources = dict(_FILTER)
+    sources[_LIB] = sources[_LIB].replace("-> Self", "-> Result<Self, ()>")
+    sources["src/build.rs"] = _PARTIAL.replace(
+        "let filter = Filter", intervening + "\n    let filter = Filter"
+    )
+    _observation(sources, False)
+
+
+@pytest.mark.parametrize("case", ["same", "split", "unknown", "redirect"])
+def test_one_complete_owner_can_share_a_route_but_not_borrow_another_owners_proof(case):
+    sources = dict(_FILTER)
+    module = "other" if case == "redirect" else "apply"
+    sources[_LIB] += """
+pub struct Criteria { mode: Mode, group: u32, lane: Option<u32> }
+impl Criteria {
+    pub fn parse(text: &str) -> Self { build::prepare(text) }
+    pub fn matches(&self, record: &Record) -> bool { apply::test_for(self, record) }
+}
+""".replace("apply::", module + "::")
+    sources["src/build.rs"] += """use crate::Criteria;
+pub(crate) fn prepare(text: &str) -> Criteria {
+    let _ = Mode::Mask;
+    Criteria { mode: Mode::Other, group: 1, lane: text.parse().ok() }
+}
+"""
+    if case == "redirect":
+        sources[_LIB] += "mod other;\n"
+        sources["src/other.rs"] = "use crate::{Mode, Record};\n"
+    _, _, body = _FILTER["src/apply.rs"].partition("\n")
+    sibling = (
+        body.replace("Filter", "Criteria")
+        .replace("accept", "test_for")
+        .replace("same(", "compare(")
+    )
+    if case == "split":
+        sources["src/apply.rs"] = sources["src/apply.rs"].replace("n !=", "n ==")
+    else:
+        sibling = sibling.replace("n !=", "n ==")
+    if case == "unknown":
+        sibling = "#[cfg(unix)]\n" + sibling
+    sources[f"src/{module}.rs"] += "use crate::Criteria;\n" + sibling
+    _observation(sources, case == "same")
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+def test_the_switch_must_read_the_parsed_type_even_for_an_associated_function(wrapper):
+    sources = dict(_FILTER)
+    sources[_LIB] = (
+        sources[_LIB]
+        .replace("group: u32, lane: Option<u32>", "group: u32, lane: u32")
+        .replace(
+            "struct Record { group: u32, lane: u32",
+            "struct Record { mode: Mode, group: u32, lane: Option<u32>",
+        )
+        .replace("matches(&self, record: &Record)", "matches(record: &Record, filter: &Filter)")
+        .replace("accept(self, record)", "accept(record, filter)")
+    )
+    sources["src/build.rs"] = sources["src/build.rs"].replace(
+        "text.parse().ok()", "text.parse().unwrap_or(0)"
+    )
+    matcher = sources["src/apply.rs"]
+    if wrapper:
+        matcher = matcher.replace(
+            "    match f.mode {",
+            "    inner(f, record)\n}\nfn inner(f: &Filter, record: &Record) -> bool {\n    match f.mode {",
+        )
+    sources["src/apply.rs"] = matcher.replace(
+        "(f: &Filter, record: &Record)", "(f: &Record, record: &Filter)"
+    )
+    _observation(sources, False)
+
+
+def test_an_associated_function_can_switch_on_the_first_parsed_argument():
+    sources = dict(_FILTER)
+    sources[_LIB] = (
+        sources[_LIB]
+        .replace("matches(&self, record: &Record)", "matches(value: &Filter, record: &Record)")
+        .replace("accept(self, record)", "accept(value, record)")
+    )
+    _observation(sources, True)
