@@ -118,7 +118,8 @@ async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPa
     # Each stream's count; the spend rollup holds no row of the user.
     ch.query_one_returns.extend([{"n": 7}, {"n": 3}])
     spellings = ["alice", "alice@example.com"]
-    assert await memory_steps.scrub_events_by_user("clickhouse", "alice", spellings, ch=ch) == 10
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("clickhouse", "alice", spellings, ["alice"], ch=ch) == 10
     assert ch.deadlines[:2] == [300.0, 300.0]
     *mutations, (wait, _) = ch.execute_calls
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
@@ -143,6 +144,7 @@ async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPa
         assert f"OR subject = {{p:String}} OR {audience})" in mut_sql
         for params in (sel_params, mut_params):
             assert (params["p"], params["spellings"]) == ("user:alice", spellings)
+            assert params["naming"] == ["alice"]
 
 
 @pytest.mark.asyncio
@@ -707,7 +709,7 @@ async def test_events_scrub_erases_the_audience_that_names_the_user(
 
     # The spend rollup's step needs its refreshable view.
     monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
-    assert await memory_steps.scrub_events_by_user("o", "ana", ["ana"], ch=kept) == 3  # type: ignore[arg-type]
+    assert await memory_steps.scrub_events_by_user("o", "ana", ["ana"], ["ana"], ch=kept) == 3  # type: ignore[arg-type]
     columns = "request_id, user_id, subject, audience, memory_key"
     rows = await kept.query_all(
         f"SELECT * FROM (SELECT {columns} FROM loom.agent_events UNION ALL "
@@ -750,10 +752,15 @@ async def test_a_user_erasure_scrubs_a_person_audience_under_each_of_their_spell
     async def spellings(org: str, user_id: str) -> list[str]:
         return [user_id, user_id.lower(), "ana"]
 
+    async def naming(org: str, user_id: str, spellings: list[str]) -> list[str]:
+        return [user_id.lower()]
+
     async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
         return 0
 
     monkeypatch.setattr(aliases, "spellings", spellings)
+    # The audience is matched by the user's spellings, whatever the entry list holds.
+    monkeypatch.setattr(saga_steps, "naming_spellings", naming)
     monkeypatch.setattr(memory_steps, "_default_client", lambda: kept)
     monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
     assert await saga_steps._step_scrub_events_by_user("o", "Ana@Example.com") == 3

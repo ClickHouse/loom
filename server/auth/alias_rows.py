@@ -218,6 +218,19 @@ async def addresses_of(org: str, names: Collection[str], ch: Any) -> list[str]:
     return sorted(a for a, owners in holders.items() if owners & set(wanted))
 
 
+async def holders_of(org: str, names: Collection[str], ch: Any) -> dict[str, set[str]]:
+    """The lower-cased login handles of the accounts of `org` holding each of `names`
+    (lower-cased), as the claim check counts a holder (`_holders`): the account whose login
+    handle it is, in any state, and each account whose verified email it is. A name no
+    account holds has no entry. One decision statement on the head of the memory authority,
+    on `ch` under ClickHouse-only, read past another replica's write; raises when it cannot
+    be read."""
+    wanted = sorted(set(names))
+    if not wanted:
+        return {}
+    return await _account_holders(org, wanted, ch)
+
+
 async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:
     """Those of `forms` (lower-cased) any account of `org` holds as its login handle, in any
     state, or as its verified email (`_holders`), whoever's account it is: what the

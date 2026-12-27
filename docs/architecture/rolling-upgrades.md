@@ -22813,15 +22813,18 @@ in ClickHouse as before.
      `loom.agent_events_private` row): N's step selects a row by the `user_id`,
      `subject` or `audience` that names the user, as N-1's does, and also by an entry
      under `subject`, `read_user_id`, `out_subject` or `out_read_user_id` whose value is
-     the user's id or a spelling the directory ties to them, alone or after `user:`, in
-     any letter case. On a row it selects by an entry alone, N writes `<erased>` over
-     each such entry and over `_sha256`, and keeps the caller's `user_id` and `subject`,
-     the `memory_key` and every other entry. N-1's step selects by the three columns.
-     Each build's step runs its own statement and both builds read a rewritten entry as
-     any other value: nothing is gated. Where N's form is wanted for an erasure, request
-     it once every replica runs N. A rollback needs no step and rewrites nothing back.
-     `tests/unit/test_ledger_scrub_args.py` and `tests/integration/test_erasure.py`
-     check N; the mixed-version gate does not check this rule.
+     a spelling that names the user and nobody else (the user's id, the login handle of
+     their account, an address the directory ties to them alone or an address they hold
+     as a verified alias the directory admits as theirs), alone or after `user:`, in any
+     letter case. On a row it selects by an entry alone, N writes `<erased>` over each
+     such entry and over `_sha256`, and keeps the caller's `user_id` and `subject`, the
+     `memory_key` and every other entry. N-1's step selects by the three columns. Each
+     build's step runs its own statement and both builds read a rewritten entry as any
+     other value: nothing is gated. Where N's form is wanted for an erasure, request it
+     once every replica runs N. A rollback needs no step and rewrites nothing back.
+     `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py` and
+     `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
+     this rule.
 
 ## What checks them
 

@@ -268,6 +268,34 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
     return sorted({s.lower() for s in await spellings(org, user_id)})
 
 
+async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> list[str]:
+    """The spellings that name the user and nobody else, lower-cased: what an entry another
+    caller typed is matched by. The user id; each of `spellings` (`folded_spellings`) that
+    no account of the org holds, or that only the user's account holds, as its login
+    handle or its verified email (`alias_rows.holders_of`): the handle, and an address
+    the directory ties to the user alone; and each address the user holds as a verified
+    alias the directory admits as theirs (`alias_rows.admitted`). The user's account is
+    the one account that holds the user id. A spelling another account holds, or two
+    accounts do, is left out: it names that account, or nobody alone. The alias rows are
+    still stored when the ledger step asks, which runs ahead of the steps that delete them
+    (`USER_STEPS`). Decision reads, uncached and past another replica's write; a failed
+    read raises: the step fails closed and the saga retries it."""
+    uid = user_id.lower()
+    ch = _default_client()
+    holders = await alias_rows.holders_of(org, spellings, ch)
+    held = holders.get(uid, set())
+    mine = held if len(held) == 1 else set()
+    names = {uid} | {s for s in spellings if holders.get(s, set()) <= mine}
+    with own_write_reads(), decision_reads():
+        verified = [
+            (alias.person, alias.address)
+            for alias in await alias_rows.own(org, mine, ch=ch)
+            if alias.state == alias_rows.VERIFIED
+        ]
+        admitted = await alias_rows.admitted(org, verified, ch)
+    return sorted(names | {address for _, address in admitted})
+
+
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
     """Whether a reminder or question task names one of the users under a spelling the
     directory ties to them: a task their erasures' `pg_tasks.delete` deletes. With no user,
@@ -648,11 +676,13 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
     """The user's ledger rows, those answered to them under any of their spellings
-    included, the entries that name the user on the rows of other callers of the org, and
-    spend rollup rows, then this process's cached spend of the org, which may hold the
-    user's figure (`budget.forget_org`)."""
+    included, the entries that name the user on the rows of other callers of the org,
+    under a spelling that names the user and nobody else (`naming_spellings`), and spend
+    rollup rows, then this process's cached spend of the org, which may hold the user's
+    figure (`budget.forget_org`)."""
+    spellings = await folded_spellings(org, user_id)
     scrubbed = await memory_steps.scrub_events_by_user(
-        org, user_id, await folded_spellings(org, user_id)
+        org, user_id, spellings, await naming_spellings(org, user_id, spellings)
     )
     budget.forget_org(org)
     return scrubbed

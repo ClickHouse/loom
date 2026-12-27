@@ -234,7 +234,8 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
 
     # The spend rollup's step needs its refreshable view.
     monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
-    assert await memory_steps.scrub_events_by_user("org-a", "u1", ["u1"], ch=kept) == len(rows)  # type: ignore[arg-type]
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("org-a", "u1", ["u1"], ["u1"], ch=kept) == len(rows)  # type: ignore[arg-type]
     after = await _rows(kept)
 
     erased = {
@@ -382,13 +383,15 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
 ) -> None:
     """Fails when a user erasure does not write `<erased>`, on a row of another caller of
     the org in either stream, over each entry under `subject` or `read_user_id`, on the
-    request side or the result side, whose value is one of the user's spellings alone or
-    after `user:`, in any letter case, and over the digest of that call's arguments; when
-    it rewrites that row's `user_id`, `subject`, `memory_key`, another entry or another
-    column, or fills an empty entry; when the user's own call or a call answered to them
-    is not rewritten as a row its columns select; when a value that only starts with or
-    holds a spelling, a spelling under another name or a row of another org selects a
-    row; or when a second run counts or changes a row."""
+    request side or the result side, whose value is one of the spellings that name the
+    user and nobody else (the entry list) alone or after `user:`, in any letter case, and
+    over the digest of that call's arguments; when it rewrites that row's `user_id`,
+    `subject`, `memory_key`, another entry or another column, or an entry that names
+    another user beside one that names this one; when the user's own call or a call
+    answered to them is not rewritten as a row its columns select, or has an empty entry
+    filled; when a spelling of the user's that is not in the entry list, a value that only
+    starts with or holds a spelling, a spelling under another name or a row of another
+    org selects a row; or when a second run counts or changes a row."""
     grant = {"subject": "u1", "role": "viewer"}
     read = {"found": True, "conflict_verdict": ""}
     own = _call("own", "memory.get", {"memory_key": "notes/one"}, user_id="u1", subject="user:u1")
@@ -396,7 +399,7 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
         "answered",
         "memory.get",
         {"memory_key": "notes/one"},
-        {**read, "memory_key": "notes/one"},
+        {**read, "memory_key": "notes/one", "duplicate_of": ""},
         user_id="u2",
         subject="user:u2",
         audience="user:u1",
@@ -420,11 +423,23 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
             user_id="u2",
             subject="user:u2",
         ),
+        # An address in the entry list alone: an alias the directory admits as the user's.
+        _call("grant-alias", "grants.create", {**grant, "subject": "u1.alias@example.com"}),
+        # One entry names the user, the other names another user.
+        _call(
+            "pin-named",
+            "memory.get",
+            {"memory_key": "notes/two", "read_user_id": "u1", "subject": "u2"},
+            user_id="u2",
+            subject="user:u2",
+        ),
     ]
     # The statement runs on both tables: this row sits in the private one.
     private = _call("revoke", "grants.revoke", {"subject": "u1"})
     others = [
         _call("grant-u2", "grants.create", {**grant, "subject": "u2"}),
+        # A spelling of the user's that another account holds: in no entry list.
+        _call("grant-held", "grants.create", {**grant, "subject": "u2@example.com"}),
         _call("longer", "grants.create", {"subject": "u10", "role": "u1"}),
         _call("group", "grants.create", {**grant, "subject": "group:u1"}),
         _call("other-key", "skill.get", {"name": "u1"}),
@@ -434,12 +449,15 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
     kept.create(insert_sql("loom.agent_events", [own, answered, *named, *others]))
     kept.create(insert_sql("loom.agent_events_private", [private]))
     before = await _rows(kept)
-    assert len(before) == 8 + len(others)
+    assert len(before) == 10 + len(others)
     # The projections wrote what the expectations below rewrite and keep.
     assert before["grant"]["args"]["subject"] == before["grant"]["args"]["out_subject"] == "u1"
     assert "subject" not in before["invite"]["args"]
     assert before["pin"]["args"]["read_user_id"] == "u1"
     assert before["pin"]["args"]["out_conflict_verdict"] == ""
+    assert before["answered"]["args"]["out_duplicate_of"] == ""
+    assert before["pin-named"]["args"]["subject"] == "u2"
+    assert before["grant-held"]["args"]["subject"] == "u2@example.com"
     assert before["longer"]["args"]["role"] == before["other-key"]["args"]["name"] == "u1"
 
     async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
@@ -447,8 +465,12 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
 
     # The spend rollup's step needs its refreshable view.
     monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
-    spellings = ["u1", "u1@example.com"]
-    assert await memory_steps.scrub_events_by_user("org-a", "u1", spellings, ch=kept) == 8  # type: ignore[arg-type]
+    # The user's spellings, which the columns are matched by, and the entry list: the
+    # address another account holds is left out of it, and the alias is in it alone.
+    spellings = ["u1", "u1@example.com", "u2@example.com"]
+    naming = ["u1", "u1.alias@example.com", "u1@example.com"]
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("org-a", "u1", spellings, naming, ch=kept) == 10  # type: ignore[arg-type]
     after = await _rows(kept)
 
     granted = {"_sha256": ERASED, "role": "viewer", "subject": ERASED}
@@ -472,6 +494,14 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
             "out_found": "true",
             "out_conflict_verdict": "",
             "out_memory_key": "notes/two",
+        },
+        "grant-alias": granted,
+        # The `subject` that names another user is as written.
+        "pin-named": {
+            "_sha256": ERASED,
+            "memory_key": "notes/two",
+            "read_user_id": ERASED,
+            "subject": "u2",
         },
     }
     assert rewritten.keys() == {r["request_id"] for r in (*named, private)}
@@ -502,6 +532,7 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
         "memory_key": ERASED,
         "out_found": "true",
         "out_conflict_verdict": "",
+        "out_duplicate_of": "",
         "out_memory_key": ERASED,
     }
     columns = ("args", "audience", "memory_key")
@@ -510,7 +541,7 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
     for other in others:
         assert after[other["request_id"]] == before[other["request_id"]], other["request_id"]
     # A second run selects none of the rows the first rewrote.
-    assert await memory_steps.scrub_events_by_user("org-a", "u1", spellings, ch=kept) == 0  # type: ignore[arg-type]
+    assert await scrub("org-a", "u1", spellings, naming, ch=kept) == 0  # type: ignore[arg-type]
     assert await _rows(kept) == after
 
 
@@ -520,8 +551,10 @@ def test_the_scrub_list_follows_the_classification() -> None:
     `source_id`, or the name of a count, a flag or a mode that no op fills with a text, a
     key or names; when a scrub statement lacks a listed name or rewrites an empty entry;
     when the entries a user erasure matches by value on every row of the org are others
-    than `subject` and `read_user_id` on each side, or one of them is not in the list; or
-    when the person scrub or the namespace scrub selects a row by an entry."""
+    than `subject` and `read_user_id` on each side, or one of them is not in the list;
+    when the entry term binds another list than `naming`, or a column term binds it; or
+    when the person scrub's statement or its predicate, or the namespace scrub's
+    statement, holds `mapExists(`."""
     listed = set(memory_steps.ARGS_SCRUB_KEYS)
     assert len(listed) == len(memory_steps.ARGS_SCRUB_KEYS)
     for name in (
@@ -584,7 +617,15 @@ def test_the_scrub_list_follows_the_classification() -> None:
     assert "mapExists(" in memory_steps._USER_EVENTS
     for name in memory_steps.ARGS_USER_KEYS:
         assert f"'{name}'" in memory_steps._USER_EVENTS, name
-    for statement in (memory_steps._SPEAKER_EVENTS_SCRUB, memory_steps.EVENTS_SCRUB_MUTATION):
+    # An entry is matched by the entry list alone, and a column by the user's spellings.
+    entry, by_column = memory_steps._ENTRY_NAMES_USER, memory_steps._USER_BY_COLUMN
+    assert "{naming:Array(String)}" in entry and "{spellings:" not in entry
+    assert "{spellings:Array(String)}" in by_column and "{naming:" not in by_column
+    for statement in (
+        memory_steps._SPEAKER_EVENTS_SCRUB,
+        memory_steps.SPEAKER_EVENTS,
+        memory_steps.EVENTS_SCRUB_MUTATION,
+    ):
         assert "mapExists(" not in statement
 
 

@@ -2693,6 +2693,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erased user's alias addresses": lambda c: alias_rows.addresses_of(
         "acme", ["ada", "ada@example.com"], c
     ),
+    # The accounts that hold each spelling of an erased user: which spellings name the user
+    # and nobody else, and so match an entry of another caller's ledger row.
+    "erased user's spelling holders": lambda c: alias_rows.holders_of(
+        "acme", ["ada", "ada@example.com"], c
+    ),
     # The org identity source's directory: whose account a record's primary is, the
     # directory aliases a retirement picks and the re-read that keeps one changed since.
     "directory record persons": lambda c: alias_rows.persons_of("acme", ["ada@example.com"]),

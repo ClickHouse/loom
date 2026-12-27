@@ -297,7 +297,8 @@ ARGS_USER_KEYS: tuple[str, ...] = tuple(
     sorted(_ARGS_USER | {RESULT_PREFIX + name for name in _ARGS_USER})
 )
 _ARGS_USER_IN = ", ".join(f"'{k}'" for k in ARGS_USER_KEYS)
-# An entry `(k, v)` of a row's `args` that names the user under one of their spellings.
+# An entry `(k, v)` of a row's `args` that names the user: its value is a spelling that
+# names the user and nobody else (`naming`), alone or after `user:`.
 _ENTRY_NAMES_USER = f"k IN ({_ARGS_USER_IN}) AND has({EVENT_USER_FORMS}, lowerUTF8(v))"
 # The user's own call, by `user_id` or as the end user (`subject` `user:<user_id>`), or a
 # call answered to them under any of their spellings.
@@ -308,9 +309,9 @@ _USER_EVENTS = (
     f"org = {{org:String}} AND ({_USER_BY_COLUMN} "
     f"OR mapExists((k, v) -> {_ENTRY_NAMES_USER}, args))"
 )
-# The user erasure's. A row of the user's loses what it pointed at; a row of another
-# caller loses the entries that name the user and the digest of its arguments, and
-# keeps its caller's `user_id` and `subject`, its `memory_key` and every other entry.
+# The user erasure's. A row a column selects loses what it pointed at; a row selected by
+# an entry alone loses the entries that name the user and the digest of its arguments,
+# and keeps its caller's `user_id` and `subject`, its `memory_key` and every other entry.
 _USER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
     f"'{ERASED}', user_id), "
@@ -331,6 +332,7 @@ async def scrub_events_by_user(
     org: str,
     user_id: str,
     spellings: Sequence[str],
+    naming: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
@@ -341,13 +343,21 @@ async def scrub_events_by_user(
     loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
     and what it pointed at, since what it read was read for them, and keeps its caller's
     `user_id` and `subject`. Any other call of the org with an entry under a key of
-    `ARGS_USER_KEYS` whose value is one of `spellings`, alone or after `user:`, loses each
+    `ARGS_USER_KEYS` whose value is one of `naming`, alone or after `user:`, loses each
     such entry and the digest of its arguments, and keeps its caller's `user_id` and
-    `subject`, its `memory_key` and every other entry. Preserves aggregate cost rollups;
-    removes the identity and what it pointed at. Then the user's rows of the hourly spend
-    rollup (`_delete_spend`), which hold the user_id in their sort key."""
+    `subject`, its `memory_key` and every other entry. `naming` holds the spellings that
+    name the user and nobody else, lower-cased: an entry holds what its caller typed, and
+    one under a spelling another account holds stays as written. Preserves aggregate cost
+    rollups; removes the identity and what it pointed at. Then the user's rows of the
+    hourly spend rollup (`_delete_spend`), which hold the user_id in their sort key."""
     ch = ch or _default_client()
-    params = {"org": org, "uid": user_id, "p": "user:" + user_id, "spellings": list(spellings)}
+    params = {
+        "org": org,
+        "uid": user_id,
+        "p": "user:" + user_id,
+        "spellings": list(spellings),
+        "naming": list(naming),
+    }
     total = 0
     # Each count reads the `args` of every row of the org: the DDL class's deadline, as a
     # delete's.

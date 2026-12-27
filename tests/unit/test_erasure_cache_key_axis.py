@@ -482,7 +482,8 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     from server.observability.event_args import IDENTITY_KEYS
 
     ch = _RecCH(count=5)
-    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ["alice"], ch=ch))
+    naming = ["alice", "alice@example.com"]
+    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ["alice"], naming, ch=ch))
     assert n == 10
     *scrubs, (wait, _) = ch.commands  # then the spend rollup's wait, with no row to delete
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
@@ -492,11 +493,12 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
     )
     by_column = f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {audience})"
-    # An entry of a call of another caller names the user alone or after `user:`.
+    # An entry of a call of another caller names the user alone or after `user:`, under a
+    # spelling of the entry list, which is bound apart from the user's spellings.
     entry = (
         "k IN ('out_read_user_id', 'out_subject', 'read_user_id', 'subject') AND "
-        "has(arrayConcat({spellings:Array(String)}, "
-        "arrayMap(s -> concat('user:', s), {spellings:Array(String)})), lowerUTF8(v))"
+        "has(arrayConcat({naming:Array(String)}, "
+        "arrayMap(s -> concat('user:', s), {naming:Array(String)})), lowerUTF8(v))"
     )
     for table, (sql, params) in zip(
         ("loom.agent_events", "loom.agent_events_private"), scrubs, strict=True
@@ -527,10 +529,11 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         )
         assert "subject = if(subject = {p:String}, '<erased>', subject)" in sql
         assert f"audience = if({audience}, '<erased>', audience)" in sql
-        assert (params["uid"], params["p"], params["spellings"]) == (
+        assert (params["uid"], params["p"], params["spellings"], params["naming"]) == (
             "alice",
             "user:alice",
             ["alice"],
+            naming,
         )
     # the identity tuple never reaches args (event_args strips it); the scrub list is the rest
     assert not (set(memory_steps.ARGS_SCRUB_KEYS) & IDENTITY_KEYS)
