@@ -62,9 +62,10 @@ from server.core import governance_journal
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import auth_on_sync, unique_org
 
-# The owner a case names where it registers under someone other than its caller. The
-# world's namespaces are owned by its org admin (`_World.owner`): a server that requires a
-# token refuses an owner who is nobody in the org.
+# An owner who is not the case's caller. A server that requires a token takes her only once
+# she holds a grant in the org, which the CLI case gives her; the MCP case's call is refused
+# before its owner is read. The world's namespaces are owned by its org admin
+# (`_World.owner`).
 OWNER = "ada@example.com"
 # One grant cache TTL (`grant_cache_ttl_seconds`) and a read: a replica that did not take
 # the write reads the new label state by then.
@@ -157,6 +158,10 @@ class _World:
         acl_change_adopted()
 
     def settings(self) -> dict[str, Any] | None:
+        """`t`'s label settings as every web process reads them. One that did not take a
+        change holds the settings it read until its next watermark poll, so the read waits
+        that bound out: whichever process answers, it tells a stored change from none."""
+        acl_change_adopted()
         got = _post(self.url, self.boss, "namespace.get", {"org": self.org, "namespace": self.t})
         found = got["label_settings"]
         return dict(found) if found is not None else None
@@ -171,11 +176,12 @@ class _World:
             if not collection:
                 return self.set(self.boss, sent)
             body = {"org": self.org, "namespace": collection, **sent}
-            r = _call(self.url, self.boss, "collection.settings_set", body)
-            _rollout_incomplete(r)
-            return r
+            return _call(self.url, self.boss, "collection.settings_set", body)
 
         dry = change(dry_run=True)
+        # `set` reads a namespace's two answers for a replica a release behind; a collection's
+        # confirm is asserted, its dry run having answered.
+        _rollout_incomplete(dry)
         assert dry.status_code == 200, dry.text[:500]
         sha = dry.json()["label_preview"]["preview_sha256"]
         done = change(preview_sha256=sha)
@@ -220,8 +226,6 @@ def test_a_default_label_is_set_after_its_dry_run_and_served_to_its_holders(
     done = w.set(w.boss, {"default_label": [w.k], "preview_sha256": preview["preview_sha256"]})
     assert done.status_code == 200, done.text[:500]
     assert done.json()["label_preview"]["preview_sha256"] == ""
-    # Another web process serves the settings it holds until its next watermark poll.
-    acl_change_adopted()
     settings = w.settings()
     assert settings is not None and settings["default_label"] == [w.k]
     assert settings["default_label_hidden"] == 0
@@ -269,8 +273,6 @@ def test_a_namespace_admin_saves_only_the_settings_that_take_no_dry_run(
 
     r = w.set(admin, {"declassify_review": True})
     assert r.status_code == 200, r.text[:500]
-    # Another web process serves the settings it holds until its next watermark poll.
-    acl_change_adopted()
     settings = w.settings()
     assert settings is not None and settings["declassify_review"] is True
     assert settings["default_label"] == [w.k]
@@ -344,16 +346,16 @@ def test_another_orgs_admin_naming_this_orgs_namespace_reads_it_as_absent(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     w = _world(control_plane_url, mint_test_token, "label-tenant")
-    other = unique_org("label-tenant-other")
+    other, subject = unique_org("label-tenant-other"), "stranger@example.com"
     stranger = mint_test_token(
         org=other,
         namespaces=["*"],
         roles=["org_admin", "admin", "writer"],
-        subject="stranger@example.com",
+        subject=subject,
         is_service_account=False,
     )
     own = f"ops-{uuid.uuid4().hex[:6]}"
-    body = {"org": other, "namespace": own, "owner_email": OWNER}
+    body = {"org": other, "namespace": own, "owner_email": subject}
     _post(w.url, stranger, "namespace.register", body)
     absent = f"absent-{uuid.uuid4().hex[:6]}"
     answers = {}
@@ -504,8 +506,6 @@ def test_taking_a_namespace_out_of_the_label_counts_the_rows_it_withholds(
     done = w.set(w.boss, {"default_label": [], "preview_sha256": preview["preview_sha256"]}, rid)
     assert done.status_code == 200, done.text[:500]
     assert done.json()["label_preview"]["rows_withheld"] == 1
-    # Another web process serves the settings it holds until its next watermark poll.
-    acl_change_adopted()
     assert w.settings() is None, "the label is cleared"
     audited = {"org": w.org, "ns": w.t}
     wait_until(
@@ -544,7 +544,7 @@ def test_a_copy_out_of_a_labelled_namespace_carries_its_label_and_a_move_is_refu
     (`labels.label_for_copy`, `namespace_labels.refuse_labelled_source`), so the case
     needs one that requires a token."""
     if not auth_on_sync(control_plane_url):
-        pytest.skip("a server that requires no token labels no write")
+        pytest.skip("needs a server with LOOM_AUTH_REQUIRED=true, which labels a write")
     w = _world(control_plane_url, mint_test_token, "label-copies")
     u = f"dest-{uuid.uuid4().hex[:6]}"
     _post(
@@ -676,6 +676,10 @@ def test_loom_namespace_set_previews_the_label_and_its_apply_line_keeps_the_tags
 ) -> None:
     w = _world(control_plane_url, mint_test_token, "label-cli")
     tags = ["team-a", "traffic_class:interactive"]
+    # `OWNER` holds a grant in the org, which a server that requires a token asks of an
+    # owner who is not the caller, and reads `k`, so the label takes no reach from her.
+    for namespace in (w.t, w.k):
+        w.grant(namespace, OWNER, "viewer")
     _post(
         w.url,
         w.boss,
