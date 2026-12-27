@@ -398,13 +398,13 @@ def register(meter: Any) -> None:
     meter.create_observable_gauge(
         name="loom.pg.oldest_pending_age_s",
         callbacks=[_oldest],
-        description="Age of the oldest pending delivery, by source: memory's (those a "
-        "search waits for) from its commit, knowledge's from its source's latest commit, "
-        "each among the first LOOM_PG_BACKLOG_COUNT_CAP by lease; the audit outbox's in "
-        "seconds past due, over every row past due; the task outbox's from its event's "
-        "seq, over every event not parked of an org that takes work; a publish kind's "
-        "(conversation_threads, conversation_states, record) from its job's enqueue, among the "
-        "first LOOM_PG_BACKLOG_COUNT_CAP it counts",
+        description="Age of the oldest pending delivery, by source: memory's (those owing a "
+        "searched target) from its commit, or 2 s after it for one owing only its search document, "
+        "knowledge's from its source's latest commit, each among the first "
+        "LOOM_PG_BACKLOG_COUNT_CAP by lease; the audit outbox's in seconds past due, over every "
+        "row past due; the task outbox's from its event's seq, over every event not parked of an "
+        "org that takes work; a publish kind's (conversation_threads, conversation_states, record) "
+        "from its job's enqueue, among the first LOOM_PG_BACKLOG_COUNT_CAP it counts",
         unit="s",
     )
     meter.create_observable_gauge(
