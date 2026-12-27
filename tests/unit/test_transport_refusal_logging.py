@@ -303,7 +303,7 @@ def test_a_refusal_raised_from_none_still_names_the_busy_lease(
 
 
 def test_a_lease_read_that_named_no_holder_logs_a_dash(caplog: pytest.LogCaptureFixture) -> None:
-    """The memory write fences' takes raise LeaseBusy without the holder."""
+    """The fences of memory.set and memory.delete raise LeaseBusy without the holder."""
     with caplog.at_level(logging.WARNING):
         log_server_refusal(LOG, "memory.set", "team", "rid-3", _busy("key-write:abc", None), 5)
     [record] = _refusals(caplog)
