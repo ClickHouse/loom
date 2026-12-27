@@ -710,6 +710,10 @@ def test_a_graph_is_refused_at_the_first_entry_in_another_shape_of_each_list():
         ProcedureGraph.model_validate({"nodes": [{}] * 3, "edges": [{}] * 3})
     named = {error["loc"][:2] for error in refused.value.errors()}
     assert named == {("nodes", 0), ("edges", 0)}
+    # The first entry in another shape, not the first entry: the ones before it are read.
+    with pytest.raises(pydantic.ValidationError) as refused:
+        ProcedureGraph.model_validate({"nodes": [{"id": "a"}, {}, {}]})
+    assert {error["loc"][:2] for error in refused.value.errors()} == {("nodes", 1)}
 
 
 # --- localize / render --------------------------------------
@@ -855,7 +859,7 @@ def test_localize_lists_no_more_entry_ids_than_a_graph_a_write_accepts_holds_nod
 
 
 def test_localize_lists_no_more_transitions_than_a_graph_a_write_accepts_holds_edges():
-    """A stored graph of more edges than a write accepts: the layers hold `MAX_EDGES`
+    """A graph of more edges than a write accepts: the layers hold `MAX_EDGES`
     transitions in all, the layer that reaches the bound cut there and no layer after it,
     which bounds the rendered text and the untaken exits with them."""
     from server.memory.domain.procedure_graph import localize, render_local_context

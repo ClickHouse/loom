@@ -468,7 +468,9 @@ class ValidationError(LoomServerError):
     plan's `procedure` item, and `procedure.record_run` for `ledger_folded_through`
     alone, before it records its run; nothing was written. The row's writer writes it
     again in Loom's shape: with `procedure.add` when a name makes its key, with
-    `memory.set` of the value otherwise, and a copied row by the import that copied it."""
+    `memory.set` of the value otherwise, and a copied row by the import that copied it. A
+    procedure of more than 256 steps or nodes is written again as several, each within
+    the bound, and a `graph` of more than 66,560 edges without its repeated transitions."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

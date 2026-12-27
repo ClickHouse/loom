@@ -47,6 +47,7 @@ from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import (
     COUNT_MAX,
+    MAX_NODES,
     MAX_RUNS_KEPT,
     GraphValidationError,
     ProcedureGraph,
@@ -266,13 +267,13 @@ def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
     """The graph `procedure.locate` and a write over the row walk: the one a procedure's
     `value` holds (`served_graph`) and, for a value that holds none, the linear graph of
     its steps. None where the graph it holds cannot be read, where its steps are more
-    than a stored graph holds nodes (`within_stored_bound`), or where the graph's model
-    refuses its steps (one longer than a node's text)."""
+    than a stored graph holds nodes (`MAX_NODES`), or where the graph's model refuses its
+    steps (one longer than a node's text)."""
     if value.get("graph") is not None:
         return served_graph(value)
     steps = served_strings(value.get("steps"))
-    # The linear graph of the steps holds a node for each and one edge fewer.
-    if not within_stored_bound(len(steps), len(steps) - 1):
+    # The linear graph of the steps holds a node for each.
+    if len(steps) > MAX_NODES:
         return None
     try:
         return steps_to_graph(steps)

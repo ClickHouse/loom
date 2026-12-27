@@ -24,7 +24,7 @@ from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import correction_plan as rules
 from server.knowledge.domain.citations import PASSAGE_AROUND, compared_text, locate_each, passage
 from server.knowledge.domain.corrections import MAX_REPORT_ID_CHARS, CorrectionRefused
-from server.memory.domain.procedure_graph import MAX_NODES
+from server.memory.domain.procedure_graph import MAX_NODES, MAX_STORED_EDGES
 from server.memory.domain.prompt_fence import fence_untrusted
 from server.operations.registry import ALL_OPERATIONS
 
@@ -1145,6 +1145,9 @@ def _procedure_row(**held: Any) -> SimpleNamespace:
 _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
 # A graph whose model takes it, of one node more than a stored graph holds.
 _PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
+# A graph whose model takes it, of one edge more than a stored graph holds: one object
+# listed over again.
+_PAST_EDGES = {"nodes": [{"id": "n0"}], "edges": [{"src": "n0", "dst": "n0"}] * (MAX_STORED_EDGES + 1)}
 
 
 @pytest.mark.parametrize(
@@ -1157,6 +1160,7 @@ _PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
         ("graph", "Ask, then refund"),
         ("graph", _COUNT_PAST),
         ("graph", _PAST_NODES),
+        ("graph", _PAST_EDGES),
         ("pending_revision", {"prior_revision": 2, "graph": "Ask, then refund"}),
         ("pending_revision", {"prior_revision": 2, "graph": _PAST_NODES}),
     ],
@@ -1168,6 +1172,7 @@ _PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
         "graph_refused",
         "graph_count_past_the_bound",
         "graph_past_the_stored_nodes",
+        "graph_past_the_stored_edges",
         "pending_revision_graph_refused",
         "pending_revision_graph_past_the_stored_nodes",
     ],

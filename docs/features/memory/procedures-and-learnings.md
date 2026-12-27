@@ -262,7 +262,8 @@ row's writer writes it again in Loom's shape: with `procedure.add` when a name m
 key (`procedure_<slug of name>`), and with `memory.set` of the value otherwise. A row
 copied from outside Loom is written again by the import that copied it: `procedure.add`
 would store it as the caller's own text. A procedure of more than 256 steps or nodes is
-written again as several, each within the bound.
+written again as several, each within the bound, and a `graph` of more than 66,560 edges
+without its repeated transitions.
 
 ### Whose procedures a pack carries
 

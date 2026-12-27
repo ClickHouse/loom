@@ -17,7 +17,7 @@ an edge's weight that is no finite number from -9223372036854775807 to
 9223372036854775807 is read as one the graph's model refuses, and `procedure.add` and
 `procedure.revise` refuse one a caller sends. A graph of more nodes than a write accepts,
 or of more edges than a write accepts beside one for each ordered pair of those nodes, is
-none a build wrote: it is read as one the model refuses, as the revision under test's is,
+none a procedure write and its folds leave: it is read as one the model refuses, as the revision under test's is,
 and so are the steps of a row with no graph that are more than a graph holds nodes. A
 graph within those bounds is read and written whole, one a fold with no bound on its edges
 grew past what a write accepts included. A run count that is no integer from 0 to the
@@ -92,7 +92,8 @@ _LAST_REVISION = 2**32 - 1
 # A transition whose weight is no finite number, as a stored `1e999` is read.
 _NOT_FINITE = {"src": "t", "dst": "t", "weight": float("inf")}
 # A graph of one node more than a stored graph holds, and one of one edge more: the graph's
-# model takes both and no build wrote either. The edges are one object listed over again.
+# model takes both and no procedure write and its folds leave either. The edges are one
+# object listed over again.
 _PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
 _PAST_EDGES = {
     "nodes": [{"id": "s"}, {"id": "d"}],
@@ -289,8 +290,8 @@ def test_an_unmatched_locate_lists_the_entry_ids_of_a_graph_of_no_more_nodes_tha
 ) -> None:
     """A stored graph of as many nodes as a write accepts, none of them with an incoming
     edge: an `at` that names no node is answered every entry id, in `entry_nodes` and in
-    the `rendered` text alike. A graph of one node more is none a build wrote, and is
-    located as an empty one: no entry id."""
+    the `rendered` text alike. A graph of one node more is none a procedure write and its
+    folds leave, and is located as an empty one: no entry id."""
     nodes = [{"id": f"e{i}"} for i in range(held)]
     _stub_row(monkeypatch, "imported", graph={"nodes": nodes})
     out = _locate(at="nowhere")

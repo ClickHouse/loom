@@ -24108,16 +24108,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      accept 256 nodes and 1,024 edges on every build, and no write adds a node. A fold
      that keeps rule 939's bound adds no edge past 1,024; a fold without it adds one for
      each transition between two nodes that the graph lacks, so at most one for each
-     ordered pair of 256 nodes, 65,536 more. So N refuses no row those two ops wrote,
-     whatever fold, evolve, revise or fork of either build followed, and this rule
-     changes no answer over such a row. The rows N refuses were written another way: by
-     `memory.set` of a procedure body of more than 256 steps or of a `graph` past the
-     bound, or by N-1's evolve or fork of such steps. Their writer writes each again as
-     procedures within the bound, and a match serves their steps on both builds until
-     then. Both builds store the same rows, and a rollback needs no step.
-     `tests/unit/test_procedure_stored_shape.py`, `tests/unit/test_procedure_graph.py`
-     and `tests/unit/test_correction_plan.py` check N's side; the mixed-version gate
-     does not check this rule.
+     ordered pair of 256 nodes, 65,536 more. So N refuses no row for a `graph` those two
+     ops wrote, whatever fold of either build followed, and this rule changes no answer
+     over such a graph. The rows N refuses hold `steps` or a `graph` that came another
+     way: `memory.set` of a procedure body of more than 256 steps or of a `graph` past
+     the bound, or N-1's evolve, revise or fork over such a row, which stores, keeps or
+     copies it. Their writer writes each again as procedures within the bound, and a
+     match serves their steps on both builds until then. Both builds store the same
+     rows, and a rollback needs no step. `tests/unit/test_procedure_stored_shape.py`,
+     `tests/unit/test_procedure_graph.py` and `tests/unit/test_correction_plan.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
