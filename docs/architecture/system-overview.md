@@ -609,8 +609,8 @@ flowchart LR
   `LOOM_SEALING_KMS_KEY`, and `LOOM_SEALING_SECRET_PREVIOUS` while a reseal moves values
   off it), and that bucket while rows name objects in it, gets every feature back.
 - **State outside ClickHouse and Postgres.** The code plane's git mirrors under
-  `var/code_repos` (a cache: a host without them re-clones) and the rate-limit buckets
-  on the `loom-ratelimit` tmpfs volume, neither the system of record; and, while any
+  `var/code_repos` (a cache: a host without them re-clones) and the rate-limit table's
+  `loom-ratelimit` tmpfs volume, neither the system of record; and, while any
   catalog row names an object in it, `LOOM_DOCUMENT_S3_BUCKET`, holding the bytes of
   those originals.
 - **Two containers, one image.** `dev/docker-compose.cloud.yml` runs `loom-server`

@@ -2009,7 +2009,7 @@ flowchart LR
   (`LOOM_COLOUR=blue|green`, `LOOM_COLOUR_PORT=7781|7782`), gives each colour a web
   container (`loom-<colour>`, workers `off`) and a workers container
   (`loom-<colour>-workers`, workers `auto`, no published port). The colours share `.env`,
-  the code mirrors and a `loom-ratelimit` tmpfs volume with the rate-limit table. The
+  the code mirrors and a `loom-ratelimit` tmpfs volume for the rate-limit table. The
   supervisor lease is in the deployment's stores.
 - `dev/docker-compose.proxy.yml` runs nginx (`loom-proxy`) on host `:7777` with
   `deploy/proxy/nginx.conf`. It forwards to the colour named in

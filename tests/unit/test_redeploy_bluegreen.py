@@ -98,7 +98,7 @@ def test_colour_compose_keeps_the_table_on_a_tmpfs_the_server_owns() -> None:
     size = options["size"].lower()
     size_bytes = int(size[:-1]) * units[size[-1]] if size[-1] in units else int(size)
     assert size_bytes >= HEADER_SIZE + 1_048_576 * SLOT_STRIDE
-    # The web service sets the path; the workers process opens no table.
+    # The web service sets the path; the workers process opens no table on it.
     assert "loom-ratelimit:/app/var/ratelimit" in config["services"]["loom"]["volumes"]
 
 
