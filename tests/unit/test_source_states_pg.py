@@ -412,8 +412,9 @@ _READ_MODIFY_WRITE = {
     ("app.assigned_sources", "_approve"),
     ("app.rolling_sweep", "_write_state"),
     ("app.source_sync", "_write_state"),
-    # A native source's first mining backfill, dropping the mined map it took.
-    ("app.decision_mining", "_import_mined"),
+    # A native source's first mining backfill, dropping the mined map it took, on the
+    # state read under the sources lease.
+    ("app.decision_mining", "_clear_mined"),
     ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
