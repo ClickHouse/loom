@@ -139,6 +139,7 @@ async def search(
     result = CodeSearchResult(
         preview_reader=preview_reader,
         path_prefix=path_prefix,
+        page_offset=page_offset,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
     # Only the vector leg can use a second model from the deployment's allowlist.

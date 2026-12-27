@@ -92,6 +92,8 @@ class CodeSearchResult:
     preview_reader: PreviewReader | None = None
     # The ranked definition's file revision, keyed by unit id and physical extent.
     preview_revisions: dict[tuple[str, str], str] = dc_field(default_factory=dict)
+    # A re-search can switch routes. Each route budgets only the requested slice.
+    page_offset: int = 0
 
     @property
     def failure_reason(self) -> str:
