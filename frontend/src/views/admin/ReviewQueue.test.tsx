@@ -2272,8 +2272,8 @@ describe("ReviewQueue", () => {
 
   // Fails when a page where nothing waits shows an empty tab, says nothing, or loses Browse.
   // Fails if a queue that holds more than what waits (Duplicates' repairs, the Definitions
-  // list, the Reports and Corrections history, the decisions marked wrong, every
-  // extractor's audit) is lost while nothing waits in it.
+  // list, the Reports and Corrections history, the decisions marked wrong and the decision
+  // sample, every extractor's audit) is lost while nothing waits in it.
   it("says when nothing waits, and Browse still lists what a person reads", async () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     seed("ns-a", "admin");
@@ -2290,6 +2290,7 @@ describe("ReviewQueue", () => {
       "Duplicates",
       "Definitions",
       "Reports",
+      "Meetings and chat",
       "Link audits",
       // An admin reaches the targets it answers for from its own Review queue.
       "Labelled outputs",
@@ -2838,36 +2839,21 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText(/it is under/)).toBeNull();
   });
 
-  // Fails if a decision on another tab reads again whether a decision was marked wrong, or a
-  // review on Meetings and chat does not: only that review marks or reopens one.
-  it("asks again for a decision marked wrong only after a Meetings and chat review", async () => {
-    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
-    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: [], total: 0 });
-    vi.mocked(listReviewQueue).mockResolvedValue({ ...EMPTY_QUEUE, rows: [queueRow()], total: 1 });
-    vi.mocked(reviewDecision).mockResolvedValue({ changed: true, actor: "human:ana@acme.com" } as ReviewResult);
-    onTestFinished(() => {
-      vi.mocked(listReviewQueue).mockImplementation(async () => EMPTY_QUEUE);
-    });
-    vi.mocked(readReviewWork)
-      .mockResolvedValueOnce(counted({ conflict: 1 }))
-      .mockResolvedValue(counted({}));
-    seed("ns-a", "admin");
+  // Fails if Meetings and chat leaves Browse while nothing waits in it and no decision is
+  // marked wrong, which leaves its Sample mode no way in from the page, or if the page reads
+  // the tab's list before the tab is opened.
+  it("keeps Meetings and chat under Browse with nothing marked wrong, where Sample mode opens", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    seed("ns-a", "writer");
     render(<ReviewQueue />);
-    // The page's own read; the tab's lists and its re-read of a reviewed row ask more.
-    const markedReads = () =>
-      vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.markedWrong && f.limit === 1 && !f.memoryKey).length;
-    await waitFor(() => expect(markedReads()).toBe(1), WAIT);
-    await userEvent.click(await screen.findByRole("button", { name: /Keep A/ }, WAIT));
-    await waitFor(() => expect(readReviewWork).toHaveBeenCalledTimes(2), WAIT);
-    await waitFor(() => expect(tabNames()).toEqual(["Conflicts"]), WAIT);
-    expect(markedReads()).toBe(1);
+    await screen.findByRole("navigation", { name: "Browse the review queue" }, WAIT);
+    expect(listReviewQueue).not.toHaveBeenCalled();
     await openBrowse(/Meetings and chat/);
-    await userEvent.click(await screen.findByRole("button", { name: "Confirm" }, WAIT));
-    await waitFor(() => expect(markedReads()).toBe(2), WAIT);
-  }, 20_000);
+    expect(await screen.findByRole("button", { name: "Sample" }, WAIT)).not.toHaveAttribute("aria-disabled");
+  });
 
-  // Fails if Meetings and chat is under Browse with no decision marked wrong, or opens there
-  // on the empty Waiting list rather than on the marked ones.
+  // Fails if Meetings and chat opens under Browse on the empty Waiting list rather than on
+  // the decisions marked wrong.
   it.each(["tab", "shortcut"])("opens Meetings and chat on decisions marked wrong from the Browse %s", async (from) => {
     vi.mocked(listReviewQueue).mockImplementation(async (_id, f) =>
       f.markedWrong ? { ...EMPTY_QUEUE, rows: [queueRow()], total: 1 } : EMPTY_QUEUE,

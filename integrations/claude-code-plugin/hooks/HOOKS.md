@@ -2220,12 +2220,23 @@ in.
   pick that said `high` are the only other model calls. The hook has only the prompt's text to search with, and no
   rule it can apply tells a list that names the code a task changes from one
   that does not: the pointers are candidates.
+  A long question about one location can qualify on length alone. The hook
+  sets `allow_source_pick` on single-line location requests that ask for the
+  pick. When the server confirms the leading file with two distinct
+  definitions, the hook checks only those results under the ordinary confidence
+  rules. The model calls for the pick and cause are skipped. Servers that
+  ignore the option keep the usual pick behavior.
   Under `LOOM_PROMPT_PLAN=compact` the hook sends at most one pointer:
   `LOOM_PROMPT_PACK_TOP_K` has no effect, no pick is asked for and no test
   line is sent (**What a prompt gets, compact code pointers**, above). With
   no pick asked for, a bug report's bound is `LOOM_PROMPT_PACK_TIMEOUT_MS`,
   as any other prompt's.
-  Per prompt in an indexed checkout, one code.search for the request (a
+  The hook skips a standalone status question such as "Which pull requests
+  are open?" or "Did the tests pass?" before looking up the checkout.
+  A request to fix a failure in the same message still qualifies for code
+  lookup. Memory recall keeps its own rules.
+
+  For a search in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
   agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,
   only when the index is not abstaining and labels its own answer low-risk

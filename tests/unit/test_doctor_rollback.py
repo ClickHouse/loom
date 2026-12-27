@@ -1,9 +1,10 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
-removals or rows whose label carries items exist, warns while per-item reads an older build
-cannot erase are held or a bot keeps contexts apart, and never passes on a store it could
-not read. The registered bots and the blocks come from the store that holds them, and a
-writer's age from ClickHouse's clock."""
+removals or rows whose label carries items exist (below the release whose writes keep a
+row's items, too), warns while per-item reads an older build cannot erase are held or a
+bot keeps contexts apart, and never passes on a store it could not read. The registered
+bots and the blocks come from the store that holds them, and a writer's age from
+ClickHouse's clock."""
 
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from server.core.label_scope import (
     LABELLED_TABLES,
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
+    PER_ITEM_WRITE_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.identity.app import account_admin
@@ -123,9 +125,9 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_that_records_item_reads_checks_nothing_more() -> None:
+def test_a_target_whose_writes_keep_items_checks_nothing_more() -> None:
     ch = FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True)
-    lines = _lines(PER_ITEM_MIGRATION, ch)
+    lines = _lines(PER_ITEM_WRITE_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
 
@@ -251,9 +253,29 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
     assert ch.sent == []  # the ClickHouse copy is never read
 
 
-def test_a_target_that_checks_items_checks_only_the_item_reads_and_the_context_flag() -> None:
+@pytest.mark.parametrize("target", [PER_ITEM_MIGRATION, PER_ITEM_WRITE_MIGRATION - 1])
+def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int) -> None:
+    """A build that reads such rows but writes over them without their items would store a
+    revision, consolidation, declassification or copy for every reader of the target."""
+    lines = _lines(target, FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True))
+    assert list(lines) == ["rollback_target", "rollback_per_item_rows"]
+    grade, detail = lines["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
+    assert "carry per-item entries; an older build drops those entries when it writes" in detail
+    assert f"below migration {PER_ITEM_WRITE_MIGRATION}" in detail
+    assert f"below migration {PER_ITEM_LABEL_MIGRATION}" not in detail
+    assert _lines(target, FakeCH(item_sets=True))["rollback_per_item_rows"][0] == PASS
+
+
+def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_flag() -> None:
     lines = _lines(PER_ITEM_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], derived=1, per_item=1))
-    assert list(lines) == ["rollback_target", "rollback_per_item_reads", "rollback_isolating_bots"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_per_item_rows",
+        "rollback_per_item_reads",
+        "rollback_isolating_bots",
+    ]
+    assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
     assert lines["rollback_isolating_bots"] == (PASS, "no bot keeps contexts apart")
 

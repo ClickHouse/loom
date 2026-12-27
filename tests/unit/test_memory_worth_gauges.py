@@ -203,6 +203,7 @@ def test_state_gauge_probes_name_every_probe_once() -> None:
     assert probes["search_leg_probe"].__wrapped__ is otel_probes._probe_search_legs
     assert probes["unshare_probe"].__wrapped__ is otel_probes._probe_unshare
     assert probes["vector_parts_probe"].__wrapped__ is otel_probes._probe_vector_parts
+    assert probes["decision_strata_probe"].__wrapped__ is otel_probes._probe_decision_strata
     # every key is a parameter of the registrar
     import inspect
 

@@ -9,7 +9,10 @@ import path from "node:path";
 import { TraceMap, originalPositionFor } from "@jridgewell/trace-mapping";
 import { build } from "vite";
 
-const INDEX_BUDGET_BYTES = 120 * 1024;
+// The entry chunk, minified. Besides the shell, it holds the small modules that only lazy
+// views share and that no other chunk always loads with: Rollup merges those into it
+// (experimentalMinChunkSize in vite.config.ts), so a new view can move such a module here.
+const INDEX_BUDGET_BYTES = 121 * 1024;
 // The stylesheets block first paint on every route; gzipped, as served: Click UI's dark
 // tokens and the shell's components (~23 kB) and Loom's (~14 kB).
 const CSS_BUDGET_GZIP_BYTES = 50 * 1024;
