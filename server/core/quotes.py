@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections.abc import Iterable
 from typing import Final
 
 # A citation's quote verifies only at this folded length: long enough to say something,
@@ -16,8 +17,15 @@ QUOTE_MIN_CHARS: Final = 20
 QUOTE_MAX_CHARS: Final = 600
 
 # An HTML tag, a run of Markdown emphasis, heading, quote or table marks, or a Markdown
-# link, whose label (group 1) is kept.
-_MARKUP = re.compile(r"<[^>\n]{1,200}>|[*_`~#>|]+|\[([^\]\n]*)\]\([^)\n]*\)")
+# link, whose label (group 1) is kept and whose target may hold one level of balanced
+# parentheses. A tag holds no `<`, a label no `[` and a target's runs no parenthesis, each
+# taken whole and never given back, so a scan from one opener stops at the next, a nested
+# group is scanned again at most once, and a stored document folds in time linear in its
+# length.
+_MARKUP = re.compile(
+    r"<[^<>\n]{1,200}>|[*_`~#>|]+"
+    r"|\[([^\[\]\n]*+)\]\((?:[^()\n]++|\([^()\n]*+\))*+\)"
+)
 _SPACE = re.compile(r"\s+")
 
 
@@ -54,11 +62,19 @@ def quote_forms(quote: str) -> set[str]:
     return {f for f in forms if QUOTE_MIN_CHARS <= len(f) <= QUOTE_MAX_CHARS}
 
 
+def quote_held(forms: Iterable[str], folded: str) -> bool:
+    """Whether one of a quote's `forms` (`quote_forms`) stands in `folded`, a text `fold`
+    gave. The caller computes the forms once for every text it looks in; a quote with no
+    form stands nowhere."""
+    return any(form in folded for form in forms)
+
+
 __all__ = [
     "QUOTE_MAX_CHARS",
     "QUOTE_MIN_CHARS",
     "fold",
     "quote_forms",
+    "quote_held",
     "quote_in",
     "unescaped",
 ]
