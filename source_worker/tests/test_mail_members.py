@@ -142,15 +142,18 @@ class _Checking(_Server):
 
 async def test_a_removed_delegate_s_threads_are_written_again_on_the_next_pass() -> None:
     """Fails when a thread is put with any list but its mailbox's members as this turn
-    read them, when an `access_mismatch` ends the turn or counts as uploaded, when the
-    last commit leaves out the new report, or when the next pass does not send the
-    thread again and store it under the new list."""
-    # The server holds the last pass's report of ana and ben; ben is no delegate now.
+    read them, when an `access_mismatch` ends the turn, counts as uploaded or replaces
+    the stored copy, when the last commit leaves out the new report, or when the next
+    pass does not send the thread again and store it under the new list."""
+    # The server holds the last pass's report of ana and ben, and the thread as it was
+    # stored then; ben is no delegate now, and the thread has a new message.
     server, upstream = _Checking(email_thread.members_sha256([ANA, BEN])), _Mailbox(ANA)
+    server.hold("t1", "r-before", "the thread before its new message")
 
     report = await _turn(server, upstream)
 
-    assert report.outcome == "done" and server.copies == {}
+    assert report.outcome == "done"
+    assert server.copies["t1"]["revision"] == "r-before"
     [put] = server.sent("put")
     assert put["access"]["emails"] == [ANA] and put["access"]["checked_at"]
     assert report.counts == {**_NO_COUNTS, "listed": 1, email_thread.ACCESS_MISMATCH: 1}
@@ -160,7 +163,7 @@ async def test_a_removed_delegate_s_threads_are_written_again_on_the_next_pass()
     report = await _turn(server, upstream)
 
     assert report.counts == {**_NO_COUNTS, "listed": 1, "uploaded": 1}
-    assert sorted(server.copies) == ["t1"]
+    assert server.copies["t1"]["revision"] == upstream.revision("t1")
     assert server.sent("put")[-1]["access"]["emails"] == [ANA]
 
 
