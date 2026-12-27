@@ -1016,11 +1016,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and `knowledge.synthesize` with `datasets`, answer it for a source's dataset whose item
     holds such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile
     preview of `knowledge.source.update` (`dry_run`), `knowledge.dedup_list`, the list
-    and a release or purge without its confirm of `knowledge.source.held`, and an
-    `insights.query` that names `doc_sets` or whose statement may read the documents
-    table, in a namespace with a field of such a class: they mask no value. A search's
-    `facets` condition, and a facets dataset's `where`, answer it, with `field`, for a
-    facet field of such a class: the items a filter keeps would confirm its value.
+    and a release or purge without its confirm of `knowledge.source.held`, a `sample` of
+    `knowledge.links.audit`, and an `insights.query` that names `doc_sets` or whose
+    statement may read the documents table, in a namespace with a field of such a class:
+    they mask no value. A search's `facets` condition, and a facets dataset's `where`,
+    answer it, with `field`, for a facet field of such a class: the items a filter keeps
+    would confirm its value.
     `knowledge.suites.decision_label` answers it with `reason: person_required` to a
     credential with no person behind it, and with `reason: not_assigned` for an item the
     caller holds no claim on, no longer reads, or holds to do something else with (a
@@ -2057,13 +2058,14 @@ class ErasureRunningError(LoomServerError):
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
     request began; so is an answer report's close while one that deletes its label is,
-    and a live source's add, rotate or remove while an erasure of its namespace is.
-    `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
-    sampled item's namespace or of the person who drew the items is unfinished or
-    finished after the request began, when the action would pin an item again or mark it
-    drifted: that row copies the item row the erasure may have taken. A content shard's
-    writer answers it while its namespace's directory row is `dropping`
-    (docs/architecture/content-directory.md)."""
+    a live source's add, rotate or remove while an erasure of its namespace is, and a
+    proposed live operation's approval while an erasure of the person who wrote the kept
+    run its golden parameters come from is. `knowledge.suites.decision_label` answers it
+    while an erasure of the namespace, of a sampled item's namespace or of the person who
+    drew the items is unfinished or finished after the request began, when the action
+    would pin an item again or mark it drifted: that row copies the item row the erasure
+    may have taken. A content shard's writer answers it while its namespace's directory
+    row is `dropping` (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2518,8 +2520,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.export_ontology` answers it the same way when such a read failed and the
     export would leave a code ref out: no document was written; resend the call.
     `namespace.apply_ontology` answers it with `reason: "files_unrecorded"` when its terms
-    were written but the file's record was not: resend the call, which writes nothing more
-    and records the file.
+    were written but the file's record was not: resend it with a `base` or without
+    `prune`, which records the file and writes nothing more; a prune with no `base` sent
+    again with the same `expect` is refused and records nothing, and planned again it steps
+    its seed relations again.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s
@@ -2656,7 +2660,8 @@ class BackendUnavailableError(LoomServerError):
     classes): nothing was served, so resend the call. Values past one read's bound are
     served: the items' texts read `masked` whole. A write that is stored (a metadata
     update, a dataset approval, a draft decision, each corrections op but
-    `knowledge.corrections.get`) never answers it: its answer's texts read `masked` whole
+    `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
+    answers it: its answer's texts, for a hold each document title, read `masked` whole
     and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
