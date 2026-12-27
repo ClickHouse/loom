@@ -331,8 +331,10 @@ async def test_a_dry_run_leaves_every_table_the_apply_writes_as_it_was(
 ) -> None:
     """A dry run of a grant revocation, a bounded clear and a user's erasure lists each and
     leaves the rows of every table of the org as they were, counted version by version; the
-    apply then writes the grant's version, the clear's tombstones and the erasure's ledger
-    rows."""
+    apply then revokes the grant, tombstones the cleared memory and writes the erasure's
+    ledger rows. What the apply wrote to a replacing table is read folded: a merge between
+    the two counts folds a new version into the row it replaces, so the count of stored
+    versions need not grow."""
     await get_client().connect()
     org = unique_org("reconcile-dry")
     grant = _grant(org)
@@ -346,11 +348,13 @@ async def test_a_dry_run_leaves_every_table_the_apply_writes_as_it_was(
     dry = await _replayed(st, "clickhouse", apply=False, ch=ch)
     assert _statuses(dry) == ["would apply"] * 3
     assert _counts(ch_client, org) == before
+    assert _grant_row(ch_client, org)["status"] == "active"
+    assert _live_memory(ch_client, org) == [("reader", "old")]
 
     assert _statuses(await _replayed(st, "clickhouse", apply=True, ch=ch)) == ["applied"] * 3
-    after = _counts(ch_client, org)
-    grew = {t for t, n in after.items() if n > before.get(t, 0)}
-    assert {"namespace_grants", "memory", "erasure_requests"} <= grew
+    assert _grant_row(ch_client, org)["status"] == "revoked"
+    assert _live_memory(ch_client, org) == []
+    assert _counts(ch_client, org).get("erasure_requests", 0) > before.get("erasure_requests", 0)
 
 
 @pytest.fixture

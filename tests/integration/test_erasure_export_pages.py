@@ -172,8 +172,12 @@ def test_a_continuation_is_refused_to_a_requester_who_lost_the_namespace(
     url = control_plane_url
     org = unique_org("export-demoted")
     ns, other = f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
-    writer = mint_test_token(org=org, namespaces=["*"], roles=["writer"])
     for namespace, key in ((ns, "k0"), (ns, "k1"), (other, "k0")):
+        # A writer per namespace: `labels: []` declares content from outside Loom, which a
+        # bot's write must, and a run that read another namespace cannot declare it.
+        writer = mint_test_token(
+            org=org, namespaces=[namespace], roles=["writer"], subject=f"writer-{namespace}"
+        )
         scope = {"org": org, "namespace": namespace, "agent": "w", "labels": []}
         _post(url, writer, "memory.set", {**scope, "memory_key": key, "value": "v"})
     body = {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": REQUESTER}
