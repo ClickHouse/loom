@@ -4,6 +4,10 @@ recorded in C2's `loom.cell_move_units`. A Postgres unit is read in one snapshot
 checked by digest; a ClickHouse unit is checked by its fingerprint at C1 before and after
 the read and at C2 after the write. docs/architecture/cells.md, "Precopy", gives the units,
 the order of each step and why.
+
+`apply` records each ClickHouse unit with its part sets at both cells (`PartSets`): the
+parts that hold the org's rows in the partition. A later pass reads a unit again only at a
+cell where they changed.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+from server.cli.cell_move_fence import Side
 from server.cli.copy_units import FORM, READ_SETTINGS
 from server.core import authority_copy, ch_names
 from server.core.schema.staging_tables import SOURCE_SQL, staging_statement
@@ -43,12 +48,19 @@ _COMPUTED = ("MATERIALIZED", "ALIAS", "EPHEMERAL")
 # The name every staging table at C2 starts with: one move per cell at a time, so each one
 # there is this move's.
 STAGING_PREFIX = "_cell_move_"
+# A ClickHouse unit's `parts`: `<C1's part set>/<C2's>` (`join_sets`), '' when not read.
 _RECORD = (
     "INSERT INTO loom.cell_move_units "
     "(org, move_id, source_table, namespace, partition_id, unit, fingerprint, parts) "
-    "VALUES ($1, $2, $3, $4, $5, '', $6, '') "
+    "VALUES ($1, $2, $3, $4, $5, '', $6, $7) "
     "ON CONFLICT (org, move_id, source_table, namespace, partition_id, unit) "
-    "DO UPDATE SET fingerprint = EXCLUDED.fingerprint, parts = '', verified_at = now()"
+    "DO UPDATE SET fingerprint = EXCLUDED.fingerprint, parts = EXCLUDED.parts, "
+    "verified_at = now()"
+)
+_RECORD_SETS = (
+    "UPDATE loom.cell_move_units SET parts = $6 WHERE org = $1 AND move_id = $2 "
+    "AND source_table = $3 AND namespace = '' AND partition_id = $4 AND unit = '' "
+    "AND fingerprint = $5"
 )
 _UNRECORD = (
     "DELETE FROM loom.cell_move_units WHERE org = $1 AND move_id = $2 AND source_table = $3 "
@@ -90,10 +102,31 @@ async def as_move(conn: Any, move: Move) -> None:
 
 
 async def record(
-    conn: Any, move: Move, table: str, namespace: str, partition: str, fingerprint: str
+    conn: Any,
+    move: Move,
+    table: str,
+    namespace: str,
+    partition: str,
+    fingerprint: str,
+    sets: str = "",
 ) -> None:
-    """Record a verified unit (or `authority_copy.FORGOTTEN`, unrecorded) at C2."""
-    await conn.execute(_RECORD, move.org, move.move_id, table, namespace, partition, fingerprint)
+    """Record a verified unit (or `authority_copy.FORGOTTEN`, unrecorded) at C2, with a
+    ClickHouse unit's part sets (`join_sets`) when they were read."""
+    await conn.execute(
+        _RECORD, move.org, move.move_id, table, namespace, partition, fingerprint, sets
+    )
+
+
+async def record_sets(
+    conn: Any, move: Move, table: str, partition: str, fingerprint: str, sets: str
+) -> None:
+    """Record the part sets at which a ClickHouse unit was read again and still matched
+    its recorded `fingerprint`."""
+    async with conn.transaction():
+        await as_move(conn, move)
+        await conn.execute(
+            _RECORD_SETS, move.org, move.move_id, table, partition, fingerprint, sets
+        )
 
 
 async def recorded(conn: Any, move: Move, table: str) -> set[tuple[str, str]]:
@@ -455,6 +488,101 @@ async def _fingerprint(client: Any, sql: str, params: dict[str, Any]) -> Fingerp
     return Fingerprint(int(row[_ROWS]), str(row[_HASH]))
 
 
+async def unit_fingerprint(
+    client: Any, table: ChTable, org: str, p: str, *, target: bool, threads: int
+) -> str:
+    """The org's rows of partition `p` of `table` at C1 (at C2 with `target`), as a unit's
+    record holds them: `form:count:sum of row hashes`."""
+    physical, final = (
+        (table.target, table.target_final) if target else (table.source, table.source_final)
+    )
+    params = {"org": org, "p": p, "threads": threads}
+    now = await _fingerprint(client, table.fingerprint_sql(physical, final), params)
+    return f"{FORM}:{now.rows}:{now.hash}"
+
+
+# The part set of a partition where no part holds a row of the org. A read set is never '',
+# so a unit recorded with '' (by `precopy`, which reads none) is read again.
+NO_PARTS = "-"
+# A patch part's partition id is `patch-<hash>-<partition id>`.
+_PATCHED = "replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', '')"
+
+
+def join_sets(c1: str, c2: str) -> str:
+    """A ClickHouse unit's recorded `parts`: its part set at C1 and at C2."""
+    return f"{c1}/{c2}"
+
+
+def split_sets(parts: str) -> tuple[str, str]:
+    """A recorded `parts` as (C1's part set, C2's); '' for one that was not read."""
+    c1, _, c2 = parts.partition("/")
+    return c1, c2
+
+
+@dataclass(frozen=True)
+class PartSets:
+    """Where `apply` reads a ClickHouse unit's part set at each cell: a hash of the parts
+    that hold the org's rows in the partition, on every server of the cell, each named with
+    its server, and of the partition's patch parts. A part name carries its mutation
+    version, so an insert of the org's rows, a merge or a mutation of a part that holds
+    them, or a lightweight update in the partition changes the set; another org's insert,
+    which writes a part of its own, does not."""
+
+    source: Side
+    target: Side
+    databases: tuple[dict[str, str], dict[str, str]]
+    threads: int
+
+    async def at_source(self, table: ChTable, org: str, p: str = "") -> dict[str, str]:
+        """Each partition holding the org's rows of `table` at C1 (only `p` when named)."""
+        return await self._sets_at(self.source, table.source, self.databases[0], table, org, p)
+
+    async def at_target(self, table: ChTable, org: str, p: str = "") -> dict[str, str]:
+        """Each partition holding the org's rows of `table` at C2 (only `p` when named)."""
+        return await self._sets_at(self.target, table.target, self.databases[1], table, org, p)
+
+    async def _sets_at(
+        self, side: Side, physical: str, databases: dict[str, str], table: ChTable, org: str, p: str
+    ) -> dict[str, str]:
+        where, params = "WHERE org = {org:String}", {"org": org, "threads": self.threads}
+        if p:
+            where, params = where + " AND _partition_id = {p:String}", {**params, "p": p}
+        rows = await side.client.query_all(
+            f"SELECT _partition_id AS {_PARTITION}, toString(cityHash64(arraySort("
+            f"groupUniqArray(concat(hostName(), '/', _part))))) AS {_HASH} "
+            f"FROM {side.table(physical)} {where} GROUP BY {_PARTITION} "
+            f"SETTINGS {READ_SETTINGS}",
+            params,
+            settings=side.read_settings,
+        )
+        sets = {str(r[_PARTITION]): str(r[_HASH]) for r in rows}
+        alias, name = table.name.split(".", 1)
+        for patched, h in (await _patch_sets(side, databases[alias], name, p)).items():
+            if patched in sets:
+                sets[patched] += f"+{h}"
+        return sets
+
+
+async def _patch_sets(side: Side, database: str, table: str, p: str) -> dict[str, str]:
+    """Each partition of the table with patch parts, by a hash of their names on every
+    server: a lightweight update writes one and leaves the data parts as they were."""
+    where = (
+        "database = {db:String} AND table = {t:String} AND active "
+        "AND startsWith(partition_id, 'patch-')"
+    )
+    params = {"db": database, "t": table}
+    if p:
+        where, params = f"{where} AND {_PATCHED} = {{p:String}}", {**params, "p": p}
+    rows = await side.client.query_all(
+        f"SELECT {_PATCHED} AS {_PARTITION}, toString(cityHash64(arraySort("
+        f"groupArray(concat(hostName(), '/', name))))) AS {_HASH} "
+        f"FROM {side.system('parts')} WHERE {where} GROUP BY {_PARTITION}",
+        params,
+        settings=side.read_settings,
+    )
+    return {str(r[_PARTITION]): str(r[_HASH]) for r in rows}
+
+
 async def _read(source: Any, table: ChTable, params: dict[str, Any], into: Any) -> None:
     async with source.raw_stream(table.read_sql(), params) as stream:
         async for chunk in stream:
@@ -470,13 +598,14 @@ async def copy_ch_unit(
     p: str,
     *,
     threads: int,
+    sets: PartSets | None = None,
 ) -> str | None:
-    """Copy the org's rows of partition `p` and record the unit at C2 once it verifies;
-    returns its fingerprint. A unit C1 changed during its read lands as read and stays
-    unrecorded, for the next pass or the delta after the hold (None). C2 holding other
-    rows than the attempt read or sent is tried again, and the `ATTEMPTS`th raises
-    `CopyFailed`. A staged table's staging table must exist (`create_staging`, once a
-    pass)."""
+    """Copy the org's rows of partition `p` and record the unit at C2 once it verifies,
+    with its part sets when `sets` reads them; returns its fingerprint. A unit C1 changed
+    during its read lands as read and stays unrecorded, for the next pass or the delta
+    after the hold (None). C2 holding other rows than the attempt read or sent is tried
+    again, and the `ATTEMPTS`th raises `CopyFailed`. A staged table's staging table must
+    exist (`create_staging`, once a pass)."""
     if not _PARTITION_ID.match(p):
         raise NotCopyable(f"{table.name}: partition id {p!r} is not one ClickHouse names")
     unit = f"{table.name}/{p}"
@@ -484,6 +613,9 @@ async def copy_ch_unit(
     at_source = table.fingerprint_sql(table.source, table.source_final)
     at_target = table.fingerprint_sql(table.target, table.target_final)
     for attempt in range(1, ATTEMPTS + 1):
+        # C1's part set is read before its rows, C2's once the copy is in place and before
+        # it is verified: a change after either read changes that set.
+        c1_set = (await sets.at_source(table, move.org, p)).get(p, NO_PARTS) if sets else ""
         with tempfile.SpooledTemporaryFile(_SPOOL_BYTES) as block:
             before = await _fingerprint(source, at_source, params)
             await _read(source, table, params, block)
@@ -492,7 +624,12 @@ async def copy_ch_unit(
                 await as_move(target_pg, move)
                 await record(target_pg, move, table.name, "", p, authority_copy.FORGOTTEN)
             await clear_ch(target, table.at_target, move.org, p)
-            written = await _write(target, table, move, p, block, move.token(unit, attempt))
+            # A partition C1 no longer holds the org in (its rows deleted there) is one the
+            # clear has emptied: there is nothing to insert, only the empty unit to verify.
+            written = 0
+            if before.rows:
+                written = await _write(target, table, move, p, block, move.token(unit, attempt))
+        c2_set = (await sets.at_target(table, move.org, p)).get(p, NO_PARTS) if sets else ""
         landed = await _fingerprint(target, at_target, params)
         # The count first: C2 holding other rows than the insert sent is a difference
         # whatever C1 did during the read.
@@ -503,9 +640,10 @@ async def copy_ch_unit(
         if landed != before:
             continue
         fingerprint = f"{FORM}:{before.rows}:{before.hash}"
+        recorded_sets = join_sets(c1_set, c2_set) if sets else ""
         async with target_pg.transaction():
             await as_move(target_pg, move)
-            await record(target_pg, move, table.name, "", p, fingerprint)
+            await record(target_pg, move, table.name, "", p, fingerprint, recorded_sets)
         return fingerprint
     raise CopyFailed(
         f"{table.name}: partition {p} did not verify at the target in {ATTEMPTS} attempts"
