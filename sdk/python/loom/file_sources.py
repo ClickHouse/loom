@@ -23,7 +23,7 @@ from loom.file_defaults import Interface, default_paths, default_request, read_i
 from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
-from loom.file_intent import command_text, sentences
+from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_omissions import can_omit, omission_paths, omission_sites
@@ -95,6 +95,7 @@ _SKIP = (
 )
 _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|why)\b", re.I)
 _AUXILIARY = r"\b(?:can|could|did|do|does|may|might|must|should|will|would)"
+_YES_NO = re.compile(rf"(?:{_AUXILIARY}|is|are|was|were|has|have|had)\b", re.I)
 _SUBJECT = re.compile(rf"{_AUXILIARY}\s+(?:(?:an?|the)\s+)?(\w+)", re.I)
 _RECORD_SUBJECT = re.compile(rf"({_AUXILIARY})\s+(?:an?|the)(?=\s+\w+\s+record\b)", re.I)
 _PRONOUN = re.compile(rf"(?i:{_AUXILIARY})\s+I(?=\s+[a-z])")
@@ -210,6 +211,16 @@ def _question(query: str) -> bool:
     )
 
 
+def _request_terms(part: Sentence) -> set[bytes]:
+    action = part.action
+    if command := _COMMAND.match(action):
+        # The file need not say "show" to support a declaration request.
+        return set(_terms(action[command.end() :]))
+    if part.asked or _REQUEST.search(action) or _YES_NO.match(part.text):
+        return set(_terms(action))
+    return set()
+
+
 def _clauses(query: str) -> tuple[list[str], set[bytes]]:
     """Split independent requests and collect terms a repeated object can hide."""
     parts = sentences(query)
@@ -228,9 +239,8 @@ def _clauses(query: str) -> tuple[list[str], set[bytes]]:
     required: set[bytes] = set()
     for part in parts:
         clauses.extend(_SEPARATOR.split(part.text))
-        if len(parts) > 1 and (part.asked or _REQUEST.search(part.text)):
+        if len(parts) > 1 and (terms := _request_terms(part)):
             # Two words from the report can meet the clause minimum on their own.
-            terms = set(_terms(part.text))
             other = {w for s in parts if s is not part for w in _terms(s.text)}
             if len(terms & other) >= 2:
                 required.update(terms)

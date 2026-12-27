@@ -762,6 +762,10 @@ def test_an_ambiguous_list_item_stays_open():
         ("Is the lease clock deleted?", ()),
         ("Does it delete the lease clock?", ()),
         ("Is the lease clock reset?", ()),
+        ("Does it delete the lease clock", ()),
+        ("Is the lease clock deleted.", ()),
+        ("Can it reset the lease clock", ()),
+        ("Does it update the lease clock", ("src/jobs.py",)),
         ("Does it update the lease clock?", ("src/jobs.py",)),
         ("Where is the lease clock updated?", ("src/jobs.py",)),
     ],
@@ -822,14 +826,17 @@ def test_a_report_can_repeat_an_object_when_the_source_supports_both_actions():
     assert not local.shortlist(query.replace("deleted", "reset"), expected_commit=_COMMIT)
 
 
-def test_a_repeated_subject_keeps_the_definition_check_out_of_the_source_terms():
+@pytest.mark.parametrize(
+    "request_text", ["Find the definition", "Show the declaration", "Locate the definition"]
+)
+def test_a_repeated_subject_keeps_the_definition_check_out_of_the_source_terms(request_text):
     sources = {
         "src/jobs.py": "def readFrame(): return decode(binary, packets)\n",
         "src/idle.py": "def idle(): pass\n",
     }
     local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
     assert local
-    query = "Find the definition of readFrame for binary packets. It decodes binary packets."
+    query = f"{request_text} of readFrame for binary packets. It decodes binary packets."
     assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
 
 
