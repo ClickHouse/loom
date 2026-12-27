@@ -156,7 +156,7 @@ class FakePg:
         return [self._claimed(r, owner, lease_seconds, actor) for r in todo[:limit]]
 
     async def todo_line_sets(self, org: str, inbox: str) -> list[int]:
-        # No fake task carries a line: a pull claims every task.
+        # No fake task carries a labelled line.
         return []
 
     def _owned(self, row: dict[str, Any] | None, fence: int, agent: str) -> bool:
