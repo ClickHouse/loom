@@ -884,6 +884,12 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput, PerIte
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
     # its label is audited as the bulk op.
     _audited_as: str = PrivateAttr(default="memory.set")
+    # The user the request named, before a label that names a person filed the row under
+    # that person (`labels.file_under_person`, `write._kept_beside`).
+    _asked_user: str = PrivateAttr(default="")
+    # The person's user whose key's write lock a conditional write or a pin settled kept
+    # over another user's version holds too (`write._kept_beside`); '' for none.
+    _locked_person: str = PrivateAttr(default="")
     # Not on the wire: where the verdict's check leaves the identities and similarities of its
     # nearest candidates, for `older_notes`; None notes nothing.
     _near: list[Any] | None = PrivateAttr(default=None)
@@ -2024,13 +2030,23 @@ class MemoryUpdateByIdInput(BaseModel):
     # How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the
     # row's. Not in the MCP listing.
     evidence_class: EvidenceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # `labelled` shares a row kept in its person's own scope with the readers of its target
+    # that every item's list admits (`share.prepare`). Not in the MCP listing.
+    per_item_outcome: Literal["auto", "labelled"] = Field(
+        default="auto",
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "labelled shares a memory kept in your own scope with the target's readers "
+            "its items admit; auto leaves its label as it is. Default auto."
+        ),
+    )
     # Not on the wire: the pairs of `entity_types` that name an accepted type, by canonical
     # entity (`write_notes.for_writes`), which the revision stores; None when it sent none
     # or its namespace's vocabulary is unread or accepts no type.
     _types: dict[str, str] | None = PrivateAttr(default=None)
 
 
-class MemoryUpdateByIdOutput(BaseModel):
+class MemoryUpdateByIdOutput(PerItemRow):
     # False when memory_id has no live row in a namespace the caller can write that is
     # not soft-deleted, or the caller can write more than one holding a live row of it
     # (a restored namespace keeps the ids; use memory.update by key there).

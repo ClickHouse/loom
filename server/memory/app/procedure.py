@@ -9,6 +9,8 @@ ledger and the evolve gate's statistics live in memory.app.procedure_ledger.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from datetime import datetime
 from typing import Any, NamedTuple
 
 import pydantic
@@ -45,8 +47,10 @@ from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import (
     COUNT_MAX,
+    MAX_RUNS_KEPT,
     GraphValidationError,
     ProcedureGraph,
+    RunTrace,
     check_counts,
     localize,
     normalize_graph,
@@ -124,11 +128,15 @@ def next_revision(revision: int) -> int:
     return min(_REVISION_MAX, revision + 1)
 
 
+def _whole(held: Any, least: int, most: int) -> bool:
+    """Whether `held` is an integer from `least` to `most`. A boolean is no integer."""
+    return isinstance(held, int) and not isinstance(held, bool) and least <= held <= most
+
+
 def _integer(held: Any, least: int, most: int) -> int:
-    """`held` where it is an integer from `least` to `most`, and `least` for anything
-    else. A boolean is no integer."""
-    whole = isinstance(held, int) and not isinstance(held, bool)
-    return held if whole and least <= held <= most else least
+    """`held` where it is an integer from `least` to `most` (`_whole`), and `least` for
+    anything else."""
+    return held if _whole(held, least, most) else least
 
 
 def served_strings(held: Any) -> list[str]:
@@ -254,13 +262,117 @@ def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
         return None
 
 
+def _are_revision_numbers(held: Any) -> bool:
+    """Whether `held` is null or a list of revision numbers, each an integer a read
+    serves as the row holds it (`served_revision`), and of no more than a write keeps
+    (`procedure_evolve.MAX_REVISIONS_KEPT`): an evolve's ledger read binds every number
+    of a revision under test's list, and a revise copies a baseline's list there."""
+    from server.memory.app.procedure_evolve import MAX_REVISIONS_KEPT
+
+    return held is None or (
+        isinstance(held, list)
+        and len(held) <= MAX_REVISIONS_KEPT
+        and all(_whole(r, 1, _REVISION_MAX) for r in held)
+    )
+
+
+def _under_test_as_written(held: Any) -> bool:
+    """Whether `held` is a `pending_revision` a write reads with no conversion: an object
+    and, where it names the accepted revision it is judged against (`prior_revision`; a
+    record without it counts as none, `procedure_evolve.pending_revision`), one that
+    holds a revision number there, revision numbers in `same_graph_revisions`
+    (`_are_revision_numbers`), strings in `steps` and, in `graph`, a graph the reads
+    serve (`served_graph`, so its counts are checked as a stored graph's are). Each of
+    the last three holds nothing where it is null."""
+    if not isinstance(held, dict):
+        return False
+    if "prior_revision" not in held:
+        return True
+    steps = held.get("steps")
+    return (
+        _whole(held["prior_revision"], 1, _REVISION_MAX)
+        and _are_revision_numbers(held.get("same_graph_revisions"))
+        and (steps is None or (isinstance(steps, list) and served_strings(steps) == steps))
+        and (held.get("graph") is None or served_graph(held) is not None)
+    )
+
+
+def _revisions_as_written(held: Any) -> bool:
+    """Whether `held` is a list of objects that each hold a revision number at
+    `revision`, as a revise appends them to `revisions`."""
+    return isinstance(held, list) and all(
+        isinstance(r, dict) and _whole(r.get("revision"), 1, _REVISION_MAX) for r in held
+    )
+
+
+def _rejected_as_written(held: Any) -> bool:
+    """Whether `held` is a list of objects, as the gate appends them to `rejected`: a
+    read serves of each the fields Loom writes there (`_rejected_revision`)."""
+    return isinstance(held, list) and all(isinstance(r, dict) for r in held)
+
+
+def _runs_as_written(held: Any) -> bool:
+    """Whether `held` is a list of run traces the trace's model takes, as a fold reads
+    `runs`, and of no more than a fold keeps (`MAX_RUNS_KEPT`): the length is read first,
+    so a check validates no more entries than that."""
+    if not isinstance(held, list) or len(held) > MAX_RUNS_KEPT:
+        return False
+    try:
+        for run in held:
+            RunTrace.model_validate(run)
+    except pydantic.ValidationError:
+        return False
+    return True
+
+
+def _baseline_as_written(held: Any) -> bool:
+    """Whether `held` is a `baseline_revision` a revise reads with no conversion: an
+    object whose `revisions` are revision numbers (`_are_revision_numbers`)."""
+    return isinstance(held, dict) and _are_revision_numbers(held.get("revisions"))
+
+
+def _is_watermark(held: Any) -> bool:
+    """Whether `held` is a timestamp as the run ledger prints one
+    (`procedure_ledger.format_ts`), which a fold stores as `ledger_folded_through`, or
+    the empty string, which holds no watermark as null holds none: the ledger reads bind
+    it as the epoch and every run's timestamp compares after it. The ledger reads bind a
+    watermark as a timestamp and a fold compares it with a run's as text, so no other
+    spelling of a time is one, nor a year of fewer than four digits, which not every
+    platform prints alike."""
+    from server.memory.app.procedure_ledger import format_ts
+
+    if held == "":
+        return True
+    if not isinstance(held, str):
+        return False
+    try:
+        at = datetime.strptime(held, "%Y-%m-%d %H:%M:%S.%f")
+    except ValueError:
+        return False
+    return at.year >= 1000 and held == format_ts(at)
+
+
+# Each bookkeeping record a write reads off a procedure's row, with the check that the
+# row holds it in the shape Loom writes: what the write then reads with no conversion
+# that can fail.
+_RECORD_CHECKS: dict[str, Callable[[Any], bool]] = {
+    "pending_revision": _under_test_as_written,
+    "revisions": _revisions_as_written,
+    "rejected": _rejected_as_written,
+    "runs": _runs_as_written,
+    "baseline_revision": _baseline_as_written,
+    "ledger_folded_through": _is_watermark,
+}
+
+
 def _unread_fields(value: dict[str, Any], walked: ProcedureGraph | None) -> list[str]:
     """The fields of a procedure's `value` a read serves by a default, because the row
     holds them in another shape than Loom writes: each of `revision`, `steps`, `tags` and
     `metadata` the row holds (null holds nothing) that its reader does not return as the
     row holds it, and, where no graph can be walked (`walked`, as `_walked_graph` reads
     the value, is none), the `graph` the row holds or the `steps` of a row that holds
-    none. Each field is named once."""
+    none. After them, each bookkeeping record a write reads that the row holds in another
+    shape (`_RECORD_CHECKS`; null holds nothing). Each field and record is named once."""
     reads: dict[str, Any] = {
         "revision": served_revision(value),
         "steps": served_strings(value.get("steps")),
@@ -275,7 +387,11 @@ def _unread_fields(value: dict[str, Any], walked: ProcedureGraph | None) -> list
     unwalked = "graph" if value.get("graph") is not None else "steps"
     if walked is None and unwalked not in fields:
         fields.append(unwalked)
-    return fields
+    return fields + [
+        name
+        for name, as_written in _RECORD_CHECKS.items()
+        if value.get(name) is not None and not as_written(value[name])
+    ]
 
 
 def _unreadable(fields: list[str]) -> ValidationError:
@@ -293,9 +409,10 @@ def _unreadable(fields: list[str]) -> ValidationError:
 
 
 def refuse_unreadable(value: dict[str, Any]) -> ProcedureGraph:
-    """Refuse a write over a procedure's `value` that a read serves by a default
-    (`_unread_fields`), whichever of the five fields it is, so no version is written over
-    a row the reads serve by a default. Answers the graph the write walks
+    """Refuse a write over a procedure's `value` that holds a field or a bookkeeping
+    record in another shape than Loom writes (`_unread_fields`), whichever it is: no
+    version is written over a row the reads serve by a default, and a write reaches no
+    conversion of a record before this refusal. Answers the graph the write walks
     (`_walked_graph`)."""
     walked = _walked_graph(value)
     fields = _unread_fields(value, walked)
@@ -821,6 +938,11 @@ async def handle_procedure_record_run(
         )
     ).value
     revision = served_revision(value)
+    folded_through = value.get("ledger_folded_through")
+    if folded_through is not None and not _is_watermark(folded_through):
+        # The count after the insert binds the watermark: a call that fails there has
+        # recorded its run, and the same call sent again records it a second time.
+        raise _unreadable(["ledger_folded_through"])
     await procedure_ledger.record(
         org=input.org,
         namespace=input.namespace,
@@ -835,7 +957,7 @@ async def handle_procedure_record_run(
         duration_ms=int(input.duration_ms),
         tokens=int(input.tokens),
     )
-    since = str(value.get("ledger_folded_through") or "")
+    since = folded_through or ""
     pending_total, pending_ok = await procedure_ledger.count_since(
         org=input.org,
         namespace=input.namespace,

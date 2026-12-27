@@ -57,6 +57,7 @@ from server.core.per_item_scope import Items, Rows
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app import item_check, source_access
 from server.memory.app import labels, suite_holds
+from server.memory.domain import labels as label_rules
 from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.labels import LabelSet
@@ -720,19 +721,26 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
     the target, the target for one stored in the shadow), tombstoned with its vectors and
     chunks as a keyed write's is (`handlers.tombstone_unannounced`), so the key has one
     current version across both names, the restored one. A head only a person may change
-    stays, as the restore leaves such a head's own name. Returns how many were
-    tombstoned."""
+    stays, as the restore leaves such a head's own name. A kept version, restored or
+    live, is neither: it sits beside the shared one (`label_rules.holds_kept`). Returns
+    how many were tombstoned."""
     from server.memory.app.handlers import tombstone_unannounced
     from server.memory.app.labels import SUPERSEDED_TRACE
 
     newest: dict[tuple[str, str, KeyInNamespace], Mapping[str, Any]] = {}
     for r in rows:
+        if label_rules.holds_kept(r):
+            continue
         key = (str(r["org"]), naming.target_of(str(r["namespace"])), key_in_namespace(r))
         if key not in newest or int(r["version"]) > int(newest[key]["version"]):
             newest[key] = r
     others = [other_name(identity_key(r)) for r in newest.values()]
     heads = await store.memory_rows_by_identity_keys(others, ch=ch, sequential=True)
-    left = [h for h in heads.values() if not protection.is_protected(h)]
+    left = [
+        h
+        for h in heads.values()
+        if not protection.is_protected(h) and not label_rules.holds_kept(h)
+    ]
     if not left:
         return 0
     done = await tombstone_unannounced(

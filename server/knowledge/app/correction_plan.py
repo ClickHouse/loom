@@ -197,12 +197,12 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     published for `item`: it carries the item's trace and the hash of the item's value.
     An update that keeps the row's text keeps the trace; the hash holds the match to the
     plan's own text. A procedure is the item's when it serves the item's graph, whoever
-    revised it to that graph, and holds its fields in the shape Loom writes
-    (`_in_loom_shape`): a graph no read serves is digested as an empty one and is none a
-    plan published. A proposed graph this build refuses, in a plan an older build
-    stored, is none a row serves. The plan read and the accept's resume read both ask
-    it, so the row an interrupted accept wrote reads as no change to the reviewer and
-    is recorded as published when the accept goes on."""
+    revised it to that graph, and holds its fields and its bookkeeping records in the
+    shape Loom writes (`_in_loom_shape`): a graph no read serves is digested as an empty
+    one and is none a plan published. A proposed graph this build refuses, in a plan an
+    older build stored, is none a row serves. The plan read and the accept's resume read
+    both ask it, so the row an interrupted accept wrote reads as no change to the
+    reviewer and is recorded as published when the accept goes on."""
     if item["value"] is None:
         return False
     if item["action"] == rules.PROCEDURE:
@@ -218,8 +218,9 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
 
 
 def _in_loom_shape(head: MemoryGetOutput) -> bool:
-    """Whether a write goes over the procedure `head`: its row holds no field in another
-    shape than Loom writes (`procedure.refuse_unreadable`)."""
+    """Whether a write goes over the procedure `head`: its row holds no field and no
+    bookkeeping record in another shape than Loom writes
+    (`procedure.refuse_unreadable`)."""
     from server.memory.app.procedure import refuse_unreadable
 
     try:
@@ -280,11 +281,12 @@ async def _procedure_target(
 ) -> tuple[dict[str, Any], Any]:
     """Check 1 of a `procedure` item. (the target as the plan stores it, the procedure's
     row), read with sequential consistency under the caller's token. A key that holds no
-    procedure and one the caller cannot read are one answer. A row that holds a field in
-    another shape than Loom writes is refused as `procedure.revise`, which the accept
-    calls, refuses it (`procedure.refuse_unreadable`), with the item's name. The
-    procedure serves the graph of the item's digest; the proposed graph is valid, is
-    another graph, and is no topology the procedure's evaluation rejected."""
+    procedure and one the caller cannot read are one answer. A row that holds a field or
+    a bookkeeping record in another shape than Loom writes is refused as
+    `procedure.revise`, which the accept calls, refuses it
+    (`procedure.refuse_unreadable`), with the item's name. The procedure serves the
+    graph of the item's digest; the proposed graph is valid, is another graph, and is no
+    topology the procedure's evaluation rejected."""
     from server.memory.app.procedure import refuse_unreadable
 
     name, target = item["item"], item["target"]
