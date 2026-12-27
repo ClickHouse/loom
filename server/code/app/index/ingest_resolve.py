@@ -511,8 +511,11 @@ def _over_cap(key: tuple[str, str, str, int], org: str, ns: str, why: object) ->
     return ""
 
 
-async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
-    """The exact sibling source at the indexing pass's commit, when available."""
+async def _git_text(
+    org: str, ns: str, path: str, max_bytes: int, *, strict: bool = False
+) -> str | None:
+    """The exact sibling source at the indexing pass's commit, when available. With
+    `strict` (an edges-only pass), a failed read raises instead of reading as absent."""
     src = _GIT_TEXT_SOURCE.get()
     if src is None:
         return None
@@ -525,7 +528,9 @@ async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
         blob = await gitrepo.show_file(src[0], src[1], path, max_bytes=max_bytes)
     except gitrepo.BlobTooLarge as e:
         return _over_cap(at_commit, org, ns, e)
-    except Exception:  # noqa: BLE001 — some sibling readers can use indexed chunks
+    except Exception:  # some readers use indexed chunks; an edges-only pass fails the file
+        if strict:
+            raise
         return None
     if not blob and blob is not None:
         _EMPTY_VERDICTS.put(at_commit, True)
@@ -542,7 +547,9 @@ _JAVA_METHODS_CACHE: TtlCache[tuple[str, ...], dict[tuple[str, int], str]] = Ttl
 _JAVA_METHODS_READS: SingleFlight[tuple[str, ...], dict[tuple[str, int], str]] = SingleFlight()
 
 
-async def _java_methods(org: str, ns: str, owner: StaticOwner) -> dict[tuple[str, int], str]:
+async def _java_methods(
+    org: str, ns: str, owner: StaticOwner, *, strict: bool = False
+) -> dict[tuple[str, int], str]:
     """Read each imported class once at a revision. Only method ids survive the parse."""
     from server.code.app.index.cpu_gate import off_loop
     from server.code.domain.extract.lang_java import static_methods
@@ -565,14 +572,15 @@ async def _java_methods(org: str, ns: str, owner: StaticOwner) -> dict[tuple[str
             _JAVA_METHODS_CACHE.put(key, {})
             return {}
         # A reconstructed chunk can omit an overload, so only the exact Git blob counts.
-        text = await _git_text(org, ns, path, cap)
+        text = await _git_text(org, ns, path, cap, strict=strict)
         if not text:
             return {}
         methods = await off_loop(static_methods, path, package, text.encode())
         _JAVA_METHODS_CACHE.put(key, methods)
         return methods
 
-    return await _JAVA_METHODS_READS.run(key, read)
+    # a strict read raises where a lenient one reads {}: they share no flight
+    return await _JAVA_METHODS_READS.run((*key, str(strict)), read)
 
 
 async def _live_text(repo: CodeRepo, org: str, ns: str, path: str, max_bytes: int) -> str:

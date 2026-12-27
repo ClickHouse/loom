@@ -1279,7 +1279,50 @@ async def test_edges_only_keeps_the_live_edges_when_the_extraction_fails(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_the_guard_walk_of_a_re_extraction_leaves_the_loop_running() -> None:
+async def test_edges_only_keeps_a_live_inherited_call_when_the_hierarchy_read_fails() -> None:
+    """Without the `inherits` rows `self.f()` binds nothing: applied, that derivation would
+    retire the inherited call the last ingest bound."""
+    src = b"from m.a import A\n\n\nclass B(A):\n    def g(self):\n        return self.f()\n"
+
+    class _PyRepo(_GuardsRepo):
+        async def live_path_set(self, *_):
+            return {"m/a.py", "m/b.py"}
+
+        async def live_text_for_path(self, *_):
+            return "class A:\n    def f(self):\n        return 1\n"
+
+        async def edges_for_symbols(self, *_a, **_k):
+            raise TimeoutError("inherits read timed out")
+
+    ids = {s.name: s.id for s in ingest_parse.parse_file("m/b.py", src).symbols}
+    live = {
+        "tier": "treesitter",
+        "edge_kind": "calls",
+        "from_symbol_id": ids["g"],
+        "to_symbol_id": "idF",
+        "path": "m/b.py",
+        "line": 6,
+        "from_qualified_name": "m.b::B::g",
+        "to_qualified_name": "m.a::A::f",
+        "confidence": 0.9,
+        "indexed_commit": "a" * 40,
+        "created_at": None,
+    }
+    table = {"A": [("idA", "m.a::A", "class")], "f": [("idF", "m.a::A::f", "method")]}
+    repo = _PyRepo(existing_edges=[live], table=table)
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "n",
+        path="m/b.py",
+        source=src,
+        commit_sha=SHA,
+        embedding_model="m",
+        embedder=None,
+        edges_only=True,
+    )
+    assert stats.error == "edges: TimeoutError" and stats.edges_tombstoned == 0
+    assert [r for t, rows in repo.inserts if t == "code_edges" for r in rows] == []
     """The guard derivation walks the whole parse, so it is a large file's CPU share of
     the re-extraction. The walk runs in a worker thread: it holds for a task on the
     loop, which a loop-bound walk keeps waiting out."""

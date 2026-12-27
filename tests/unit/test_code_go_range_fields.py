@@ -103,7 +103,7 @@ async def _resolve(
     async def module_index(*args):
         return []
 
-    async def git(org, ns, path, cap):
+    async def git(org, ns, path, cap, **_):
         reads.append((org, ns, path, cap))
         return owner if pinned is None else pinned
 

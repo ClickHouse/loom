@@ -63,7 +63,8 @@ async def test_named_conversions_keep_the_exact_type_reference(typ: str) -> None
     (call,) = raw
     names = ingest_edges._EdgeNames(table, {}, [], {})
     repo: Any = NameRepo(table)
-    edges = await ingest_edges._language_pass_edges(repo, "o", "n", pf, raw, names)
+    stats = FileIngestStats(path=pf.path)
+    edges = await ingest_edges._language_pass_edges(repo, "o", "n", pf, raw, names, stats)
     assert edges == [replace(call, edge_kind="uses_type", site_ranges=())]
     assert not repo.asked
 
