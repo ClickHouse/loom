@@ -24318,17 +24318,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      and token rows. For a row of either build, N's `audit.list`, `erasure.export` and
      snapshot audit tail answer a restore's `source_namespace` and a fork's
      `from_namespace` only to a caller who reads the namespace, and a namespace of another
-     org blank, with its org; in the
-     `namespaces` of an `auth.sso_signin`, `auth.sso_linked`, `auth.password_link_made`,
-     `auth.password_set`, `auth.platform_admin_minted` or `token.minted` row, and in the
-     `ns_roles` of the last, they answer only the namespaces the caller's read of the org
-     shows and count the others (`namespaces_hidden`, `ns_roles_hidden`). N's export
-     answers the `from_namespace` of a `procedure.fork` ledger row, and the `_sha256`
-     beside it, blank to a caller who does not read the original, as rule 972 says of a
-     copy's. N-1 answers each as stored, so while both builds serve, and after a rollback,
-     a caller gets the names from an N-1 replica and not from an N one, and N's
-     `audit.list` answers no `row_hash` beside a row it cut. A rollback leaves no row N-1
-     cannot read
+     org blank, with its org; in the `namespaces` of an `auth.sso_signin`,
+     `auth.sso_linked`, `auth.password_link_made`, `auth.password_set`,
+     `auth.platform_admin_minted` or `token.minted` row, and in the `ns_roles` of the last,
+     they answer only the namespaces the caller's read of the org shows and count the
+     others (`namespaces_hidden`, `ns_roles_hidden`). N's export answers the
+     `from_namespace` of a `procedure.fork` ledger row, and the `_sha256` beside it, blank
+     to a caller who does not read the original, as rule 979 says of a copy's. N-1 answers
+     each as stored, so while both builds serve, and after a rollback, a caller gets the
+     names from an N-1 replica and not from an N one, and N's `audit.list` answers no
+     `row_hash` beside a row it cut. A rollback leaves no row N-1 cannot read
      ([reading the trail](../features/observability/audit.md#reading-the-trail)).
      `tests/unit/test_audit_naming.py`, `tests/unit/test_copy_rule_audit_projection.py`,
      `tests/unit/test_procedure_fork.py`, `tests/unit/test_audit_input_subject.py` and
