@@ -607,12 +607,13 @@ against the old text is flagged: the allow was about that text.
 The probe reads once the write is in, before the response, or in the step after the answer
 of a write answered `pending`, and never changes the verdict. The flags are written after
 the response, each row under its key's write lock, so a read made right after the write may
-not show them yet. When a read fails, the write stands, the rows stay unflagged, the read
-counts as a `restates.mark` [drop](../../operations/maintenance.md#memory-ingest-drops)
-(`read_failed`) and a response not yet sent names `restates_unflagged` in its `degraded`;
-rows a flag write leaves unflagged are logged and counted as `restates.mark` drops. The rows
-a write flags are recorded in one `memory.restates_flagged` audit row, by id, key, identity
-and content hash, never by value.
+not show them yet. When a read fails, the write stands, the rows stay unflagged and a
+response not yet sent names `restates_unflagged` in its `degraded`; a failed read of a
+probe's restaters also counts as a `restates.mark`
+[drop](../../operations/maintenance.md#memory-ingest-drops) (`read_failed`). Rows a flag
+write leaves unflagged are logged and counted as `restates.mark` drops. The rows a write
+flags are recorded in one `memory.restates_flagged` audit row, by id, key, identity and
+content hash, never by value.
 
 With the [conflict resolver](#the-conflict-resolver) on, the resolver reads a
 restatement whose value it has not judged yet and judges it against the row that

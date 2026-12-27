@@ -23211,9 +23211,8 @@ in ClickHouse as before.
      replaced value included. Either build's embedding worker leaves the stub until its
      retry time, which a step that fails or is cancelled clears, then fills it from the
      row's value as it fills any stub, with no verdict. No stored row changes shape, so a
-     rollback needs no step.
-     `tests/unit/test_memory_set_after_answer.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     rollback needs no step. `tests/unit/test_memory_set_after_answer.py` checks N's side;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

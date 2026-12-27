@@ -1579,7 +1579,7 @@ async def test_a_keys_next_value_close_to_a_pinned_row_probes_its_restaters(
     head = _live_head(monkeypatch)
     await write_mod.handle_memory_set(_new())
     await _steps_ran()
-    assert len(marks) == 1 and (outcomes == ["conflicted"]) is landed
+    assert len(marks) == 1 and outcomes == (["conflicted"] if landed else ["updated"])
     assert probed == [(head.value, "clear")]
 
 

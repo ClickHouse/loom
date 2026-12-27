@@ -39,9 +39,9 @@ LANE_TTL_S = 10.0
 HELD_S = 120.0
 # Under ClickHouse alone `memory.set` answers before its search document is stored, and a
 # kill or an outage can lose the step that stores it. The embedding worker takes such a row
-# once it is ORPHAN_GRACE_S old (its orphan scan, or the fill of a revision's stub once its
-# hold ends), longer than F2 holds an insert (60 s), on a pass at most ORPHAN_SCAN_S after
-# the last (its idle interval).
+# (by its orphan scan, or by filling a revision's stub once its hold ends) once it is
+# ORPHAN_GRACE_S old, longer than F2 holds an insert (60 s), on a pass at most ORPHAN_SCAN_S
+# after the last (its idle interval).
 ORPHAN_GRACE_S = 90
 ORPHAN_SCAN_S = 30
 # The oracle's checks in each profile: R compares Postgres with every replica, or under
