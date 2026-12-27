@@ -216,6 +216,7 @@ def _text(node: Node | None) -> str:
 
 
 class _Module(NamedTuple):
+    root: Node
     imports: dict[str, str]
     children: set[str]
     types: dict[str, set[str]]
@@ -256,7 +257,7 @@ def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module 
     if _conditional(root):
         return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
-    result = _Module({}, set(), {}, {}, {}, {})
+    result = _Module(root, {}, set(), {}, {}, {}, {})
     for item in _items(root):
         if item.type == "use_declaration":
             use = re.fullmatch(r"(?:pub )?use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});", _text(item))

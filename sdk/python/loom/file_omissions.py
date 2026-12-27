@@ -212,8 +212,35 @@ def _pair(step: Node, rest: str) -> str:
     return _text(first) if first.type == "identifier" and _text(first) != rest else ""
 
 
+def _value_arm(body: list[Node], rest: str) -> list[Node]:
+    """Take the branch that produces the optional value, past an empty case."""
+    if len(body) != 1 or body[0].type != "if_expression":
+        return body
+    empty = body[0]
+    if not re.fullmatch(
+        rf"letSome\(\(_,{rest}\)\)=\w+\({rest}\)", _code(empty.child_by_field_name("condition"))
+    ):
+        return []
+    skipped = _steps(empty.child_by_field_name("consequence"))
+    if not skipped or _code(skipped[-1]) != f"(None,{rest})":
+        return []
+    for statement in skipped[:-1]:
+        if not re.fullmatch(r"(?:\w+=(?:true|false)|if\w+\{\w+=\w+::\w+;\})", _code(statement)):
+            return []
+    other = _steps(empty.child_by_field_name("alternative"))
+    if len(other) == 1 and other[0].type == "if_expression":
+        if not re.fullmatch(
+            r"\w+", _code(other[0].child_by_field_name("condition"))
+        ) or not re.fullmatch(
+            r"\{returnErr\([\w:(),]+\);\}", _code(other[0].child_by_field_name("consequence"))
+        ):
+            return []
+        other = _steps(other[0].child_by_field_name("alternative"))
+    return _steps(other[0]) if len(other) == 1 and other[0].type == "block" else []
+
+
 def _component(expr: Node, rest: str, delimiter: str) -> bool:
-    """An earlier optional component must take a different delimiter."""
+    """An earlier optional value must consume its own delimiter and return the new tail."""
     if expr.type != "if_expression":
         return False
     condition = _code(expr.child_by_field_name("condition"))
@@ -222,22 +249,32 @@ def _component(expr: Node, rest: str, delimiter: str) -> bool:
         condition,
     )
     default = _code(expr.child_by_field_name("alternative"))
-    if (
-        not guard
-        or guard[1] == delimiter
-        or not re.fullmatch(rf"else\{{\((?:None|\w+::\w+),{rest}\)\}}", default)
+    if not guard or guard[1] == delimiter:
+        return False
+    body = _steps(expr.child_by_field_name("consequence"))
+    if body and re.fullmatch(r"\w+=\w+::\w+", _code(body[0])):
+        body.pop(0)
+    stripped = condition.startswith("letSome(")
+    if stripped:
+        if default != f"else{{(None,{rest})}}":
+            return False
+        body = _value_arm(body, rest)
+    elif (
+        not re.fullmatch(rf"else\{{\(\w+::\w+,{rest}\)\}}", default)
+        or not body
+        or _code(body.pop(0)) != f"let{rest}=&{rest}[1..];"
     ):
         return False
-    # An alternate success exit could construct the result with the value.
-    stack = [expr]
-    while stack:
-        item = stack.pop()
-        if item.type == "return_expression" and not _code(item).startswith("returnErr("):
-            return False
-        if item.type in ("macro_invocation", "loop_expression", "closure_expression"):
-            return False
-        stack.extend(item.named_children)
-    return True
+    if len(body) not in (2, 3) or not (name := _pair(body[0], rest)):
+        return False
+    if not re.fullmatch(rf"\w+\({rest}(?:,\w+)?\)\?", _code(body[0].child_by_field_name("value"))):
+        return False
+    if len(body) == 3 and not re.fullmatch(
+        rf"if{name}\.is_empty\(\)\{{returnErr\([\w:(),]+\);\}}", _code(body[1])
+    ):
+        return False
+    component = f"Some({name})" if stripped else name
+    return _code(body[-1]) == f"({component},{rest})"
 
 
 def _source(steps: list[Node], source: str, rest: str, branch: Node, literal: Node) -> bool:
@@ -355,6 +392,38 @@ def _site(node: Node, mod: _Module, root: _Module) -> tuple[str, str, str] | Non
     return owner.lower(), value, ty[len(value) :].lower()
 
 
+def _sole_consumer(owner: str, load: ModuleLoader, sources: Mapping[str, str]) -> bool:
+    """Count tuple readers even in disabled functions and outside verified spans."""
+    found = False
+    for path, text in sources.items():
+        if owner not in text or "Result" not in text:
+            continue
+        if not (match := re.fullmatch(r"src/(\w+)\.rs", path)) or not (module := load(match[1])):
+            return False
+        nodes = [module.root]
+        while nodes:
+            node = nodes.pop()
+            if node.type != "function_item":
+                nodes.extend(node.named_children)
+                continue
+            result = node.child_by_field_name("return_type")
+            if (
+                not result
+                or result.type != "generic_type"
+                or not _text(result.child_by_field_name("type")).endswith("Result")
+            ):
+                continue
+            args = _steps(result.child_by_field_name("type_arguments"))
+            if not args or args[0].type != "tuple_type":
+                continue
+            parts = _steps(args[0])
+            if parts and re.search(rf"\b{owner}\b", _text(parts[0])):
+                if found:
+                    return False
+                found = True
+    return found
+
+
 def omission_sites(
     catalog: FileCatalog,
     load: ModuleLoader | None,
@@ -365,7 +434,7 @@ def omission_sites(
     if not load:
         return {}
     found: dict[bytes, str] = {}
-    consumers = re.findall(r"Result\s*<\s*\(\s*(\w+)\s*,", "\n".join(sources.values()))
+    remaining = 8
     for path, text in sources.items():
         if "starts_with" not in text or "is_empty" not in text or "?" not in text:
             continue
@@ -385,7 +454,12 @@ def omission_sites(
                 continue
             if info := _site(node, mod, root):
                 owner = info[0].title()
-                if len(catalog._owners.get(owner, ())) != 1 or consumers.count(owner) != 1:
+                if not remaining:
+                    return {}
+                remaining -= 1
+                if len(catalog._owners.get(owner, ())) != 1 or not _sole_consumer(
+                    owner, load, sources
+                ):
                     continue
                 for desc in ("", info[2]):
                     code = digest(" ".join((*info[:2], desc)))

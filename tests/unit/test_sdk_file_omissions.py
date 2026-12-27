@@ -250,3 +250,70 @@ def test_a_direct_conversion_and_multiple_fields_can_link():
 def test_unverified_rivals_count_too(tier, caller):
     duplicate = _READ.replace("parse_record", "other_record").replace("stamp_value", "other_value")
     _select(edits={"src/codec.rs": duplicate}, **{tier: caller})
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "crate::Record",
+        "super::Record",
+        "/* data */ Record",
+        "/* nested /* detail */ name */ Record",
+        " ::crate::Record",
+        "r#Record",
+        "crate :: /* data */ Record",
+    ],
+)
+def test_competition_includes_qualified_rival_types(name):
+    other = (
+        _READ.replace("parse_record", "other_record")
+        .replace("stamp_value", "other_value")
+        .replace("Result<(Record,", f"Result<({name},")
+    )
+    _select(edits={"src/codec.rs": other})
+
+
+@pytest.mark.parametrize(
+    "extra,valid",
+    [
+        (
+            "if let Some(tail) = tail.strip_prefix('.') { (Some(tail.trim_start_matches('#').to_owned()),tail) }",
+            False,
+        ),
+        ("if tail.starts_with('.') { (Some(1),tail) }", False),
+        (
+            "if let Some(tail) = tail.strip_prefix('.') { let (n,tail)=number(tail)?; (Some(tail),tail) }",
+            False,
+        ),
+        (
+            "if let Some(tail) = tail.strip_prefix('.') { let (n,tail)=number(tail)?; (Some(n),tail) }",
+            True,
+        ),
+        (
+            "if let Some(tail) = tail.strip_prefix('.') { let (n,tail)=number(source)?; (Some(n),tail) }",
+            False,
+        ),
+        (
+            "if let Some(tail) = tail.strip_prefix('.') { let (n,tail)=number(tail)?; (Some(n),source) }",
+            False,
+        ),
+        (
+            "if let Some(tail) = tail.strip_prefix('.') { if let Some((_,tail))=skip(tail) { (None,tail) } else { let (n,tail)=number(tail)?; (Some(n),tail) } }",
+            True,
+        ),
+        (
+            "if let Some(tail) = tail.strip_prefix('.') { if let Some((_,tail))=skip(tail) { (Some(tail),tail) } else { let (n,tail)=number(tail)?; (Some(n),tail) } }",
+            False,
+        ),
+    ],
+)
+def test_a_prior_optional_component_must_consume_its_own_input(extra, valid):
+    body = _READ.replace(
+        "let tail = if",
+        "let (copy,tail) = " + extra + " else { (None,tail) }; let tail = if copy.is_some() &&",
+    ).replace("Record { key }", "Record { key, copy }")
+    _select(
+        text=body,
+        edits={"src/lib.rs": _ROOT.replace("key: Key", "key: Key, copy: Option<String>")},
+        answer=valid,
+    )
