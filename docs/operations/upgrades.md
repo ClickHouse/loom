@@ -1937,7 +1937,7 @@ that then sends `initialize` is served by either release. That replica does not 
 `mcp_protocol_versions` and serves its own revisions whatever the override holds, and it
 reads `mcp_toolset` at startup alone, where this release adopts a change of either live.
 So change either setting (`loom settings set`) only once every replica runs this release
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 930).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 931).
 
 ## Upgrade procedure
 

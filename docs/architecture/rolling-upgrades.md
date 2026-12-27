@@ -22711,7 +22711,7 @@ in ClickHouse as before.
      file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
      the mixed-version gate does not check this rule.
 
-930. **`/mcp` serves the stateless `2026-07-28` revision, and `mcp_toolset` and
+931. **`/mcp` serves the stateless `2026-07-28` revision, and `mcp_toolset` and
      `mcp_protocol_versions` are live** (no migration; no stored form changes). N serves
      a `2026-07-28` request on the same tools as the session revisions; N-1 answers it
      400 with error `-32022` naming its session revisions, and a client that then sends
