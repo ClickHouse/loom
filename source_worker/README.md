@@ -655,11 +655,11 @@ route, and this grant on every other.
 
 **The body.** A JSON array of 1 to 240 distinct ids as `application/json`, each 1
 to 2,048 UTF-8 bytes with no control character, in 2 to 524,288 bytes, read within
-5 seconds. `ids_sha256` is
-the SHA-256 of the body's bytes as sent; the worker normalizes nothing. A body
-past a bound, of another shape or with another digest answers `400 invalid` and
-changes nothing: no id of it is watched and nothing remembered is forgotten. An
-id that contains the connection's bearer token is `denied`, as a read's is.
+5 seconds. `ids_sha256` is the SHA-256 of the body's bytes as sent; the worker
+normalizes nothing. A body past a bound, of another shape or with another digest
+answers `400 invalid` and changes nothing: no id of it is watched and nothing
+remembered is forgotten. An id that contains the connection's bearer token is
+`denied`, as a read's is.
 
 **The answer.**
 
@@ -830,8 +830,9 @@ no secret:
 - `origin`: `https://host[:port]`, the one origin every request goes to, at a public
   address, through no proxy and following no redirect.
 - `transport`: `http`, or `mcp` with `mcp_path`, the server's path at the origin.
-- `bearer_audience`: the `https` URL that is the audience of the `bearer` service
-  records the profile's `service` operations send; omit it for `anonymous` ones.
+- `bearer_audience`: the `https` URL at `origin` that is the audience of the `bearer`
+  service records the profile's `service` operations send; omit it for `anonymous`
+  ones.
 - `account_profile`: the digest of a profile in `config.json` whose endpoint is at
   the same origin; `connected` and `obo` operations read with the person's own
   account on it, which the grant names.
@@ -931,9 +932,9 @@ A body with another digest or of another shape answers `400 invalid` and reads n
   left out. A cell is null where the element holds no value of the column's type. A
   `json` cell holds its value's compact JSON text, whatever its type, and a JSON null
   leaves it null. A `string` cell holds an object or a list as its compact JSON text.
-  Such text past 4,096 characters leaves the cell null and the reply `truncated`. With
-  no `columns`, the one `json` column `value` holds each element's compact JSON text,
-  null for a null element.
+  The JSON text of a `json` or `string` cell past 4,096 characters leaves the cell null
+  and the reply `truncated`. With no `columns`, the one `json` column `value` holds
+  each element's compact JSON text, null for a null element.
 - `cut_off` with `bytes`: the upstream's answer passed `max_result_bytes`, or a tool
   call's answers, its tool listing included, passed its read slot's share of the
   16 MiB wire budget (16 MiB divided by `concurrent`).
