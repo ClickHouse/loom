@@ -9519,6 +9519,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
     "procedure.match": {"page": "", "audience": "audience"},
+    "question.ask": {"per_item_outcome": "", "audience": "audience"},
+    "question.answer": {"per_item_outcome": "", "dry_run": "dry_run", "audience": "audience"},
     "run.active": {"my_repos": "", "pr_number": "", "reply_offset": "", "audience": "audience"},
     "run.begin": {"parent_run": "parent_run"},
     "run.complete": {"per_item_outcome": ""},
@@ -9923,8 +9925,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "profile.render": {"reply_offset": "", "audience": "audience"},
     "profile.structured": {"reply_offset": "", "audience": "audience"},
     "profile_schema.get": {"reply_offset": ""},
-    "question.answer": {"audience": "audience"},
-    "question.ask": {"audience": "audience"},
     "requirement.record": {"audience": "audience"},
     "run.compare_revisions": {"reply_offset": ""},
     "run.get": {"reply_offset": "", "audience": "audience"},
@@ -47027,6 +47027,7 @@ class ProfileSchemaSetBody(TypedDict, total=False):
 class QuestionAnswerInput(TypedDict, total=False):
     "Answer a question as a writer of the namespace its inbox belongs to; send that"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -47035,12 +47036,14 @@ class QuestionAnswerInput(TypedDict, total=False):
     choice: Required[str]
     text: NotRequired[str]
     note: NotRequired[str]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QuestionAnswerBody(TypedDict, total=False):
     "Answer a question as a writer of the namespace its inbox belongs to; send that"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -47049,14 +47052,19 @@ class QuestionAnswerBody(TypedDict, total=False):
     choice: Required[str]
     text: NotRequired[str]
     note: NotRequired[str]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QuestionAnswerOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     audience: NotRequired[Optional[str]]
     question_id: Required[str]
     status: Required[Literal["answered"]]
     answer: Required["QuestionAnswer"]
+    dry_run: NotRequired[bool]
     next: NotRequired[str]
     ignored_args: NotRequired[list[str]]
 
@@ -47075,11 +47083,13 @@ class QuestionAnswer(TypedDict, total=False):
     decision_namespace: NotRequired[str]
     decision_record_id: NotRequired[str]
     source_class: NotRequired[str]
+    answered_privately: NotRequired[bool]
 
 
 class QuestionAskInput(TypedDict, total=False):
     "Ask, or with `question_id` read a question asked before and wait for its answer."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -47115,6 +47125,7 @@ class QuestionLinks(TypedDict, total=False):
 class QuestionAskBody(TypedDict, total=False):
     "Ask, or with `question_id` read a question asked before and wait for its answer."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -47136,6 +47147,9 @@ class QuestionAskBody(TypedDict, total=False):
 
 
 class QuestionAskOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     audience: NotRequired[Optional[str]]
     question_id: Required[str]
     inbox: NotRequired[str]
@@ -50084,6 +50098,7 @@ class TaskPayload(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     version: Required[int]
+    kept_for_you: NotRequired[bool]
 
 
 class TaskBlockInput(TypedDict, total=False):

@@ -95,6 +95,10 @@ PER_ITEM_WRITE_MIGRATION: Final = 463
 # an item once every live build serves a kept line's placeholder and leaves out a refused
 # one.
 LINE_PER_ITEM_MIGRATION: Final = 466
+# The migration that gives task rows and events their readers
+# (schemas/migrations/467_question_readers.sql): a question, or its answer, carries an item
+# once every live build reads a question's line and readers.
+QUESTION_READERS_MIGRATION: Final = 467
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the

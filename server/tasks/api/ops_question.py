@@ -26,6 +26,8 @@ question_ask = Operation(
     idempotent=True,
     replays=False,
     required_role=Role.WRITER,
+    # The question is stored with the line of the reads it was asked after.
+    stores_lines=True,
 )
 
 question_answer = Operation(
@@ -37,8 +39,10 @@ question_answer = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
-    # Filed under the inbox's owner namespace, where the decision is written.
+    # Filed under the inbox's owner namespace, where the decision is written; an answer
+    # that records none (one drawn from per-item reads) under the namespace the gate read.
     audit_namespace=lambda _i, out: out.answer.decision_namespace if out is not None else "",
+    stores_lines=True,
 )
 
 OPERATIONS = [question_ask, question_answer]

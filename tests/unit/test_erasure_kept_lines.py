@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -174,6 +175,9 @@ async def test_the_step_that_owns_each_line_table_blanks_its_kept_lines(
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
     for name in ("delete_scoped", "_delete_many", "_delete_run_claims"):
         monkeypatch.setattr(ledger_steps, name, AsyncMock(return_value=0))
+    # The person tasks step first reads the questions whose answer is kept for the user.
+    no_rows = SimpleNamespace(query_all=AsyncMock(return_value=[]))
+    monkeypatch.setattr(ledger_steps, "_default_client", lambda: no_rows)
     owners = {
         s.table: s.owner("user_id") or ""
         for s in _CENSUS

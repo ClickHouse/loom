@@ -34,7 +34,7 @@ from server.memory.domain.trust import (
     PROCESS_PREFIX,
     fold_principal,
 )
-from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.questions import KEPT_FOR, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
@@ -700,12 +700,15 @@ REMINDER_ACCOUNTS = (
 )
 # A question task that names the user: addressed to one of their principals
 # (`q_addressed_to`, computed from the brief, stamped case-folded as `label_actor` stamps
-# it) or posted by their token (`from_subject`, under any case). The kind is reserved and
-# its brief and poster are never edited (server.tasks.domain.questions), so every row
-# version of a question matches alike.
+# it), posted by their token (`from_subject`, under any case), or kept for them
+# (`readers`, which names a kept question's person lower-cased, as `spellings` are
+# bound, even when their personal agent's token asked it). The kind is reserved and its
+# brief, poster and readers are never edited (server.tasks.domain.questions), so every
+# row version of a question matches alike.
 QUESTION_PEOPLE = (
     f"(kind = '{QUESTION_KIND}' AND (has({{label_actors:Array(String)}}, q_addressed_to)"
-    " OR has({spellings:Array(String)}, lowerUTF8(from_subject))))"
+    " OR has({spellings:Array(String)}, lowerUTF8(from_subject))"
+    " OR hasAny(readers, {spellings:Array(String)})))"
 )
 # The tasks a user erasure deletes: the reminders and the questions that name the user.
 PERSON_TASKS = f"({REMINDER_ACCOUNTS} OR {QUESTION_PEOPLE})"
@@ -719,12 +722,28 @@ RUN_KEPT_LINE_UP_TO = (
     f"({KEPT_LINE} AND toStartOfSecond(ifNull(completed_at, started_at))"
     " <= {recorded_at:DateTime})"
 )
-# What a user census counts of `loom.tasks`: those tasks, and the row versions that hold a
+# A question whose answer is kept for the user: its answered version names them in the
+# outcome's `kept_for`, lower-cased as `spellings` are bound, beside their answer. Only
+# that version names them, so the step reads these questions and deletes every version
+# by id (`QUESTION_IDS`): a delete by this predicate would leave the open version, and
+# the question would read as open again.
+QUESTION_KEPT_FOR = (
+    f"(kind = '{QUESTION_KIND}' AND has({{spellings:Array(String)}},"
+    f" lowerUTF8(JSONExtractString(outcome, '{KEPT_FOR}'))))"
+)
+QUESTION_IDS = "task_id IN {question_ids:Array(UUID)}"
+# What a user census counts of `loom.tasks`: those tasks, the answered versions of the
+# questions the step deletes by id, and the row versions that hold a line kept for the
+# user, which the same step blanks.
+PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {QUESTION_KEPT_FOR} OR {TASK_KEPT_LINE_UP_TO})"
+# The task events a user erasure deletes: those the user's calls logged (`user_id`), and
+# every event of a question kept for them, each of which carries the question's `readers`.
+TASK_EVENT_PEOPLE = f"({UID} OR hasAny(readers, {{spellings:Array(String)}}))"
+# What a user census counts of `loom.task_events`: those events, and those that hold a
 # line kept for the user, which the same step blanks.
-PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {TASK_KEPT_LINE_UP_TO})"
-# The same of `loom.task_events` and `loom.agent_runs`: the rows filed under the user id,
-# which the step deletes, and those that hold a line kept for the user, which it blanks.
-UID_OR_KEPT_EVENT_LINE = f"({UID} OR {EVENT_KEPT_LINE_UP_TO})"
+PERSON_EVENT_ROWS = f"({TASK_EVENT_PEOPLE} OR {EVENT_KEPT_LINE_UP_TO})"
+# The same of `loom.agent_runs`: the rows filed under the user id, which the step deletes,
+# and those that hold a line kept for the user, which it blanks.
 UID_OR_KEPT_RUN_LINE = f"({UID} OR {RUN_KEPT_LINE_UP_TO})"
 
 

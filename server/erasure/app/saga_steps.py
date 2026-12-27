@@ -327,8 +327,9 @@ async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_task_events_by_user(org: str, user_id: str) -> int:
-    """The task events filed under the user id, and the lines kept for the user under any
-    spelling the directory ties to them, blanked."""
+    """The task events filed under the user id and the events of the questions kept for
+    the user, and the lines kept for the user on other events, blanked, under any spelling
+    the directory ties to them."""
     return await ledger_steps.delete_task_events_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
@@ -790,9 +791,9 @@ async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
-    """The reminder tasks whose brief names the user and the questions addressed to them
-    or posted by their token, under every spelling the directory ties to them, and the
-    lines kept for the user on other tasks, blanked."""
+    """The reminder tasks whose brief names the user and the questions addressed to them,
+    posted by their token or kept for them, under every spelling the directory ties to
+    them, and the lines kept for the user on other tasks, blanked."""
     return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
