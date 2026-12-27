@@ -383,8 +383,8 @@ _CONTRACT: dict[str, RuleContract] = {
         uncertainty=(
             "A row whose embedding row was written but not yet merged can read as pending for "
             "a moment, and a row with a vector from another embedder counts as reached. Age "
-            "is from the row's updated_at, so a write that sets it on a stalled row, such as a "
-            "lock, restarts it."
+            "runs from the row's updated_at, so a write that sets updated_at on a stalled row, "
+            "such as a lock, restarts the age."
         ),
     ),
     "hand_rolled_index_rows": RuleContract(

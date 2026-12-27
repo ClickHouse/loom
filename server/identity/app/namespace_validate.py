@@ -364,8 +364,8 @@ _CONTRACT: dict[str, RuleContract] = {
         ),
         uncertainty=(
             "With the embedding worker stopped or backlogged, every new row ages into this "
-            "check. Age is from the row's updated_at, so a write that sets it on a stalled row, "
-            "such as a lock, restarts it."
+            "check. Age runs from the row's updated_at, so a write that sets updated_at on a "
+            "stalled row, such as a lock, restarts the age."
         ),
     ),
     "conflicted_aging": RuleContract(
