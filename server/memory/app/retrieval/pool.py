@@ -478,7 +478,7 @@ async def _row_values(
         SELECT agent, user_id, session_id, memory_key, memory_type, value
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {names_sql(q, params, alias="")}
+          AND {names_sql(q, params, alias="", table="loom.memory")}
           AND (agent, user_id, session_id, memory_key)
               IN {{rows:Array(Tuple(String, String, String, String))}}
           AND tombstoned_at IS NULL

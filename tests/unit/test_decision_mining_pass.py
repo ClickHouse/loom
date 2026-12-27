@@ -182,6 +182,8 @@ class _World:
         # Each write's version, as the store's: nanoseconds of the wall clock.
         self.clock = 0
         self.fleet = True
+        # Whether every live build keeps a decision's removals (`decision_gates`).
+        self.removals_ready = True
         self.busy: set[str] = set()
         self.off: Any = frozenset()
         self.no_model = ""
@@ -271,7 +273,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     from server.knowledge.app import slack_sources
     from server.knowledge.app import sources as source_ops
     from server.llm import customer
-    from server.memory.app import decision_extract
+    from server.memory.app import decision_extract, decision_gates
     from server.memory.domain.provenance import pipeline_actor_var
     from server.observability import budget, cost_accumulator, events, metrics
     from server.workers import cost_event
@@ -286,6 +288,9 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def refused() -> list[str]:
         return []
+
+    async def removals_ready() -> bool:
+        return w.removals_ready
 
     async def active() -> list[KnowledgeSource]:
         return list(w.sources)
@@ -427,6 +432,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     store = dm.source_store
     for target, name, fn in [
         (dm.instances, "fleet_at_cached", fleet),
+        (decision_gates, "removals_ready", removals_ready),
         (dm.org_registry, "work_refused", refused),
         (store, "all_active_sources", active),
         (store, "get_source", get_source),
@@ -858,6 +864,114 @@ def test_a_wait_of_a_document_s_own_label_leaves_the_source_to_mine_the_rest(
         1,
     )
     assert world.table.of("u2").state == "mined"
+
+
+def _candidate_waits(world: _World, **kw: Any) -> None:
+    """u1 and u2 written; each run of u1 reads its windows, writes its other candidates and
+    leaves one whose found decisions' label cannot be derived yet, with `kw` besides."""
+    _known(world)
+    world.write("u1", said=NOW - timedelta(hours=1))
+    world.write("u2", said=NOW - timedelta(hours=2))
+
+    def answer(uri: str) -> ExtractReport | None:
+        if uri != "u1":
+            return None
+        wait = {"label_wait": "derivation_pending", "label_wait_own": True}
+        return ExtractReport(uri, False, windows=1, **wait, **kw)
+
+    world.answer = answer
+
+
+def test_a_candidates_label_wait_counts_a_try_only_past_its_passes(world: _World) -> None:
+    """Fails when a run that wrote its other candidates and left one whose found decisions'
+    label cannot be derived yet counts a try at once: three such passes would give the
+    document up until it is written again. Fails too when such waits never count one: a
+    wait that does not clear would pay for the document's model calls every wait."""
+    _candidate_waits(world)
+    for _ in range(failures.GIVE_UP_PASSES):
+        assert world.run().failed == 0
+        row = world.table.of("u1")
+        assert (row.state, row.reason, row.tries) == ("waiting", "label:derivation_pending", 0)
+        # Chosen again once the wait is over.
+        world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    assert world.run().failed == 1
+    row = world.table.of("u1")
+    assert (row.state, row.reason, row.tries) == ("pending", "label:derivation_pending", 1)
+    assert world.uris_mined().count("u1") == failures.GIVE_UP_PASSES + 1
+
+
+@pytest.mark.parametrize("before", ["not_searchable", "pending_notice", "label:rollout_incomplete"])
+def test_a_candidates_label_wait_counts_no_wait_for_another_reason_before_it(
+    world: _World, before: str
+) -> None:
+    """Fails when a candidate's label wait counts the row's earlier waits at its revision
+    for its chunks, a notice or the fleet mark, which made no model call: its first wait
+    after them would count a try, and three such would give the document up until it is
+    written again."""
+    _candidate_waits(world)
+    world.docs[(NS, "u1")]["live"] = False
+    world.run()  # u1 waits for its chunks at its revision
+    world.docs[(NS, "u1")]["live"] = True
+    row = world.table.of("u1")
+    world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(
+        row, reason=before, waits=failures.GIVE_UP_PASSES + 2, ripe_at=NOW
+    )
+    assert world.run().failed == 0
+    row = world.table.of("u1")
+    assert (row.state, row.reason, row.tries, row.waits) == (
+        "waiting",
+        "label:derivation_pending",
+        0,
+        1,
+    )
+
+
+@pytest.mark.parametrize("stop", ["write_stopped", "held"])
+def test_a_candidates_label_wait_hides_no_stop_of_the_same_run(world: _World, stop: str) -> None:
+    """Fails when a candidate's label wait settles a run whose writes stopped (the lease was
+    lost: the next document's model calls would run with its writes refused) or whose
+    model calls the org's hold refused (the hold would not be kept)."""
+    if stop == "write_stopped":
+        _candidate_waits(world, write_stopped=True)
+    else:
+        _candidate_waits(world, held=ModelCallRefused("busy", hold_s=600.0))
+    world.run()
+    assert world.uris_mined() == ["u1"]
+    reasons = {r.reason for r in world.table.rows.values()}
+    assert reasons == ({""} if stop == "write_stopped" else {"held"})
+
+
+def test_a_row_waiting_for_the_fleet_is_mined_again_only_once_every_build_keeps_removals(
+    world: _World,
+) -> None:
+    """Fails when a document whose label waited for every live build to keep removals is
+    mined again before that: each pass would pay for its model calls and wait again."""
+    _known(world)
+    world.write("u1")
+    world.removals_ready = False
+
+    def answer(uri: str) -> ExtractReport:
+        wait = {"label_wait": "rollout_incomplete", "label_wait_own": True}
+        return ExtractReport(uri, False, windows=1, **wait)
+
+    world.answer = answer
+    world.run()
+    row = world.table.of("u1")
+    world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    world.run()
+    row = world.table.of("u1")
+    assert world.uris_mined() == ["u1"]
+    assert (row.state, row.reason, row.tries, row.waits) == (
+        "waiting",
+        "label:rollout_incomplete",
+        0,
+        2,
+    )
+    world.removals_ready = True
+    world.answer = None
+    world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    world.run()
+    assert world.uris_mined() == ["u1", "u1"] and world.table.of("u1").state == "mined"
 
 
 def test_at_most_its_concurrency_of_an_org_s_sources_mine_at_once(world: _World) -> None:

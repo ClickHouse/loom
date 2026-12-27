@@ -267,7 +267,7 @@ async def _search_memory_records(
     # is not served.
     where = [
         "r.org = {org:String}",
-        names_sql(q, params, alias="r"),
+        names_sql(q, params, alias="r", table=""),
         "r.status = 'active'",
         "r.tombstoned_at IS NULL",
     ]

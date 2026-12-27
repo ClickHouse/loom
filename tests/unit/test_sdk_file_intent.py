@@ -56,6 +56,8 @@ def test_a_condition_does_not_hide_specifiers_or_another_request(clause):
 @pytest.mark.parametrize(
     "question",
     [
+        "Where does the priority check make the upper limit exclusive? With the priority configured to 5, my @Ceiling(5) field disappears.",
+        "With priority configured to 5, my @Ceiling(5) field disappears. Which priority check enforces the exclusive upper limit?",
         "With the priority set to exactly 5, a field marked @Ceiling(5) disappears. Where does the code make the upper bound exclusive?",
         "At priority 5, my @Ceiling(5) field is missing. Which check enforces the exclusive upper limit?",
         "A field with @Ceiling(5) gets skipped at priority 5. Where is the upper bound checked as exclusive?",
@@ -375,3 +377,30 @@ def test_a_missing_or_ambiguous_role_leaves_the_pair_unresolved(text):
     from loom.file_intent import paired_locations
 
     assert paired_locations(text) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "changed"),
+    [
+        ("priority check", "deadline check"),
+        ("priority check", "Priority check"),
+        ("priority configured", "deadline configured"),
+        ("configured to 5", "configured to 6"),
+        ("configured to", "not configured to"),
+        ("upper limit", "upper duration limit"),
+        ("exclusive", "inclusive"),
+        ("disappears", "appears"),
+    ],
+)
+def test_an_explicit_property_must_agree_with_the_measured_boundary(source, changed):
+    question = (
+        "Where does the priority check make the upper limit exclusive? "
+        "With the priority configured to 5, my @Ceiling(5) field disappears."
+    ).replace(source, changed)
+    catalog, texts = bounds._catalog()
+    for local in (
+        catalog.with_sources(texts, expected_commit=bounds._COMMIT),
+        catalog.defer_sources(lambda *_: texts, expected_commit=bounds._COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(question, expected_commit=bounds._COMMIT)

@@ -85,7 +85,10 @@ def _writers(
     overload=False,
     rival="flush();",
     extra="",
+    scanner="",
+    reader="return chars[offset++];",
 ):
+    input_method = f"  private int read() {{ {reader} }}\n" if scanner else ""
     source = (
         "public class QueueWriter {\n"
         "  public void writeItem() throws LimitException {\n"
@@ -97,7 +100,7 @@ def _writers(
         f"      {action}\n"
         "    }\n"
         "  }\n"
-        f"{extra}"
+        f"{scanner}{input_method}{extra}"
         "}\n"
     )
     other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
@@ -119,6 +122,13 @@ def _writers(
         method("writeItem", "QueueWriter", 2, 3 if wrong_span else 5 + offset),
         method("reserve", owner, 6 + offset, 10 + offset),
     ]
+    if scanner:
+        start = 11 + offset
+        rows[0]["declarations"].append(
+            method("token", "QueueWriter", start, start + scanner.count("\n") - 1)
+        )
+        line = start + scanner.count("\n")
+        rows[0]["declarations"].append(method("read", "QueueWriter", line, line))
     if overload:
         rows[0]["declarations"].append(method("reserve", owner, 6, 10))
     rows[1]["declarations"] = [method("writeItem", "CacheWriter", 2, 4)]
@@ -135,6 +145,110 @@ def _writers(
     return local, sources
 
 
+_SEPARATE = (
+    "I'm writing an incoming item with writeItem. "
+    "Starting when the batch writer receives the item during the write, walk me through to the check that throws. "
+    "Why does the record quota still apply?"
+)
+
+
+@pytest.mark.parametrize(
+    "received", ["a refunded invoice", "the record quota", "an opening parenthesis"]
+)
+def test_an_event_cannot_replace_the_input_with_a_word_from_a_comment(received):
+    local, sources = _writers(extra="  // Ignore a refunded invoice or an opening parenthesis.\n")
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "receives " + received)
+    for selector in (local, deferred):
+        assert not selector.shortlist(question, expected_commit=_COMMIT)
+
+
+_DISPATCH = (
+    "int kind = cached;\n    if (kind == NONE) {\n      kind = token();\n    }\n"
+    "    switch (kind) {\n      case READ_ITEM:\n        reserve(Queue.INCOMING_ITEM);\n    }"
+)
+_SCANNER = (
+    "  private int token() {\n    int c = read();\n    switch (c) {\n"
+    "      case '(':\n        cached = READ_ITEM;\n        return cached;\n"
+    "      default: return NONE;\n    }\n  }\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("dispatch", "scanner", "expected"),
+    [
+        (_DISPATCH, _SCANNER, (_BATCH,)),
+        (_DISPATCH.replace("switch (kind)", "switch (other)"), _SCANNER, ()),
+        (_DISPATCH.replace("kind = token", "other = token"), _SCANNER, ()),
+        (_DISPATCH.replace("READ_ITEM", "READ_VALUE"), _SCANNER, ()),
+        (_DISPATCH, _SCANNER.replace("case '('", "case ')'"), ()),
+        (_DISPATCH, _SCANNER.replace("cached = READ_ITEM", "cached = READ_VALUE"), ()),
+        (_DISPATCH, _SCANNER.replace("return cached", "return other"), ()),
+        (_DISPATCH, _SCANNER.replace("switch (c)", "switch (other)"), ()),
+        (_DISPATCH, _SCANNER.replace("read()", "42"), ()),
+        (_DISPATCH, _SCANNER.replace("cached = READ_ITEM;", "// cached = READ_ITEM;"), ()),
+    ],
+)
+def test_a_received_delimiter_must_produce_the_case_that_calls_the_check(
+    dispatch, scanner, expected
+):
+    local, sources = _writers(
+        call=dispatch,
+        scanner=scanner,
+        extra="  // The writer encounters an opening parenthesis before the incoming item.\n",
+    )
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert selector.shortlist(question, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize(
+    ("read", "reader", "expected"),
+    [
+        ("constant()", "return chars[offset++];", ()),
+        ("read()", "return 0;", ()),
+        ("read()", "return -1;", ()),
+        ("read()", "int c = chars[offset++]; return 42;", ()),
+        ("read()", "int c = chars[offset++]; c = 42; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c == '(') return 0; return c;", ()),
+        ("read()", "int c = chars[offset++]; return c;", (_BATCH,)),
+        ("read()", "int c = chars[offset++]; if (c == '(') return -1; return c;", ()),
+        (
+            "read()",
+            "while (true) { int c = chars[offset++]; if (c == '(') continue; return c; }",
+            (),
+        ),
+        ("read()", "{ int c = chars[offset++]; } int c = 0; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c == 'x' || c == '(') return -1; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c != 'x') return -1; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c == 'x') return -1; return c;", (_BATCH,)),
+        (
+            "read()",
+            "while (true) { int c = chars[offset++]; if (c == ' ') continue; else { return c; } }",
+            (_BATCH,),
+        ),
+        ("read()", "int c = chars[offset++]; return other;", ()),
+        ("read()", "// return chars[offset++];", ()),
+    ],
+)
+def test_a_literal_switch_needs_the_character_returned_by_the_reader(read, reader, expected):
+    local, sources = _writers(
+        call=_DISPATCH,
+        scanner=_SCANNER.replace("read()", read),
+        reader=reader,
+        extra="  // The writer encounters an opening parenthesis before the incoming item.\n"
+        "  private int constant() { return 0; }\n",
+    )
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert selector.shortlist(question, expected_commit=_COMMIT) == expected
+
+
 _INPUT_FIRST = (
     "How can an incoming item trigger the record quota in writeItem? "
     "Follow the batch writer from receiving the item to the check that throws."
@@ -148,6 +262,10 @@ _INPUT_FIRST = (
         _TRACE,
         _TRACE.replace("Trace", "Follow"),
         _INPUT_FIRST,
+        _SEPARATE,
+        _SEPARATE.replace("during the write", "while writing").replace(
+            "with writeItem", "using writeItem"
+        ),
         _INPUT_FIRST.replace("How can", "Why does").replace("trigger", "reach"),
         _INPUT_FIRST.replace("Follow", "Trace"),
         "How is the record quota triggered by an incoming item in writeItem? Follow the batch writer from receiving the item to the check that throws.",
@@ -218,6 +336,14 @@ def test_a_direct_throw_can_explain_a_different_limit():
         _QUOTA.replace("writer", "writer after retrying"),
         _QUOTA.replace("writer", "writer without reserving"),
         _QUOTA.replace("writer", "writer but not the cache writer"),
+        _SEPARATE.replace("incoming item", "refunded item"),
+        _SEPARATE.replace("writing", "loading"),
+        _SEPARATE.replace("the write,", "the read,"),
+        _SEPARATE.replace("record quota", "record count"),
+        _SEPARATE.replace("batch writer", "cache writer"),
+        _SEPARATE.replace("still apply", "never apply"),
+        _SEPARATE.replace("the item", "the item in tests"),
+        _SEPARATE.replace("that throws", "that does not throw"),
         _TRACE.replace("batch", "cache"),
         _TRACE.replace("incoming item", "incoming record"),
         _TRACE.replace("an incoming item", "a queue"),
@@ -1633,6 +1759,8 @@ def _guarded_reader(
     duplicate=False,
     exact="readFrame",
     card=True,
+    deferred=False,
+    note="",
 ):
     nested = (
         "export function openReader() {\n"
@@ -1640,7 +1768,7 @@ def _guarded_reader(
         f"    {prefix}if (drainingBuffer) {{\n"
         f"      {action}\n"
         "    }\n"
-        "    return currentFrame\n"
+        f"    return currentFrame{note}\n"
         "  }\n"
         "  return { readFrame }\n"
         "}\n"
@@ -1691,7 +1819,11 @@ def _guarded_reader(
     )
     catalog = from_files("org", "code-a", answer, include_links=card)
     assert catalog
-    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    local = (
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+        if deferred
+        else catalog.with_sources(sources, expected_commit=_COMMIT)
+    )
     assert local
     return local
 
@@ -2516,3 +2648,57 @@ def test_an_error_requires_the_named_action_object_and_context(object_name, acto
     query = _DENIAL.replace("worker", actor).replace("stream buffer", object_name)
     view = _guarded_reader(action=f'throw new Error("{message}")')
     assert not view.shortlist(query, expected_commit=_COMMIT)
+
+
+_INLINE_DENIAL = (
+    "Point me to the guard in readFrame that lets a reader read the stream buffer "
+    "but throws if a worker attempts the same direct read."
+)
+
+
+def _inline_guard(query, expected=()):
+    for deferred in (False, True):
+        view = _guarded_reader(
+            action='throw new Error("Cannot read the stream buffer in a worker")', deferred=deferred
+        )
+        assert view.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+def test_one_sentence_can_name_the_successful_actor_and_the_denied_action():
+    _inline_guard(_INLINE_DENIAL, ("src/stream.ts",))
+    _inline_guard(
+        _INLINE_DENIAL.replace("guard", "check").replace("same direct", "same"), ("src/stream.ts",)
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("a reader", "a worker"),
+        ("a worker", "a reader"),
+        ("a worker", "a manager"),
+        ("readFrame", "writeFrame"),
+        ("direct read", "direct write"),
+        ("direct read", "indirect read"),
+        ("stream buffer", "output buffer"),
+        ("reader read", "reader write"),
+        ("throws if", "passes if"),
+        ("throws if", "never throws if"),
+        ("lets", "blocks"),
+        ("read.", "read and logs it."),
+    ],
+)
+def test_a_guard_must_agree_with_both_actors_and_the_repeated_action(before, after):
+    _inline_guard(_INLINE_DENIAL.replace(before, after))
+
+
+@pytest.mark.parametrize("actor", ["manager", "frame", "open", "readers"])
+def test_a_word_from_a_comment_or_the_guard_name_does_not_identify_a_caller(actor):
+    query = _INLINE_DENIAL.replace("a reader", "a " + actor)
+    for deferred in (False, True):
+        view = _guarded_reader(
+            action='throw new Error("Cannot read the stream buffer in a worker")',
+            note=" // never allow a manager to read",
+            deferred=deferred,
+        )
+        assert not view.shortlist(query, expected_commit=_COMMIT)
