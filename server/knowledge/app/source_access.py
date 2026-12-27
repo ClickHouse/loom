@@ -1173,7 +1173,10 @@ async def prepare(
     none, and the answer names no count. Under a scope a collection limit clamps, the
     sources of each collection whose limit refuses the caller are served to no one: a
     read that counts binds them to `left_out_sources` the same way, and a failed read
-    serves no copy and names no count; any other read drops them (`_clamp`). A request
+    serves no copy and names no count; any other read drops them (`_clamp`). A scope
+    bound only to check the items of rows (`PerItemScope.checks_rows`) binds the sources
+    as one that serves them, and its checks read the copies' lists alone, so it does not
+    mark the request; a read that fails marks it, as any does. A request
     cut to an audience gets the plain plan: a mirrored copy is checked for one reader,
     never for an audience, so none is read (`note_audience_mirrors`), and the per-item
     scope leaves none out."""
@@ -1203,7 +1206,7 @@ async def prepare(
             )
             if not sources:
                 return plan
-            if serves:
+            if serves and not scope.checks_rows:
                 if not request_work.mark_mirrored():
                     plan.failed = True  # an unbound direct helper cannot serve a mirror
                     return plan

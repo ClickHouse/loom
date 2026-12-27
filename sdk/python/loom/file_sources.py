@@ -25,6 +25,7 @@ from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
+from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_options import OptionProof, can_follow, option_paths, option_routes
 from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
@@ -393,9 +394,20 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
     return _Limit(name, path, bound, argument, context)
 
 
+def _order_keys(operands: tuple[str, ...] | set[str]) -> Iterator[bytes]:
+    """Directions need exact keys. An unqualified operand can name a word in a field."""
+    for name in operands:
+        if ":" in name:
+            yield _digest(name)
+        else:
+            yield from _terms(name, keep_common=True)
+
+
 def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, ...]] | None:
     if catalog._orders and len(query) <= 256 and (request := order_request(query, catalog._orders)):
-        return request if _question(query) else None
+        # The verified comparison is the method being requested.
+        prose = re.sub(r"\b(which|what) (?:method|function)\b", r"\1", query, flags=re.I)
+        return request if _question(prose.replace("? ", ". ")) else None
     return None
 
 
@@ -439,6 +451,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_trace(catalog, query, paths)
         or can_stage(catalog, query, paths)
         or can_check_integer(catalog, query)
+        or can_omit(catalog, query)
     )
 
 
@@ -629,7 +642,7 @@ def source_catalog(
         interfaces.update(read_interfaces(catalog, module.path, source, names[module.path]))
         if module.path in sites:
             for site, operands in order_operands(source, sites[module.path]):
-                orders[site] = frozenset(_terms(operands))
+                orders[site] = frozenset(_order_keys(operands))
         verified[module.path] = source
         if module.path.endswith(".go"):
             scripts[module.path] = source
@@ -674,6 +687,7 @@ def source_catalog(
         _walks=MappingProxyType(walks(catalog, scripts)),
         _options=MappingProxyType(option_routes(catalog, scripts, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
+        _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
     )
 
@@ -877,6 +891,7 @@ class SourceCatalog:
     _options: Mapping[bytes, OptionProof] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
+    _omitted: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
@@ -1163,6 +1178,8 @@ class SourceCatalog:
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None
         ):
             return selection
+        if self._omitted and (omitted := omission_paths(query, self._omitted, _digest)):
+            return omitted
         if self._interfaces and (default := default_request(query, self.catalog)):
             return _locations(query, default_paths(default, self._interfaces))
         if self._limits and (limit := _limit_request(self.catalog, query)):
@@ -1215,9 +1232,7 @@ class SourceCatalog:
             return paths
         if order := _ordering(query, self.catalog):
             site, operands = order
-            if site in self._orders and all(
-                self._orders[site].intersection(_terms(operand)) for operand in operands
-            ):
+            if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):
                 return _locations(query, (site.path,))
         if self._validators:
             return validation_paths(self.catalog, query, self._validators)

@@ -4,9 +4,10 @@ A bot that serves many people (a help desk, a chat assistant, a review bot) read
 each person it answers, within its own roles, only after that person consented, or after an
 org admin consented for a group the person is in. The person approves once, or not at all
 under a group consent; the bot then exchanges its key for tokens that last minutes. A
-[public client](#public-clients) holds no key, so the person approves it at each sign-in
-instead. Each token is the person's for what it may read and the bot's for who sent it, and
-every request checks again that the bot, the person and the consent still stand.
+[public client](#public-clients) holds no key: the person approves it when they sign in to
+it, and it refreshes its tokens with a rotating refresh token while that consent stands.
+Each token is the person's for what it may read and the bot's for who sent it, and every
+request checks again that the bot, the person and the consent still stand.
 
 ## The consent
 
@@ -143,9 +144,10 @@ the browser back with a single-use code. The code is signed for an audience of i
 (`#delegation-public-code`) and names the client, the redirect URI and the PKCE
 challenge. The client redeems it at `/oauth/token` with the PKCE verifier alone
 (`consent.redeem_public_code`) for an access token as below, of kind `public_client`
-(`ck`), with no refresh grant: the client authorizes again, and the person approves
-again, for the next one. A code whose signature does not verify is refused without
-counting in `loom.auth.delegation`, since a public client proves no key.
+(`ck`), and, in place of a refresh grant, a rotating refresh token once every live process
+can find one ([a public client's refresh](#a-public-clients-refresh)). A code whose
+signature does not verify is refused without counting in `loom.auth.delegation`, since a
+public client proves no key.
 
 ## The tokens
 
@@ -186,6 +188,33 @@ Each redemption and exchange that mints an access token writes the audit row
 `auth.delegation_token`, filed under `-` with the bot as its actor. Its subject names the
 token's `jti`, the consent (`consent_id`) and the token's lifetime in seconds (`ttl_s`),
 and not the person's address.
+
+### A public client's refresh
+
+A public client on a person's device holds no key, so it has no refresh grant to exchange.
+Its code (`consent.redeem_public_code`) answers an access token and, once every live
+process reads them ([rolling upgrades](#rolling-upgrades-and-rollback)), the first refresh
+token of a session of its own, which the token endpoint keeps as a sign-in session's, under
+the record type `public_delegation_refresh` of `loom.oauth_state`. The stored grant names
+the person, the org, the client's URL and the consent. The grant is saved once the code is
+spent, so one that cannot be saved leaves the access token alone, and the client authorizes
+again for the next. A refresh (`oauth._refresh_delegation`, `consent.refresh_public`) takes
+the refresh token and the client id alone: it mints while that very consent is live, read
+strongly, the URL is still registered in the person's org to an active public client, and
+the bot and the person stand as at an exchange, and the refresh token rotates. A consent
+that expired or was revoked, or a URL the org no longer registers, answers `invalid_grant`
+with `reason` `delegation_required`, and the token is retired: the client signs in again,
+and the person sees the approval page. A newer consent of the same person continues no
+older session. Each access token of the session names it among its `parents`, so a replay
+of a spent refresh token or a logout at `/oauth/revoke`, which end the session, revoke them
+too. The session is never the token's `sid`: a token with one reads as the person's own
+sign-in session.
+
+A public client reads for the person who signed in to it alone: `reach.resolve` refuses a
+content read under `user:<another person>` with 403 `AUTH_INSUFFICIENT`, `reason`
+`audience_not_permitted`, from the bot's row (`bot_flags.is_public_client`). `/v1/whoami`
+names a delegation token's `client_kind` from the same read: `public` for such a bot,
+`confidential` for one that holds a key, and 503 when the row cannot be read.
 
 ### Why `act` and not `impersonated_by`
 
@@ -334,9 +363,12 @@ store; an unreadable row answers 503.
 `authenticate_token` checks a token that carries `act` in this order, each refusal a 401
 `AUTH_INVALID` with its own `reason`:
 
-1. The revocation list (loaded, as for every token) refuses a revoked consent (a parent), a
-   disabled or replaced bot (a parent subject) and a person SCIM deactivated (the
-   subject), on every replica within its poll: `revoked`.
+1. The revocation list (loaded, as for every token) refuses, on every replica within its
+   poll, a person SCIM deactivated (the subject) and a disabled or replaced bot (a parent
+   subject) with `revoked`; then a revoked consent (the `delegation_id`) with
+   `delegation_required`, the person to approve the bot again; then any other revoked
+   parent, a public client's ended session among them, with `revoked`. A disable revokes
+   the bot and its consents, so its tokens are refused `revoked`.
 2. SCIM provisioning (`scim.refuses_auth`) refuses a person the identity provider
    deactivated: `invalid`, its message saying the person is not actively provisioned.
 3. `consent.verify`, after the bot flags, refuses every delegation token while
@@ -414,6 +446,22 @@ serves alone and an hour has passed, the longest a consent link lives
 (`auth_delegation_link_ttl_s` is at most 3600 seconds): the newer build signs links that
 ask for audiences until the setting is off. Such consents are then revoked before the
 setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 683).
+
+A build before `478_oauth_state_consent.sql` reads refresh grants of the record type
+`session_refresh` alone. It would answer a public client's refresh `invalid_grant` before
+anything is spent, and its logout and its replay check would find no such grant and end
+nothing, leaving the session refreshing on the newer build. So a public client's code
+answers no refresh token until every live process runs that migration
+(`oauth.PUBLIC_REFRESH_MIGRATION`), and the client authorizes again for each token, as
+before. A refresh answers 503 `temporarily_unavailable`, spending nothing, whenever an
+older replica serves again, as during a rollback. The older build reports a revoked
+consent's token as `revoked` rather than `delegation_required`, and serves a public client
+a person audience naming another person, narrowed to that person's reach as for any bot.
+`consent_id`, which the newer build writes on these grants alone, defaults to '' and is
+read by no older build. A rollback leaves the grants unread: the newer build stops
+refreshing them once an older replica serves, no older build refreshes one, each lapses
+within 30 days, and the clients sign in again
+([rolling upgrades](rolling-upgrades.md), rule 957).
 
 ## Rejected alternatives
 
