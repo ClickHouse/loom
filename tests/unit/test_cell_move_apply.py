@@ -1,17 +1,20 @@
 """`loom cell move apply` without stores (server/cli/cell_move_apply.py): which units the
 marked keys name; a ClickHouse unit C1 no longer holds the org in, emptied and recorded with
-no insert; change detection that reads a unit only where its part set changed; the final
-check copying each unit once and checking again after its last copy; the seal's wait on C1's
-readers and the lifts it ends in; C2's readers of an earlier build refused before the drain,
-and one that stopped reading lifting when the switch would pass the window; the fence's last
-try lifting without another drain; a window prediction and a blocker after the drain
-lifting; an interrupted run lifting; a lift's order; a constraint drop that reads again past
-its deadline; a flip the router refuses after the last pass, which lifts the run before C2's
-registry is written; a failed flip call lifting only when the router refused it; a refusal
-after the router's flip exiting as unfinished; a re-run past the router's flip skipping the
-copy's checks; a flip that writes nothing at C2 unless C1 is sealed; C1's row `moved`
-checked after the flip; the seq lock before C2's row lock; database names quoted; the write
-pause, stopped at C2's switch; and the command's limits, exit codes and lift advice."""
+no insert; change detection that reads a unit only where its part set changed; a staged
+table's units copied through one staging table created before them; the final check copying
+each unit once and checking again after its last copy; the seal's wait on C1's readers and
+the lifts it ends in; C2's readers of an earlier build refused before the drain, and one
+that stopped reading lifting when the switch would pass the window; the fence's last try
+lifting without another drain; a window prediction and a blocker after the drain lifting; an
+interrupted run lifting; a lift's order; a constraint drop that reads again past its
+deadline; a unit C1 changes during the last pass's read copied again, lifting only when it
+keeps changing; a flip the router refuses after the last pass, which lifts the run before
+C2's registry is written; a failed flip call lifting only when the router refused it; a
+refusal after the router's flip exiting as unfinished; a re-run past the router's flip
+skipping the copy's checks; a flip that writes nothing at C2 unless C1 is sealed; C1's row
+`moved` checked after the flip; the seq lock before C2's row lock; database names quoted;
+the write pause, stopped at C2's switch; and the command's limits, exit codes and lift
+advice."""
 
 from __future__ import annotations
 
@@ -230,6 +233,43 @@ async def test_a_unit_is_read_again_only_where_its_part_set_changed() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_staged_tables_units_share_one_staging_table_created_before_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done: list[str] = []
+    staged = cell_move_copy.ChTable("loom.v", "src.v", "dst.v", ("org", "id"), *[False] * 3, True)
+    plain = _table()
+
+    async def _create(target: Any, table: Any, staging: str) -> None:
+        done.append(f"create {staging}")
+
+    async def _drop(target: Any, physical: str) -> None:
+        done.append(f"drop {physical}")
+
+    async def _unit(*args: Any, **kwargs: Any) -> str | None:
+        table, p = args[4], args[5]
+        done.append(f"copy {table.name}/{p}")
+        return None if p == "b" else "f1:1:1"
+
+    monkeypatch.setattr(apply.cell_move_copy, "create_staging", _create)
+    monkeypatch.setattr(apply.cell_move_copy, "drop_staging", _drop)
+    monkeypatch.setattr(apply.cell_move_copy, "copy_ch_unit", _unit)
+    run = _run()
+    run.cells = _cells_of(target_ch=None, target_pg=None)
+    run.sets = _PartSets({}, {})  # type: ignore[assignment]
+    units = [(staged, "a"), (plain, "a"), (staged, "b")]
+    assert await apply.copy_ch(run, units) == [(staged, "b")]
+    staging = staged.staging(MOVE.owner)
+    assert done == [
+        f"create {staging}",
+        "copy loom.v/a",
+        "copy loom.t/a",
+        "copy loom.v/b",
+        f"drop {staging}",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_the_final_check_copies_each_unit_once(monkeypatch: pytest.MonkeyPatch) -> None:
     table = _table()
     run = _run()
@@ -346,7 +386,7 @@ async def test_the_seal_waits_for_each_reader_below_it_until_it_acknowledges(
 ) -> None:
     # A reader that keeps reading is waited for, even with a window past --max-window, and
     # judged by the refresh it records: 12 s is within its own 15 s, whatever the mover's.
-    monkeypatch.setattr(apply.org_registry, "skip_window", lambda: 10.0)
+    monkeypatch.setattr(apply.org_registry, "refresh_s", lambda: 10.0)
     run = _run()
     run.pause.start()
     reader = _reader(900.0, age_s=12.0, refresh_s=15.0)
@@ -556,21 +596,38 @@ async def test_a_rerun_lifts_what_an_earlier_run_left_before_any_check_that_refu
 
 
 @pytest.mark.asyncio
-async def test_a_unit_c1_changes_during_the_last_pass_lifts_the_run(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("changes", [1, apply.CHECK_TRIES + 1])
+async def test_a_unit_c1_changes_in_the_last_pass_is_copied_again_and_lifts_if_it_keeps_changing(
+    monkeypatch: pytest.MonkeyPatch, changes: int
 ) -> None:
-    unit = (_table("loom.audit_log"), "202612")
+    # A search that passed C1's gate before the seal writes its trace row during the read:
+    # the unit is copied again, and only one that keeps changing lifts the run.
+    unit = (_table("loom.agent_events"), "202612")
+    copies: list[str] = []
+    answers = iter([[unit]] * changes + [[]])
+
+    async def _copy(run: apply.Run, units: list[Any]) -> list[Any]:
+        assert units == [unit]
+        copies.append("copy_ch")
+        return next(answers)
+
     for name in ("dirty_pass", "ch_differs"):
         monkeypatch.setattr(apply, name, _step([], name, [unit]))
-    monkeypatch.setattr(apply, "copy_ch", _step([], "copy_ch", [unit]))
+    monkeypatch.setattr(apply, "copy_ch", _copy)
     monkeypatch.setattr(apply.fence, "mutations", _step([], "mutations", []))
     monkeypatch.setattr(apply.fence, "sync", _step([], "sync"))
     run = _run()
+    run.pause.start()
     run.c1 = apply.fence.Side(None)
     run.cells = _cells_of(source_ch=type("CH", (), {"execute": _step([], "flush")})())
     monkeypatch.setattr(run, "c1_databases", lambda: ["loom"])
-    with pytest.raises(cell_move.Lifted, match="loom.audit_log/202612"):
+    if changes <= apply.CHECK_TRIES:
         await apply.last_pass(run)
+        assert len(copies) == changes + 1
+        return
+    with pytest.raises(cell_move.Lifted, match="loom.agent_events/202612"):
+        await apply.last_pass(run)
+    assert len(copies) == apply.CHECK_TRIES + 1
 
 
 class _Flipped(_Router):
@@ -865,7 +922,7 @@ async def test_a_c2_reader_that_stopped_reading_lifts_when_the_switch_would_pass
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Each row is judged by the refresh its writer recorded, not by the mover's settings.
-    monkeypatch.setattr(apply.org_registry, "skip_window", lambda: 30.0)
+    monkeypatch.setattr(apply.org_registry, "refresh_s", lambda: 30.0)
     keeps_up = {**_reader(670.0, age_s=12.0, refresh_s=15.0), "participant": "keeps-up"}
     stopped = {**_reader(670.0, age_s=20.0, refresh_s=10.0), "participant": "stopped"}
     # Before the drain nothing bounds the wait; within the window a stopped reader whose

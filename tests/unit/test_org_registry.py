@@ -1823,12 +1823,58 @@ async def test_enroll_and_acknowledge_write_the_processs_own_window_and_refresh(
     orgs.write("x", "active")
     assert await cell.refresh()
     assert orgs.windows and set(orgs.windows) == {org_registry.fence_window() + 60.0}
-    assert set(orgs.refreshes) == {org_registry.skip_window()}
+    assert set(orgs.refreshes) == {org_registry.refresh_s()}
     monkeypatch.setattr(settings, "ch_timeout_write_s", 600.0)
     monkeypatch.setattr(settings, "tenancy_mode_cache_s", 15)
     assert await cell.refresh()
     assert orgs.windows[-1] == org_registry.fence_window() + 600.0
-    assert orgs.refreshes[-1] == 15 + settings.pg_statement_timeout_ms / 1000
+    assert orgs.refreshes[-1] == 2 * 15 + 6 * settings.pg_statement_timeout_ms / 1000
+
+
+@pytest.mark.asyncio
+async def test_a_failed_refresh_leaves_the_reader_row_younger_than_its_recorded_bound(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move takes a reader row older than the bound it records for a process that
+    stopped reading. Here one refresh waits the statement timeout for each connection and
+    each statement, and its acknowledgement fails, so it writes nothing; the next refresh
+    enrolls a cache period later, after another connection wait. Fails when the row
+    records one cache period and one statement timeout (`skip_window`)."""
+    timeout = settings.pg_statement_timeout_ms / 1000
+    cache = settings.tenancy_mode_cache_s
+    orgs.write("acme", "active")
+    assert await cell.refresh()
+    [(written, _)] = orgs.readers.values()
+    execute, fetchrow = orgs.execute, orgs.fetchrow
+
+    async def _slow(sql: str, *args: Any) -> str:
+        orgs.clock.advance(timeout)  # a connection wait, or a statement
+        if sql == org_registry._ACK:
+            raise TimeoutError("canceling statement due to statement timeout")
+        return await execute(sql, *args)
+
+    async def _slow_read(sql: str, *args: Any) -> Any:
+        orgs.clock.advance(timeout)
+        return await fetchrow(sql, *args)
+
+    monkeypatch.setattr(orgs, "execute", _slow)
+    monkeypatch.setattr(orgs, "fetchrow", _slow_read)
+    orgs.clock.advance(cache)
+    assert not await cell.refresh()  # RESET ALL, the read, LOCAL_COMMIT, the failed ack
+    assert [at for at, _ in orgs.readers.values()] == [written]
+    enrolled: list[float] = []
+
+    async def _waits_to_enroll(sql: str, *args: Any) -> str:
+        if sql == org_registry._ENROLL:
+            orgs.clock.advance(timeout)
+            enrolled.append(orgs.clock.t)
+        return await execute(sql, *args)
+
+    monkeypatch.setattr(orgs, "execute", _waits_to_enroll)
+    monkeypatch.setattr(orgs, "fetchrow", fetchrow)
+    orgs.clock.advance(cache)
+    assert await cell.refresh()
+    assert org_registry.skip_window() < enrolled[0] - written <= orgs.refreshes[-1]
 
 
 @pytest.mark.asyncio

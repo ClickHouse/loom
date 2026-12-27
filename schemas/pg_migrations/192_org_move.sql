@@ -23,7 +23,7 @@ ALTER TABLE loom.tenancy
 
 -- Each reader row carries the fence window of the process that wrote it, its own
 -- `org_registry.fence_window()` plus `ch.write_limit_s()`, and its refresh bound,
--- `org_registry.skip_window()`, the longest it goes between two writes of the row while it
+-- `org_registry.refresh_s()`, the longest it goes between two writes of the row while it
 -- keeps reading; so a move judges a row by the settings of its writer, not the mover's.
 -- NULL: written by an earlier build.
 ALTER TABLE loom.cell_readers

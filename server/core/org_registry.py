@@ -418,16 +418,24 @@ def window_s() -> float:
 
 def skip_window() -> float:
     """How soon after the previous read's acknowledgement started a read may skip
-    enrolling: one refresh and one statement timeout. A process writes it on its reader row
-    too, as the longest it goes between two writes of the row while it keeps reading."""
+    enrolling: one refresh and one statement timeout."""
     return settings.tenancy_mode_cache_s + settings.pg_statement_timeout_ms / 1000
+
+
+def refresh_s() -> float:
+    """The longest this process goes between two writes of its reader row while it keeps
+    reading, written on the row. A refresh whose read or acknowledgement fails writes
+    nothing, so after a write may come a cache period, that refresh (two connection waits
+    and up to three statements), another cache period and the next enrolment's connection
+    wait; in the refresh loop each wait and statement ends at the statement timeout."""
+    return 2 * settings.tenancy_mode_cache_s + 6 * settings.pg_statement_timeout_ms / 1000
 
 
 @dataclasses.dataclass(frozen=True)
 class Unacknowledged:
     """A reader row a writer's fence still waits on: it acknowledges a seq below the
     writer's, and it is younger than its own window (None: a build that writes none). Its
-    `refresh_s` is its writer's `skip_window()`, 0 where the row records none."""
+    `refresh_s` is its writer's `refresh_s()`, 0 where the row records none."""
 
     participant: str
     orgs_seq: int
@@ -485,7 +493,7 @@ async def enroll() -> None:
     if skip:
         return
     async with pg.transaction() as conn:
-        await conn.execute(_ENROLL, str(process_identity()), window_s(), skip_window())
+        await conn.execute(_ENROLL, str(process_identity()), window_s(), refresh_s())
 
 
 async def acknowledge() -> bool:
@@ -496,7 +504,7 @@ async def acknowledge() -> bool:
         async with pg.transaction() as conn:
             await conn.execute(LOCAL_COMMIT)
             await conn.execute(
-                _ACK, str(process_identity()), acknowledged_seq(), window_s(), skip_window()
+                _ACK, str(process_identity()), acknowledged_seq(), window_s(), refresh_s()
             )
     except Exception as e:  # noqa: BLE001 — a failed acknowledgement fails the read, not the loop
         log.warning("org registry: acknowledgement not written: %s", e)

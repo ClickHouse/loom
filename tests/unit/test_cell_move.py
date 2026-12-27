@@ -447,8 +447,8 @@ async def test_no_move_starts_until_every_process_sends_its_mutations_through_mu
         return 18
 
     marker = org_move.READER_MIGRATION + 1
-    # Each cell's (newest age, live below the reader marker, live below `marker`).
-    behind = {"c1": (0, False, False), "c2": (0, False, True)}
+    # Each cell's (newest age, later age, lowest live version below `marker`).
+    behind = {"c1": (0, 0, None), "c2": (0, 0, org_move.READER_MIGRATION)}
 
     async def _below(migration: int, later: int, *, live_s: float, conn: Any) -> Any:
         assert (migration, later) == (org_move.READER_MIGRATION, marker)
@@ -467,7 +467,10 @@ async def test_no_move_starts_until_every_process_sends_its_mutations_through_mu
         cell_move.Refused, match=f"cell eu-2 runs a build before migration {marker}"
     ):
         await cell_move.check_versions(cells)
-    behind["c2"] = (0, False, False)
+    behind["c2"] = (0, 0, org_move.READER_MIGRATION - 1)
+    with pytest.raises(cell_move.Refused, match="which reads a move's states"):
+        await cell_move.check_versions(cells)
+    behind["c2"] = (0, 0, None)
     assert (await cell_move.check_versions(cells))["pg_format"] == "binary"
 
 
