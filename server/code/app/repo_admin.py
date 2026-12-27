@@ -594,7 +594,7 @@ class _AddedFrom:
 
 @asynccontextmanager
 async def _branch_claimed(
-    org: str, repo: str, git_remote: str, branch: str, by_path: bool
+    org: str, repo: str, git_remote: str, branch: str, by_path: bool, *, trunk: bool
 ) -> AsyncIterator[None]:
     """Hold the claim of the repository's branch, with the branch found free under it.
     One add of a repository's branch at a time, whatever namespace each would get: the
@@ -607,7 +607,17 @@ async def _branch_claimed(
     named = (
         account_change(org, _branch_claim_key(repo, git_remote, "")) if by_path else nullcontext()
     )
-    async with named, account_change(org, _branch_claim_key(repo, git_remote, branch)):
+    # A marked trunk must see any main or master that registers first. All marks
+    # take those same claims, so two marks cannot both find the repository free.
+    branches = (
+        accounts_change(
+            org,
+            [_branch_claim_key(repo, git_remote, b) for b in (branch, *code_repos.TRUNK_BRANCHES)],
+        )
+        if trunk
+        else account_change(org, _branch_claim_key(repo, git_remote, branch))
+    )
+    async with named, branches:
         # A failed refresh keeps the old snapshot, which can miss a competing add.
         if not await reg.read_registry():
             raise GrantBusyError("the self-service registry cannot be read; retry shortly")
@@ -634,6 +644,7 @@ async def _register(
     branch: str,
     remote_head: str,
     entry: EntryKeywords | _AddedFrom,
+    trunk: bool = False,
     indexer: str = "local",
     by_path: bool = False,
 ) -> CodeRepoAddOutput:
@@ -649,7 +660,7 @@ async def _register(
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
-    async with _branch_claimed(org, repo, git_remote, branch, by_path):
+    async with _branch_claimed(org, repo, git_remote, branch, by_path, trunk=trunk):
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name
         # (`accounts_change`), as each holder of several account claims takes them, so no
@@ -668,6 +679,7 @@ async def _register(
                 repo=repo,
                 git_remote=git_remote,
                 branch=branch,
+                trunk=trunk,
                 subject=subject,
                 indexer=indexer,
                 **keywords,
@@ -733,6 +745,7 @@ async def _store_entry(
     repo: str,
     git_remote: str,
     branch: str,
+    trunk: bool,
     subject: str,
     classification: str,
     join_policy: str,
@@ -767,8 +780,9 @@ async def _store_entry(
             code="REPO_EXISTS",
         )
     await _require_branch_claim_fleet(name_stem)
-    await _require_settings_fleet(columns or {})
-    if (columns or {}).get("trunk"):
+    columns = {**(columns or {}), "trunk": int(trunk)}
+    await _require_settings_fleet(columns)
+    if trunk:
         _require_no_trunk(org, repo, git_remote)
     await erasing.refuse_erased(org, namespace, "the add")
     row = await _directory_row(get_client(), org, namespace)
@@ -1232,6 +1246,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         git_remote=git_remote,
         provider=provider,
         branch=branch,
+        trunk=input.trunk,
         remote_head="",
         entry=EntryKeywords(
             classification=classification,
@@ -1243,7 +1258,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             scip_producer=str(input.scip_producer or ""),
             name_stem=input.name,
             base_namespace=await _reuse_from(input.org, input.embed_reuse_from),
-            columns=_indexing_columns(input) | {"trunk": int(input.trunk)},
+            columns=_indexing_columns(input),
         ),
         indexer="external",
     )
@@ -1328,6 +1343,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         git_remote=git_remote,
         provider=provider,
         branch=branch,
+        trunk=input.trunk,
         remote_head=head,
         entry=EntryKeywords(
             classification=classification,
@@ -1339,7 +1355,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             scip_producer=str(input.scip_producer or ""),
             git_proxy_identity=proxy_identity,
             base_namespace=reuse_from,
-            columns=_indexing_columns(input) | {"trunk": int(input.trunk)},
+            columns=_indexing_columns(input),
             name_stem=input.name,
         ),
         by_path=by_path,
@@ -2083,8 +2099,7 @@ def inherited_rules(src: code_repos.RepoConfig) -> IndexingRules:
 
 def _branch_rules(src: code_repos.RepoConfig, input: CodeRepoAddBranchInput) -> IndexingRules:
     """`inherited_rules` of the index a branch is added from, with the fields the call names
-    in place of the index's own, whether the whole org reads the branch and whether it is
-    the trunk (neither of which a branch inherits)."""
+    in place of the index's own and the branch's own org-wide read setting."""
     rules = inherited_rules(src)
     columns = dict(rules.get("columns") or {})
     for field in ("forge", "scip_extra_producers", "scip_ts_projects"):
@@ -2094,7 +2109,6 @@ def _branch_rules(src: code_repos.RepoConfig, input: CodeRepoAddBranchInput) -> 
     named = columns.get("depends_on") if input.depends_on is None else input.depends_on
     columns["depends_on"] = _dependencies(named or [])
     columns["org_readable"] = int(input.org_readable)
-    columns["trunk"] = int(input.trunk)
     return {**rules, "columns": columns}
 
 
@@ -2308,6 +2322,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         provider=src.provider,
         branch=branch,
         remote_head=head,
+        trunk=input.trunk,
         entry=_AddedFrom(input.namespace, _under_claim),
         by_path=by_path,
     )

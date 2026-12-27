@@ -2,8 +2,8 @@
 (ClickHouse, or the Postgres head under LOOM_STORAGE_AUTHORITY): an add stores the fields
 only the configuration set (further branches, PR-heads switch, trunk mark and vector source
 among them), `code.repo.update` changes them in place and reseals a rotated token, refuses
-what the compiler tiers index, a write over a row that changed since it was read writes
-nothing, and a restriction turns `org_readable` off."""
+changes to what the compiler tiers index and leaves a stale registry row unchanged.
+Restricting a repository turns `org_readable` off."""
 
 from __future__ import annotations
 
@@ -166,7 +166,7 @@ async def test_an_update_is_listed_at_once_past_a_lagging_replica(
     assert cfg is not None and cfg.depends_on == ("code-lib",)
 
 
-async def test_a_write_over_a_row_that_changed_since_it_was_read_writes_nothing(
+async def test_a_stale_write_leaves_the_registry_unchanged(
     admin_of: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reviewer's repro: the writer's clock one below the version read, and the row
@@ -236,10 +236,8 @@ async def test_an_update_keeps_the_time_the_registrar_orders_the_row_by(admin_of
 async def test_a_write_that_lands_nothing_answers_false(
     admin_of: str, monkeypatch: pytest.MonkeyPatch, ahead: int
 ) -> None:
-    """The row moves on between the read and the write: the write lands no row, and it
-    answers so, as the Postgres UPDATE that matches nothing does, so no change is reported
-    or journaled for it. Also where the other writer's version is the number this one takes,
-    its clock behind the row."""
+    """A stale forge update returns False and preserves the other writer's value,
+    even when both writers chose the same version."""
     import time
 
     from server.code.api.models_repos import CodeRepoAddInput

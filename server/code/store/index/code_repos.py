@@ -211,9 +211,9 @@ class CodeReposMixin(CodeRepoBase):
         `updated_at` among them: the registrar orders it against the directory row's
         (`decide_inheritance`), and these changes set no classification or join rule. False
         when the namespace holds no row of that version by then (it changed, or was removed,
-        since `row` was read), which writes nothing and records nothing. Under Postgres a
-        change the head cannot store is refused before the governance journal reads or
-        records anything, as for a whole row."""
+        since `row` was read). A stale write leaves the registry unchanged and records no
+        widening. The journal records restrictions before the write. Under Postgres the
+        head refuses values it cannot store before the journal reads or records anything."""
         org, ns = str(row["org"]), str(row["namespace"])
         if pg.enabled():
             pg_code_repos.refuse({"org": org, "namespace": ns, **changes})

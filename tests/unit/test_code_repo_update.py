@@ -582,6 +582,47 @@ async def test_a_marked_trunk_added_with_main_in_one_call_is_the_trunk(
     assert access_trunk(ORG, "code-widgets-1-0") == "code-widgets-develop"
 
 
+@pytest.mark.parametrize("branch", ["main", "master"])
+async def test_a_mark_cannot_displace_a_trunk_being_registered(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    branch: str,
+) -> None:
+    import asyncio
+
+    from server.auth import grant_claims
+    from server.core.errors import GrantBusyError
+    from tests.unit.claims_fake import MemoryClaims
+
+    monkeypatch.setattr(grant_claims, "take", MemoryClaims().take)
+    monkeypatch.setattr(grant_claims, "WAIT_S", 0)
+    inserting, resume = asyncio.Event(), asyncio.Event()
+    insert = reg.insert_entry
+
+    async def pause(**kwargs: Any) -> None:
+        if kwargs["branch"] == branch:
+            inserting.set()
+            await resume.wait()
+        await insert(**kwargs)
+
+    monkeypatch.setattr(reg, "insert_entry", pause)
+    first = CodeRepoAddInput(org=ORG, repo="acme/widgets", branch=branch)
+    marked = CodeRepoAddInput(org=ORG, repo=first.repo, branch="develop", trunk=True)
+    pending = asyncio.create_task(admin.handle_code_repo_add(first))
+    try:
+        await asyncio.wait_for(inserting.wait(), 10)
+        with pytest.raises(GrantBusyError):
+            await admin.handle_code_repo_add(marked)
+    finally:
+        resume.set()
+        await pending
+
+    with pytest.raises(ValidationError) as refused:
+        await admin.handle_code_repo_add(marked)
+    assert refused.value.to_detail()["code"] == "TRUNK_EXISTS"
+    assert [row["git_branch"] for row in _registered(plane)] == [branch]
+
+
 @pytest.mark.parametrize("held", ["main", "develop", "an operator's"])
 async def test_a_second_trunk_is_refused_at_the_add(
     plane: Any,  # noqa: F811
