@@ -22,6 +22,7 @@ Pure over the parse; no I/O. Imported by `edges_treesitter` at call time.
 from __future__ import annotations
 
 import posixpath
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -157,6 +158,13 @@ def _factory_receivers(
     return sites
 
 
+def unique_local_methods(pf: ParsedFile) -> set[tuple[str, str]]:
+    """The resolver already binds a sole same-file function with higher confidence."""
+    local = [s for s in pf.symbols if s.kind == "function"]
+    names = Counter(s.name for s in local)
+    return {(s.qualified_name, s.id) for s in local if names[s.name] == 1}
+
+
 def verified_method_keys(pf: ParsedFile, rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """A dotted scope may also describe a Python module or a different Go directory."""
     from server.code.domain.index.overlay_merge import build_constrained
@@ -213,10 +221,11 @@ def factory_receivers(
     for method in {name for _, t, name in sites.values() if t}:
         for sid, qn, kind in table.get(method, ()):
             targets[qn] = sid if kind == "function" and qn not in targets else ""
+    direct = unique_local_methods(pf)
     candidates = {}
     for line, (callee, result, method) in sites.items():
         qn = f"{own}::{result}::{method}"
-        if result and (found := targets.get(qn)):
+        if result and (found := targets.get(qn)) and (qn, found) not in direct:
             candidates[line, callee + "()"] = result, (qn, found)
     return candidates
 

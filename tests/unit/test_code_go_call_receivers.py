@@ -735,3 +735,38 @@ func (p Printer) Next() *Page {return nil}
     assert not ctx.get("go_type_elems")
     table["Flush"].append(("bad", qn, "field"))
     assert not factory_receivers(pf, table)
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+@pytest.mark.parametrize("competing", [False, True])
+async def test_existing_direct_factory_method_keeps_its_confidence(monkeypatch, sibling, competing):
+    from server.code.app.index import ingest_edges
+
+    files = {
+        "go.mod": b"module example.com/print\n",
+        "printer.go": b"""package print
+type Printer struct{}
+type Page struct{}
+func (p Printer) Print(){p.Next().Flush()}
+func (p Printer) Next() *Page{return nil}
+func (Page) Flush() {}
+""",
+    }
+    if sibling:
+        files["sheet.go"] = b"package print\ntype Sheet struct{}\nfunc (Sheet) Flush(){}\n"
+    if competing:
+        files["printer.go"] += b"type Other struct{}\nfunc (Other) Flush(){}\n"
+    parsed, table, index = _module(files)
+    pf = parsed["printer.go"]
+
+    async def modules(*args):
+        return index
+
+    monkeypatch.setattr(ingest_edges, "_go_module_index", modules)
+    ctx = await ingest_edges._go_lane_context(object(), "o", "n", pf, table)
+    edges, _ = extract_edges_and_misses(pf, table, None, None, ctx)
+    assert {
+        (e.to_qualified_name, e.confidence)
+        for e in edges
+        if e.line == 4 and e.to_qualified_name.endswith("::Flush")
+    } == {("/.print::Page::Flush", 0.9 if competing else 1.0)}
