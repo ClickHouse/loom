@@ -241,11 +241,11 @@ def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_
     a memory.get answer and a memory.bulk_get entry alike."""
     always = read_projection.GET_AT_ALWAYS
     assert always == read_projection.GET_ALWAYS | {"verdict", "withheld", "since"}
-    assert "coverage" in read_projection.GET_ALWAYS
     keep = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
     refused = MemoryGetOutput(found=True, verdict="value", withheld="refused", since="changed")
     refused._projection = keep
     # a bulk entry carries no coverage of its own: the serializer drops the unset block
+    assert keep is not None and "coverage" in keep
     assert refused.model_dump(mode="json") == {
         "found": True,
         "unchanged": False,

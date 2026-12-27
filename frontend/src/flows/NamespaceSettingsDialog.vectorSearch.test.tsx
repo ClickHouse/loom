@@ -534,14 +534,14 @@ describe("NamespaceSettingsDialog document vector search", () => {
   // status's, or when a backfilling copy is read once and never again.
   it("a backfilling copy shows the status's progress figure and is read again until ready", async () => {
     vi.useFakeTimers();
-    const filling = {
+    const backfilling = {
       state: "backfilling" as const,
       copied: 1_234_567,
       total: 2_939_445,
       progress: 41,
       started_at: ago(5),
     };
-    await open(answer(SCAN, { vector_copy: filling }));
+    await open(answer(SCAN, { vector_copy: backfilling }));
     expect(copyLine()).toHaveTextContent("Vector copy: backfilling 41% (1,234,567 of 2,939,445 rows) since");
     status = answer(SCAN, { vector_copy: { state: "ready", copied: 2_939_445, total: 2_939_445, progress: 99 } });
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));

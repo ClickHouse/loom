@@ -1163,11 +1163,11 @@ reads.
 decision (when `fields` is unset or names it), and each `decision.review_queue` row
 carries it, as search hits, `memory.stack` entries and `memory.for_file` rows do. Every
 read decides it with the decision's trust fields. Its `reasons` gain four values, listed
-after the rule's own reason; `people_unconfirmed` is decided only by a read that serves
-the people fields or a field of the review (`review_actions`, `review_refusals`,
-`review_refusal_text`, `caller_participant`, `caller_review`, `review_kinds`,
-`proposed_revision`), so a `memory.get` whose `fields` name `use_guidance` and none of
-those leaves it out:
+after the rule's own reason; a `memory.get` or `memory.get_by_id` decides
+`people_unconfirmed` only when it serves the people fields or a field of the review
+(`review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant`,
+`caller_review`, `review_kinds`, `proposed_revision`), so one whose `fields` name
+`use_guidance` and none of those leaves it out:
 
 | Reason                   | When                                                                                         | `next_step`                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |

@@ -5,10 +5,10 @@ rest V's alone, across two sessions), raw turns through set_from_messages
 (the same session id for both), an entity both rows name, a profile section,
 a session brief, a working-memory block, a procedure, a saved chat message
 (one conversation id for both) and a blacklist pattern. V's rows carry a
-nonce (each fact row its own, all starting with V's). A token minted with
-`read_user_id=U` then drives three sets of ops: those in `SCOPED_OPS`, those
-`NARROW_SAFE_OPS` names as a write, and every op such a token may not call
-(`honours_read_scope`):
+nonce (each fact row its own, all starting with V's). Tokens minted with
+`read_user_id` (U's, and for the writes a third user W's) then drive three
+sets of ops: those in `SCOPED_OPS`, those `NARROW_SAFE_OPS` names as a write,
+and every op such a token may not call (`honours_read_scope`):
 
 * an op in `SCOPED_OPS` answers, and no answer carries V's nonce;
 * the same op asked for `user_id="*"` or `user_id=V` is refused (403);
@@ -21,7 +21,7 @@ nonce (each fact row its own, all starting with V's). A token minted with
 * W re-saving V's saved message is refused as another user's turn, W
   unsaving it finds nothing, and V's message stays saved.
 
-Every op a walk sends is built: one it cannot build a body for fails the test.
+Each op a walk sends is built: one it cannot build a body for fails the test.
 
 A positive control proves U's token finds U's own canary and a
 namespace-scoped token finds V's, so an empty answer cannot pass by accident.

@@ -45,10 +45,10 @@ A memory nobody decided (`stage=undecided`, see
 rules' reasons. It changes no step: the label a printed line carries says the memory is
 no rule, and the reader asks the user before acting on it. A decision mined from a source that
 no person confirmed adds `discussion_unconfirmed` after it, a decision whose owner or decision
-maker no person confirmed `people_unconfirmed`, on a read that serves the people fields or a
-field of the review, and a decision with a check flag nobody reviewed `check_flags_open`; a
-decision whose document was removed while a person kept it reads `source_removed` instead of a
-source recheck
+maker no person confirmed `people_unconfirmed`, which a `memory.get` or `memory.get_by_id`
+lists only when it serves the people fields or a field of the review, and a decision with a
+check flag nobody reviewed `check_flags_open`; a decision whose document was removed while a
+person kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
