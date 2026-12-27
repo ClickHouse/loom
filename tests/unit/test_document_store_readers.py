@@ -259,6 +259,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "follow_clickhouse",
             "hold_for_republish",
             "hold_heads",
+            "heads_answer",  # whether Postgres answers for the org: no document
             "hold_tombstones",
             "locked_floors",
             "refuse_unstorable_keys",
