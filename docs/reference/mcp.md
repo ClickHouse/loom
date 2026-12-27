@@ -179,7 +179,28 @@ only as the connection's `?include_per_item=` asks: with none named, a section t
 carries per-item content is inlined only when the token wrote it
 ([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
 When the read leaves out sections the caller may read, the profile ends with one line that
-counts them and names `profile.render`, which serves them.
+counts them and names `profile.render`, which serves them. When it inlines sections the
+token wrote that carry per-item content, one more line names those sections, never an
+item, or counts them when their names are too long to list: inlining them is a per-item
+read, so the session's writes carry their items, and readers the items' access lists leave
+out cannot read those writes, whether a write is then kept in the writer's own scope or
+labelled ([outcomes](../architecture/labels.md#outcomes)). The line gives the ways to end
+that: reconnecting with `include_per_item=false` in the connection URL, or deleting the
+sections and reconnecting. On the Claude Code plugin's connection it names the plugin's
+options instead, as its SessionStart line does: `automatic_per_item` at `false` with
+`include_per_item=false` in `server_url`, or deleting the sections, and a new session. A
+per-item read counts toward the writes of the reader's sign-in
+session, bot or token for `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the writes of a session
+that does not inline the sections stop carrying their items once that window, which the
+line names, has passed since they were last inlined.
+
+A primer that inlines a profile section records the read as the run's reads before it is
+sent, as a call of `profile.render` records them
+([run reads](../features/runs.md#run-reads-and-parent-runs)): the connection's default
+namespace and the label entries of each section it inlined, under the session's run and,
+for a bot, its token's run. A later write of that run or token into another namespace
+then carries the default namespace among its labels, as after any read of it. A primer
+that inlines no section records nothing.
 
 Coding connections describe implicit code and memory scopes as defaults in
 `initialize` and `server/discover`. The routing text can be reused across
@@ -353,12 +374,13 @@ behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` w
 `WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` and an
 `error_description` that starts with the reason when a token was sent). The JSON-RPC error
 frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
-`expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
-claim condition of its end-user issuer. A token that cannot be checked yet, for example
-because the revocation list or the signing keyring has not loaded, is HTTP `503` with
-`Retry-After` and `code: AUTH_UNAVAILABLE` instead, in `open` mode too, so the client
-keeps the token and retries; so is a bot's token whose flags this server does not enforce,
-with `reason: bot_flags_pending` and `Retry-After: 30`.
+`expired`, `revoked`, `invalid`, `delegation_required` for a bot's token whose consent the
+person revoked (the person approves the bot again), or `authorized_party` for a token that
+misses a required claim condition of its end-user issuer. A token that cannot be checked
+yet, for example because the revocation list or the signing keyring has not loaded, is
+HTTP `503` with `Retry-After` and `code: AUTH_UNAVAILABLE` instead, in `open` mode too, so
+the client keeps the token and retries; so is a bot's token whose flags this server does
+not enforce, with `reason: bot_flags_pending` and `Retry-After: 30`.
 **Why a 401 and not a JSON-RPC error:** clients key their
 "needs authentication" flow, and their OAuth discovery, on the HTTP status; a
 JSON-RPC error body would surface as a parse or tool error instead. The token
@@ -388,8 +410,13 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   its `client_id`, once an org admin registers that URL as a bot with
   `loom bot create --public-client` ([public clients](../operations/sso.md#public-clients)).
   A URL that no org registers is answered `invalid_client` and never fetched.
-  After sign-in, the person approves what the bot reads as them, and the token
-  issued for the code carries no refresh token.
+  After sign-in, the person approves what the bot reads as them. The code answers
+  an access token and, once every replica runs a build that reads one, a rotating
+  refresh token, which the client refreshes with its `client_id` alone while that
+  consent is live; once it lapses or is revoked, a refresh answers `invalid_grant`
+  with `reason` `delegation_required`, and the client signs in again. A tool call
+  that names `user:<another person>` as its audience is refused
+  `audience_not_permitted`.
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.
@@ -1257,7 +1284,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 113,889 | 113.9 | 28,472 |
+| `core`, `full` | 9 | 114,393 | 114.4 | 28,598 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1288,7 +1315,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 708,514 | 708.5 | 177,128 |
+| `all`, `full` | 89 | 714,839 | 714.8 | 178,709 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,027 | 172.0 | 43,006 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |

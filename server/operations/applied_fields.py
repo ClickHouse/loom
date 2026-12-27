@@ -549,7 +549,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
     },
     "memory.update": {"entity_types": ""},
-    "memory.update_by_id": {"entity_types": ""},
+    # A server a release behind revises a kept row as kept, shares nothing and names
+    # `per_item_outcome` in `ignored_args`.
+    "memory.update_by_id": {"entity_types": "", **_PER_ITEM_FIELDS},
     # A release behind drops the entries' label fields and entity types without naming
     # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
     # no `types_resolved`.

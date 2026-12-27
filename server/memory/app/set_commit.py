@@ -432,6 +432,10 @@ class _SetWrite:
     # the served version's added (`labels.stored_label`), which selects the name it lands
     # in; None for an unlabelled row. The audit row records the computed label alone.
     label: LabelSet | None = None
+    # The key as the request read it under the user it named, for a kept row filed under
+    # its person (`write._KeyReads.asked`): its served version, not `existing`, is the one
+    # `if_match_sha256` is matched against. None for any other write.
+    asked: Pair[Any] | None = None
     # The write's ontology notes and the entity types it stores, read once its row is
     # built and before anything is written (`write._set_read_notes`).
     noted: write_notes.Noted = field(default_factory=lambda: write_notes.Noted([], None))
@@ -590,13 +594,23 @@ def _other_name_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
     write's own head is, so a write under that name since, a conditional one included,
     sends this one back. A conditional write stored apart that is served no version is
     held to the target having no live head, its generation judged too
-    (`Admission.absent_keys`), so a row created there since sends it back. Empty for any
-    other write."""
+    (`Admission.absent_keys`), so a row created there since sends it back. A conditional
+    kept row filed under its person is held to the version its hash was matched against
+    under the user the request named (`_SetWrite.asked`) too, or, served none there, to
+    that key's target having no live head. Empty for any other write."""
+    guard: dict[IdentityKey, Any] = {}
+    if w.asked is not None and w.input.if_match_sha256:
+        compared = w.asked.served
+        if compared is None:
+            named = {**w.memory_row, "namespace": w.input.namespace}
+            guard[identity_key({**named, "user_id": w.input._asked_user})] = None
+        elif compared is not w.existing and compared is not w.head:
+            guard[identity_key(compared)] = compared
     if w.existing is not None and w.existing is not w.head:
-        return {identity_key(w.existing): w.existing}
+        return {**guard, identity_key(w.existing): w.existing}
     if w.input.if_match_sha256 and w.stored_apart:
-        return {identity_key({**w.memory_row, "namespace": w.input.namespace}): None}
-    return {}
+        return {**guard, identity_key({**w.memory_row, "namespace": w.input.namespace}): None}
+    return guard
 
 
 def _read(w: _SetWrite) -> dict[str, MemoryRow]:

@@ -17,7 +17,8 @@ import asyncio
 import logging
 import re
 import uuid
-from typing import Any
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 
 from server.auth import bot_flags
 from server.auth.fanout import knowledge_search_reads_collections
@@ -26,9 +27,10 @@ from server.code.app.call_identity import code_call_identity
 from server.code.app.common import record_code_connection
 from server.code.domain.scope import current_code_scope
 from server.core import per_item_scope, request_work
+from server.core.backup_groups import duration_text
 from server.core.ch import stops_when_cut
 from server.core.errors import AuthInsufficientError
-from server.core.listed_names import quoted_name, shown_name
+from server.core.listed_names import quoted_name, quoted_names, shown_name
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
@@ -71,6 +73,9 @@ from server.transport.mcp_tools import (
     plugin_listing,
     upfront_ops,
 )
+
+if TYPE_CHECKING:
+    from server.memory.api.models_profile import ProfileRenderInput, ProfileRenderOutput
 
 log = logging.getLogger("server.transport.mcp")
 
@@ -424,8 +429,11 @@ async def _profile_section(
     a session the handshake cannot name gets none, and nor does a caller whose profile the
     primer withholds (`profile_withheld`). It is a recall read the server makes on its
     own, so it serves per-item rows as the connection's `?include_per_item=` asks
-    (`per_item_scope.primer_scope`): the caller's own when the URL names none. The profile
-    then ends with the left-out line, named for ``toolset`` and ``schema_profile``."""
+    (`per_item_scope.primer_scope`): the caller's own when the URL names none, and the
+    sections it serves are recorded as the run's reads (`_recorded_render`). The profile
+    then ends with the left-out line, named for ``toolset`` and ``schema_profile``, and the
+    line naming the caller's own inlined sections that carry per-item entries
+    (`_own_sections_line`)."""
     if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
     try:
@@ -433,7 +441,6 @@ async def _profile_section(
         from server.identity.app.per_item_facts import request_facts
         from server.identity.app.restricted_access import note_restricted_access
         from server.memory.api.models_profile import ProfileRenderInput
-        from server.memory.app.profile import handle_profile_render
 
         # fills the snapshot the row reads; no gate classified this default
         if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
@@ -446,20 +453,25 @@ async def _profile_section(
             )
         facts = request_facts(PROFILE_RENDER_OP, auth, transport="mcp")
         with per_item_scope.bound(per_item_scope.primer_scope(per_item_scope.connection(), facts)):
-            rendered_out = await handle_profile_render(
+            rendered_out = await _recorded_render(
+                auth,
                 ProfileRenderInput(
                     org=defaults["org"],
                     namespace=defaults["namespace"],
                     agent=defaults.get("agent", "claude-desktop"),
                     format="xml",
                     scope="namespace",
-                )
+                ),
             )
             entry = per_item_scope.applied_entry()
-    except Exception:  # noqa: BLE001 — the primer ships without the profile when the classification, its scope or the render fails
+            own = per_item_scope.own_sections()
+    except Exception:  # noqa: BLE001 — the primer ships without the profile when the classification, its scope, the render or its record fails
         return ""
-    left_out = _left_out_line(entry, toolset, schema_profile)
-    tail = f"\n\n{left_out}" if left_out else ""
+    lines = (
+        _left_out_line(entry, toolset, schema_profile),
+        _own_sections_line(own, plugin=plugin_listing(toolset, schema_profile)),
+    )
+    tail = "".join(f"\n\n{line}" for line in lines if line)
     if rendered_out.section_count == 0:
         return tail
     return (
@@ -469,6 +481,26 @@ async def _profile_section(
         f"{_fenced(rendered_out.rendered)}\n\n"
         "Don't re-fetch — it's been delivered." + tail
     )
+
+
+async def _recorded_render(auth: Any, request: ProfileRenderInput) -> ProfileRenderOutput:
+    """`profile.render` of `request`, its served sections recorded as the run's reads
+    before the primer serves them, as a call of the op records them
+    (`run_reads.record_reply`): an inlined section that carries per-item entries is a
+    per-item read. The render changes nothing, so what to record is decided after it, and
+    only when it served a section. A record a bot that can write cannot store raises, and
+    the primer then inlines no profile."""
+    from server.memory.app import run_reads
+    from server.memory.app.profile import handle_profile_render
+
+    with request_work.collect_served() as served:
+        out = await handle_profile_render(request)
+    if out.section_count:
+        op = OPERATIONS_BY_NAME[PROFILE_RENDER_OP]
+        recording = await run_reads.recording(op, auth, request.org, request, request.namespace)
+        if recording is not None:
+            await run_reads.record_reply(recording, op, request.namespace, served, out)
+    return out
 
 
 def _left_out_line(entry: Applied | None, toolset: str | None, schema_profile: str | None) -> str:
@@ -496,6 +528,49 @@ def _left_out_line(entry: Applied | None, toolset: str | None, schema_profile: s
             f"`{PROFILE_RENDER_OP}` serves them."
         )
     return name_ops_for_toolset(said, toolset, schema_profile)
+
+
+def _own_sections_line(labels: list[str], *, plugin: bool = False) -> str:
+    """The line after the left-out line when the render served the caller's own sections
+    that carry per-item entries (`per_item_scope.own_sections`): it names them, never an
+    item, says that inlining them is a per-item read, so the session's writes carry their
+    items, which holds whether a write is then kept or labelled, and gives the ways to end
+    that. A Claude Code plugin's connection (`plugin`) gets the plugin's options, as its
+    SessionStart line names them, since its user does not edit the connection URL. A
+    per-item read counts toward the reader's later writes for `labels_token_run_window_s`,
+    so those ways hold for a later session once that window has passed since the sections
+    were last inlined. Sections whose labels cannot all be listed are counted. '' for
+    none."""
+    from server.settings import settings
+
+    if not labels:
+        return ""
+    one = len(labels) == 1
+    names = quoted_names(labels)
+    verb = "carries" if one else "carry"
+    if names is None:
+        said = f"{len(labels):,} of your profile sections {verb}"
+    else:
+        said = f"Your profile section{'' if one else 's'} {names} {verb}"
+    them, which, was = ("it", "section", "it was") if one else ("them", "sections", "they were")
+    if plugin:
+        route = (
+            "set the plugin's `automatic_per_item` option to false and `include_per_item=false` "
+            f"in its `server_url`, or delete the {which}, and start a new session"
+        )
+    else:
+        route = (
+            "reconnect with `include_per_item=false` in the connection URL, or delete the "
+            f"{which} and reconnect"
+        )
+    window = duration_text(timedelta(seconds=settings.labels_token_run_window_s))
+    return (
+        f"{said} restricted items: inlining {them} is a per-item read, so this session's "
+        "writes carry those items too, and readers the items' access lists leave out cannot "
+        f"read those writes. To end that, {route}; the writes of a session that does not "
+        f"inline {them} stop carrying those items once {window} have passed since {was} "
+        "last inlined."
+    )
 
 
 async def _loom_primer_text(
