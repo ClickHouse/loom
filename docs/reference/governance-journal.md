@@ -210,7 +210,7 @@ burst raised with the rate cut records both.
 | `loom.namespace_label_settings` | `label_person_writes` | `flag_on_restrictive` | namespace | `namespace.register` | 350 |
 | `loom.namespace_label_settings` | `working_for` | `set_diff` (an added item widens) | namespace | `namespace.register` | 350 |
 | `loom.namespaces` | `active` | `flag_off_restrictive` | namespace | `namespace.register` | 279 |
-| `loom.namespaces` | `bulk_per_item` | `rank` (off < people < any; a change to or from '' records both) | namespace | `collection.settings_set` | 465 |
+| `loom.namespaces` | `bulk_per_item` | `rank` (off < people < any; a change to or from '' records both) | namespace | `collection.settings_set` | 467 |
 | `loom.namespaces` | `capture_generation_io` | `flag_off_restrictive` | namespace | `namespace.register` | 279 |
 | `loom.namespaces` | `classification` | `per_value` (restricted restrictive, standard widening; another value unclassified) | namespace | `namespace.register` | 279 |
 | `loom.namespaces` | `conversation_logging_enabled` | `flag_off_restrictive` | namespace | `namespace.register` | 279 |
@@ -220,7 +220,7 @@ burst raised with the rate cut records both.
 | `loom.namespaces` | `memory_protection` | `per_value` ('' widening, people restrictive; another value unclassified) | namespace | `namespace.register` | 364 |
 | `loom.namespaces` | `owner_email` | `any_restrictive` | namespace | never widens | 279 |
 | `loom.namespaces` | `password_hash` | `presence` (set restricts) | namespace | `namespace.register` | 279 |
-| `loom.namespaces` | `recall_per_item` | `rank` (off < people < any; a change to or from '' records both) | namespace | `collection.settings_set` | 465 |
+| `loom.namespaces` | `recall_per_item` | `rank` (off < people < any; a change to or from '' records both) | namespace | `collection.settings_set` | 467 |
 | `loom.namespaces` | `released_aliases` | `set_diff` (an added item widens) | namespace | `namespace.register` | 279 |
 | `loom.namespaces` | `requires_approval` | `flag_on_restrictive` | namespace | `namespace.register` | 279 |
 | `loom.namespaces` | `retention_days` | `limit` (lower restricts; 0 is no limit) | namespace | `namespace.register` | 279 |
