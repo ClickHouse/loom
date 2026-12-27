@@ -832,7 +832,7 @@ fn build(text: &str) -> Result<(Filter, &str), ()> {
     Ok((filter, rest))
 }
 fn start(s: &str) -> (Mode, &str) {
-    (Mode::Exact, s)
+    (Mode::Exact, s.strip_suffix(".*").map_or(s, |_| ""))
 }
 """
 
@@ -841,6 +841,19 @@ fn start(s: &str) -> (Mode, &str) {
     ("old", "new", "accepted"),
     [
         ("mode = Mode::Mask;", "mode = Mode::Mask;", True),
+        ("start(", "mode(", True),
+        ("let filter = Filter", "// Keep mode\n    let filter = Filter", True),
+        (
+            "let filter = Filter",
+            "if text.starts_with('3') { mode = Mode::Mask; }\n    let filter = Filter",
+            True,
+        ),
+        ("Filter { mode, group:", "Filter { mode: mode, group:", True),
+        (
+            "Filter { mode, group: 3, lane }",
+            "Filter { group: { mode = Mode::Other; 3 }, mode, lane }",
+            False,
+        ),
         ("mode = Mode::Mask;", "let _ = Mode::Mask;", False),
         ("mode = Mode::Mask;", "let mode = Mode::Mask;", False),
         ("mode = Mode::Mask;", "mode = Mode::Mask; return Err(());", False),
@@ -864,6 +877,28 @@ def test_a_partial_parse_can_forward_the_constructed_value(old, new, accepted):
     sources[_LIB] = sources[_LIB].replace("-> Self", "-> Result<Self, ()>")
     sources["src/build.rs"] = _PARTIAL.replace(old, new)
     _observation(sources, accepted)
+
+
+@pytest.mark.parametrize(
+    "intervening",
+    [
+        "(mode, _) = (Mode::Other, ());",
+        "(mode) = Mode::Other;",
+        "r#mode = Mode::Other;",
+        "let backup = &mut (mode); *backup = Mode::Other;",
+        "(|| mode = Mode::Other)();",
+        "(|| { if rest.is_empty() { mode = Mode::Other; } })();",
+        "let _ = stringify!(mode);",
+        "let _ = &mode;",
+    ],
+)
+def test_the_guarded_local_must_flow_directly_to_the_final_field(intervening):
+    sources = dict(_FILTER)
+    sources[_LIB] = sources[_LIB].replace("-> Self", "-> Result<Self, ()>")
+    sources["src/build.rs"] = _PARTIAL.replace(
+        "let filter = Filter", intervening + "\n    let filter = Filter"
+    )
+    _observation(sources, False)
 
 
 @pytest.mark.parametrize("case", ["same", "split", "unknown", "redirect"])

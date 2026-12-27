@@ -649,51 +649,55 @@ def _constructed(mod: _Module, key: str, seen: set[str]) -> tuple[Node, list[Nod
     return None
 
 
-def _local_variants(steps: list[Node]) -> dict[str, str]:
-    """A local can be initialized directly or set by a guarded assignment."""
+def _local_variants(steps: list[Node], fields: Node) -> dict[str, str]:
+    """Only the final field may use the local outside initialization and guarded writes."""
     values: dict[str, str] = {}
+    bindings: dict[str, Node] = {}
     mutable = set()
     for step in steps:
         if step.type != "let_declaration":
             continue
         if init := re.fullmatch(r"let (\w+) = (\w+::\w+);", _text(step)):
             values[init[1]] = init[2]
-        pattern = _text(step.child_by_field_name("pattern"))
-        if pair := re.fullmatch(r"\(mut (\w+), \w+\)", pattern):
+            bindings[init[1]] = step
+        elif pair := re.fullmatch(r"let \(mut (\w+), \w+\) = \w+\(\w+\)\??;", _text(step)):
             mutable.add(pair[1])
-    if not values and not mutable:
+            bindings[pair[1]] = step
+    if not bindings:
         return {}
-    bindings: Counter[str] = Counter()
-    blocked = set()
-    pending = steps.copy()
+    uses: Counter[str] = Counter()
+    pending = [(step, True) for step in steps]
+    pending.append((fields, False))
     while pending:
-        node = pending.pop()
-        if node.type in ("closure_expression", "macro_invocation") or node.type.endswith("_item"):
+        node, can_assign = pending.pop()
+        if node.type in ("identifier", "shorthand_field_identifier"):
+            name = _text(node).removeprefix("r#")
+            binding = bindings.get(name)
+            # The call in the initializer can name a helper shadowed by this binding.
+            if binding and not binding.start_byte <= node.start_byte < binding.end_byte:
+                uses[name] += 1
             continue
-        if pattern_node := node.child_by_field_name("pattern"):
-            bindings.update(re.findall(r"\w+", _text(pattern_node)))
-        if node.type == "reference_expression" and any(
-            child.type == "mutable_specifier" for child in node.named_children
-        ):
-            blocked.add(_text(node.child_by_field_name("value")))
-        if node.type == "assignment_expression":
+        if can_assign and node.type == "assignment_expression":
             name = _text(node.child_by_field_name("left"))
             value = _text(node.child_by_field_name("right"))
             block = node.parent.parent if node.parent else None
             if (
-                name not in mutable
-                or not re.fullmatch(r"\w+::\w+", value)
-                or not block
-                or not block.parent
-                or block.parent.type != "if_expression"
-                or block.named_child_count != 1
-                or values.get(name, value) != value
+                name in mutable
+                and node.start_byte >= bindings[name].end_byte
+                and re.fullmatch(r"\w+::\w+", value)
+                and block
+                and block.parent
+                and block.parent.type == "if_expression"
+                and block.named_child_count == 1
+                and values.get(name, value) == value
             ):
-                blocked.add(name)
-            else:
                 values[name] = value
-        pending.extend(node.named_children)
-    return {n: v for n, v in values.items() if bindings[n] == 1 and n not in blocked}
+                continue
+        if node.type in ("closure_expression", "macro_invocation") or node.type.endswith("_item"):
+            can_assign = False
+        pending.extend((child, can_assign) for child in node.named_children)
+    # The caller requires a plain field initializer, accounting for the sole use.
+    return {name: value for name, value in values.items() if uses[name] == 1}
 
 
 def _stored(
@@ -707,7 +711,7 @@ def _stored(
         return frozenset()
     if _text(literal.child_by_field_name("name")) != owner:
         return frozenset()
-    assigned = _local_variants(steps)
+    assigned = _local_variants(steps, fields)
     values = set()
     for item in _items(fields):
         if item.type == "shorthand_field_initializer":
