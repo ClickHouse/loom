@@ -689,8 +689,8 @@ export async function replayWrites({
  * waits: one stat of the spool's path, or, without a `tid`, a directory listing
  * before the token is resolved, which can wait seconds for a renewal. With `orphans`, a claim older than
  * CLAIM_STALE_MS, whose replayer died, starts one too (a directory listing, so
- * only session start asks). Called after a 2xx answer of a spooled
- * op (`srv` and `tid` are the line's) and at session start. The marker is
+ * only session start asks). Called after a 2xx answer that took a
+ * spooled op's write (`srv` and `tid` are the line's) and at session start. The marker is
  * written before the spawn, so a second hook that finds the server up in the
  * same moment mostly sees it; one that does not starts a replayer that finds
  * the spool claimed by the first (claimOf) and exits having posted nothing.

@@ -654,7 +654,7 @@ test("a usage write answered 200 starts a replayer only when the server recorded
       // A start writes the marker before the hook exits.
       const markers = fs.readdirSync(box.tmp).filter((f) => f.startsWith("loom-write-spool-replayed-"));
       assert.equal(markers.length, recorded, `recorded: ${recorded}`);
-      await until(() => replayers(box).length === 0 && claims(box).length === 0, 10000);
+      assert.ok(await until(() => replayers(box).length === 0 && claims(box).length === 0, 10000));
     } finally {
       await loom.close();
       cleanup(box);

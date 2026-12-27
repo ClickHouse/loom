@@ -329,7 +329,7 @@ line is never sent once it is 24 hours old, and it leaves the disk at the next r
 session start after that, and usually at the next append; a session start also removes
 the expired lines of a file no replay reaches.
 A detached process posts the file again at a session start, or when a later
-`observe.record` or `cost.record_turns` is answered 2xx, with the first send's
+`observe.record` or `cost.record_turns` is stored, with the first send's
 `Idempotency-Key`, and removes each line once the server took or refused it. A line
 whose cited run the server does not know is posted once more, without the citation. A
 session off the record writes none, and a line that waits from before the switch is

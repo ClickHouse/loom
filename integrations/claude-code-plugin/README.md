@@ -612,7 +612,7 @@ newest write stays if it fits alone. A line is never sent once it is 24 hours
 old, and it leaves the disk at the next replay or session start after that, and
 usually at the next append. A detached
 `loom-write-replay` process posts the spool at a session start, or when a later
-`observe.record` or `cost.record_turns` is answered 2xx, each write with the
+`observe.record` or `cost.record_turns` is stored, each write with the
 `Idempotency-Key` of its first send, so a write the server kept but did not
 answer is stored once. It stops at the first answer that says to retry, which
 includes a server configuration it has not finished, and keeps the rest. A write
