@@ -25,13 +25,14 @@ from server.settings import settings
 _CORPUS: TtlCache[tuple[int, int, int], tuple[float, int, int]] = TtlCache(
     lambda: settings.knowledge_bm25_corpus_ttl_s, name="knowledge.content_corpus", maxsize=50_000
 )
-# not a setting: the levels of term counts one process keeps, at most 65 a term and about
-# 160 bytes each, so about 40 MB
+# The levels of term counts one process keeps, at most 65 a term and about 160 bytes each,
+# so about 40 MB.
+# not a setting: a guard on process memory; a term dropped from it is only read again
 _TERM_LEVELS_KEPT = 250_000
 
 
 def _term_weight(entry: tuple[float, TermStats | None]) -> int:
-    return 1 + (len(entry[1].crossings) if entry[1] else 0)
+    return 1 + (len(entry[1].crossings) if entry[1] is not None else 0)
 
 
 # (shard, org_id, ns_id, term) -> (read at, its counts); None for a term the shard's part of

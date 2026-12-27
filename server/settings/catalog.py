@@ -3992,10 +3992,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_bm25_capped_blocks_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=1_000_000
     )
-    # Postings the lexical leg on a content shard reads of a query term in a namespace: down
-    # to the impact level where the namespace's posting counts reach this many, and in that
-    # level up to a cut-off on the 8-byte posting key, or fewer than twice as many when the
-    # cached counts skip that level (docs/architecture/content-shards.md#the-lexical-leg).
+    # Postings the lexical leg on a content shard reads of a query term in a namespace,
+    # heaviest first: about this many, up to twice as many
+    # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_postings_per_term: Annotated[int, LIVE] = Field(
         default=1024, ge=1, le=1_000_000
     )

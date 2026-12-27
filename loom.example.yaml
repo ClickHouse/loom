@@ -4482,10 +4482,8 @@ settings:
   # [live]
   # knowledge_bm25_capped_blocks_max: 10000
 
-  # Postings the lexical leg on a content shard reads of a query term in a namespace:
-  # down to the impact level where the namespace's posting counts reach this many, and
-  # in that level up to a cut-off on the 8-byte posting key, or fewer than twice as many
-  # when the cached counts skip that level
+  # Postings the lexical leg on a content shard reads of a query term in a namespace,
+  # heaviest first: about this many, up to twice as many
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_postings_per_term: 1024
 

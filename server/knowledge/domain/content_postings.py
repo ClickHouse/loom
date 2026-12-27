@@ -323,15 +323,13 @@ def _key_at(share: float) -> int:
 def term_range(
     ns_id: int, term: int, crossings: Sequence[tuple[int, int, int]], read: int
 ) -> TermRange | None:
-    """The range that reads about `read` postings of `term` (`read` at least 1) from its
-    `TermStats.crossings`, at the first kept level where the running count reaches `read`.
-    When the levels before it hold fewer, the range reads them and, in this level, up to the
-    cut-off the rest needs, a quarter more as margin. When they hold `read` or more, the
-    count reached `read` in a level not kept, and the range reads every level before this
-    one: the count at the kept level before was below `read`, and no power of two lies
-    between it and the count before this level, so that is fewer than twice `read`. A term
-    with fewer postings reads them all; one with none reads nothing (None). Stale counts
-    change only what the range reads."""
+    """The range that reads about `read` postings of `term` (`read` at least 1), from its
+    `TermStats.crossings`, at the first kept level whose running count reaches `read`: with
+    a cut-off in that level when the levels before it hold fewer than `read`, and otherwise
+    every level before it, which reads at least `read` and fewer than twice as many
+    (docs/architecture/content-shards.md#the-lexical-leg). A term with fewer postings reads
+    them all; one with none reads nothing (None). Stale counts change only what the range
+    reads."""
     for lv, before, n in crossings:
         if before + n < read:
             continue
