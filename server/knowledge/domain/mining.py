@@ -52,9 +52,9 @@ ROLLING_NOT_MINED: Final = (
     "mine_decisions: a rolling Drive source's copies are derived again within its "
     "rolling_days window and a decision would outlive them, so its documents are not mined"
 )
-# A document that waits at its revision (its chunks are not searchable yet, or its
-# channel's notice is pending) is chosen again after a wait that doubles from the first
-# to the last.
+# A document that waits at its revision (its chunks are not searchable yet, its channel's
+# notice is pending, or its own label cannot be stored or read yet) is chosen again after
+# a wait that doubles from the first to the last.
 FIRST_WAIT_S: Final = 60  # not a setting: an embedding lag is seconds to minutes
 LAST_WAIT_S: Final = 1800  # not a setting: a backfill lag may take hours
 

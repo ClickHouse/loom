@@ -40,8 +40,8 @@ CREATE TABLE IF NOT EXISTS loom.decision_mining
     `reason` LowCardinality(String) DEFAULT '',
     -- Failed tries at `revision`.
     `tries` UInt8 DEFAULT 0,
-    -- Waits at `revision` with no try counted: chunks not searchable yet, or a channel's
-    -- notice.
+    -- Waits at `revision` with no try counted: chunks not searchable yet, a channel's
+    -- notice, or a label that cannot be stored or read yet.
     `waits` UInt16 DEFAULT 0,
     `mined_revision` String DEFAULT '',
     `mined_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,

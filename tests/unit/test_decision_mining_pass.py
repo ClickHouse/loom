@@ -795,6 +795,65 @@ def test_a_hold_on_the_namespace_leaves_its_rows_waiting_with_no_try(world: _Wor
     assert world.uris_mined() == ["u1"]
 
 
+def test_a_wait_of_the_namespace_s_label_holds_the_source_s_rows_with_no_try(
+    world: _World,
+) -> None:
+    """Fails when a document whose decisions' label can be neither stored nor read yet
+    counts a failed try, past whose passes it would be given up until written again; or
+    when the source goes on past a wait of the label its namespace gives every document
+    (the document carries none of its own) to its other rows, which would each wait too."""
+    _known(world)
+    world.write("u1", said=NOW - timedelta(hours=1))
+    world.write("u2", said=NOW - timedelta(hours=2))
+    world.answer = lambda uri: ExtractReport(
+        uri, False, error="could not label its decisions", label_wait="rollout_incomplete"
+    )
+    passes = failures.GIVE_UP_PASSES + 1
+    for _ in range(passes):
+        result = world.run()
+        assert (result.failed, result.given_up, result.mined) == (0, 0, 0)
+    assert world.uris_mined() == ["u1"] * passes
+    assert {(r.state, r.reason, r.tries) for r in world.table.rows.values()} == {
+        ("waiting", "label:rollout_incomplete", 0)
+    }
+    # Once the label can be stored, both are mined.
+    world.answer = None
+    world.run()
+    assert {world.table.of(u).state for u in ("u1", "u2")} == {"mined"}
+
+
+def test_a_wait_of_a_document_s_own_label_leaves_the_source_to_mine_the_rest(
+    world: _World,
+) -> None:
+    """Fails when a document whose own label waits stops its source: the source's
+    documents that carry no such label would wait behind it until every build runs the
+    version."""
+    _known(world)
+    world.write("u1", said=NOW - timedelta(hours=1))
+    world.write("u2", said=NOW - timedelta(hours=2))
+    world.answer = lambda uri: (
+        ExtractReport(
+            uri,
+            False,
+            error="could not label its decisions yet",
+            label_wait="document_revised",
+            label_wait_own=True,
+        )
+        if uri == "u1"
+        else None
+    )
+    result = world.run()
+    assert world.uris_mined() == ["u1", "u2"] and (result.failed, result.mined) == (0, 1)
+    row = world.table.of("u1")
+    assert (row.state, row.reason, row.tries, row.waits) == (
+        "waiting",
+        "label:document_revised",
+        0,
+        1,
+    )
+    assert world.table.of("u2").state == "mined"
+
+
 def test_at_most_its_concurrency_of_an_org_s_sources_mine_at_once(world: _World) -> None:
     world.sources = [
         _drive(f"s{i}", f"00000000-0000-4000-8000-00000000010{i}")

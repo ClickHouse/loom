@@ -22,8 +22,10 @@ up to `MINING_CONCURRENCY` sources of an org at once and `PASS_CONCURRENCY` in a
 org's at the same time, while the pass has read time left.
 A document whose chunks are not searchable yet waits and is chosen again later; a
 machine-authored one is skipped; a chat document whose channel's members were not told
-that a model reads it waits for the notice. The org's switch, a hold on the namespace's
-model calls and the namespace's share of its daily cost cap
+that a model reads it waits for the notice. One whose decisions' label can be neither
+stored nor read yet waits with no try counted, and holds the source's later rows when the
+label is the one its namespace gives every document. The org's switch, a hold on the
+namespace's model calls and the namespace's share of its daily cost cap
 (`knowledge_source_sync_cap_share`) leave the rows waiting. A failed try is counted on
 the revision and given up after `failures.GIVE_UP_PASSES`; a document that ran out of a
 whole pass's read time is given up at once. Nothing runs before every live process runs
@@ -945,6 +947,16 @@ async def _record(
     if report.error and settings.llm_disabled():
         result.stop = "no_model"
         return _STOPPED
+    if report.label_wait:
+        # A wait, not a try: the label its decisions take can be neither stored nor read
+        # yet, or the document moved while it was read, so the run wrote nothing. One of
+        # the label its namespace gives every document holds the source's later rows too.
+        reason = f"label:{report.label_wait}"
+        if not report.label_wait_own:
+            return _Stop(reason)
+        result.waiting += 1
+        await _settle(org, row, _waited(row, revision, reason))
+        return None
     # A wait, not a try: what it wrote stays, and the row stays open.
     if report.write_stopped:
         if pass_context.stop_requested():
