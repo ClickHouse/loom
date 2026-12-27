@@ -850,8 +850,8 @@ def different_restored_values(a: str, b: str, *, old_key: str, new_key: str) -> 
 
 def opposing_decisions(a: str, b: str, *, old_key: str, new_key: str) -> bool:
     """Opposite decisions on one named subject, with the rest of the claim unchanged."""
-    a, b = _without_shared_target(a, b)
-    a, b = _after_intro(a, b, for_review=True)
+    a, b = _without_shared_target(*_after_intro(a, b, for_review=True))
+    a, b = a.removesuffix("."), b.removesuffix(".")
     left, right = _DECISION.match(a), _DECISION.match(b)
     if not left or not right or left["subject"] != right["subject"]:
         return False
@@ -968,7 +968,15 @@ def _inline_target(text: str) -> tuple[str, str]:
     claim = first_statement(text).rstrip(".!?")
     target = _FOR_TARGET.search(claim)
     if not target:
-        return text, ""
+        # A policy can name its service before the verb instead of after the state.
+        verb = _MEASURE_START.search(claim)
+        if not verb or not _STATE.fullmatch(claim[verb.end() :]):
+            return text, ""
+        prefix = claim[: verb.start()].rstrip()
+        target = _FOR_TARGET.search(prefix)
+        if not target:
+            return text, ""
+        return text[: target.start()] + text[len(prefix) :], _service_name(target["scope"])
     body = claim[: target.start()]
     value = _MEASURE_START.search(body) or _CHANGE_FROM.search(body)
     if not value:
@@ -976,7 +984,7 @@ def _inline_target(text: str) -> tuple[str, str]:
     stated = body[value.end() :]
     if not _VALUE_RE.match(stated) and not _STATE.fullmatch(stated):
         return text, ""
-    return body + text[len(claim) :], " ".join(target["scope"].casefold().split())
+    return body + text[len(claim) :], _service_name(target["scope"])
 
 
 def _split_target(text: str) -> tuple[str, str]:
@@ -1275,7 +1283,9 @@ def same_content_words(a: str, b: str) -> bool:
     ):
         return False
     a, b = left, right
-    if negations(a) != negations(b):
+    # Moving a service name can hide a change from “on” to “off”
+    # when the word comparison drops prepositions.
+    if negations(a) != negations(b) or opposing_decisions(a, b, old_key="", new_key=""):
         return False
     reading = reading_change(a, b)
     if reading == "same_current_value":

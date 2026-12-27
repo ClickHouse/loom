@@ -1906,6 +1906,36 @@ async def test_a_write_that_quotes_the_limit_it_replaces_stays_in_review(env: NS
     assert not res.duplicate_of_id
 
 
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The retry policy is on for billing.", "The retry policy for billing is off."),
+        ("The retry policy for billing is on.", "The retry policy is off for billing"),
+        (
+            "The timeout is 1ms. The retry policy for billing is on.",
+            "The timeout is 1.0 ms. The retry policy is off for billing.",
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy is off. This applies to billing.",
+        ),
+    ],
+)
+async def test_a_policy_with_the_opposite_state_is_never_a_duplicate(
+    env: NS, policy: str, reverse: bool, first: str, second: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    old, new = map(json.dumps, (second, first) if reverse else (first, second))
+    env.rows[:] = [_row(_P1, "records/first", old, 0.001)]
+    result = await _check(new, memory_key="records/next", resolved_policy=policy)
+    assert not result.duplicate_of_id
+    assert result.verdict == "conflict"
+    assert not same_content_words(old, new)
+
+
 @pytest.mark.asyncio
 async def test_a_one_word_update_is_a_conflict_not_a_duplicate(env: NS) -> None:
     env.rows[:] = [

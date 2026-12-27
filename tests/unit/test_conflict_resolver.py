@@ -2341,6 +2341,17 @@ async def test_a_queued_update_checks_the_exception_after_rereading_both_notes(
         ),
         ("The queue was enabled. It is now disabled.", "The queue is disabled.", False),
         ("The retry policy is on for billing.", "The retry policy is off for billing.", True),
+        ("The retry policy is on for billing.", "The retry policy is off for billing", True),
+        ("The retry policy is on for billing.", "The retry policy for billing is off", True),
+        ("The retry policy is on for billing.", "The retry policy for shipping is off", False),
+        ("The request was approved.", "The request was denied", True),
+        ("The request was approved?", "The request was denied", False),
+        ("The retry policy is on for billing.", "The retry policy is off for shipping", False),
+        (
+            "The timeout is 1ms. The retry policy is on for billing",
+            "The timeout is 1ms. The retry policy is off. This applies to billing.",
+            True,
+        ),
         (
             "The retry policy is on for billing.",
             "The retry policy was on. It is now off for billing.",
@@ -2360,6 +2371,26 @@ async def test_a_queued_update_checks_the_exception_after_rereading_both_notes(
             "The retry policy is enabled for billing.",
             "The retry policy is off. This applies to billing.",
             True,
+        ),
+        (
+            "The timeout is 1ms. The retry policy is on for billing.",
+            "The timeout is 1ms. The retry policy is off. This applies to billing.",
+            True,
+        ),
+        (
+            "The timeout is 1.0 ms. The retry policy is enabled for billing.",
+            "The timeout is 1ms. The retry policy is off. This applies to billing.",
+            True,
+        ),
+        (
+            "The timeout is 1.0 ms. The retry policy is on for billing.",
+            "The timeout is 1ms. The retry policy is off. This applies to shipping.",
+            False,
+        ),
+        (
+            "The timeout is 1ms. The retry policy is on for billing.",
+            "The timeout is 1ms. The retry policy is off. This applies to shipping.",
+            False,
         ),
         (
             "The retry policy is on for billing.",
@@ -2403,6 +2434,29 @@ async def test_matching_decisions_survive_a_missed_subject_or_a_second_read(
         assert not row_env.acted
     else:
         assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("prefix", ["", "The timeout is 1ms. "])
+@pytest.mark.parametrize(
+    "billing",
+    [
+        "The retry policy is on for billing.",
+        "The retry policy is on. This applies to billing.",
+        "The retry policy for billing is on.",
+    ],
+)
+async def test_a_service_before_the_verb_cannot_replace_another_service(
+    row_env: NS, reverse: bool, prefix: str, billing: str
+) -> None:
+    other = "The retry policy for shipping is off."
+    left, right = prefix + billing, prefix + other
+    _pair_values(row_env, *((right, left) if reverse else (left, right)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == "different_targets"
 
 
 @pytest.mark.parametrize("mode", ["cross", "weak", "update", "keys", "condition"])
