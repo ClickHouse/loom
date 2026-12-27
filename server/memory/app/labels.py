@@ -1452,11 +1452,19 @@ async def turn_label(ctx: WriteContext) -> LabelSet | None:
     (`label_scope.TURN_PER_ITEM_MIGRATION`). A request that served an item itself
     (`request_work.mirror_marked`) and whose reads attribute nothing is refused 503
     `derivation_pending`: the item's read is not recorded yet, and the turn would be
-    stored for every reader of the thread. Raises as `_own_items` does."""
+    stored for every reader of the thread. A kept turn's answer offers no
+    `publish_in_dashboard`: no dashboard page lists a turn, and no declassification lifts
+    one (`declassify.NOT_REWRITTEN`). Raises as `_own_items` does."""
     label = await _own_items(ctx, label_scope.TURN_PER_ITEM_MIGRATION)
-    if label is None and ctx.principal is not None and request_work.mirror_marked():
-        raise DerivationPendingError(TURN_MARKED_TEXT)
-    return label
+    if label is None:
+        if ctx.principal is not None and request_work.mirror_marked():
+            raise DerivationPendingError(TURN_MARKED_TEXT)
+        return None
+    resolved = label.resolved
+    if resolved is None or "publish_in_dashboard" not in resolved.routes:
+        return label
+    routes = tuple(r for r in resolved.routes if r != "publish_in_dashboard")
+    return dataclasses.replace(label, resolved=dataclasses.replace(resolved, routes=routes))
 
 
 def _left(ctx: WriteContext, stored: Line) -> Line:

@@ -599,7 +599,7 @@ async def session_writers(
           AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}} AND {held}
         UNION ALL
         SELECT DISTINCT namespace, thread_id AS session_id, writer
-        FROM loom.conversation_embeddings
+        FROM loom.conversation_embeddings FINAL
         WHERE org = {{org:String}}
           AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}} AND {held}
         UNION ALL

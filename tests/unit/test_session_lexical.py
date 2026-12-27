@@ -12,7 +12,7 @@ from server.core import label_scope
 from server.core.naming import shadow_name_sql
 from server.knowledge.domain.session_reach import NamespaceReach, Reach, delete_verdict
 from server.knowledge.store import session_lexical as S
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, ddl_less_vector_codec
 from tests.unit.session_reach_fakes import everyone
 
 
@@ -428,7 +428,7 @@ async def test_session_writers_count_the_shadow_turns_the_reader_reads(
     delete the session: the verdict would tell the caller that turn exists."""
     ch = LocalCH(
         ddl("conversations"),
-        ddl("conversation_embeddings").replace(" CODEC(Quantized('rabitq', 3072, 0))", ""),
+        ddl_less_vector_codec("conversation_embeddings"),
         ddl("memory_evidence"),
         _THREAD,
         "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"

@@ -6,8 +6,9 @@
 // Job shapes (the flusher's contract):
 //   { appends: [<conversation.append body>], cursorPath, advanceTo }
 //       sent one at a time, in transcript order (appendInOrder); the flusher
-//       moves the cursor to advanceTo only when every append landed, or the
-//       server refused them for want of a run (below)
+//       moves the cursor to advanceTo only when every append landed or was
+//       refused for good (turnRefused, passed over with the later turns still
+//       sent), or the server refused them for want of a run (below)
 //   { posts: [{ op, body, headers? }] }
 //       any wire op, no cursor; `headers` are added to that request alone. With
 //       no cursor to put back (a session's last window), a post the server
@@ -158,10 +159,23 @@ function citingOf(derivation) {
   return { sid, noRun: { cause, why } };
 }
 
+// The 422 reasons that refuse one turn's append for good: a resend is refused again.
+const TURN_REFUSALS = new Set(["per_item_label_over_limit", "label_too_wide", "person_entry_user"]);
+
+/** Whether `res` refuses one turn for good: the server cannot store the label the
+ *  turn's item reads call for (422 TURN_REFUSALS), or the run those reads were
+ *  recorded under lost some (503 `derivation_pending` that is not retryable). */
+export function turnRefused(res) {
+  const detail = res?.body?.detail;
+  if (res?.status === 422) return detail?.code === "VALIDATION_FAILED" && TURN_REFUSALS.has(detail.reason);
+  return res?.status === 503 && detail?.reason === "derivation_pending" && detail.retryable === false;
+}
+
 /** appendInOrder with each append sent through sendCited (lib/run-citation.mjs) for the
  *  session `derivation` names (derivationOf), `post(op, body)` answering a WireResult.
  *  Resolves to {replies, refused}, `refused` when the server refused an append for want
- *  of a run. */
+ *  of a run. A turn refused for good (turnRefused) is passed over, its reply
+ *  `{stored: false, reason}`, and the later turns are still sent. */
 export async function appendCited(appends, post, derivation, startBy = Infinity) {
   const { sid, noRun } = citingOf(derivation);
   let refused = false;
@@ -170,6 +184,7 @@ export async function appendCited(appends, post, derivation, startBy = Infinity)
     async (op, body) => {
       const answer = await sendCited(post, op, body, sid, noRun);
       refused ||= answer.refused;
+      if (turnRefused(answer.res)) return { stored: false, reason: answer.res.body.detail.reason };
       return bodyOf(answer.res);
     },
     startBy,
@@ -349,9 +364,9 @@ export async function runFlushJob(
     const { replies, refused } = await appendCited(appends, post, job.derivation, appendsStartBy);
     appendsOk = replies.length === appends.length;
     noteRecording(appends, replies);
-    // The cursor moves only when every turn landed, or past turns refused for
-    // want of a run, which a resend repeats; otherwise the next Stop re-reads
-    // and retries (msg_id makes a resend idempotent).
+    // The cursor moves only when every turn landed or was refused for good, or
+    // past turns refused for want of a run, which a resend repeats; otherwise
+    // the next Stop re-reads and retries (msg_id makes a resend idempotent).
     if ((appendsOk || refused) && job.cursorPath && Number.isInteger(job.advanceTo)) {
       cursor.write(job.cursorPath, job.advanceTo);
     }

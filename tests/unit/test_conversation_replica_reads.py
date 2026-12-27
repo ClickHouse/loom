@@ -28,14 +28,18 @@ class _Replicas:
         target = self.transcript if table == "loom.conversations" else self.embeddings
         target.extend(rows)
 
+    async def query_all(self, sql, params=None):
+        assert "SELECT DISTINCT namespace, label_set_id" in sql, sql
+        visible = bool(query_settings().get("select_sequential_consistency"))
+        messages = self.transcript if visible else []
+        return [{"namespace": row["namespace"], "label_set_id": 0} for row in messages[-1:]]
+
     async def query_one(self, sql, params=None):
         visible = bool(query_settings().get("select_sequential_consistency"))
         messages = self.transcript if visible else []
         vectors = self.embeddings[-1:] if visible else []
         if "SELECT 1 AS ok" in sql:
             return {"ok": 1} if messages else None
-        if "SELECT namespace FROM loom.conversations" in sql:
-            return {"namespace": messages[-1]["namespace"]} if messages else None
         if "groupUniqArray(user_id)" in sql:
             if not messages:
                 return {"n": 0}

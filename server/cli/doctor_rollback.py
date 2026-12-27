@@ -55,8 +55,7 @@ deployment's credentials: ClickHouse, and the registered bots, the memory and do
 rows not yet delivered to ClickHouse, the working-memory blocks, the thread heads, the
 label sets, the item reads, the tasks, the unsent task events and the source registry
 from Postgres under the Postgres authority, which holds them there. It needs no running
-server
-(docs/operations/upgrades.md).
+server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations

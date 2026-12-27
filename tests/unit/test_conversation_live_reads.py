@@ -269,7 +269,7 @@ DIGESTS = {
     "conversation_turn_numbers": "725182be4be5fd92",
     "conversation_window": "df736562ab3df860",
     "count_thread_msgs": "3070c2c43af3aeaa",
-    "embedding_state": "55f099608d88cae8",
+    "embedding_state": "0029d83dc3c08fcf",
     "export_conversations": "0eddae3339b3a76e",
     "export_conversations.user": "d815c39efe319c8b",
     "instance_export._left_behind": "a6bb97e78233e42a",
@@ -279,8 +279,8 @@ DIGESTS = {
     "live_messages": "5ec97043fe3e7734",
     "live_threads": "8a3a6aff736237ad",
     "live_turns": "8a942bcac23aca28",
-    "message_exists": "4520f2e6b9daab41",
-    "message_state": "6f2e65277d169351",
+    "message_exists": "3a67416dd7e94817",
+    "message_state": "4f9fa6042ce5067d",
     "opening_turns": "5dfd4a88e284a71a",
     "rank_conversations": "8a6b79a3c1974954",
     "rank_conversations.saved": "43f63b872838fa0b",
@@ -292,7 +292,7 @@ DIGESTS = {
     "thread_turns.live_threads": "72480e83c6f9c36f",
     "thread_turns.opening_turns": "0a7466f16f89db21",
     "titler_candidates": "fa03f554a941d8f7",
-    "tombstone_embedding_if_message_gone": "8942e839b59640a1",
+    "tombstone_embedding_if_message_gone": "ac87768dc6c452f5",
     "tombstone_embeddings": "1840344f1d1df98f",
 }
 # Builders only the Postgres authority calls, and those whose ClickHouse-only text is its

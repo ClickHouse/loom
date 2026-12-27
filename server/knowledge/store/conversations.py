@@ -59,6 +59,16 @@ def _live(bound: str) -> str:
     return turn_liveness.live_sql(bound, heads=pg.enabled())
 
 
+# The rows of the label sets `{sets}` (`TurnHome.label_sets`), every row with `{every}`: in a
+# derived shadow, the copies of a turn the request reads. Bound by `_copies`.
+_COPIES = "({every:Bool} OR label_set_id IN {sets:Array(UInt64)})"
+
+
+def _copies(params: dict[str, Any], label_sets: Collection[int] | None) -> dict[str, Any]:
+    """`params` with `_COPIES` bound to `label_sets`."""
+    return {**params, "every": label_sets is None, "sets": sorted(label_sets or ())}
+
+
 # A read that serves a caller takes the messages' namespace condition from the request's
 # label scope (`label_scope.terms`): the whole condition on `loom.conversations` rows, and
 # the names alone on the projection's, which hold no label column. Each bound below is its
@@ -255,7 +265,9 @@ async def append(
     one row: the table's deduplication window keeps the first block and drops
     the rest. Only within a month's partition, and only while the first block's
     token is still in the window; a block whose rows were since deleted still
-    drops a new one, which the caller re-reads to detect."""
+    drops a new one, which the caller re-reads to detect. A turn in a derived shadow
+    adds its label set to the identity: the shadow holds one copy of a msg_id per label
+    set, and one reader's copy must not drop another's."""
     ch = ch or _default_client()
     row: dict[str, Any] = {
         "org": msg.org,
@@ -281,7 +293,10 @@ async def append(
     if once_per_identity:
         # Committed: a replicated table keeps the tokens of committed and of
         # buffered inserts apart, so every writer of an identity sends it alike.
-        identity = "\x1f".join((msg.org, msg.namespace, msg.agent, msg.thread_id, msg.msg_id))
+        parts = [msg.org, msg.namespace, msg.agent, msg.thread_id, msg.msg_id]
+        if msg.label_set_id:
+            parts.append(str(msg.label_set_id))
+        identity = "\x1f".join(parts)
         insert_settings: dict[str, Any] = {
             **committed_insert_settings(),
             "insert_deduplication_token": "conversation-turn:"
@@ -301,31 +316,34 @@ async def message_exists(
     msg_id: str,
     *,
     live_only: bool = False,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether a turn exists, including tombstones unless `live_only` is set.
+    """Whether a turn exists, including tombstones unless `live_only` is set; with
+    `label_sets` (`TurnHome.label_sets`), a copy of those label sets.
 
     Append deduplication includes tombstones so a retry cannot recreate a deleted turn.
     """
     ch = ch or _default_client()
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "live_only": live_only,
+    }
     with own_write_reads():
         row = await ch.query_one(
             f"""
             SELECT 1 AS ok FROM loom.conversations
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND agent = {{agent:String}} AND thread_id = {{tid:String}}
-              AND msg_id = {{mid:String}}
+              AND msg_id = {{mid:String}} AND {_COPIES}
               AND ({_live(_KEY_BOUND)} OR NOT {{live_only:Bool}})
             LIMIT 1
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                "tid": thread_id,
-                "mid": msg_id,
-                "live_only": live_only,
-            },
+            params=_copies(params, label_sets),
         )
     return bool(row and row.get("ok"))
 
@@ -456,19 +474,19 @@ async def message_state(
             FROM loom.conversations
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND agent = {{agent:String}} AND thread_id = {{tid:String}}
-              AND msg_id = {{mid:String}}
-              AND ({{every:Bool}} OR label_set_id IN {{sets:Array(UInt64)}})
+              AND msg_id = {{mid:String}} AND {_COPIES}
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                "tid": thread_id,
-                "mid": msg_id,
-                "uid": user_id,
-                "every": label_sets is None,
-                "sets": sorted(label_sets or ()),
-            },
+            params=_copies(
+                {
+                    "org": org,
+                    "ns": namespace,
+                    "agent": agent,
+                    "tid": thread_id,
+                    "mid": msg_id,
+                    "uid": user_id,
+                },
+                label_sets,
+            ),
         )
     if not row or not int(row["n"]):
         return None
@@ -522,7 +540,10 @@ def _with_head(
 
 
 class StoredEmbedding(BaseModel):
-    """The live embedding rows of one message, as save_message repairs them."""
+    """The live embedding rows of one message, as save_message repairs them. With
+    `label_sets` (`TurnHome.label_sets`) every count but `key_held` reads only the rows and
+    copies of those label sets: in a derived shadow, another reader's copy of the turn under
+    the same msg_id is not the request's to own, conflict with or repair."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -549,6 +570,11 @@ class StoredEmbedding(BaseModel):
     key_other_turn: int = 0
     # Live rows under this key, of any model, that hold a vector.
     key_any_vector: int = 0
+    # Rows under this key and model, live or not, of a label set the request does not read:
+    # the key's one row is another reader's copy's, which a row written for this turn would
+    # replace. A store writes none and answers as if it had, so the answer shows nothing of
+    # that copy.
+    key_held: int = 0
 
 
 async def embedding_state(
@@ -562,31 +588,36 @@ async def embedding_state(
     embedding_model: str,
     role: str,
     content_sha256: str,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> StoredEmbedding:
     """Whether the message has an embedding row under `embedding_model`, and how
     many of its live rows still lack the saved flag or the owner. `role` and
     `content_sha256` (`sha256_text` of its content, which keeps a long turn out of the query
-    parameters) are the turn this agent holds under the key."""
+    parameters) are the turn this agent holds under the key; `label_sets` as
+    `StoredEmbedding` reads them."""
     ch = ch or _default_client()
-    # The message's copies under any agent, whose tombstones the turn reads.
+    # The message's copies under any agent that the request reads, whose tombstones the turn
+    # reads.
     copies = _live(
         "org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
         "AND msg_id = {mid:String}"
     )
+    copies = f"{copies} AND {_COPIES}"
     with own_write_reads():
         row = await ch.query_one(
             f"""
-            WITH agent = {{agent:String}} AND tombstoned_at IS NULL AS live
+            WITH {_COPIES} AS ours,
+                 ours AND agent = {{agent:String}} AND tombstoned_at IS NULL AS live
             SELECT countIf(live AND embedding_model = {{model:String}}
                            AND embedding_dim > 0) AS current,
                    countIf(live AND (NOT is_saved OR user_id != {{uid:String}})) AS unsaved,
                    countIf(live AND user_id NOT IN ('-', '', {{uid:String}})) AS foreign,
-                   countIf(tombstoned_at IS NULL AND embedding_model = {{model:String}}
+                   countIf(ours AND tombstoned_at IS NULL AND embedding_model = {{model:String}}
                            AND embedding_dim > 0) AS key_current,
-                   countIf(tombstoned_at IS NULL AND embedding_model = {{model:String}}
+                   countIf(ours AND tombstoned_at IS NULL AND embedding_model = {{model:String}}
                            AND user_id NOT IN ('-', '', {{uid:String}})) AS key_foreign,
-                   countIf(agent != {{agent:String}} AND tombstoned_at IS NULL
+                   countIf(ours AND agent != {{agent:String}} AND tombstoned_at IS NULL
                            AND embedding_model = {{model:String}}
                            AND agent NOT IN (
                                SELECT agent FROM loom.conversations
@@ -595,8 +626,10 @@ async def embedding_state(
                                  AND {copies} AND role = {{role:String}}
                                  AND lower(hex(SHA256(content))) = {{sha:String}}))
                            AS key_other_agent,
-                   maxOrNullIf(ts, embedding_model = {{model:String}}) AS version_ts,
-                   countIf(tombstoned_at IS NULL AND embedding_dim > 0) AS key_any_vector,
+                   maxOrNullIf(ts, ours AND embedding_model = {{model:String}}) AS version_ts,
+                   countIf(ours AND tombstoned_at IS NULL AND embedding_dim > 0)
+                       AS key_any_vector,
+                   countIf(NOT ours AND embedding_model = {{model:String}}) AS key_held,
                    (SELECT count() FROM loom.conversations
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
                       AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
@@ -609,17 +642,20 @@ async def embedding_state(
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                "tid": thread_id,
-                "mid": msg_id,
-                "uid": user_id,
-                "model": embedding_model,
-                "role": role,
-                "sha": content_sha256,
-            },
+            params=_copies(
+                {
+                    "org": org,
+                    "ns": namespace,
+                    "agent": agent,
+                    "tid": thread_id,
+                    "mid": msg_id,
+                    "uid": user_id,
+                    "model": embedding_model,
+                    "role": role,
+                    "sha": content_sha256,
+                },
+                label_sets,
+            ),
         )
     if not row:
         return StoredEmbedding(current=0, unsaved=0, foreign=0)
@@ -633,6 +669,7 @@ async def embedding_state(
         key_other_agent=int(row.get("key_other_agent") or 0),
         key_other_turn=int(row.get("key_other_turn") or 0),
         key_any_vector=int(row.get("key_any_vector") or 0),
+        key_held=int(row.get("key_held") or 0),
     )
 
 
@@ -644,11 +681,17 @@ async def saved_message_owner(
     msg_id: str,
     *,
     table: str = "loom.conversations",
+    label_sets: Collection[int] | None = None,
+    user_id: str = "",
     ch: _CHClient | None = None,
 ) -> str | None:
-    """The owner of a live, saved row of (thread_id, msg_id), or None. A
-    transcript append asks after its embedding row landed: a save that ran
-    while the append was embedding marked the rows it could see, not this one."""
+    """The owner of a live, saved row of (thread_id, msg_id), or None; `user_id` when it
+    owns one. A transcript append asks after its embedding row landed: a save that ran
+    while the append was embedding marked the rows it could see, not this one. With
+    `label_sets` (`TurnHome.label_sets`) only the rows of those label sets: in a derived
+    shadow, another reader's copy under the same msg_id is not the request's. Under the
+    Postgres authority a turn's saved state is its key's head, which every copy of the key
+    shares."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
     if table == "loom.conversations" and pg.enabled():
@@ -657,6 +700,14 @@ async def saved_message_owner(
         return head.user_id if head is not None and head.is_saved else None
     ch = ch or _default_client()
     final = " FINAL" if table == "loom.conversation_embeddings" else ""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+    }
     with own_write_reads():
         row = await ch.query_one(
             f"""
@@ -664,15 +715,11 @@ async def saved_message_owner(
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND agent = {{agent:String}} AND thread_id = {{tid:String}}
               AND msg_id = {{mid:String}} AND is_saved AND tombstoned_at IS NULL
+              AND {_COPIES}
+            ORDER BY user_id = {{uid:String}} DESC
             LIMIT 1
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                "tid": thread_id,
-                "mid": msg_id,
-            },
+            params=_copies(params, label_sets),
         )
     return str(row["user_id"]) if row else None
 
@@ -707,12 +754,14 @@ async def mark_message_saved(
     msg_id: str,
     *,
     user_id: str,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """Flag the live rows of a stored turn in `table` (one of
     SAVED_MESSAGE_TABLES) as saved by `user_id`, leaving every other column —
     run_id included — as written. A synchronous mutation, so the next
-    saved-message search sees it; rows already saved for the user are skipped.
+    saved-message search sees it; rows already saved for the user are skipped. With
+    `label_sets` (`TurnHome.label_sets`) only the rows of those label sets.
 
     Only rows nobody owns ('-') or `user_id` owns are claimed. Under ClickHouse-only
     the mutation itself decides: mutations on a table apply in order, so of two saves
@@ -736,12 +785,13 @@ async def mark_message_saved(
         # bound: a replicated table refuses now64() in the ClickHouse-only mutation
         "at": naive_utc_now(),
     }
+    params = _copies(params, label_sets)
     if table == "loom.conversation_embeddings" and pg.enabled():
         sql = _embedding_versions(
             "true AS is_saved, {uid:String} AS user_id, "
             "coalesce(saved_at, {at:DateTime64(3, 'UTC')}) AS saved_at",
             "tombstoned_at IS NULL AND user_id IN ('-', '', {uid:String}) "
-            "AND (NOT is_saved OR user_id != {uid:String})",
+            f"AND (NOT is_saved OR user_id != {{uid:String}}) AND {_COPIES}",
         )
         with sequential_reads():
             await ch.execute(sql, params)
@@ -755,7 +805,7 @@ async def mark_message_saved(
           AND agent = {{agent:String}} AND thread_id = {{tid:String}}
           AND msg_id = {{mid:String}} AND tombstoned_at IS NULL
           AND user_id IN ('-', '', {{uid:String}})
-          AND (NOT is_saved OR user_id != {{uid:String}})
+          AND (NOT is_saved OR user_id != {{uid:String}}) AND {_COPIES}
         SETTINGS mutations_sync = 2
         """,
         params=params,
@@ -807,11 +857,13 @@ async def unsave_message(
     user_id: str,
     remove: bool,
     when: datetime,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """Withdraw `user_id`'s saved rows of a turn in `table` (one of
     SAVED_MESSAGE_TABLES): clear the flag, or remove an unrecorded transcript
-    and retire its vector. Only rows saved by that user change. The synchronous
+    and retire its vector. Only rows saved by that user change, and with `label_sets`
+    (`TurnHome.label_sets`) only those of the copies of those label sets. The synchronous
     mutation makes the next saved-message search omit the turn. Under the Postgres
     authority an embedding row takes a version row instead, as `mark_message_saved`
     writes it."""
@@ -830,6 +882,7 @@ async def unsave_message(
             msg_ids=[msg_id],
             when=when,
             preserve_saved=False,
+            label_sets=label_sets,
             ch=ch,
         )
     params = {
@@ -841,9 +894,10 @@ async def unsave_message(
         "uid": user_id,
         "when": when,
     }
+    params = _copies(params, label_sets)
     if embeddings and pg.enabled():
         replace = "false AS is_saved, NULL AS saved_at"
-        where = "is_saved AND user_id = {uid:String}"
+        where = f"is_saved AND user_id = {{uid:String}} AND {_COPIES}"
         if remove:
             replace += ", {when:DateTime} AS tombstoned_at"
         else:
@@ -862,7 +916,7 @@ async def unsave_message(
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND agent = {{agent:String}} AND thread_id = {{tid:String}}
                   AND msg_id = {{mid:String}} AND {turn_liveness.stamp_sql()}
-                  AND user_id IN ('-', '', {{uid:String}})
+                  AND user_id IN ('-', '', {{uid:String}}) AND {_COPIES}
                 SETTINGS lightweight_deletes_sync = 2
                 """,
                 params=params,
@@ -883,7 +937,7 @@ async def unsave_message(
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND agent = {{agent:String}} AND thread_id = {{tid:String}}
           AND msg_id = {{mid:String}} {live}
-          AND is_saved AND user_id = {{uid:String}}
+          AND is_saved AND user_id = {{uid:String}} AND {_COPIES}
         SETTINGS {sync} = 2
         """,
         params=params,
@@ -1837,9 +1891,12 @@ async def tombstone_embedding_if_message_gone(
     thread_id: str,
     msg_id: str,
     *,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
-    """Retire a late embedding if its source was removed while embedding ran.
+    """Retire a late embedding if its source was removed while embedding ran; with
+    `label_sets` (`TurnHome.label_sets`), judged on the copies of those label sets and
+    retiring their rows alone.
 
     Unsave deletes unrecorded transcripts and a session delete purges its turns;
     compaction leaves tombstones.
@@ -1847,14 +1904,15 @@ async def tombstone_embedding_if_message_gone(
     """
     ch = ch or _default_client()
     gone = turn_liveness.removed_at_sql(_KEY_BOUND, heads=pg.enabled())
+    params = {"org": org, "ns": namespace, "agent": agent, "tid": thread_id, "mid": msg_id}
     with sequential_reads():
         row = await ch.query_one(
             f"""
             SELECT count() AS n, {gone} AS gone FROM loom.conversations
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
-              AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
+              AND thread_id = {{tid:String}} AND msg_id = {{mid:String}} AND {_COPIES}
             """,
-            params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id, "mid": msg_id},
+            params=_copies(params, label_sets),
         )
     if row and (not row["n"] or row["gone"] is not None):
         await tombstone_embeddings(
@@ -1864,6 +1922,7 @@ async def tombstone_embedding_if_message_gone(
             thread_id,
             msg_ids=[msg_id],
             when=row["gone"] or datetime.now(UTC),
+            label_sets=label_sets,
             ch=ch,
         )
 
@@ -1975,9 +2034,12 @@ async def tombstone_embeddings(
     msg_ids: list[str],
     when: datetime,
     preserve_saved: bool = True,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
-    """Tombstone the embeddings of `agent`'s turns `msg_ids` in one thread.
+    """Tombstone the embeddings of `agent`'s turns `msg_ids` in one thread; with
+    `label_sets` (`TurnHome.label_sets`), only the rows of those label sets, so in a derived
+    shadow another reader's copy keeps the row it holds.
 
     The embeddings key has no agent, so a turn several agents logged is one row. It
     stays while another agent holds a live copy with the row's text, and passes to that
@@ -1995,6 +2057,9 @@ async def tombstone_embeddings(
         "preserve_saved": preserve_saved,
     }
     turns = "msg_id IN {ids:Array(String)}"
+    if label_sets is not None:
+        params = _copies(params, label_sets)
+        turns += f" AND {_COPIES}"
     # Sequential reads: on a multi-replica service a lagging replica could miss a turn
     # appended just before, leaving its embedding live once its message is tombstoned.
     with sequential_reads():

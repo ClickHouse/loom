@@ -6,7 +6,10 @@ that label in its namespace's derived shadow and answer its outcome
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,9 +25,9 @@ from server.knowledge.app import conversations as app
 from server.knowledge.store import conversations as repo
 from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
 from server.memory.app import labels
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, Resolved
 from tests.unit import test_per_item_write as written
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, ddl_less_vector_codec
 from tests.unit.test_conversation_saved_messages import _Store
 from tests.unit.test_per_item_write import BOT, P1, PERSON, World, _ctx, _item
 
@@ -67,6 +70,32 @@ async def test_a_persons_turn_is_kept_for_its_person(world: World, person_read: 
     assert labels.store_namespace("team", got) == SHADOW
     held = labels.per_item_fields(got)["withheld"]
     assert held is not None and held.kept_in is not None
+
+
+async def test_a_kept_turn_offers_no_publish_in_dashboard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a turn kept for a token that reads as its creator offers
+    `publish_in_dashboard`, as a kept memory does: no dashboard page lists a turn and no
+    declassification lifts one, so the way forward would do nothing."""
+    resolved = Resolved(
+        "kept",
+        person=P1,
+        reason="derived_from_mirror",
+        kept_in=("team", P1),
+        routes=("publish_in_dashboard",),
+    )
+    settled = LabelSet((label_scope.kept_entry(P1),), (), "person", "person", resolved=resolved)
+
+    async def own_items(*_a: Any) -> LabelSet:
+        return settled
+
+    monkeypatch.setattr(labels, "_own_items", own_items)
+    memory = labels.per_item_fields(settled)["withheld"]
+    assert memory is not None and [w.route for w in memory.ways_forward] == ["publish_in_dashboard"]
+    got = await _turn()
+    held = labels.per_item_fields(got)["withheld"]
+    assert held is not None and held.kept_in is not None and held.ways_forward == []
 
 
 async def test_a_turn_every_reader_may_open_is_labelled(world: World, person_read: Any) -> None:
@@ -274,6 +303,27 @@ async def test_an_import_drawn_from_a_read_is_kept_in_the_shadow(
     _assert_kept(turns, out)
 
 
+async def test_an_import_kept_in_the_shadow_takes_the_window_the_sweep_applies_there(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an import kept in the shadow is judged by its thread's namespace's
+    retention window alone: the sweep removes a shadow turn at the shadow's window (its
+    org's default), so a turn already past it would be stored only to be removed."""
+    person_read(1)
+    world.admitted = frozenset({P1})
+    turns = _Turns(monkeypatch)
+    windows = {"team": 0, SHADOW: 7}
+
+    async def window(org: str, namespace: str) -> int:
+        return windows[namespace]
+
+    monkeypatch.setattr(app, "_conversation_retention_days", window)
+    at = datetime.now(UTC) - timedelta(days=30)
+    out = await app.handle_conversation_import(ConversationImportInput(**_system_turn(ts=at)))
+    assert (out.stored, out.reason) == (False, "deleted")
+    assert turns.rows == []
+
+
 async def test_a_turn_kept_for_its_person_names_no_other_user(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -334,6 +384,49 @@ async def test_a_save_of_a_turn_drawn_from_a_read_is_kept_in_the_shadow(
     assert out.indexed is True and out.reason == ""
     assert out.withheld is not None and out.withheld.kept_in is not None
     assert homes == [None, None]
+
+
+async def test_a_refused_save_of_a_turn_it_stored_answers_the_turns_outcome(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a save that stored a kept turn and is then refused (here its embed
+    failed) answers without the turn's outcome: the turn stays stored, kept for its
+    person, and the caller would not be told so."""
+    person_read(1)
+    world.admitted = frozenset({P1})
+    _Turns(monkeypatch)
+    mine = StoredMessage(
+        role="assistant",
+        content="A saved answer",
+        run_id="-",
+        ts=datetime(2026, 1, 1),
+        owners=(P1,),
+        tombstoned=False,
+        unsaved=0,
+        label_set_id=7,
+    )
+    store = _Store(monkeypatch, [None, mine], StoredEmbedding(current=0, unsaved=0, foreign=0))
+    store.embed_error = "the provider refused the text"
+
+    async def no_home(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(repo, "message_home", no_home)
+    out = await app.handle_conversation_save_message(
+        ConversationSaveMessageInput(
+            org="acme",
+            namespace="team",
+            agent="client",
+            conversation_id="c-1",
+            message_id="m-1",
+            role="assistant",
+            content="A saved answer",
+            user_id=P1,
+        )
+    )
+    assert len(store.appends) == 1
+    assert (out.indexed, out.reason) == (False, "embed_failed")
+    assert out.withheld is not None and out.withheld.kept_in is not None
 
 
 # --- a turn is addressed only where the request reads it ----------------------------------
@@ -473,3 +566,190 @@ async def test_a_turn_is_addressed_only_where_the_request_reads_it(
         " VALUES ('acme', 'team', 'a', 't', 'm1', 'user')"
     )
     assert await repo.message_home(*key, ch=ch) == repo.TurnHome("team")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_a_turns_key_reads_keep_to_the_copies_the_request_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the saved owner or the vector row of a shadow turn's key is read across
+    label sets: another reader's saved copy would answer an unsave of the caller's own
+    turn as not found, and another reader's vector row would read as a row another user
+    owns. That row is `key_held`, so no row is written over it."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = LocalCH(
+        ddl("conversations"),
+        ddl_less_vector_codec("conversation_embeddings"),
+        _COPIES,
+        "ALTER TABLE loom.conversations UPDATE is_saved = true WHERE 1 SETTINGS mutations_sync = 2",
+        "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"
+        " role, embedding_model, embedding_dim, user_id, label_set_id) VALUES"
+        " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'fake', 2, 'x', 9)",
+    )
+    turn = ("acme", SHADOW, "a", "t", "m1")
+    assert await repo.saved_message_owner(*turn, label_sets=(7,), ch=ch) == "r"
+    assert await repo.saved_message_owner(*turn, label_sets=(7, 9), user_id="r", ch=ch) == "r"
+    assert await repo.saved_message_owner(*turn, label_sets=(9,), user_id="r", ch=ch) == "x"
+    state = {"user_id": "r", "embedding_model": "fake", "role": "user", "content_sha256": ""}
+    mine = await repo.embedding_state(*turn, **state, label_sets=(7,), ch=ch)
+    assert (mine.current, mine.foreign, mine.key_foreign, mine.key_held) == (0, 0, 0, 1)
+    every = await repo.embedding_state(*turn, **state, ch=ch)
+    assert (every.current, every.foreign, every.key_foreign, every.key_held) == (1, 1, 1, 0)
+
+
+# --- another reader's copy under the same msg_id is never the request's ---------------------
+
+
+class _Deduplicating(KeptCH):
+    """A `KeptCH` whose inserts send the deduplication token they are given, which the
+    table's deduplication window reads, and keep each token sent."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.tokens: list[str] = []
+
+    async def insert(
+        self, table: str, rows: list[dict[str, Any]], settings: Any = None, **_: Any
+    ) -> None:
+        token = (settings or {}).get("insert_deduplication_token", "")
+        given = f" SETTINGS insert_deduplication_token = '{token}'" if token else ""
+        if token:
+            self.tokens.append(token)
+        for r in rows:
+            cols = ", ".join(r)
+            data = json.dumps(r, default=str)
+            await self.execute(
+                f"INSERT INTO {table} ({cols}){given}"
+                f" SELECT {cols} FROM format(JSONEachRow, $${data}$$)"
+            )
+
+
+def _readers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Deduplicating:
+    """A shared thread `t` of `team` on clickhouse-local, which each reader writes into
+    (`_as`)."""
+    from server.core import pg
+    from server.core.vectors.index import class_index
+
+    ch = _Deduplicating(
+        tmp_path, ddl("conversations"), ddl_less_vector_codec("conversation_embeddings")
+    )
+
+    async def logging_on(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def embed(contents: list[str], **_k: Any) -> list[app.EmbeddedTurn]:
+        return [app.EmbeddedTurn(c, [0.1, 0.2], 2, "fake", "") for c in contents]
+
+    async def no_retention(*_a: Any) -> int:
+        return 0
+
+    async def no_index(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(repo, "namespace_logging_enabled", logging_on)
+    monkeypatch.setattr(class_index, "write_rows", no_index)
+    monkeypatch.setattr(app, "_embed_turns", embed)
+    monkeypatch.setattr(app, "get_embedder", lambda: SimpleNamespace(model_name="fake"))
+    monkeypatch.setattr(app, "_conversation_retention_days", no_retention)
+    return ch
+
+
+def _as(monkeypatch: pytest.MonkeyPatch, person: str) -> LabelSet:
+    """The request is `person`'s: of the shadow it reads its own kept label set alone, and a
+    turn it writes is kept for it."""
+    label = LabelSet((label_scope.kept_entry(person),), (), "person", "person")
+
+    async def turn_label(*_a: Any, **_k: Any) -> tuple[LabelSet, str]:
+        return label, person
+
+    monkeypatch.setattr(app, "_turn_label", turn_label)
+    _reads_sets(monkeypatch, label.label_set_id)
+    return label
+
+
+def _import(agent: str = "a", content: str = "the same words") -> ConversationImportInput:
+    return ConversationImportInput(
+        org="acme",
+        namespace="team",
+        agent=agent,
+        thread_id="t",
+        msg_id="m1",
+        role="user",
+        content=content,
+        ts=datetime.now(UTC) - timedelta(days=1),
+    )
+
+
+async def _rows(ch: KeptCH, table: str) -> list[tuple[Any, ...]]:
+    final = " FINAL" if table == "conversation_embeddings" else ""
+    rows = await ch.query_all(
+        f"SELECT namespace, agent, user_id, label_set_id, is_saved FROM loom.{table}{final}"
+        " ORDER BY user_id, agent"
+    )
+    return [tuple(r.values()) for r in rows]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_two_readers_import_one_msg_id_into_the_shadow_and_both_turns_land(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a shadow turn's deduplication token leaves out its label set: the second
+    reader's import of a msg_id the first one's kept turn holds sends the first one's
+    token, ClickHouse drops its block, and the import answers stored for a turn that does
+    not exist."""
+    ch = _readers(monkeypatch, tmp_path)
+    x = _as(monkeypatch, "x")
+    assert (await app.handle_conversation_import(_import())).stored is True
+    y = _as(monkeypatch, "y")
+    out = await app.handle_conversation_import(_import())
+    assert (out.stored, out.reason, out.indexed) == (True, "", True)
+    assert len(set(ch.tokens)) == 2
+    assert await _rows(ch, "conversations") == [
+        (SHADOW, "a", "x", x.label_set_id, False),
+        (SHADOW, "a", "y", y.label_set_id, False),
+    ]
+    # the key's one vector row stays the first reader's
+    assert await _rows(ch, "conversation_embeddings") == [(SHADOW, "a", "x", x.label_set_id, False)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_a_save_and_an_import_under_another_readers_kept_msg_id_answer_as_any_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a save or an import judges a key by the vector row, saved owner or turns
+    of another reader's kept copy under the same msg_id: the save would answer
+    `owner_mismatch` and an import under another agent 409 EMBEDDING_KEY_CONFLICT, each
+    telling the caller that a turn it cannot read exists (and, for a msg_id the server
+    derives from the text, what it said). Neither touches that copy's rows."""
+    ch = _readers(monkeypatch, tmp_path)
+    x = _as(monkeypatch, "x")
+    await app.handle_conversation_import(_import(content="what x said"))
+    held = await _rows(ch, "conversation_embeddings")
+    y = _as(monkeypatch, "y")
+    other = await app.handle_conversation_import(_import(agent="b", content="what y said"))
+    assert (other.stored, other.reason, other.indexed) == (True, "", True)
+    z = _as(monkeypatch, "z")
+    saved = await app.handle_conversation_save_message(
+        ConversationSaveMessageInput(
+            org="acme",
+            namespace="team",
+            agent="a",
+            conversation_id="t",
+            message_id="m1",
+            role="user",
+            content="what z said",
+            user_id="z",
+        )
+    )
+    assert (saved.indexed, saved.reason) == (True, "")
+    assert await _rows(ch, "conversations") == [
+        (SHADOW, "a", "x", x.label_set_id, False),
+        (SHADOW, "b", "y", y.label_set_id, False),
+        (SHADOW, "a", "z", z.label_set_id, True),
+    ]
+    # x's vector row is as x's import left it: neither replaced nor saved for another
+    assert await _rows(ch, "conversation_embeddings") == held
