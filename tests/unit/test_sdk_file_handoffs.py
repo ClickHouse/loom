@@ -280,3 +280,39 @@ def test_an_ambiguity_is_a_rejection_of_multiple_results():
     for expr in ("len(matches) < 1", "len(matches) > 10", "len(matches) == 1"):
         wrong = sources[_FILES[1]].replace("len(matches) > 1", expr)
         _check(sources | {_FILES[1]: wrong}, query, ())
+
+
+def test_a_second_file_question_can_refer_back_to_the_first_role():
+    query = (
+        "Which file prepares a fragile shipment label, and which one validates the delivery zone?"
+    )
+    _check(_SOURCE, query, _FILES)
+    _check(_SOURCE, query.replace("validates", "deletes"), ())
+    _check(_SOURCE, query.replace("one", "test"), ())
+    _check(_SOURCE, query.replace("shipment", "shipment and prints a receipt"), ())
+
+
+def test_initials_must_match_the_corresponding_function_and_the_module_must_participate():
+    source = {
+        _FILES[0]: _SOURCE[_FILES[0]].replace("validate_zone", "validate_zip_zone"),
+        _FILES[1]: _SOURCE[_FILES[1]]
+        .replace("validate_zone", "validate_zip_zone")
+        .replace("delivery_service", "delivery_zip_service"),
+    }
+    query = (
+        "I am tracing outgoing parcel dispatch. "
+        "Which file prepares a fragile shipment label and which one validates a delivery ZIP zone?"
+    )
+    _check(source, query, _FILES)
+    _check(source, query.replace("ZIP", "VAT"), ())
+    _check(source, query.replace("outgoing", "invoices"), ())
+    _check(source, query.replace("ZIP ", "").replace("shipment", "VAT shipment"), ())
+    _check(source, query.replace("ZIP ", "").replace("shipment", "ZIP shipment"), ())
+
+
+def test_initials_are_neither_stop_words_nor_plural_nouns():
+    query = "Which file prepares a fragile shipment label, and which one validates the CAN delivery zone?"
+    _check(_SOURCE, query, ())
+    altered = {p: t.replace("validate_zone", "validate_http_zone") for p, t in _SOURCE.items()}
+    _check(altered, query.replace("CAN", "HTTP"), _FILES)
+    _check(altered, query.replace("CAN", "HTTPS"), ())

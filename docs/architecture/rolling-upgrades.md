@@ -24063,7 +24063,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_ask_holds_out_external_turns.py` check N's side; the mixed-version
      gate does not check this rule.
 
-975. **A stored procedure graph of more nodes or edges than a procedure write and the
+975. **A search's memory leg names the namespaces the vector search of its question
+     ended before** (no migration; no field added). On `search.query` and
+     `memory.search`, N answers the memory coverage leg `partial` with reason
+     `tier_stop` when the vector search of the question ended at a tier of a scoped
+     token's order, names the readable namespaces it ended before in the leg's
+     `namespaces`, and answers `complete: false`; MCP `loom_search` prints the names on
+     a line of their own. N-1 answers the same request with the leg `searched`, so
+     during a rollout one search reads either way by the replica that serves it, with
+     the same hits. `reason` is a string on the wire. No dashboard or chat app build
+     gives the leg a line of its own, with or without words for `tier_stop`: each lists
+     the legs that served no read, and a `partial` leg served its read. The reason's
+     words are in the answer's `summary`, which N words, so a view that shows that
+     sentence reads them whatever its build. N counts each such answer in
+     `loom.search.coverage_incomplete` under `reason` `leg_partial`, so that series
+     rises as replicas run N. A paged `memory.search` of N parks the names with its
+     page under `tier_stopped`, a key N-1 ignores: N-1 serves that page without them,
+     as N serves a page N-1 parked, which holds no such key. Nothing else is stored, so
+     a rollback needs no step. `tests/unit/test_memory_leg_tier_stop.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+976. **A stored procedure graph of more nodes or edges than a procedure write and the
      folds over it leave is read by its default and refused by a write** (no migration;
      no field added). N reads a procedure row's `graph` of more than 256 nodes or more
      than 66,560 edges as rule 939's graph its model refuses: `procedure.match` serves

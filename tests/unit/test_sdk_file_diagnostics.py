@@ -72,6 +72,16 @@ _REPORT = "Parcels parse with 7 lines but fail with 8. "
 _TRACE = "Follow the size limit check to the error formatter."
 _QUERY = _REPORT + _TRACE
 _REVERSE = "Trace the diagnostic formatter back to the guard."
+_PUBLIC = """use crate::intake::Issue;
+use std::str::FromStr;
+impl Parcel {
+    pub fn decode(raw: &str) -> Result<Self, Issue> {
+        Self::from_str(raw)
+    }
+}
+"""
+_DECODE = {**_TEXT, _LIB: _TEXT[_LIB] + _PUBLIC}
+_NAMED = "Parcel::decode accepts 7 semicolon-delimited lines but rejects the 8th. "
 
 
 @pytest.mark.parametrize(
@@ -94,24 +104,135 @@ _REVERSE = "Trace the diagnostic formatter back to the guard."
     ],
 )
 def test_a_parse_boundary_selects_the_two_roles_in_request_order(query, reverse):
-    catalog = _catalog(_TEXT)
-    eager = catalog.with_sources(_TEXT, expected_commit=_HEAD)
+    _assert_paths(_TEXT, query, reverse)
+
+
+def _assert_paths(texts, query, reverse):
+    catalog = _catalog(texts)
+    eager = catalog.with_sources(texts, expected_commit=_HEAD)
     reads = []
 
     def load(commit, paths):
         reads.append((commit, paths))
-        return _TEXT
+        return texts
 
     lazy = catalog.defer_sources(load, expected_commit=_HEAD)
     assert eager and lazy
     assert not catalog.shortlist(query, expected_commit=_HEAD)
     assert not lazy.shortlist(query, expected_commit="b" * 40)
     assert not reads
-    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(_TEXT)
+    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(texts)
     pair = (_WRITE, _READ) if reverse else (_READ, _WRITE)
     for local in (eager, lazy, lazy):
         assert local.shortlist(query, expected_commit=_HEAD) == pair
-    assert reads == [(_HEAD, tuple(_TEXT))]
+    assert reads == [(_HEAD, tuple(texts))]
+    assert all(isinstance(key, bytes) for key in eager._diagnostics)
+
+
+@pytest.mark.parametrize(
+    ("report", "action", "reverse"),
+    [
+        (_NAMED, "Locate the function that checks the cap and the error formatter.", False),
+        (
+            "The parser accepts 7 lines but fails when we append an 8th line. ",
+            "Could you point us to both the diagnostic formatter and the code that enforces the bound?",
+            True,
+        ),
+        (
+            "crate::Parcel::decode fails on the 8th line but works with 7. ",
+            _TRACE,
+            False,
+        ),
+        ("Parcel::decode accepts 7 lines. It fails with 8.", _REVERSE, True),
+    ],
+)
+def test_an_entry_point_and_separator_constrain_the_verified_parser(report, action, reverse):
+    _assert_paths(_DECODE, report.rstrip() + " " + action, reverse)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Parcel::decode", "archive::Parcel::decode"),
+        ("Parcel::decode", "Package::decode"),
+        ("Parcel::decode", "Parcel::Decode"),
+        ("Parcel::decode", "Parcel::unpack"),
+        ("semicolon", "unknown"),
+        ("8th", "8rd"),
+        ("8th", "9th"),
+        ("rejects the 8th", "fails when I add 8 lines"),
+        ("rejects the 8th", "rejects the 8th byte"),
+        ("rejects the 8th", "rejects the 8th comma-separated line"),
+        ("rejects", "Order::decode rejects"),
+        ("Follow", "Do not follow"),
+        ("formatter.", "formatter and locate the caller."),
+        ("formatter.", "formatter. Where is the decoder?"),
+    ],
+)
+def test_incompatible_reports_do_not_open_source(old, new):
+    query = (_NAMED + _TRACE).replace(old, new)
+    catalog = _catalog(_DECODE)
+    assert not catalog.source_paths_for(query, expected_commit=_HEAD)
+    eager = catalog.with_sources(_DECODE, expected_commit=_HEAD)
+    assert eager and not eager.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("pub fn decode", "fn decode"),
+        ("pub fn decode", "pub(crate) fn decode"),
+        ("pub fn decode", "#[cfg(test)] pub fn decode"),
+        ("Self::from_str(raw)", "Self::from_str(other)"),
+        ("Self::from_str(raw)", "Other::from_str(raw)"),
+        ("Self::from_str(raw)", "Self::from_str(raw.trim())"),
+        ("Self::from_str(raw)", "return Err(denied()); Self::from_str(raw)"),
+        ("use crate::intake", "use crate::other"),
+        ("use std::str", "use other::str"),
+        ("pub struct Parcel", "struct Parcel"),
+    ],
+)
+def test_the_public_entry_must_forward_its_own_input_to_the_checked_trait(old, new):
+    texts = {**_DECODE, _LIB: _DECODE[_LIB].replace(old, new)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_NAMED + _TRACE, expected_commit=_HEAD)
+    assert local.shortlist(_QUERY, expected_commit=_HEAD) == (_READ, _WRITE)
+
+
+def test_the_named_method_requires_a_current_unique_declaration():
+    shadowed = {**_DECODE, _LIB: _DECODE[_LIB] + "impl Parcel { fn from_str() {} }"}
+    for catalog in (
+        _catalog(_DECODE, stale="decode"),
+        _catalog(_DECODE, compiler="decode"),
+    ):
+        local = catalog.with_sources(_DECODE, expected_commit=_HEAD)
+        assert local and not local.shortlist(_NAMED + _TRACE, expected_commit=_HEAD)
+    local = _catalog(shadowed).with_sources(shadowed, expected_commit=_HEAD)
+    assert local and not local.shortlist(_NAMED + _TRACE, expected_commit=_HEAD)
+
+
+def test_a_second_receiver_with_the_same_method_makes_the_short_name_ambiguous():
+    texts = {
+        **_DECODE,
+        _LIB: _DECODE[_LIB] + "mod archive;",
+        "src/archive.rs": "pub struct Parcel; impl Parcel { pub fn decode() {} }",
+    }
+    catalog = _catalog(texts)
+    query = _NAMED + _TRACE
+    assert not catalog.source_paths_for(query, expected_commit=_HEAD)
+    local = catalog.with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("cap", "next_item"), [(10, "11th"), (11, "12th"), (20, "21st"), (21, "22nd"), (22, "23rd")]
+)
+def test_an_ordinal_counts_the_next_item_only_at_the_checked_boundary(cap, next_item):
+    texts = {**_DECODE, _READ: _DECODE[_READ].replace("usize = 7", f"usize = {cap}")}
+    query = _NAMED.replace("7", str(cap)).replace("8th", next_item) + _TRACE
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and local.shortlist(query, expected_commit=_HEAD) == (_READ, _WRITE)
+    assert not local.shortlist(_NAMED + _TRACE, expected_commit=_HEAD)
 
 
 @pytest.mark.parametrize(
@@ -375,6 +496,27 @@ def _take_reader(body: str) -> str:
     )
     source += f"fn take(input: &str) -> Result<(String, &str), Issue> {{ {body} }}\n"
     return source
+
+
+@pytest.mark.parametrize(
+    ("source", "separator"),
+    [
+        (_TEXT[_READ], "semicolon"),
+        (_find_reader(), "pipe"),
+        (
+            _take_reader("""let (item, tail) = input.split_once(':').unwrap_or((input, ""));
+    Ok((item.to_owned(), tail))"""),
+            "colon",
+        ),
+        (_direct("let lines = input.split(' ').map(str::to_owned).collect();")[_READ], "space"),
+    ],
+)
+def test_the_delimiter_must_match_the_input_consumed_by_the_parser(source, separator):
+    texts = {**_DECODE, _READ: source}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    query = _NAMED.replace("semicolon", separator) + _TRACE
+    assert local and local.shortlist(query, expected_commit=_HEAD) == (_READ, _WRITE)
+    assert not local.shortlist(query.replace(separator, "comma"), expected_commit=_HEAD)
 
 
 @pytest.mark.parametrize("typed", [False, True])

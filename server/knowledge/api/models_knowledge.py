@@ -860,11 +860,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # also run as whole-identifier passes over the documents in hybrid mode, and their
     # hits rank first; off: no such passes. Default off.
     literal: LiteralPass = Field(default="off", json_schema_extra=MCP_HIDDEN)
-    # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
-    # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
-    # in the corpus (paths, boilerplate) where the lexical leg cannot
-    # discriminate.
-    lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode), a factor on the
+    # leg's fusion weight: 1.0 weighs it as the vector leg under the default settings;
+    # lower it for queries whose tokens are ubiquitous (paths, boilerplate).
+    lexical_weight: float = Field(default=0.5, ge=0.0, le=1.0)
     # Needle reads: also return, per hit, the two-sentence
     # window of the chunk nearest the query as `span`, so a caller after one
     # fact reads a sentence instead of the whole chunk. One extra

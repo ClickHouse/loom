@@ -41,7 +41,7 @@ from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_intervals import interval_request, interval_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
-from loom.file_lookups import lookup_request, lookup_sites
+from loom.file_lookups import Lookup, lookup_request, lookup_sites
 from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_operations import Operation, can_pair_operations, operation_paths, operation_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
@@ -1184,7 +1184,7 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
-    _lookups: Mapping[Link, bool] = field(repr=False)
+    _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
@@ -1593,9 +1593,8 @@ class SourceCatalog:
         if self._hooks and (owner := hook_request(self.catalog, query)):
             return _locations(query, self._hooks.get(owner, ()))
         if self._lookups and (access := lookup_request(self.catalog, query)):
-            edge, dotted = access
-            if edge in self._lookups and (not dotted or self._lookups[edge]):
-                return _locations(query, (edge.target.path,))
+            if path := self._lookups.get(access):
+                return _locations(query, (path,))
         if order := _ordering(query, self.catalog):
             site, operands = order
             if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):

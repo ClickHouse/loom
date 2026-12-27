@@ -302,14 +302,22 @@ Memory search then reads in tiers. For a scoped token the other namespaces follo
 order, and the vector search of the question stops at the first namespace, the addressed
 one included, whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40):
 it does not read a namespace later in the order, so a better match there is returned only
-by a leg that reads every namespace (the search of a part of the question or of a phrase
-that widens it, and the session summaries). For anyone else the addressed namespace and
-the private ones are read first, and the public ones only when that first pass comes up
-short. The memory section of a `search.query` request that names its namespaces reads them
-as a scoped token's, whoever asks: in the request's order, the addressed one only where
-the request lists it, the vector search of the question up to the first whose best match
-reaches that similarity
+by a leg that reads every namespace (the session summaries, for one). For anyone else
+that vector search reads the addressed namespace and the private ones first, and the
+public ones only when that first pass comes up short. A `search.query` request that
+names its namespaces is no tiered read: its memory section reads every name the caller
+may read, up to the cap
 ([named namespaces](../features/unified-search.md#named-namespaces)).
+
+When a scoped token's vector search of the question stops at a tier, the memory coverage
+leg of `memory.search` and of `search.query` says so: it is `partial` with reason
+`tier_stop`, and its `namespaces` names the readable namespaces that vector search ended
+before ([read envelope](../reference/read-envelope.md#legs)). Those stay in
+`namespaces_searched`, which lists the scope, and a read of every namespace in scope may
+still return a match from one of them. When the cap also left namespaces out, the leg
+keeps the cap's reason and names both groups, the cap's first. Each page of a paged
+`memory.search` names them again. A search that read the private namespaces first and
+ended that vector search before the public ones reports no tier stop.
 
 Some namespaces a caller can read are not its own and are never swept: those reached
 through a `*` claim or an org or platform role, public namespaces it has not joined, and

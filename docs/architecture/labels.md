@@ -3324,7 +3324,9 @@ write's widening record is (`widening_after_write`). Labelled outputs → Disclo
 declassify-role holders, reading each row's items through the copy: each item by id and
 title only to a viewer every item's list admits while the set is whole, else the items'
 sources by name, each with a count, and under '' the items whose source cannot be named
-(erased, no longer served, or from a source no longer registered). A page stops before the
+(erased, no longer served, or from a source no longer registered). A page whose items'
+sources cannot be read lists a whole set's items untitled and counts every other row's
+under '', and says so in `degraded` (`disclosure_sources_unread`). A page stops before the
 row that would take its items past 4,096, the most one disclosure names, so it reads a
 bounded number of items' lists, documents and sources.
 
