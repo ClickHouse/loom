@@ -774,7 +774,7 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
         # ingestions, drafts, marks, links, derivation records, per-item labels' references
-        # and item reads, and the decision proposals that quote it.
+        # and item reads, the decision proposals that quote it and its mining state.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -790,6 +790,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.run_reads",
             "pg:loom.run_read_items",
             "loom.decision_proposals",
+            "loom.decision_mining",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
         # the head of a document whose removal is purged.
@@ -1118,6 +1119,16 @@ _PATHS: dict[str, PathRule] = {
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
             "is done, a worker's cursors and owed items, and an account link nothing "
             "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.decision_mining": PathRule(
+        "housekeeping",
+        frozenset({"loom.decision_mining"}),
+        "worker",
+        reason=(
+            "deletes the mining state of a document the decision mining worker reads as "
+            "removed or no longer finds: its address and revisions, never its text, which no "
+            "reader is served"
         ),
     ),
     "knowledge.catalog_index_purge": PathRule(
@@ -1879,11 +1890,12 @@ async def governed_write[T](
 
 async def record_widening(
     changes: Change | Sequence[Change], *, what: str, pg_conn: Any = None
-) -> None:
+) -> bool:
     """The records of a widening change once its write returned, or inside `pg_conn`'s
     transaction under a savepoint. One that fails leaves the change in place: it is logged
     under `what` and counted (`FAILED["widening_after_write"]`), since the record it misses
-    is a restore's audit event of a widening and the change is already made."""
+    is a restore's audit event of a widening and the change is already made. False then,
+    so a caller that answers the change may name the missing record."""
     try:
         if pg_conn is None:
             await record(changes)
@@ -1896,6 +1908,8 @@ async def record_widening(
     except (GovernanceOutboxUnavailable, ValueError) as e:
         FAILED["widening_after_write"] += 1
         log.error("governance widening record not written for %s: %s", what, type(e).__name__)
+        return False
+    return True
 
 
 # -- the guard -----------------------------------------------------------------------------

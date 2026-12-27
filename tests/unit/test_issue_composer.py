@@ -19,7 +19,6 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.kinds.issues import (
     EVENT_FIELDS,
-    EVENTS_MAX,
     IgnoreLists,
     IssueComment,
     IssueEvent,
@@ -28,7 +27,7 @@ from server.knowledge.domain.kinds.issues import (
     compose_issue,
     default_event_fields,
 )
-from server.settings import Settings
+from server.settings import settings
 
 OPENED = datetime(2025, 3, 4, 9, 30, tzinfo=UTC)
 HEAD = (
@@ -445,10 +444,15 @@ def test_a_change_keeps_its_values_byte_for_byte_up_to_its_cut():
     assert sum(t.turn_kind == "event" for t in ignored.turns) == 1
 
 
-def test_the_composers_default_event_bound_is_the_settings_default():
-    """A caller that passes no bound, one composing an issue without changes, reads the
-    composer's own: it must not drift from `knowledge_issue_events_max`."""
-    assert EVENTS_MAX == Settings.model_fields["knowledge_issue_events_max"].default
+def test_a_caller_that_passes_no_event_bound_gets_the_setting(monkeypatch):
+    """The bound a caller leaves out is `knowledge_issue_events_max` as it reads at the
+    call, an override included; a bound the caller passes wins."""
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 10)
+    events = tuple(_event(n, "assignee", f"p{n - 1}", f"p{n}") for n in range(1, 31))
+    composed = _compose(_record(events=events))
+    assert composed.events_folded == 20
+    assert sum(t.turn_kind == "event" for t in composed.turns) == 10
+    assert _compose(_record(events=events), events_max=25).events_folded == 5
 
 
 def test_the_dashboards_copy_of_the_fields_matches_the_server():

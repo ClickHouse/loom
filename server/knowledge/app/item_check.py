@@ -12,8 +12,9 @@ admits, though search and listing show it only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by whoever may fetch it. An
 audience-narrowed request gets a plain plan, which admits no item. The plan takes no
 collection limit: of the items it admits, those whose collection sets a limit the
-request's clamp refuses are answered apart (`label_scope.ItemsChecked.clamped`), so the
-reader's own rows that carry them are still read. The check is installed by
+request's clamp refuses are answered apart with the limit's name
+(`label_scope.ItemsChecked.clamped`), so the reader's own rows that carry them are still
+read and the answer counts them and names the limit. The check is installed by
 `server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item per
 request.
 
@@ -21,20 +22,30 @@ A write drawn from per-item reads asks which of its target's readers every item'
 admits (`check_for_readers`): the evidence that does not depend on the reader is read once
 and each reader's own identity is judged against it, so the statements do not grow with
 the readers checked.
+
+A disclosure reads more of each item (`collections_of`, `sources_of`, `disclosable`): the
+collection its mirror mirrors, whose declassify role it needs, its document's title and
+its source, and whether that source allows disclosure. Each is read once per request, and
+a page of rows asks for all its items in one call, so it reads their documents together
+and the controls of each distinct source once. A disclosure's preview and confirm read
+them as decision statements with sequential consistency (`decision`), as the check reads
+a mirror's collection; a row's facts and a list read them plainly, since the decision
+reads them again, and a plain read never answers a decision's.
 """
 
 from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
 from server.auth import authz, reader_identity
 from server.auth.reader_identity import ReaderIdentity
-from server.core import ch, pg
+from server.core import ch, per_item_scope, pg, request_work
 from server.core.background import bounded_gather
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -45,9 +56,11 @@ from server.knowledge.domain import group_cap
 from server.knowledge.domain.access_list import AccessList, allows, from_json
 from server.knowledge.domain.document_access import fresh, source_id
 from server.knowledge.domain.group_cap import SourceKey
+from server.knowledge.domain.source_controls import disclosure_of
 from server.knowledge.domain.sources import GroupEvidence, group_evidence_value
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as store
+from server.knowledge.store import source_controls as controls_store
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -63,10 +76,10 @@ REACH_CHECKS_AT_ONCE: Final = 16
 async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     """The items of `items` whose current list admits the current request, those of them
     whose collection, the namespace their mirror mirrors, sets a limit the request's
-    clamp refuses answered as `clamped` (`source_access.refused_collections`); None when
-    an answer could not be verified (a namespace's reach unverified, a plan unread or a
-    failed read), which admits none. A failed read of the limits raises, which admits
-    none too."""
+    clamp refuses answered as `clamped`, each with that limit's name
+    (`source_access.refused_collections`); None when an answer could not be verified (a
+    namespace's reach unverified, a plan unread or a failed read), which admits none. A
+    failed read of the limits raises, which admits none too."""
     by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
     for item in dict.fromkeys(items):
         by_mirror[item.mirror].append(item)
@@ -95,20 +108,54 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     refused = await source_access.refused_collections(
         org, sorted({owners[i.mirror] for i in admitted})
     )
-    clamped = frozenset(i for i in admitted if owners[i.mirror] in refused)
-    return ItemsChecked(frozenset(admitted) - clamped, clamped)
+    clamped = {i: limit for i in admitted if (limit := refused.get(owners[i.mirror]))}
+    return ItemsChecked(frozenset(admitted.difference(clamped)), clamped)
 
 
-async def collections_of(org: str, mirrors: Iterable[str]) -> dict[str, str]:
+async def collections_of(
+    org: str, mirrors: Iterable[str], *, decision: bool = True
+) -> dict[str, str]:
     """The namespace each live mirror of `mirrors` copies: the one an item of it is checked
-    against, and whose per-item limits bound a read of it. A mirror no live registration
-    names is left out."""
-    # Which namespace's reach an item is checked against decides access: a decision read.
+    against, whose per-item limits bound a read of it, and whose declassify role a
+    disclosure of it needs. A mirror no live registration names is left out. Each mirror
+    is read once per request: as a decision statement with sequential consistency, since
+    which namespace's reach an item is checked against decides access, or plainly without
+    `decision` (a row's facts and a list, which a disclosure's decision reads again)."""
+    wanted = set(mirrors)
+    memo: dict[tuple[str, str], str] = _memo("knowledge.collections_of", decision)
+    if missing := sorted(m for m in wanted if (org, m) not in memo):
+        with _reads(decision):
+            named = await mirrors_repo.owners_of([(org, m) for m in missing], live_only=True)
+        memo.update(((org, m), named.get((org, m), "")) for m in missing)
+    return {m: memo[(org, m)] for m in wanted if memo[(org, m)]}
+
+
+@contextmanager
+def _reads(decision: bool) -> Iterator[None]:
+    """The scope of a read whose answer a `decision` stands on: decision statements with
+    sequential consistency, plain reads otherwise."""
+    if not decision:
+        yield
+        return
     with ch.decision_reads(), ch.sequential_reads():
-        named = await mirrors_repo.owners_of(
-            [(org, m) for m in sorted(set(mirrors))], live_only=True
-        )
-    return {mirror: namespace for (_, mirror), namespace in named.items()}
+        yield
+
+
+def _memo(name: str, decision: bool) -> dict[Any, Any]:
+    """The request's memo `name` of reads of one kind: a decision's never holds a plain
+    read's answer."""
+    return request_work.memo(f"{name}.decision" if decision else name)
+
+
+async def refused_mirrors(org: str, mirrors: Collection[str]) -> dict[str, str]:
+    """Each of `mirrors` whose collection's limit the request's clamp refuses the caller,
+    with that limit's name (`source_access.refused_collections`). Reads no mirror's
+    collection under a scope no limit clamps. A failed read raises."""
+    if not per_item_scope.current().clamp or not mirrors:
+        return {}
+    owners = await collections_of(org, mirrors)
+    refused = await source_access.refused_collections(org, sorted(set(owners.values())))
+    return {m: refused[ns] for m, ns in owners.items() if ns in refused}
 
 
 # One item's list and the (mirror, source id) whose group evidence it reads.
@@ -334,3 +381,87 @@ def _admits_all(
         ):
             return False
     return True
+
+
+# --- What a disclosure reads of its items -------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ItemSource:
+    """What a disclosure reads of one item: its document's title, its source's name (''
+    when the collection its mirror mirrors no longer registers the source) and whether
+    that source allows disclosure."""
+
+    title: str
+    source: str
+    discloses: bool
+
+
+async def sources_of(
+    org: str, items: Sequence[ItemRef], *, decision: bool = False
+) -> dict[ItemRef, ItemSource]:
+    """What a disclosure reads of each item (`ItemSource`); an item whose mirror is no
+    longer live or whose document no longer serves it is left out. The documents are read
+    once per item and each source's controls once, per request, as decision statements
+    with `decision`. Raises what a read raises."""
+    memo: dict[tuple[str, ItemRef], ItemSource | None] = _memo("knowledge.item_sources", decision)
+    wanted = list(dict.fromkeys(items))
+    if missing := [i for i in wanted if (org, i) not in memo]:
+        owners = await collections_of(org, {i.mirror for i in missing}, decision=decision)
+        collections = {i: owners[i.mirror] for i in missing if i.mirror in owners}
+        with _reads(decision):
+            docs = await _documents(org, sorted({(i.mirror, i.source_uri) for i in collections}))
+        found: dict[ItemRef, tuple[str, str, str]] = {}
+        for item, collection in collections.items():
+            doc = docs.get((item.mirror, item.source_uri))
+            if doc is not None:
+                sid = source_id(doc["source_uri"], doc["tags"])
+                found[item] = (collection, str(doc.get("title") or ""), sid)
+        sources = await _sources(
+            org, {(c, sid) for c, _, sid in found.values() if sid}, decision=decision
+        )
+        for item in missing:
+            if (held := found.get(item)) is None:
+                memo[(org, item)] = None
+                continue
+            collection, title, sid = held
+            name, discloses = sources.get((collection, sid), ("", False))
+            memo[(org, item)] = ItemSource(title, name, discloses)
+    return {i: source for i in wanted if (source := memo[(org, i)]) is not None}
+
+
+async def disclosable(
+    org: str, items: Sequence[ItemRef], *, decision: bool = False
+) -> frozenset[ItemRef]:
+    """The items of `items` whose source allows disclosure (`sources_of`): a registered
+    source whose `disclosure` control is not `off`. An item, a document or a source that
+    cannot be read allows none."""
+    try:
+        found = await sources_of(org, items, decision=decision)
+    except Exception as e:  # noqa: BLE001 — an unread source allows no disclosure
+        log.warning("disclosure controls of %s unread: %s", log_value(org), error_summary(e))
+        return frozenset()
+    return frozenset(i for i, held in found.items() if held.discloses)
+
+
+async def _sources(
+    org: str, wanted: set[tuple[str, str]], *, decision: bool
+) -> dict[tuple[str, str], tuple[str, bool]]:
+    """Each (collection, source id)'s name and whether it allows disclosure, each read once
+    per request: a source the collection no longer registers is named '' and allows none."""
+    memo: dict[tuple[str, str, str], tuple[str, bool]] = _memo(
+        "knowledge.source_disclosure", decision
+    )
+    if missing := sorted(s for s in wanted if (org, *s) not in memo):
+        with _reads(decision):
+            registered = await store.active_sources(org, sorted({n for n, _ in missing}))
+            name_of = {
+                (str(r["namespace"]), str(r["source_id"])): str(r["name"]) for r in registered
+            }
+            keys = [(n, name_of[(n, sid)]) for n, sid in missing if (n, sid) in name_of]
+            rows = await controls_store.read_controls_across(org, keys)
+        for namespace, sid in missing:
+            name = name_of.get((namespace, sid), "")
+            option = disclosure_of(rows.get((namespace, name)), sid) if name else "off"
+            memo[(org, namespace, sid)] = (name, option != "off")
+    return {s: memo[(org, *s)] for s in wanted}

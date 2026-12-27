@@ -1312,6 +1312,25 @@ async def _erasable_pages(client: _SettingsRecorder) -> None:
     assert [page async for page in pages] == []
 
 
+async def _facet_mirror_lists(client: _SettingsRecorder) -> None:
+    """The access-list groups a search's facet counts admit a mirror's copies by, drained
+    off their stream: sent read-only, so ClickHouse stops the statement when the stream
+    is closed, with the timeout its caller gives, whole seconds as an int."""
+    groups = document_facets.mirror_groups(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}"],
+        {"org": "acme", "nss": ["acl-mirror"]},
+        mirrors=["acl-mirror"],
+        source_tags=["source-id:s1"],
+        coarse=["anyone"],
+        timeout_s=30.0,
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [group async for group in groups] == []
+    ((_, sent),) = client.sent
+    assert sent["use_query_condition_cache"] == 0 and sent["readonly"] == 2
+    assert sent["max_execution_time"] == 30 and type(sent["max_execution_time"]) is int
+
+
 async def _held_originals(client: _SettingsRecorder) -> None:
     """A document purge's hold read: the count of the namespace's active holds, sent and
     then answered as one hold, and the originals the stored versions of its held
@@ -1868,6 +1887,41 @@ async def _scim_addresses(client: _SettingsRecorder) -> None:
         patch.setattr(scim.pg, "enabled", lambda: False)
         await scim.addresses_held("acme", ["ada@example.com"])
     assert "arrayPushFront(addresses, email)" in client.sent[-1][0]
+
+
+async def _disclosure_rights(client: _SettingsRecorder) -> None:
+    """What a disclosure's preview and confirm read of an item, which decides whether the
+    caller may publish it: the item's live mirror, its document, its source's registration
+    and that source's disclosure option."""
+    record = client.query_all
+    sid = "1" * 8 + "-0000-4000-8000-" + "0" * 12
+    item = LabelItem("acl-" + "a" * 24, f"https://docs.example.com/a#{sid}")
+    answers: dict[str, dict[str, Any]] = {
+        "FROM loom.knowledge_mirrors": {"org": "acme", "mirror": item.mirror, "namespace": "docs"},
+        "FROM loom.documents": {
+            "org": "acme",
+            "namespace": item.mirror,
+            "source_uri": item.source_uri,
+            "tags": [f"source-id:{sid}"],
+            "title": "Notes",
+            "superseded_at": None,
+        },
+        "FROM loom.knowledge_sources": {"namespace": "docs", "name": "notes", "source_id": sid},
+    }
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return [row for marker, row in answers.items() if marker in sql] or rows
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        assert await item_check.disclosable("acme", [item], decision=True) == {item}
+    # The mirror, the document, the registration and the controls (the recorded head of the
+    # last names no table).
+    assert len(client.sent) == 4 and "source_name" in client.sent[-1][0]
 
 
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
@@ -2911,6 +2965,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         bound=10,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The upstream groups a reader's principals carry for a content shard's head check.
+    "reader's upstream groups": lambda c: identity_groups.groups_naming(
+        "acme",
+        ["ana@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
     "withheld sources": _withheld_sources,
     # The tags that say whether an address a read holds is a withheld source's document.
@@ -3725,15 +3785,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A search's facet counts admit a mirror's copies by the list each group carries, and
     # count them by the admission term that picks the copies of the admitted lists.
-    "facet counts' access-list groups": lambda c: document_facets.mirror_groups(
-        ["org = {org:String}", "namespace IN {nss:Array(String)}"],
-        {"org": "acme", "nss": ["acl-mirror"]},
-        mirrors=["acl-mirror"],
-        source_tags=["source-id:s1"],
-        coarse=["anyone"],
-        groups=2,
-        ch=c,  # type: ignore[arg-type]
-    ),
+    "facet counts' access-list groups": _facet_mirror_lists,
     "facet counts over admitted mirrored copies": lambda c: document_facets.counts(
         ["org = {org:String}", "namespace IN {nss:Array(String)}", document_facets.admission_sql()],
         {"org": "acme", "nss": ["docs", "acl-mirror"]},
@@ -3798,6 +3850,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
+    # Whether a disclosure's caller may publish an item: its collection, document and
+    # source's option, read again at the preview and the confirm.
+    "disclosure rights": _disclosure_rights,
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
     ),
@@ -3927,6 +3982,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 _STOOD_IN = {
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
+    "disclosure rights": pytest.mark.source_controls,
 }
 
 

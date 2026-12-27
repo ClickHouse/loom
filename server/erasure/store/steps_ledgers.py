@@ -47,9 +47,11 @@ from server.erasure.store.predicates import (
     ERASED_ANSWER,
     ERASED_SAVED_EMBEDDINGS,
     FEEDBACK_NS_EQ,
+    FEEDBACK_NS_IN,
     FEEDBACK_PERSON,
     KEPT_LINE,
     LABEL_ACTOR,
+    MINING_NS_EQ,
     MISS_ASKER,
     NS_EQ,
     NS_IN,
@@ -66,9 +68,15 @@ from server.erasure.store.predicates import (
     REPORT_REASON_BY,
     REPORT_TAKEN,
     REPORT_WRITER,
+    RUN_READ_NS_IN,
     RUN_READ_READER,
     SPEAKER_CREDIT_SQL,
+    SPEAKER_EXPOSURE_SQL,
+    SPEAKER_FEEDBACK_SQL,
+    SPEAKER_MISS_SQL,
     SPEAKER_RECEIPT_SQL,
+    SPEAKER_RUN_READ_SQL,
+    SPEAKER_TRACE_SQL,
     STEWARD_OR_ACTOR,
     STRATA_NS_EQ,
     STRATA_PERSON,
@@ -76,6 +84,7 @@ from server.erasure.store.predicates import (
     TASK_EVENT_PEOPLE,
     UID,
     label_actors,
+    principal_subject,
     session_pred,
 )
 from server.erasure.store.steps_memory import EVENT_TABLES, SPEAKER_EVENTS, SPEAKER_SPEND
@@ -667,6 +676,24 @@ async def delete_decision_strata_by_namespace(
         )
 
 
+DECISION_MINING_TABLE = "loom.decision_mining"
+
+
+async def delete_decision_mining_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The mining state of the namespace's sources and of every document stored in it: an
+    address, a revision and where its mining stands, never its text."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_MINING_TABLE,
+            org=org,
+            scope_where=MINING_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
 async def delete_decision_strata_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -825,6 +852,23 @@ _SPEAKER_VALUES = " UNION ALL ".join(
         # before it deletes these rows, so a rerun after a failed delete finds them here.
         "SELECT user_id AS v FROM loom.agent_spend_hourly WHERE org = {org:String}"
         f" AND namespace IN {{ns:Array(String)}} AND scope = 'u' AND {_PERSON_VALUE}",
+        # The other read records (`delete_speaker_reads`), which can outlive the ledger
+        # row of the same call: a run's read names them in `subjects`, an answer's record
+        # or label as its asker, labeler, principal or audience, a miss as its asker or
+        # end user, an exposure row as the token's subject or the end user, a search's
+        # trace row as its reader.
+        "SELECT arrayJoin(subjects) AS v FROM loom.run_reads WHERE org = {org:String}"
+        f" AND {RUN_READ_NS_IN} AND {_PERSON_VALUE}",
+        "SELECT arrayJoin([user_id, "
+        f"{principal_subject('labeler')}, {principal_subject('actor')}, audience]) AS v"
+        f" FROM loom.answer_feedback WHERE org = {{org:String}} AND {FEEDBACK_NS_IN}"
+        f" AND {_PERSON_VALUE}",
+        "SELECT arrayJoin([asker, user_id]) AS v FROM loom.search_misses"
+        f" WHERE org = {{org:String}} AND {NS_IN} AND {_PERSON_VALUE}",
+        "SELECT arrayJoin([actor, user_id]) AS v FROM loom.memory_exposures"
+        f" WHERE org = {{org:String}} AND {NS_IN} AND {_PERSON_VALUE}",
+        f"SELECT {principal_subject('actor')} AS v FROM loom.search_trace_log"
+        f" WHERE org = {{org:String}} AND {NS_IN} AND {_PERSON_VALUE}",
     ]
 )
 
@@ -856,15 +900,16 @@ async def speaker_values(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The distinct unmapped ids and addresses the receipts, the citation credits, the
-    ledger rows and the spend rollup rows of `namespaces` name a person by that may be the
-    person's, whose address hashes are `emails` and chat member id hashes `slack_ids`
-    (`person_hash`): each receipt's `person`, `user_id`, `actor` and audience entries,
-    each credit's `user_id` and the subject of its `actor`, each ledger row's `user_id`,
-    `subject` and `audience`, and each spend rollup row's user. Hashed in the
-    statement, so a namespace's other users do not come back; a value with a character
-    outside printable ASCII does, which `speaker_match.receipt_spellings` folds. No
-    namespace or no hash: no statement. Read with sequential consistency: a value another
-    replica wrote is counted by the census, so it is also found here."""
+    ledger rows, the spend rollup rows and the other read records of `namespaces` name a
+    person by that may be the person's, whose address hashes are `emails` and chat member
+    id hashes `slack_ids` (`person_hash`): each receipt's `person`, `user_id`, `actor` and
+    audience entries, each credit's `user_id` and the subject of its `actor`, each ledger
+    row's `user_id`, `subject` and `audience`, each spend rollup row's user, and the
+    people of `_SPEAKER_VALUES`' read records. Hashed in the statement, so a namespace's
+    other users do not come back; a value with a character outside printable ASCII does,
+    which `speaker_match.receipt_spellings` folds. No namespace or no hash: no statement.
+    Read with sequential consistency: a value another replica wrote is counted by the
+    census, so it is also found here."""
     if not namespaces or not (emails or slack_ids):
         return []
     params = {
@@ -883,13 +928,12 @@ async def speaker_values(
 # A person erasure's receipts and credits in `ns`, under `sp`.
 _SPEAKER_RECEIPTS = f"{NS_IN} AND {SPEAKER_RECEIPT_SQL}"
 _SPEAKER_CREDITS = f"{NS_IN} AND {SPEAKER_CREDIT_SQL}"
-# The tables a person erasure deletes rows of, each with the rows it takes, which its
-# census counts under the table's own name.
+# The receipt tables and the credits (`delete_speaker_receipts`), each with the rows it
+# takes, which the census counts under the table's own name, as the other read records.
 _SPEAKER_DELETES = {
     **dict.fromkeys(RECEIPT_TABLES, _SPEAKER_RECEIPTS),
     CREDITS_TABLE: _SPEAKER_CREDITS,
 }
-SPEAKER_TABLES = tuple(_SPEAKER_DELETES)
 
 
 async def delete_speaker_receipts(
@@ -911,13 +955,59 @@ async def delete_speaker_receipts(
     )
 
 
+_MISSES_TABLE = "loom.search_misses"
+# A search's trace row, which names its reader, the token's subject, as `kind:subject`.
+_TRACE_TABLE = "loom.search_trace_log"
+# A person erasure's other read records in `ns`, under `sp`: a run's reads (an item's
+# under its mirror) and its rows that name no namespace read, by the namespace their
+# request named as its own (`RUN_READ_NS_IN`), an answer's record and labels, of an answer
+# asked in `ns` or reading it as a namespace erasure takes them, the misses, the exposure
+# rows and the searches' trace rows (written under `search_trace_log_enabled`). Each
+# table but the trace log has a user step that takes a Loom user's rows of it.
+SPEAKER_READS: dict[str, str] = {
+    RUN_READS_TABLE: f"{RUN_READ_NS_IN} AND {SPEAKER_RUN_READ_SQL}",
+    ANSWER_FEEDBACK_TABLE: f"{FEEDBACK_NS_IN} AND {SPEAKER_FEEDBACK_SQL}",
+    _MISSES_TABLE: f"{NS_IN} AND {SPEAKER_MISS_SQL}",
+    "loom.memory_exposures": f"{NS_IN} AND {SPEAKER_EXPOSURE_SQL}",
+    _TRACE_TABLE: f"{NS_IN} AND {SPEAKER_TRACE_SQL}",
+}
+
+
+async def delete_speaker_reads(
+    org: str,
+    namespaces: Sequence[str],
+    spellings: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """The rows of each `SPEAKER_READS` table under `spellings` (lower-cased) in
+    `namespaces`, one delete a table, lightweight where its other erasures are
+    (`LIGHTWEIGHT_PURGE_TABLES`); first the gap builds of the namespaces the person's
+    misses are in (`_delete_gaps_of_misses`). A run's readers and an answer's people are
+    read through no sort key, so the deletes take the DDL class's deadline. No spelling or
+    no namespace: no statement."""
+    if not spellings or not namespaces:
+        return 0
+    # Sorted: a mutation's tag hashes the values bound, so a rerun finds its own.
+    params: dict[str, Any] = {"ns": sorted(set(namespaces)), "sp": sorted(set(spellings))}
+    with sequential_reads(), statement_timeout(class_timeout_s("ddl")):
+        n = await _delete_gaps_of_misses(org, SPEAKER_READS[_MISSES_TABLE], params, ch)
+        for table, where in SPEAKER_READS.items():
+            n += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
+    return n
+
+
+# The tables a person erasure's census keys as `events:<table>`: the ledger streams and the
+# spend rollup have no census row of their own. Every other table it counts keys as itself.
+SPEAKER_EVENT_TABLES = frozenset({*EVENT_TABLES, "loom.agent_spend_hourly"})
 # What a person erasure's census counts of them: the rows stamped up to the second the
 # erasure was recorded in, as for `RECEIPT_READER_UP_TO`. A person still being served (a
 # trusted caller answering them, a bot naming them as its end user) adds rows after the
 # step deletes and scrubs, and those are not the erasure's to delete. A rollup row is
 # bounded by its watermark, the ingest time the fold that wrote it reached: a row whose
 # watermark is at or before the bound sums no later call. That second counts; a ledger
-# row's `ts` and the watermark hold milliseconds, so each is cut to its second.
+# row's `ts`, the watermark, a run read's first read and an answer row's stamp hold
+# milliseconds, so each is cut to its second.
 _SPEAKER_CENSUS = {
     **{
         table: f"org = {{org:String}} AND {where} AND ts <= {{recorded_at:DateTime}}"
@@ -929,6 +1019,16 @@ _SPEAKER_CENSUS = {
     "loom.agent_spend_hourly": (
         f"{SPEAKER_SPEND} AND toDateTime(ingested_hwm) <= {{recorded_at:DateTime}}"
     ),
+    **{
+        table: f"org = {{org:String}} AND {where} AND {stamp} <= {{recorded_at:DateTime}}"
+        for table, where, stamp in (
+            (RUN_READS_TABLE, SPEAKER_READS[RUN_READS_TABLE], "toDateTime(first_read_at)"),
+            (ANSWER_FEEDBACK_TABLE, SPEAKER_READS[ANSWER_FEEDBACK_TABLE], "toDateTime(ts)"),
+            (_MISSES_TABLE, SPEAKER_READS[_MISSES_TABLE], "ts"),
+            ("loom.memory_exposures", SPEAKER_READS["loom.memory_exposures"], "ts"),
+            (_TRACE_TABLE, SPEAKER_READS[_TRACE_TABLE], "ts"),
+        )
+    },
 }
 
 
@@ -939,11 +1039,11 @@ async def count_speaker_rows(
     *,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """The rows `delete_speaker_receipts` and `steps_memory.scrub_speaker_events` take that
-    are still there, per table, up to the second the erasure was recorded in
-    (`recorded_at()`, which the caller binds): a person erasure's census of its receipts,
-    its credits, its ledger rows and its spend rollup rows. Sequential, as every other
-    census count."""
+    """The rows `delete_speaker_receipts`, `steps_memory.scrub_speaker_events` and
+    `delete_speaker_reads` take that are still there, per table, up to the second the
+    erasure was recorded in (`recorded_at()`, which the caller binds): a person erasure's
+    census of its receipts, its credits, its ledger rows, its spend rollup rows and its
+    other read records. Sequential, as every other census count."""
     if not spellings or not namespaces:
         return {}
     out: dict[str, int] = {}
@@ -953,7 +1053,10 @@ async def count_speaker_rows(
         "sp": list(spellings),
         "recorded_at": erasure_mutations.recorded_at(),
     }
-    with sequential_reads():
+    # The answer records are read by the namespaces they read too, which no sort key
+    # orders, and a run's rows by their skip indexes alone: the DDL class's deadline, as
+    # the step's deletes take.
+    with sequential_reads(), count_deadline("speaker"):
         for table, where in _SPEAKER_CENSUS.items():
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table} WHERE {where}", params=params
@@ -1088,15 +1191,22 @@ async def delete_search_misses_by_namespace(
 async def delete_knowledge_gaps_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """The gap builds of every namespace the user has misses in: a gap keeps counts,
-    never who asked, so the user's are not told apart from the others there. Runs inside
-    `search_misses.delete`, before it removes the misses this reads; the next pass
+    """The gap builds of every namespace the user has misses in. Runs inside
+    `search_misses.delete`, before it removes the misses this reads."""
+    return await _delete_gaps_of_misses(org, MISS_ASKER, {"spellings": list(spellings)}, ch)
+
+
+async def _delete_gaps_of_misses(
+    org: str, where: str, params: dict[str, Any], ch: _CHClient | None
+) -> int:
+    """The gap builds of every namespace a miss matching `where` (bound by `params`) is
+    in, before the misses go: a user's (`delete_knowledge_gaps_by_user`) or a person's
+    (`delete_speaker_reads`). A gap keeps the misses' questions and counts, never who
+    asked, so an erased asker's are not told apart from the others there; the next pass
     rebuilds the namespaces without them."""
-    client = ch or _default_client()
-    rows = await client.query_all(
-        f"SELECT DISTINCT namespace FROM loom.search_misses "
-        f"WHERE org = {{org:String}} AND {MISS_ASKER}",
-        params={"org": org, "spellings": list(spellings)},
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace FROM {_MISSES_TABLE} WHERE org = {{org:String}} AND {where}",
+        params={"org": org, **params},
     )
     # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
     namespaces = sorted({str(r["namespace"]) for r in rows})

@@ -982,6 +982,20 @@ _WORKERS: tuple[_Worker, ...] = (
         # source's lease; the leader alone otherwise (`leader.runs_shards`)
         sharded=True,
     ),
+    # Mines decisions from the documents of every source that mines: one scan of each
+    # org's mining homes a pass, then each source's ripe documents newest said first,
+    # under the source's own lease. A document's model reads get as long as the sync pass
+    # gave them. Every workers pod runs it under the Postgres authority, the sources'
+    # leases splitting the work; the leader alone otherwise.
+    _Worker(
+        "decision_mining",
+        "server.knowledge.workers.decision_mining",
+        "knowledge_source_sync_enabled",
+        120,
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+        sharded=True,
+        needs_llm=True,
+    ),
     # Gives the transcripts an older build wrote their turn maps: Zoom by one re-fetch while
     # the store has them, Drive Meet exports from their stored text. Writes turn maps only.
     _Worker(
@@ -1835,6 +1849,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
     "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    "decision_mining": _picks("server.knowledge.app.decision_mining.run_pass"),
     # Its other legs delete by age or at the writer's request; the catalogue and advice
     # legs write.
     "knowledge_source_governance": _picks(
@@ -1960,6 +1975,10 @@ NOT_PICKS: dict[str, str] = {
     "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.erasure.store.key_retirement._SKIP_HELD": (
+        "re-wraps the rows of an org its retirement claimed in the other tables of keys, "
+        "skipping a row a delete holds"
+    ),
     "server.erasure.store.key_retirement._heap_page": (
         "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"
     ),
@@ -2074,6 +2093,8 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.erasure.store.key_retirement.heap_page": _KEY_RETIRE,
     "server.erasure.store.key_retirement.key_page": _KEY_RETIRE,
     "server.erasure.store.key_retirement.rewrap_held": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.table_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.rewrap_held_rows": _KEY_RETIRE,
     "server.erasure.store.key_retirement.finish": _KEY_RETIRE,
     # Called by `key_tables.rewrite`, its own module, after the rewrite's dedicated session.
     "server.erasure.store.key_tables._record": (),

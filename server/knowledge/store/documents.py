@@ -50,7 +50,7 @@ from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
-from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
 from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY
 from server.knowledge.domain.sources import SOURCE_TAG_PREFIX, json_object
 from server.knowledge.store import document_parses, document_removals
@@ -3258,13 +3258,102 @@ async def reconcile_rows(
 
 
 async def written_since(
-    org: str, version: int, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    version: int,
+    *,
+    limit: int,
+    namespaces: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int]]:
     """(namespace, source_uri, version) of the org's rows written past `version`, oldest
-    first, at most `limit`: candidate keys (no FINAL)."""
+    first, at most `limit`: candidate keys (no FINAL). With `namespaces`, only theirs: the
+    read covers those namespaces' ranges of the sort key alone."""
+    within = "" if namespaces is None else " AND namespace IN {nss:Array(String)}"
     rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, source_uri, version FROM loom.documents"
-        " WHERE org = {org:String} AND version > {v:UInt64} ORDER BY version LIMIT {lim:UInt32}",
-        {"org": org, "v": int(version), "lim": int(limit)},
+        f"SELECT namespace, source_uri, version FROM loom.documents WHERE org = {{org:String}}"
+        f"{within} AND version > {{v:UInt64}} ORDER BY version LIMIT {{lim:UInt32}}",
+        {"org": org, "v": int(version), "lim": int(limit), "nss": sorted(set(namespaces or ()))},
     )
     return [(str(r["namespace"]), str(r["source_uri"]), int(r["version"])) for r in rows]
+
+
+class MiningHead(TypedDict):
+    """What decision mining reads of a document's newest row (`mining_heads`)."""
+
+    source_uri: str
+    version: int
+    revision: int  # the row's revision, which its turn map is keyed by
+    tags: list[str]
+    actor: str
+    author_kind: str
+    ingested_at: datetime
+    gone: bool  # the newest row is a tombstone
+    # Whether its chunks are live; False when the read did not ask.
+    searchable: bool
+    # From its metadata, '' when absent.
+    source_revision: str
+    text_sha256: str
+    source_item_type: str
+    ingested_format: str
+    source_kind: str
+    source_created_at: str
+    source_modified_at: str
+
+
+_MINING_META = ", ".join(
+    f"JSONExtractString(metadata, '{key}') AS {key}"
+    for key in (
+        "source_revision",
+        "text_sha256",
+        "source_item_type",
+        "ingested_format",
+        "source_kind",
+        "source_created_at",
+        "source_modified_at",
+    )
+)
+
+
+async def mining_heads(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    searchable: bool = False,
+    ch: _CHClient | None = None,
+) -> list[MiningHead]:
+    """The newest row of each of `uris` in `namespace` that has one, tombstones included,
+    with what decision mining reads of it; with `searchable`, whether its chunks are live
+    (`has_live_chunks_sql`). Keyed reads of a form field's worth of addresses each."""
+    live = (
+        has_live_chunks_sql(
+            "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+            live_chunk_sql(namespace="ns"),
+        )
+        if searchable
+        else "0"
+    )
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT source_uri, version, revision, tags, actor, "
+        "toString(author_kind) AS author_kind, "
+        f"ingested_at, superseded_at IS NOT NULL AS gone, {live} AS searchable, "
+        f"{_MINING_META} FROM loom.documents FINAL WHERE org = {{org:String}} "
+        "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+        {"org": org, "ns": namespace, "uris": sorted(set(uris))},
+        "uris",
+    )
+    return [
+        cast(
+            MiningHead,
+            {
+                **r,
+                "version": int(r["version"]),
+                "revision": int(r["revision"]),
+                "tags": [str(t) for t in r["tags"]],
+                "gone": bool(r["gone"]),
+                "searchable": bool(r["searchable"]),
+            },
+        )
+        for r in rows
+    ]

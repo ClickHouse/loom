@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- composes an email thread a source worker, a mapped or table reader or a push sends as
+-- one structured record (EMAIL_THREAD_SHAPE_MIGRATION in
+-- server/knowledge/domain/email_thread.py), checks its mailbox against the source's
+-- personal-mailbox guard and writes it as one document per part, each later part linked
+-- to the one before it by the seed relation `continues`. An older build would store the
+-- record's JSON as the copy's text, so knowledge.source.worker.put and put_batch take such
+-- a record, and a claim lists `email_thread_put` among its server_features, only once
+-- every live process runs this version (machines.fleet_at).

@@ -416,6 +416,9 @@ def _score_row(key: str, status: str) -> dict[str, Any]:
         "agent": "a",
         "user_id": "-",
         "session_id": "-",
+        "namespace": "n",
+        "label_set_id": 0,
+        "reach_removed": [],
         "value": json.dumps({"t": 1}),
         "value_truncated": 0,
     }

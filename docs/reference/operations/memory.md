@@ -2315,6 +2315,8 @@ WHAT: Save a standing fact and protect it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `disclosure` | `Disclosure \| None` | `None` | Publish the row to its target's readers past its items' lists: a person's dashboard decision, previewed with dry_run first; memory.set and memory.update_by_id only. |
+| `preview_sha256` | `str \| None` | `None` | The disclosure dry run's preview_sha256, to confirm it; memory.set and memory.update_by_id only. |
 | `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
@@ -2362,6 +2364,7 @@ WHAT: Save a standing fact and protect it.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `disclosure_preview` | `DisclosurePreview \| None` | Set on a disclosure's dry run: what it would publish. |
 | `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
 | `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
@@ -2943,7 +2946,7 @@ Search the namespace's memories.
 | `taken_up_results` | `list[_MemorySearchHit]` | `namespace_scope: taken_up` only: up to three hits of the namespaces the caller took up, highest similarity first, each with its `namespace` and `author`. |
 | `private_results` | `list[_MemorySearchHit]` | Up to three of the caller's own private notes about the namespace, highest similarity first, each with `private: true`, its `namespace` (the caller's own) and `author`. |
 | `searched` | `str` | When no list above holds a hit, one sentence that says where the search looked: the namespaces, the caller's private notes if they can have any, and what it did not search in time. |
-| `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread, and one sentence. |
+| `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread or the vector search of the question ended before at a tier, and one sentence. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: &lt;step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`, holding, when the block fences copied text, the sentence that says what its data markers mean before the abstention rule that ends them; empty… |
@@ -3135,6 +3138,8 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `disclosure` | `Disclosure \| None` | `None` | Publish the row to its target's readers past its items' lists: a person's dashboard decision, previewed with dry_run first; memory.set and memory.update_by_id only. |
+| `preview_sha256` | `str \| None` | `None` | The disclosure dry run's preview_sha256, to confirm it; memory.set and memory.update_by_id only. |
 | `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
@@ -3184,11 +3189,12 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 | MCP toolset | Tool | Options not listed |
 | --- | --- | --- |
-| `core`, `atomic`, `all`, `core+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `org`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
-| `coding`, `coding+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `labels`, `org`, `per_item_outcome`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
+| `core`, `atomic`, `all`, `core+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `disclosure`, `entity_types`, `evidence_class`, `include_per_item`, `org`, `preview_sha256`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
+| `coding`, `coding+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `disclosure`, `entity_types`, `evidence_class`, `include_per_item`, `labels`, `org`, `per_item_outcome`, `preview_sha256`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `disclosure_preview` | `DisclosurePreview \| None` | Set on a disclosure's dry run: what it would publish. |
 | `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
 | `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
@@ -3656,6 +3662,8 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `disclosure` | `Disclosure \| None` | `None` | Publish the row to its target's readers past its items' lists: a person's dashboard decision, previewed with dry_run first; memory.set and memory.update_by_id only. |
+| `preview_sha256` | `str \| None` | `None` | The disclosure dry run's preview_sha256, to confirm it; memory.set and memory.update_by_id only. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | The row's stable id (from `memory.set` or a read), org-wide. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | `None` | None = keep the current value (a tags/concepts-only rewrite). |
@@ -3669,19 +3677,22 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `entity_types` | `dict[str, str] \| None` | `None` | The types of the entities the new value names, as MemorySetInput.entity_types; None keeps the types of the entities the new value still names, `{}` clears them. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
 | `per_item_outcome` | `Literal['auto', 'labelled']` | `'auto'` | labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. |
+| `dry_run` | `bool` | `False` | Preview the disclosure sent beside it and store nothing; refused without disclosure. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `disclosure_preview` | `DisclosurePreview \| None` | Set on a disclosure's dry run: what it would publish. |
 | `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
 | `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `updated` | `bool` | False when memory_id has no live row in a namespace the caller can write that is not soft-deleted, or the caller can write more than one holding a live row of it (a restored namespace keeps the ids; use memory.update by key there). |
-| `new_version` | `int` | Nanosecond version of the written row; 0 when nothing was written. |
+| `new_version` | `int` | Nanosecond version of the written row; 0 when nothing was written, and for a disclosure, which answers no version. |
 | `content_sha256` | `str` | SHA-256 of the just-written value |
 | `conflict_verdict` | `str` | The semantic conflict verdict on the new value, as memory.set computes it — "" when the check did not run (flag off or a non-searchable type), else clear \| duplicate \| merge \| conflict \| refines. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
 | `idempotent_replay` | `str` | "committed" when a call resent with its idempotency key answers the revision an earlier send wrote, whose answer was lost: nothing is written again, and the conflict fields are not recomputed. "" otherwise. |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `dry_run` | `bool` | True when the call was a dry run, which stored nothing. |
 
 ## `memory.user_corrections.accept`
 

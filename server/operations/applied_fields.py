@@ -51,6 +51,14 @@ _PER_ITEM_FIELDS: dict[str, str] = {"per_item_outcome": ""}
 # Only `ignored_args` tells a server that did not apply them.
 _DECISION_FILTERS: dict[str, str] = dict.fromkeys(sorted(DECISION_FILTER_FIELDS), "")
 
+# A person's disclosure of a write or a row, from the dashboard. A server a release behind
+# refuses `preview_sha256`, and `dry_run` where the op has none, with 422 UNKNOWN_ARGUMENT
+# (`arg_check.DRY_RUN_KEYS`), and memory.set's dry run there names `disclosure` in
+# `ignored_args`: either way a preview sent with `dry_run` stores nothing. One sent without
+# it is a write there, under the label it would carry anyway. A dry run is proved by the
+# answer's echo.
+_DISCLOSURE_FIELDS: dict[str, str] = {"disclosure": "", "preview_sha256": ""}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers over the home namespace alone, names `namespaces`
     # and `live` in `ignored_args`, and answers neither `namespaces_read` nor `live`.
@@ -257,14 +265,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `profile_digest` and qualifies the assigned spec.
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     # As the add; a server whose card holds no examples answers `card` too, so
-    # `ignored_args` alone tells whether `examples` was applied. A server that sets the
-    # contract answers it in `contract`. A server a release behind keeps a recording
+    # `ignored_args` alone tells whether `examples` was applied, and whether `disclosure`
+    # was: a server a release behind names it there and changes nothing. A server that sets
+    # the contract answers it in `contract`. A server a release behind keeps a recording
     # source's config and names `config` in `ignored_args`. A server that stores a bot
     # mapping echoes it in `reads_as`, `{}` included. A server a release behind stores a
     # `reads_as` mapping sent with `dry_run`, unchecked, and names `dry_run` in
     # `ignored_args`, which alone tells. A server a release behind names `profile` and
     # `dry_run` and changes nothing.
     "knowledge.source.update": {
+        "disclosure": "",
         "repo": "",
         "config": "",
         "members_notified": "",
@@ -399,8 +409,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # documents without the link filters, and names `linked_to` and `not_linked`.
     # One a release behind serves hits without the facet filter and counts nothing;
     # `ignored_args` alone tells, since a current server's answer lacks `facet_counts`
-    # when it could not read them.
+    # when it could not read them. One a release behind serves its hits in their
+    # ranked order without `citation_prior`.
     "knowledge.search": {
+        "citation_prior": "",
         "collapse_documents": "",
         "contains_whole": "",
         "date": "",
@@ -528,7 +540,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # writes answers `label_checked`; one a release behind names the label fields in
     # `ignored_args` and stores the write unlabelled. It stores no entity type and names
     # `entity_types` there too, as memory.update and memory.update_by_id do. memory.pin
-    # takes memory.set's fields.
+    # takes memory.set's fields except a disclosure's.
     "memory.pin": {
         **_LABEL_FIELDS,
         **_PER_ITEM_FIELDS,
@@ -543,6 +555,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set": {
         **_LABEL_FIELDS,
         **_PER_ITEM_FIELDS,
+        **_DISCLOSURE_FIELDS,
         "entity_types": "",
         "only_for": "",
         "private": "",
@@ -551,7 +564,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.update": {"entity_types": ""},
     # A server a release behind revises a kept row as kept, shares nothing and names
     # `per_item_outcome` in `ignored_args`.
-    "memory.update_by_id": {"entity_types": "", **_PER_ITEM_FIELDS},
+    "memory.update_by_id": {
+        "entity_types": "",
+        **_PER_ITEM_FIELDS,
+        **_DISCLOSURE_FIELDS,
+        "dry_run": "dry_run",
+    },
     # A release behind drops the entries' label fields and entity types without naming
     # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
     # no `types_resolved`.

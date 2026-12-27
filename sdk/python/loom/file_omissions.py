@@ -435,13 +435,10 @@ def _value_type(value: str, callee: Node, mod: _Module, root: _Module) -> str:
     return pair[1] if out and _read_value(steps, out[0], arg[1], out[1]) else ""
 
 
-def _site(node: Node, mod: _Module, root: _Module) -> tuple[str, str, str] | None:
-    params = _signature(node)
-    if not params:
-        return None
-    source, owner = params
+def parsed_prefix(node: Node, source: str, owner: str) -> tuple[Node, str, str] | None:
+    """Verify the returned struct and remainder through a final optional component."""
     steps = _steps(node.child_by_field_name("body"))
-    if not (decl := _owner(owner, mod, root)) or not (result := _success(steps, owner)):
+    if not (result := _success(steps, owner)):
         return None
     literal, rest = result
     if steps and _code(steps[-1]) == f"let{rest}={rest}.trim_start_matches('');":
@@ -458,7 +455,17 @@ def _site(node: Node, mod: _Module, root: _Module) -> tuple[str, str, str] | Non
         or not _source(steps, source, rest, branch, literal)
     ):
         return None
-    value, helper = pair
+    return literal, *pair
+
+
+def _site(node: Node, mod: _Module, root: _Module) -> tuple[str, str, str] | None:
+    params = _signature(node)
+    if not params:
+        return None
+    source, owner = params
+    if not (decl := _owner(owner, mod, root)) or not (prefix := parsed_prefix(node, source, owner)):
+        return None
+    literal, value, helper = prefix
     if (
         helper in mod.imports
         or not (fn := mod.functions.get(helper))

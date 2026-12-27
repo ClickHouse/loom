@@ -12,7 +12,7 @@ behave exactly as memory.search.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core import tenant_slots
 from server.core.llm_free import refuse_synthesis
@@ -756,8 +756,10 @@ _ASK_SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "run_id", "preceden
 # fields, only a value off its default is hashed, so a release that adds a setting
 # keeps the stored precedents. The precedent settings only decide whether to reuse.
 _ASK_SHAPE_SETTINGS = ("memory_ask_", "memory_search_", "memory_rrf_")
-# The probation hold, which an ask reads once (`_handle_prepared_ask`) and hashes as read.
-_HOLD_SETTING = "memory_ask_exclude_unverified_external"
+# The probation hold, read by `_handle_prepared_ask` and passed on as `held_out`.
+_PROBATION_HOLD: Final = {
+    "memory_ask_exclude_unverified_external": "read once per ask, hashed as read"
+}
 
 
 # Names of the settings that bound how long a call waits or retries, not what it answers.
@@ -775,7 +777,7 @@ def _shape_settings(settings: Any, held_out: bool) -> dict[str, Any]:
         # a call cut short already changes the window the precedent is checked against.
         if name.endswith(_OPERATIONAL_SUFFIXES) or "_ttl" in name:
             continue
-        value = held_out if name == _HOLD_SETTING else getattr(settings, name)
+        value = held_out if name in _PROBATION_HOLD else getattr(settings, name)
         if value != field.get_default(call_default_factory=True):
             shape[name] = value
     return shape
@@ -857,6 +859,10 @@ async def ask_shape_sha256(
     # read, and a stored answer names no turn it read.
     if held_out:
         shape["held_turns"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
+    # stores the answer of an ask that read a raw turn may have written one from a turn
+    # this ask's caller does not read, and a stored answer names no caller's reach.
+    shape["read_no_turn"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

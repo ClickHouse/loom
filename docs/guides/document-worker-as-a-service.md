@@ -300,7 +300,7 @@ the claim with.
 
 A listing that comes back short, as after a filter changed at the upstream or the
 account lost a section, would retire every copy it no longer names. Loom holds that
-retirement when it is more than a tenth of a source of 20 copies or more: the source
+retirement when it is more than a tenth of a source of 20 documents or more: the source
 stays `ok`, every copy is still served, and its `sync` shows the count.
 
 ```bash
@@ -1925,7 +1925,7 @@ as during a rolling upgrade, gets its claimed turn ended and the session raises
 
 - **Full** (`full=True`): the session names the source's whole set. `finish()` retires
   every copy the session did not name, 40 a commit, under the share guard: a session that
-  would retire more than a tenth of a source of 20 copies or more retires none, and
+  would retire more than a tenth of a source of 20 documents or more retires none, and
   answers `status: "held"` with `absent_held`, until a person accepts the loss
   ([a held retirement](#a-held-retirement)).
 - **Incremental** (the default): the session adds and changes documents and retires none.
@@ -2068,6 +2068,11 @@ lists once every live process composes records. Any other server is sent nothing
 document, and the turn counts it `withheld_n1`, as it counts a record the reader could
 not build: its copy, if it has one, stays as it is.
 
+With `email_thread` the document is one email thread of a mail source
+([mail sources](mail-sources.md)), sent as a record of its mailbox and its messages, and
+only to a server that lists `email_thread_put`
+([An email thread's record](#an-email-threads-record)).
+
 ### The record
 
 The put's `mime_type` is `application/vnd.loom.issue-thread+json`, and its text the
@@ -2106,8 +2111,8 @@ session counts it in `result.refused`. A thread that did not change composes the
 text and is answered `unchanged`. The worker and the SDKs write the record with its keys
 sorted, so a revision a reader takes from the text stays the same.
 
-A `put_batch` carries at most 20 issue threads, as Loom writes each alone: the worker and
-the SDKs send a batch once it holds that many.
+A `put_batch` carries at most 20 threads, issue or email, as Loom writes each alone: the
+worker and the SDKs send a batch once it holds that many.
 
 ### A mapping's thread
 
@@ -2225,6 +2230,129 @@ await push.put(
 A session whose claim answer does not list `issue_thread_put` counts the document
 `refused["withheld_n1"]` (`refused.withheld_n1` in TypeScript) and sends nothing of it.
 `put()` raises for a record that is no object of JSON values.
+
+### An email thread's record
+
+The put's `mime_type` is `application/vnd.loom.email-thread+json`, and its text the
+record as JSON:
+
+| Key               | Value                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `mailbox`         | The address of the mailbox the thread was read from, one the source names. Required.         |
+| `conversation_id` | The upstream's id of the conversation, cut at 998 characters; the document's id without one. |
+| `messages`        | 1 to 10,000 messages. Required.                                                              |
+
+Each message is:
+
+| Key                         | Value                                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `message_id`                | The message's id, cut at 998 characters. Required.                                                                 |
+| `sent_at`                   | When it was sent, ISO 8601 with an offset. Required.                                                               |
+| `in_reply_to`, `references` | The message it answers and the message ids before it, oldest first; the last 200 are kept.                         |
+| `subject`                   | Cut at 998 characters.                                                                                             |
+| `sender`, `to`, `cc`        | A person each, `name` (cut at 256 characters) and `email`; the first 500 of each list are kept.                    |
+| `url`                       | The message's `http` or `https` link.                                                                              |
+| `body_text`                 | The plain-text body.                                                                                               |
+| `headers`                   | The headers by name. Only those that mark automated mail are kept; the rest are dropped.                           |
+| `content_type`, `encrypted` | The message's own media type (`multipart/report` for a bounce), and an encrypted body flag.                        |
+| `attachments`               | Attachments, each `name` (cut at 256 characters) and `bytes`; the first 200 are kept. Their content is never sent. |
+
+A value the upstream holds never refuses the thread, so a reply whose References header
+no client trimmed is still stored: a text or a list past its bound is cut as above, each
+message id at 998 characters, and an `email` that is no address is left out, the person
+then known by name. A key the record does not name, a value of another type, a missing
+required value, a time without an offset or outside years 1 to 9999 once in UTC, a
+`mailbox` that is no address and a link of another scheme refuse it.
+
+Loom composes the record with the mail composer every mail source uses: a turn per
+message, the quoted history and signature of each reply left out (counted in the copy's
+`stripped_quotes`), automated mail left out (`automated_left_out`), and each sender and
+recipient by name and email, so erasing a person reaches the turns they sent. The copy's
+title is the document's `title`, else the first message's subject, `(no subject)` for
+none. A thread of more messages than `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX`, or
+whose messages span more than `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS`, is written in
+parts: part 0 is the document's copy and part n is the copy of `<document_id>#part-<n>`,
+titled `<title> (part <n+1>)`, which declares a `continues` link to the part before it.
+A later part's `source_author` and `source_created_at` are its own first message's, and
+a part holds the `mailbox` metadata only when one of its senders or visible recipients
+has that address: a person erasure finds a copy by the people its turn map names, so no
+part names anyone else. Every part keeps the document's id, and `stored` lists the
+thread once, as its first part, searchable only while every part is, at the first part's
+revision. A record composed into more than 50 parts answers `too_large` and writes
+nothing. The parts are written in turn, and the first that is neither stored nor
+unchanged ends the put with its status: the parts before it stay, and `stored` lists the
+thread not current, so the worker sends it again. Each part is a copy, so each takes one
+of the source's `max_documents` and of the claim's `remaining_documents`: a thread that
+gains a part on a source at its cap answers `over_cap` at that part, keeps the parts
+before it, and is sent again at every full turn until the cap is raised or copies are
+retired. A thread sent again in fewer parts retires the parts past its end before it
+writes any part, and a document reported gone or absent, or excluded by any part's
+address, retires every part. The share of a source one turn may retire as absent counts
+a thread once. A thread whose every message is automated mail writes nothing, retires
+every part an earlier put wrote, and answers `unchanged`. Such a thread, and a record of
+more than 50 parts, stores no copy, so `stored` never lists it: every full turn fetches
+it again, at the cost of its reads of the upstream, and a push session sends it at every
+session.
+
+The mailbox is checked before the thread is composed. A thread from a
+mailbox the source does not name, or one the [personal-mailbox guard](mail-sources.md#the-rules)
+holds pending or refuses, answers `mailbox_refused` with the rule as `reason`
+(`mailbox_unnamed`, `mailbox_pending`, `mailbox_unmapped` or a refused rule) and writes
+nothing; the turn and a push session count it `mailbox_refused`. A turn sends no thread
+from a mailbox its claim names withheld, and counts it so. A table profile and a push
+session ask no directory, so they report each mailbox with no type and no credential
+reach, and their threads are taken only once a person attests the mailbox and
+acknowledges the credential ([evidence from the worker](mail-sources.md#evidence-from-the-worker)).
+A record the format refuses answers `invalid_format` as an issue thread's does.
+
+A mapping's `fetch.thread` block of `shape: email_thread` names the mailbox, as a literal
+`mailbox` or a `mailbox_path`, the `conversation_id_path`, and the `messages` list:
+
+```json
+"thread": {
+  "shape": "email_thread",
+  "mailbox": "help@example.com",
+  "conversation_id_path": "$.id",
+  "messages": {
+    "items_path": "$.follow_ups.messages.values[*]",
+    "message_id_path": "$.internet_message_id",
+    "in_reply_to_path": "$.in_reply_to",
+    "references_path": "$.references[*]",
+    "subject_path": "$.subject",
+    "sender": { "name_path": "$.from.name", "email_path": "$.from.address" },
+    "to": { "items_path": "$.to[*]", "name_path": "$.name", "email_path": "$.address" },
+    "cc": { "items_path": "$.cc[*]", "name_path": "$.name", "email_path": "$.address" },
+    "sent_path": "$.sent",
+    "url_path": "$.link",
+    "body_path": "$.text",
+    "headers_path": "$.headers",
+    "content_type_path": "$.content_type",
+    "encrypted_path": "$.encrypted",
+    "attachments": { "items_path": "$.files[*]", "name_path": "$.name", "bytes_path": "$.size" }
+  }
+}
+```
+
+`messages.items_path`, `message_id_path` and `sent_path` are required, and so is one of
+`mailbox` and `mailbox_path`. `headers_path` reads an object of names to values, or a
+list of `{"name", "value"}` objects; the worker sends only the headers that mark automated
+mail. Only `references_path` and each list's `items_path` read through `[*]`. A thread
+with no mailbox or no message, or a message without its id or time, counts `failed`
+under `shape_record_incomplete`.
+
+A table profile's `thread` block of `shape: email_thread` reads each row as a thread
+whose `body` column holds its messages, a JSON array of the message objects above as
+text, and maps the `mailbox` column and, optionally, the `conversation_id` column, both
+strings:
+
+```json
+"thread": { "shape": "email_thread", "mailbox": "mailbox", "conversation_id": "conversation_id" }
+```
+
+A messages value that is no JSON array of objects counts the row `failed` under
+`shape_column_invalid`, and a row with no message or no mailbox under
+`shape_record_incomplete`. A push session sends one with `shape: "email_thread"` and the
+record as `thread`, only to a server that lists `email_thread_put`.
 
 ## Related
 

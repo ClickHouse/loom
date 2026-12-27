@@ -211,12 +211,13 @@ in the check search makes before it reads a hit's text and the one a listing mak
 it sends a page, so a source that turns the switch off during a request hides the copy
 there too. No count moves with a copy it leaves out: a hidden copy is not counted
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
-catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
-document) asks only the read check, so a reader who holds the link still opens the
-document. A source profile's dry run (`knowledge.source.update` with `dry_run`) takes its
-sample of a mirrored source from the listing's selection, which applies this filter where
-it admits each copy: the proof the dry run retains renews the read check before the
-answer is sent, not this filter.
+catalogue card's counts or to a search's facet counts, whose access-list bound counts
+only the sets that admit the reader (`ReadPlan.admits`). A read by address
+(`knowledge.get` and every read that names its document) asks only the read check, so a
+reader who holds the link still opens the document. A source profile's dry run
+(`knowledge.source.update` with `dry_run`) takes its sample of a mirrored source from the
+listing's selection, which applies this filter where it admits each copy: the proof the
+dry run retains renews the read check before the answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
@@ -287,7 +288,43 @@ the read plan (`source_access.prepare`), on every document read and in the knowl
 section and the memory stack of `context.pack`. So does the check of a row's per-item
 entries ([labels](labels.md#per-item-entries)): under `none` items it admits no item, so
 the call serves no row that carries one, and a collection limit leaves out more of them
-([collection limits](#collection-limits)).
+([collection limits](#collection-limits)). The resolved `rows` bound every label scope
+render of the request (`per_item_scope.rows_served`): under `admitted` a read serves each
+row the check admits, under `own` only those the caller wrote, on a table that names its
+writer, and under `none` none, where the loader checks no item. So an earlier release's
+client, whose keyed read resolves to every item and its own rows, is served no row another
+writer labelled with an item. Under `own`, a read whose statement names no writer column
+serves none of the caller's own labelled rows. The reads of `memory.get`,
+`memory.bulk_get`, `memory.list`, `memory.keys`, `memory.for_file` and the pinned and
+recent sections of the memory stack name it; the ranked legs of `memory.search` read
+embeddings and chunks, which name no writer, so a search an earlier release's client
+makes ranks none of them. The profile reads its sections under a scope bound for its
+statement that serves every row the check admits with no collection limit, and a snapshot
+reads its memories under one that admits every item too; each then serves them as the
+call's `rows` and limits say and counts the rest.
+
+A request that serves the caller's own rows of the items its check admits, the keyed read
+of an earlier release's client, leaves out the other writers' rows of those sets, and
+each read that takes its scope counts their items (`LabelScope.left_out`,
+`namespace_labels._note_taken`). Each item counts once, under the key a left-out document
+is counted by (`per_item_scope.left_out_key`), so a document counts once whether its copy
+or a memory that carries it was left out. The count follows the sets, never the rows a
+read finds, so the answer is the same whether or not a row matched. Under `none` items the
+check admits no item, so a call at `false` or `"own"`, or a bulk or recall read that does
+not send the field, reads no set that carries one and counts none of its rows; the loader
+checks no item there, so no bound or failure of the check marks its count incomplete. A
+profile render and a snapshot check the items of the rows they read apart (below).
+Under `admitted` items, a set the loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX` in
+its shadow, past the request's `LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow whose
+sets one read could not load whole), a failed check and a failed read of a set's items
+leave rows out that no count holds, so the answer names no count.
+
+A label scope counts toward the answer of a read that counts the rows it leaves out,
+`memory.list` and `context.pack` (`per_item_scope.counting_rows`), and of any other read
+of the call that counts, such as a search's document count, which then holds the memories
+its memory legs left out. The first two answer the entry with `left_out: null` when the
+scope's load left rows out unchecked, even where it counted none. A read that counts
+nothing, such as `knowledge.get`, answers no entry for what its label scope leaves out.
 
 A content op that serves a mirrored copy makes a per-item read of it, whatever the call
 sent and whichever client made it: the request's record takes the copy as an item read,
@@ -400,31 +437,34 @@ A profile render (`profile.render`, the profile section of `context.pack`, the p
 layer of `memory.stack`, and so of the pack's memory stack, and the profile the MCP
 session primer inlines) reads every section the caller's per-item check admits, serves a
 section whose label carries items as the answer's rows say (under `"own"` only one the
-caller wrote, under `none` none) and counts the sections it leaves out in the same entry,
-each once however many of the request's reads render it. Under a scope that serves no
-document and counts (`"own"`, `none`), a check under that scope would admit no item, so
-the render would read neither the caller's own sections nor the ones it counts. When the
-namespace's shadow holds a label set that carries items, the render first reads the label
-sets the namespace's profile sections carry, and checks the items of those sets alone
-under a scope bound for that (`PerItemScope.checks_rows`); when they carry more sets than
-one shadow's term binds (`SHADOW_IDS_BOUND_MAX`), it checks every set, as any read does. That scope
-serves no copy, so the answer is not marked `mirrored: true` ([session
+caller wrote, under `none` none, and under a limit that refuses the caller none another
+writer wrote whose set carries a refused document) and counts the sections it leaves out
+in the same entry by the documents their label sets carry, under a limit only those it
+refuses (`profile._left_out_keys`), each once however many sections, memories or copies
+of the request carry it; a failed read of the sets' items names no count. Under a scope
+that serves no document and counts (`"own"`, `none`), a check under that scope would admit
+no item, so the render would read neither the caller's own sections nor the ones it
+counts. When the namespace's shadow holds a label set that carries items, the render first
+reads the label sets the namespace's profile sections carry, and checks the items of those
+sets alone under a scope bound for that (`PerItemScope.checks_rows`); when they carry more
+sets than one shadow's term binds (`SHADOW_IDS_BOUND_MAX`), it checks every set, as any
+read does. That scope serves no copy, so the answer is not marked `mirrored: true` ([session
 rule](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)), and
 the request's record of its reads takes the sets of the sections the render served, not
 every set the check admits. A `namespace.snapshot` under `"own"` or `false` checks the
 items of every row it reads under such a scope too, and is not marked either. The entry's
-`served` names the caller's own such sections it served (`own_sections`). A
-`memory.stack` answer carries no `applied`, so a direct call that sends `false` or
-`"own"` leaves such sections out without a count.
+`served` names the caller's own such sections it served (`own_sections`). A `memory.stack`
+answer carries no `applied`, so a direct call that sends `false` or `"own"` leaves such
+sections out without a count.
 
-The profile the MCP session primer inlines is a read the server makes on its own, in
-every surface that serves the primer (`initialize` and `server/discover` instructions, the
+The profile the MCP session primer inlines is a read the server makes on its own, in every
+surface that serves the primer (`initialize` and `server/discover` instructions, the
 `loom` prompt, `loom://primer` and `loom_activate`). Its render binds its own scope
 (`per_item_scope.primer_scope`): a `recall` read under the connection's
 `?include_per_item=` (`per_item_scope.connection`), or under `"own"` when the URL names
-none. So `true` takes the `recall_per_item` limit, and the sections the scope left out
-are counted in one line that ends the profile, which points at `profile.render`. A tool
-call on the connection reads its own field.
+none. So `true` takes the `recall_per_item` limit, and the documents of the sections the
+scope left out are counted in one line that ends the profile, which points at
+`profile.render`. A tool call on the connection reads its own field.
 
 An `assistant.ask` answer's tool calls are requests of their own on the in-process MCP
 connection of the assistant toolset. Each call of an op that takes `include_per_item`
@@ -534,12 +574,35 @@ apart each admitted item whose collection sets a limit that refuses the caller
 (`source_access.refused_collections`). A row that carries such an item is left out of the
 read unless the caller wrote it: its set is read on the reader's own rows alone
 (`LabelScope.own_only`), on the reads whose statement names the memory table's writer
-column, `memory.get`, `memory.bulk_get`, `memory.list` with its count, and `memory.keys`.
-A search leg reads embeddings or chunks, which name no writer, so it serves no such row,
-the caller's own neither. Nothing counts such a row in `left_out` or names the limit for
-it, so a call that reads under a scope holding such a set answers `left_out: null`
-(`namespace_labels._note_taken`). A failed read of the limits admits no item and marks the
-answer the server's, as an unverified item check does.
+column: `memory.get`, `memory.bulk_get`, `memory.list` of the present in either order
+with its count, `memory.keys`, `memory.for_file`, and the pinned and recent sections of
+the memory stack (`memory.stack`, and `context.pack`'s stack). The reads among them that
+serve rows select each row's label columns, so the run's record holds the set of each row
+they serve
+([recording the labelled rows a run read](labels.md#recording-the-labelled-rows-a-run-read)),
+and a write drawn from them carries those rows' items. A search leg reads embeddings or
+chunks, which name no writer, so it serves no such row, the caller's own neither. The
+profile render and `namespace.snapshot` load their label scope with no limit, read every
+writer's rows of such a set and leave out another writer's themselves, by the sets whose
+items the limit refuses (`profile._refused_sets`, `snapshot_rows.read_namespace`).
+
+Each read that takes a scope holding such a set counts what the limit took out of it
+(`namespace_labels._note_taken`): the items of those sets that the limit refuses
+(`LabelScope.left_out`), each of which the caller's own check admits, under the key a
+left-out document is counted by (`per_item_scope.left_out_key`), so an item counts once
+whether its rows or its copies were left out, and it names the limits that refuse them
+(`LabelScope.clamped`, `note_clamped`). The profile render counts the refused documents
+of the sections it leaves out and a snapshot those of the sets it reads, under the same
+key; each names the limit the same way. The answer of `memory.list`,
+`context.pack`, `profile.render` and `namespace.snapshot`, which count what they leave
+out, then carries `reason: "clamped"` with the limit in `setting`, and so does the answer
+of a call whose other read counts, such as a search's; a call whose reads count nothing,
+such as `knowledge.get`, answers no entry. It is decided by the sets the scope reads,
+never by the rows a read finds, so the answer is the same whether or not a row matched,
+and the count holds such an item even when the caller's own rows of it were served. A
+scope that holds no such set counts nothing. A failed read of the limits admits no item
+and marks the answer the server's, as an unverified item check does; it, and a failed read
+of a set's items, name no count.
 
 ## The fleet gate
 

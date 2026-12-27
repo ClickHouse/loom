@@ -2495,6 +2495,7 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
 
     stored = {
         "memory_id": "id-k",
+        "namespace": "n",
         "memory_key": "k",
         "memory_type": "semantic",
         "value": '"v"',
@@ -2529,6 +2530,7 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
     def stored(key: str) -> dict[str, Any]:
         return {
             "memory_id": f"id-{key}",
+            "namespace": "n",
             "memory_key": key,
             "memory_type": "semantic",
             "value": '"v"',

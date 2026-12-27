@@ -791,10 +791,15 @@ _DECISION_PURGE_ROWS = rows_by_substring(
 
 def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """A retired row's sort key for the first read of the retired rows, so the read of
-    their heads is rendered too, and a triple a row links, so the read of the links of
-    what it carries is."""
+    their heads is rendered too, a key link for a page of key links, so the read of the
+    rows of its key is, and a triple a row links, so the read of the links of what it
+    carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
+    if "LIMIT 1 BY subject, relation, object, memory_key" in sql:
+        return [{"subject": "alice", "relation": "know", "object": "bob", "memory_key": "k1"}]
+    if "LIMIT 1 BY entity_a, entity_b, memory_key" in sql:
+        return [{"entity_a": "alice", "entity_b": "bob", "memory_key": "k1"}]
     if "SELECT DISTINCT subject, relation, object" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob"}]
     return []
@@ -804,13 +809,15 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The relink pass's statements: the namespaces holding links, a slice of row links
     with the count of those without their row's key (a leg's first slice, a later one,
     and the same rows read again), the insert that keys a slice, a page of key links
-    with the rows that lack a link (the first page, one after a key link and one inside
-    a key link, every key link and those seen since a time), the rest of what a page's
-    rows lack, the rows linking a fact at another value (every row, and those written
-    since a time), the rows retired behind another and their heads, the links and
-    values of a page's rows, and the write path's judgement of a page's rows as the
-    relink reads it, with heads in two steps: the triples and pairs a row holds by its
-    key's link, the links of what a row carries, and the rows along a retirement."""
+    (the first page, one after a key link and one inside a key link, every key link and
+    those seen since a time) and the rows of its keys that lack a link, the rest of what
+    a page's rows lack, a page of the row ids the links name and one of the sort keys
+    written since a time, the rows linking a fact at another value (of given ids, and of
+    given sort keys written since a time), the rows retired behind another and their
+    heads, the links and values of a page's rows, and the write path's judgement of a
+    page's rows as the relink reads it, with heads in two steps: the triples and pairs a
+    row holds by its key's link, the links of what a row carries, and the rows along a
+    retirement."""
     from datetime import datetime
     from types import SimpleNamespace
 
@@ -833,10 +840,14 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10, since=since)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10, since=None)
-        await store.rows_linking_another_value(ch, tables, **scope, after="", limit=10, since=None)
-        await store.rows_linking_another_value(
-            ch, tables, **scope, after=row, limit=10, since=since
+        await store.link_page(ch, tables, **scope, after="", limit=10)
+        await store.link_page(ch, tables, **scope, after=row, limit=10)
+        await store.rows_linking_another_value(ch, tables, **scope, rows=[row])
+        await store.written_rows_linking_another_value(
+            ch, tables, **scope, keys=[("bot", "u1", "s1", "k1")], since=since
         )
+    await store.written_keys(ch, **scope, after=(), limit=10, since=since)
+    await store.written_keys(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
     await store.unlinked_of_rows(ch, store.PAIRS, **scope, rows=[row])
     await store.retired_page(ch, **scope, after=(), limit=10, since=None)
     await store.retired_page(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
@@ -1056,6 +1067,8 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The absent share's base: the source's documents, an email thread once.
+    await sources.count_assigned_documents(ORG, NS, item.source_id, ch=ch)
     # The source list's count of withheld copies: several sources' copies in one
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(

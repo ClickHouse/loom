@@ -49,7 +49,6 @@ from server.knowledge.domain.kinds.base import (
 )
 from server.knowledge.domain.kinds.issues import (
     EVENT_FIELDS,
-    EVENTS_MAX,
     NO_HISTORY,
     IgnoreLists,
     IssueComment,
@@ -456,7 +455,7 @@ def issue_document(
     revision: str,
     max_bytes: int,
     history: IssueHistory = NO_HISTORY,
-    events_max: int = EVENTS_MAX,
+    events_max: int | None = None,
 ) -> NativeDocument | None:
     """The issue's document, titled `<identifier> <title>`, its comments and the changes of
     its `history` its turns, every participant keyed `uid:linear:<user id>`; None only

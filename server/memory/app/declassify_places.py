@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Final
+from typing import Any, Final
 
 import server.memory.store as memory_repo
 from server.core import naming
@@ -21,27 +21,34 @@ from server.memory.app import labels, set_chunks, working_memory
 from server.memory.app.embed_queue import queue_written
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.webhook_events import EventType
 from server.memory.store.declassify import Selected
 from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.rows import next_version, version_over
+from server.memory.store.rows import MemoryRow, next_version, version_over
 
 log = logging.getLogger(__name__)
 
 _MOVED_TEXT: Final = "the document could not be moved to {target} ({reason}); nothing of it changed"
 
+# A memory row moved from the shadow to the target: the event its new version is announced
+# with to the target's webhooks, and that version.
+Moved = tuple[EventType, dict[str, Any]]
+
 
 async def place(
     org: str, target: str, row: Selected, label: LabelSet, landed: Callable[[], object]
-) -> None:
+) -> Moved | None:
     """Rewrite `row`, a selected row of `target` or its shadow, with `label`, calling
     `landed` once its new version is stored: a moved memory row's embedding queue raises
     after the row counts as rewritten; a failed supersede of its version under the other
     name (`labels.supersede_other_name`), or a failed relabel of a row's vectors or chunks,
     is logged and leaves them as they were, served to fewer readers. A row that moved
-    since the selection is left, and `landed` is not called."""
+    since the selection is left, and `landed` is not called. Returns the announcement of
+    a memory row moved from the shadow to the target (`Moved`), which a disclosure sends;
+    None for any other row."""
     if row.table == "loom.memory":
-        await _memory(org, target, row, label, landed)
-    elif row.table == "loom.working_memory":
+        return await _memory(org, target, row, label, landed)
+    if row.table == "loom.working_memory":
         if await _block(org, target, row, label):
             landed()
     elif row.table == "loom.documents":
@@ -49,11 +56,12 @@ async def place(
             landed()
     else:
         raise ValueError(f"no declassify writer for {row.table}")
+    return None
 
 
 async def _memory(
     org: str, target: str, row: Selected, label: LabelSet, landed: Callable[[], object]
-) -> None:
+) -> Moved | None:
     """A memory row, as a copy writes one (`copy_ops.copy_one`): the heads at the key under
     both names read with sequential consistency, the new version held to the head under
     the name it is stored in, the version under the other name superseded. A head that
@@ -62,7 +70,8 @@ async def _memory(
     left live by a supersede that failed (reads serve the newer), is superseded as that
     write would have done, and not counted: writing it over the newer version would serve
     older text. A row that stays where it is keeps its vectors and chunks, relabelled; a
-    row that moves is queued for the embedding worker, as a copy is."""
+    row that moves is queued for the embedding worker, as a copy is. Returns the
+    announcement of a row moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -73,13 +82,13 @@ async def _memory(
     )
     current = heads.get((org, namespace, agent, user_id, session_id, key))
     if current is None or current.tombstoned_at is not None or current.version != row.version:
-        return
+        return None
     if any(
         h is not None and h.tombstoned_at is None and h.version > current.version
         for h in heads.values()
     ):
         await labels.supersede_other_name([current], "governance.declassify")
-        return
+        return None
     head = heads.get(keys[0])
     version = version_over(head) if head is not None else next_version()
     new = memory_repo.build_memory_version_row(
@@ -92,12 +101,12 @@ async def _memory(
     try:
         await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
     except AdmissionContendedError:
-        return
+        return None
     landed()
     if store_in != namespace:
         await labels.supersede_other_name([current], "governance.declassify")
         await queue_written([new], ch=ch)
-        return
+        return (_event_over(head), new) if store_in == target else None
     mirror = {"label_set_id": label.label_set_id, "reach_removed": list(label.reach_removed)}
     identity = keys[0]
     try:
@@ -117,6 +126,19 @@ async def _memory(
         reach_removed=label.reach_removed,
         ch=ch,
     )
+    return None
+
+
+def _event_over(head: MemoryRow | None) -> EventType:
+    """The event of a version moved to the target over `head`, its key's version there:
+    `memory.revised` over one the target's webhooks last announced as live, a live version
+    or the deletion a write to the shadow left unannounced (`labels.SUPERSEDED_TRACE`),
+    else `memory.written`."""
+    if head is not None and (
+        head.tombstoned_at is None or head.source_trace == labels.SUPERSEDED_TRACE
+    ):
+        return "memory.revised"
+    return "memory.written"
 
 
 async def _block(org: str, target: str, row: Selected, label: LabelSet) -> bool:

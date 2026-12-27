@@ -372,13 +372,16 @@ async def with_branch_name(
     the gate authorizes the namespace it names, as it authorizes any other. A name
     that is not that form, or names no repository, is left for the gate to refuse; a
     restricted or closed repository the caller is kept from (`namespace_membership.kept_from`)
-    counts as none.
+    counts as none. No branch is read for a grants-only bot's call of an op the gate
+    refuses whatever it names (`bot_flags.refuses_op`): the gate refuses the name as given.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
     from server.transport import namespace_resolve as nr
 
     name = args.get("namespace")
     if not (isinstance(name, str) and "@" in name and nr.names_branch(op.name)):
+        return args
+    if auth is not None and bot_flags.refuses_op(auth, op):
         return args
     org = resolve_org(op, args.get("org"), auth)
     if org is None:

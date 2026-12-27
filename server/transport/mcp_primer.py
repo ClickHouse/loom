@@ -422,7 +422,7 @@ async def _profile_section(
 ) -> str:
     """The caller's authored profile sections, fenced, for the end of the primer: "" when
     the default workspace has none, the render fails, or it served no section and left
-    none out, and the line counting the sections it left out (`_left_out_line`) alone when
+    none out, and the line counting what it left out (`_left_out_line`) alone when
     it served none but left some out. Inlined because a "call profile.render at
     conversation start" nudge does not fire reliably. The render runs as the token
     `mcp._dispatch_request` bound, `auth`, under its read scope: a token pinned to one user
@@ -506,8 +506,9 @@ async def _recorded_render(auth: Any, request: ProfileRenderInput) -> ProfileRen
 
 def _left_out_line(entry: Applied | None, toolset: str | None, schema_profile: str | None) -> str:
     """The line that ends the primer's profile when its render left out sections that
-    carry per-item content and that the caller may read: how many (the scope's
-    `include_per_item` entry), and the op that serves them, named as the connection's
+    carry per-item content and that the caller may read: how many per-item documents they
+    carry (the scope's `include_per_item` entry, which counts each document once however
+    many sections carry it), and the op that serves them, named as the connection's
     listing names it. Unsure when the count failed; '' when it left none out, or no read
     counted."""
     if entry is None or entry.left_out == 0:
@@ -518,14 +519,10 @@ def _left_out_line(entry: Applied | None, toolset: str | None, schema_profile: s
             "Profile sections that carry per-item content may have been left out; "
             f"`{PROFILE_RENDER_OP}` serves every section you can read."
         )
-    elif n == 1:
-        said = (
-            "1 profile section was left out because it carries per-item content; "
-            f"`{PROFILE_RENDER_OP}` serves it."
-        )
     else:
+        documents = "1 per-item document" if n == 1 else f"{n:,} per-item documents"
         said = (
-            f"{n:,} profile sections were left out because they carry per-item content; "
+            f"Profile sections that carry {documents} were left out; "
             f"`{PROFILE_RENDER_OP}` serves them."
         )
     return name_ops_for_toolset(said, toolset, schema_profile)

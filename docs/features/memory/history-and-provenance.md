@@ -45,9 +45,10 @@ A memory nobody decided (`stage=undecided`, see
 rules' reasons. It changes no step: the label a printed line carries says the memory is
 no rule, and the reader asks the user before acting on it. A decision mined from a source that
 no person confirmed adds `discussion_unconfirmed` after it, a decision whose owner or decision
-maker no person confirmed `people_unconfirmed`, where the read reads the decision's record, and
-a decision with a check flag nobody reviewed `check_flags_open`; a decision whose document was
-removed while a person kept it reads `source_removed` instead of a source recheck
+maker no person confirmed `people_unconfirmed`, which a `memory.get` or `memory.get_by_id`
+lists only when it serves the people fields or a field of the review, and a decision with a
+check flag nobody reviewed `check_flags_open`; a decision whose document was removed while a
+person kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
@@ -1417,10 +1418,13 @@ with its entries and its `items` (the mirror and source URI of each document):
 | `true`             | every one the caller's access check admits, except those of another writer that carry a document of a collection whose `bulk_per_item` limit refuses the caller ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
 
 `memories` holds every other memory the caller reads. The answer's `applied` entry counts
-the per-item memories the caller could read that the payload leaves out, and
-`kept_left_out` counts the memories kept for a person that it does not hold, the caller's
-own included when they are left out. Those memories stay in the namespace, and no restore
-of the payload brings them back. The audit tail leaves out the documents a write cited.
+what the payload leaves out of the per-item memories the caller could read by the
+documents they carry, each document once however many memories carry it, and a memory
+kept for a person that carries none as one; under a `bulk_per_item` limit it counts the
+documents the limit refuses. `kept_left_out` counts the memories kept for a person that it
+does not hold, the caller's own included when they are left out. Those memories stay in
+the namespace, and no restore of the payload brings them back. The audit tail leaves out
+the documents a write cited.
 
 Where the deployment has a sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`),
 each row carries a `seal`, a keyed hash of the row as the snapshot served it, with the

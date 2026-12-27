@@ -3,7 +3,8 @@ revision that carries a listed link, the answers its matchers and error states n
 and which transport runs a mapping. The request an HTTP call sends, and the bound and
 the value of an answer, are the same for a live operation of a live profile.
 
-An issue thread's record is read through its `thread` paths (`thread_record`).
+An issue thread's record is read through its `thread` paths (`thread_record`), an email
+thread's through its own (`email_thread_record`).
 
 A path is a version 1 list of object keys or a version 2 JSON path (`jsonpath`). A key
 list keeps the reader's rules of version 1. A JSON path reaches nothing through an
@@ -24,14 +25,17 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from . import jsonpath
+from . import email_thread, jsonpath
 from ._syntax import canonical, folded_revision, utf8_size
 from .issue_thread import person, record_link
 from .jsonpath import Star
 from .mapping import (
     PLACEHOLDER,
     DateFormat,
+    EmailThread,
     HttpCall,
+    MailPerson,
+    MailRecipients,
     Mapping,
     Matcher,
     PathSpec,
@@ -477,3 +481,67 @@ def thread_record(
         "comments": comments,
         "events": events,
     }
+
+
+def _mail_person(value: Any, paths: MailPerson) -> dict[str, Any]:
+    return email_thread.person(optional(value, paths.name_path), optional(value, paths.email_path))
+
+
+def _recipients(value: Any, paths: MailRecipients | None) -> list[dict[str, Any]]:
+    if paths is None:
+        return []
+    return [_mail_person(item, paths) for item in _members(value, paths.items_path) or ()]
+
+
+def _bytes(value: Any, path: PathSpec | None) -> int:
+    """The whole number of bytes at a path that may be absent: 0 for none."""
+    raw = found(value, path)
+    if raw is None:
+        return 0
+    if type(raw) is not int or raw < 0:
+        raise ReaderError("protocol")
+    return raw
+
+
+def email_thread_record(
+    value: Any, thread: EmailThread, fmt: DateFormat, *, link: Callable[[str], str]
+) -> dict[str, Any]:
+    """The email thread's record a fetched record holds, read through `thread`: its
+    mailbox, its conversation id and its messages, each read from its item, every time
+    in UTC and of each message's headers only those that mark automated mail
+    (`email_thread.kept_headers`). `link` keeps a link the mapping may send, '' for one
+    it may not. A thread with no mailbox or no message, and a message with no id or no
+    time, refuses with `shape_record_incomplete`; a value of the wrong type with
+    `protocol`."""
+    paths = thread.messages
+    messages = []
+    for item in _members(value, paths.items_path) or ():
+        attachments = []
+        if (a := paths.attachments) is not None:
+            attachments = [
+                {"name": optional(one, a.name_path), "bytes": _bytes(one, a.bytes_path)}
+                for one in _members(item, a.items_path) or ()
+            ]
+        messages.append(
+            {
+                "message_id": _needed(_scalar(item, paths.message_id_path)),
+                "in_reply_to": _scalar(item, paths.in_reply_to_path),
+                "references": list(every(item, paths.references_path)),
+                "subject": optional(item, paths.subject_path),
+                "sender": _mail_person(item, paths.sender),
+                "to": _recipients(item, paths.to),
+                "cc": _recipients(item, paths.cc),
+                "sent_at": _needed(_time(item, paths.sent_path, fmt)),
+                "url": link(optional(item, paths.url_path)),
+                "body_text": optional(item, paths.body_path),
+                "headers": email_thread.kept_headers(found(item, paths.headers_path)),
+                "content_type": optional(item, paths.content_type_path),
+                "encrypted": _flag(item, paths.encrypted_path),
+                "attachments": attachments,
+            }
+        )
+    if not messages:
+        raise ReaderError("shape_record_incomplete")
+    mailbox = thread.mailbox or _needed(optional(value, thread.mailbox_path))
+    conversation = _scalar(value, thread.conversation_id_path)
+    return email_thread.record(mailbox, conversation, messages)

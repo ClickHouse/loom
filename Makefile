@@ -237,9 +237,10 @@ write-shapes:
 
 # Rewrites tests/fixtures/previous_release.json from the release tags' trees: the highest
 # version each first-party client was released at, which fixes its per-item entry
-# (server/core/client_build.py). By hand only, never in CI, so the entries stay fixed.
+# (server/core/client_build.py), and the last release's tag, whose plugins an integration
+# case runs. By hand only, never in CI, so the entries stay fixed.
 previous-release:
-	$(PYTHON) scripts/release/previous_release.py
+	$(PYTHON) -m scripts.release.previous_release
 
 # Write latency of the working tree against BASE (default the merge base with
 # origin/main), per op and mode, under each storage authority or the one AUTHORITY
