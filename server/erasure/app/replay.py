@@ -40,8 +40,10 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   one is in the scope of an erasure it would run again and was committed after that erasure
   completed, or when the journal dropped a memory write of that scope committed then, which
   it can no longer count (`later_writes`), since running it again would delete what no
-  writer asked to delete. Either way the replay answers' step runs too: it drops the org's
-  whole cache, in both stores, as in any erasure. So does a user erasure's
+  writer asked to delete. A speaker erasure's such step is `speaker.pg_reads`, whose
+  later writes are the runs' reads first read since that name the person. Either way the
+  replay answers' step runs too: it drops the org's whole cache, in both stores, as in any
+  erasure. So does a user erasure's
   `namespaces.forget_optout_adder`: the registry row that holds an attribution opt-out
   list is a Postgres head, and the step marks nothing in the ledger row, so it runs
   whenever the erasure does. A replay names the second the erasure completed in
@@ -305,8 +307,11 @@ def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     `replay` adds the Postgres side of a user erasure's name rewrite
     (`_scrub_restored_names`)."""
     steps = steps_for(scope_type)
-    if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
-        return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]
+    if scope_type == "speaker":  # a ClickHouse restore runs all but the Postgres-only step
+        pg_only = speaker_saga.SPEAKER_PG_ONLY_STEPS
+        if restored == "clickhouse":
+            return [(n, step) for n, step in steps if n not in pg_only]
+        return [(n, step) for n, step in steps if n in PG_STEPS]
     if restored == "clickhouse":
         left_out = PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS
         return [(n, step) for n, step in steps if n not in left_out]
@@ -333,10 +338,14 @@ async def _written_after(entry: Mapping[str, Any]) -> int | None:
     From the second after its completion's, as the ledger keeps whole seconds."""
     org, scope_type, value = entry["org"], entry["scope_type"], entry["scope_value"]
     marked = await pg_ledger.pg_steps(org, str(entry["id"]))
-    steps = {n for n, _ in _replayed(scope_type, "postgres") if n in PG_ONLY_STEPS} - marked
+    alone = PG_ONLY_STEPS | speaker_saga.SPEAKER_PG_ONLY_STEPS
+    steps = {n for n, _ in _replayed(scope_type, "postgres") if n in alone} - marked
     if not steps:
         return 0
     after = as_aware_utc(entry["completed_at"]) + timedelta(seconds=1)
+    if scope_type == "speaker":
+        # Its one such step deletes the person's runs' reads, found by their spellings.
+        return await speaker_saga.pg_reads_written_after(org, str(value), after)
     if scope_type == "session":
         session = parse_session_scope(value)
         return await steps_pg.pg_session_written_after(

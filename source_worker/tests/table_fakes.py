@@ -117,6 +117,8 @@ THREAD_TYPES = {
     "author_email": "Nullable(String)",
     "comments": "String",
     "events": "Nullable(String)",
+    "mailbox": "LowCardinality(String)",
+    "conversation_id": "Nullable(String)",
 }
 # The statements of the contract's checks, which `Table.kinds` leaves out by default,
 # and those of them that read the server's own tables, so name no item of the profile.
@@ -245,7 +247,7 @@ class Row:
     recording_link: str | None = None
     started_at: int | None = None
     participants: str | None = None
-    # An issue thread's columns, by their key in a profile's `thread` block.
+    # A thread's columns, by their key in a profile's `thread` block.
     thread: dict[str, Any] = field(default_factory=dict)
 
 

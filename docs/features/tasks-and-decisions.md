@@ -1404,9 +1404,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   default label, or from one that carries removals, carries the same removals, on its row and on its record (under the
   Postgres memory authority a live record read judges the record by its row).
   A decision the document still states whose row lacks one of them is revised with it the next time the document is
-  mined: a new revision the source sync mines, or a run of this command. The sync does not mine a document again for
-  this alone, so a decision mined before its document passed the removals on, from a document unchanged since, gains
-  them when this command runs on that document. When the label names a namespace (the document's own label does, or
+  mined: a new revision the decision mining worker mines, or a run of this command. The worker does not mine a document
+  again for this alone, so a decision mined before its document passed the removals on, from a document unchanged
+  since, gains them when this command runs on that document. When the label names a namespace (the document's own label does, or
   the document is outside the namespace the rows go to and not every reader there reads its namespace), nothing is
   mined and the run exits 1 before any model call, since a decision is stored only where every reader of its namespace
   may read it. Nor is a document of an access mirror mined. A decision that would carry removals also waits until every

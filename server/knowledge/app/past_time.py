@@ -527,8 +527,9 @@ def check_search(input: KnowledgeSearchInput) -> None:
     order by date (its page reads today's rows), live sources, the glossary (it reads
     today's definitions), a filter by source or by creation date, which its legs do not
     apply, a recheck of access (it asks the source now), linked items and the link
-    filters (they read today's links). `search.query` runs it before any of its sections
-    reads, so a refusal answers the whole request."""
+    filters (they read today's links), and the citation prior (it reads today's
+    citations). `search.query` runs it before any of its sections reads, so a refusal
+    answers the whole request."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -550,6 +551,8 @@ def check_search(input: KnowledgeSearchInput) -> None:
         refused = "expand"
     elif input.linked_to is not None or input.not_linked is not None:
         refused = "linked_to or not_linked"
+    elif input.citation_prior > 0:
+        refused = "citation_prior"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "

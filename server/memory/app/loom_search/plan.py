@@ -39,6 +39,7 @@ from server.core.evidence import is_card_ref, is_hit_ref
 from server.core.past_time import Instants
 from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
+from server.knowledge.api.models_knowledge import CITATION_PRIOR_RECENT
 from server.knowledge.app import permission_recheck, repo_docs
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_access import ReadPlan, prepare
@@ -67,6 +68,9 @@ SOURCE_SECTIONS: Final = frozenset({"knowledge", "catalog", "live"})
 SOURCES_WITHOUT_SECTION: Final = (
     "sources and kinds filter the knowledge, catalog and live sections; add knowledge or "
     "catalog to sections or leave sources and kinds out."
+)
+CITATION_PRIOR_BY_DATE: Final = (
+    f"{CITATION_PRIOR_RECENT} or with a query of no word, which lists by date."
 )
 # The knowledge options `search.query` passes to its knowledge section as sent.
 PASSTHROUGH: Final = (
@@ -151,6 +155,8 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "source_classes": validity and bool(input.source_classes),
             "formats": validity and bool(input.formats),
             "block_types": validity and bool(input.block_types),
+            # The citation prior reads today's citations.
+            "citation_prior": input.citation_prior > 0,
         },
     )
 
@@ -168,9 +174,12 @@ class ServedOrder(NamedTuple):
 def served_order(input: SearchInput) -> ServedOrder:
     """The order `input` is served in (`search_order.order_for`), a word being any run of
     letters or digits of the query, as a search by date matches it
-    (`search_order.recent_words`)."""
+    (`search_order.recent_words`). An order by date refuses a citation prior, which
+    reorders by relevance."""
     words = recent_words(input.query)
     order, applied = order_for(tokens=words, filters=listing_filters(input), requested=input.order)
+    if input.citation_prior > 0 and order == "recent":
+        raise ValidationError(CITATION_PRIOR_BY_DATE, field="citation_prior")
     return ServedOrder(order, applied, not words)
 
 

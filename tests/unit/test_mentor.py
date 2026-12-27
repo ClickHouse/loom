@@ -1642,7 +1642,7 @@ def test_a_scope_the_request_memo_answers_after_an_unverified_grant_counts_no_la
     async def told() -> mentor_rules.MentorProfile | None:
         with request_work.bind(request_work.begin()):
             # Earlier in the request: the scope was resolved, and a grant was unverified.
-            key = ("o", ("ns",), label_scope.lets_in_per_item(), namespace_labels.item_view())
+            key = namespace_labels.scope_key("o", ("ns",))
             namespace_labels.scope_memo.set((PLAIN, {key: LabelScope(targets=("ns",))}))
             fail_closed.note_answered_unverified()
             with reach.bound(reach.for_token(PLAIN, "o")):

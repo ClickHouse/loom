@@ -456,8 +456,9 @@ of the taken-up or private-note reads beside it, less any namespace the caller n
 reads; a page call that sends another `entity_type` answers 422. A server that does not
 know the field answers hits of every type and names it in `ignored_args`: the Python and
 TypeScript SDKs raise `NotAppliedError`, and `loom memory-search --entity-type <type>`
-prints no hit and exits with status 1. `search.query` takes the field too and answers its
-memory section alone ([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
+prints no hit and exits with status 1. `search.query` takes the field too and answers
+its memory section alone
+([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 
 #### Memories kept for one session, branch or person
 
@@ -949,6 +950,19 @@ copied from outside Loom is fenced in the synthesis prompt as a memory's text is
 prompt names the role of a source turn or a dated turn as `user`, `assistant` or `tool`,
 and as `turn` for any other role its row stores, `system` included; a dated turn that
 stores no role is named `user`.
+
+An ask reads raw conversation turns inside what its caller may read. The dated turns are
+`memory.recall`'s, so they lie in the caller's
+[session reach](../../architecture/security.md#session-reach). The turns that state a
+value a count question names and the turns of a batch still waiting for extraction are
+read inside the same reach and the request's read scope, the first only from the user the
+ask names. Where the caller reads only its own sessions, another writer's turn joins no
+pool and counts as no statement. The source turns behind the selected facts are the
+evidence of memories the caller reads. A caller who reads fewer turns gets an answer
+written from fewer turns, never a refusal; when the namespace directory cannot be read,
+the ask reads none of the turns its reach decides and `degraded` names the drop. An ask
+that read a raw turn on any of these paths stores no answer, so its answer is served to
+no later ask.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).

@@ -832,6 +832,13 @@ def row_label(row: Any) -> RowLabel:
     )
 
 
+def kept_person(entries: Iterable[str]) -> str:
+    """The person of a label's kept entry, lower-cased: '' for a label with none and for a
+    writer identity's, which names no person."""
+    kept = next((e for e in entries if label_scope.is_kept_entry(e)), "")
+    return "" if not kept or label_scope.is_writer_entry(kept) else label_scope.person_of(kept)
+
+
 def joined(*labels: RowLabel) -> RowLabel:
     """The label of a row built from every row of `labels`: each entry and each removal
     any of them carries, sorted."""
@@ -1079,11 +1086,24 @@ ItemKind = Literal["memory", "working_memory", "document"]
 TITLE_MAX: Final = 200  # not a setting: the answer's bound, which the statements cut titles to
 
 
-def declassified(entries: Sequence[str], removed: Sequence[str], drop: Collection[str]) -> RowLabel:
+def declassified(
+    entries: Sequence[str],
+    removed: Sequence[str],
+    drop: Collection[str],
+    *,
+    drop_items: bool = False,
+) -> RowLabel:
     """A row's label with the namespaces of `drop` (`<namespace>#<incarnation>` entries)
     taken out: each label entry `drop` holds, and each removal whose holder
     (`<namespace>#<incarnation>` of `<namespace>#<incarnation>:<rule>`) it holds. A person
-    entry is never dropped, and an entry of another incarnation stays."""
-    kept = {e for e in entries if is_person_entry(e) or e not in drop}
+    entry is never dropped, and an entry of another incarnation stays. With `drop_items`
+    (a disclosure), the kept entry its items made the row's goes too: the caller stores
+    the label without its item set."""
+    kept = {
+        e
+        for e in entries
+        if (is_person_entry(e) or e not in drop)
+        and not (drop_items and label_scope.is_kept_entry(e))
+    }
     left = {r for r in removed if r.rpartition(":")[0] not in drop}
     return tuple(sorted(kept)), tuple(sorted(left))

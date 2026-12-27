@@ -378,6 +378,7 @@ with `origin: namespace`; its `origin` input lists one of the two.
 | `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
 | `member_of`    | `has_member`    | any        | any            | attributes `status`, family `field.*` |
 | `moved_to`     | `moved_from`    | item       | item           |                                       |
+| `continues`    | `continued_by`  | item       | item           | a thread's part to the part before it |
 | `decided_in`   | `decided_from`  | item       | decision       | reserved; direction item to decision  |
 | `supersedes`   | `superseded_by` | decision   | decision       | reserved                              |
 | `restates`     | `restated_by`   | decision   | decision       | reserved                              |

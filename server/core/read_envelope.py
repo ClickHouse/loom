@@ -74,9 +74,16 @@ NARROWING_REASONS: Final[frozenset[str]] = frozenset(
 )
 # A leg in one of these states served its read, `partial` with a part left unread.
 SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
+# The reasons of a leg a namespace limit left readable namespaces out of: its section
+# did not read them.
+LIMIT_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
+# The reason of a leg whose question's vector search ended at a tier of a scoped token's
+# order, before the namespaces it names. The search's other legs may have read them.
+TIER_STOP: Final = "tier_stop"
 # A leg partly searched for one of these reasons names, in `namespaces`, the readable
-# namespaces a limit left unread.
-UNREAD_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
+# namespaces a limit left unread or, for `TIER_STOP`, the ones the vector search of the
+# question ended before.
+UNREAD_REASONS: Final[frozenset[str]] = LIMIT_REASONS | {TIER_STOP}
 # A coverage leg's name, at most.
 LEG_CHARS: Final = 80
 SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
@@ -154,6 +161,7 @@ REASON_WORDS: Final = {
     "breaker_open": "paused after repeated failures",
     "fanout_limit": "too many namespaces",
     "scope_ceiling": "past the scope limit",
+    "tier_stop": "vector search of the question ended before later namespaces",
     "namespace_bound": "namespaces past its bound left out",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
@@ -367,7 +375,8 @@ class LegCoverage(_NullsLeftOut):
     ms: int | None = Field(default=None, ge=0)
     # Seconds until a rate-limited or broken upstream takes the leg's next call.
     retry_after_s: float | None = Field(default=None, ge=0)
-    # Namespaces the reason concerns, readable ones only (a fan-out or scope limit).
+    # Namespaces the reason concerns, readable ones only (a fan-out or scope limit, a tier
+    # stop).
     namespaces: list[str] | None = None
     # How many more names the summary view left out of `namespaces`.
     namespaces_more: int | None = Field(default=None, ge=1)
@@ -770,14 +779,25 @@ def present_coverage(
 
 
 def fanout_leg(
-    leg: str, unread: Sequence[str], *, reason: str = "fanout_limit", hits: int | None = None
+    leg: str,
+    unread: Sequence[str],
+    *,
+    reason: str = "fanout_limit",
+    hits: int | None = None,
+    ended_before: Sequence[str] = (),
 ) -> LegCoverage:
     """Leg `leg` of a read over the caller's namespaces: searched, or partly searched
-    when a limit (`reason`, one of `UNREAD_REASONS`) left the readable `unread` names
-    out. `hits` counts what the answer holds, when the leg reports it."""
-    if unread:
-        return LegCoverage(leg=leg, state="partial", reason=reason, hits=hits, namespaces=[*unread])
-    return LegCoverage(leg=leg, state="searched", hits=hits)
+    when a limit (`reason`, one of `LIMIT_REASONS`) left the readable `unread` names
+    out, or the vector search of the question ended before the readable `ended_before`
+    names at a tier (`TIER_STOP`). A leg carries one reason: the limit's when it left
+    names out, the one a caller can change, with its names first and the names the
+    vector search ended before after them, each once. `hits` counts what the answer
+    holds, when the leg reports it."""
+    names = list(dict.fromkeys([*unread, *ended_before]))
+    if not names:
+        return LegCoverage(leg=leg, state="searched", hits=hits)
+    why = reason if unread else TIER_STOP
+    return LegCoverage(leg=leg, state="partial", reason=why, hits=hits, namespaces=names)
 
 
 def live_leg_name(namespace: str, source: str, tag: str = "") -> str:

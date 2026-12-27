@@ -3416,6 +3416,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "knowledge.source.update",
         &[
+            ("disclosure", ""),
             ("repo", ""),
             ("config", ""),
             ("members_notified", ""),
@@ -3590,6 +3591,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "knowledge.search",
         &[
+            ("citation_prior", ""),
             ("collapse_documents", ""),
             ("contains_whole", ""),
             ("date", ""),
@@ -3799,6 +3801,8 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("derived_from_run", "label_checked"),
             ("labels", "label_checked"),
             ("per_item_outcome", ""),
+            ("disclosure", ""),
+            ("preview_sha256", ""),
             ("entity_types", ""),
             ("only_for", ""),
             ("private", ""),
@@ -3836,7 +3840,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.update", &[("entity_types", "")]),
     (
         "memory.update_by_id",
-        &[("entity_types", ""), ("per_item_outcome", "")],
+        &[
+            ("entity_types", ""),
+            ("per_item_outcome", ""),
+            ("disclosure", ""),
+            ("preview_sha256", ""),
+            ("dry_run", "dry_run"),
+        ],
     ),
     (
         "memory.bulk_set",
@@ -3935,6 +3945,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("bodies", ""),
             ("body_budget_tokens", ""),
             ("brute_force", ""),
+            ("citation_prior", ""),
             ("collapse_sections", ""),
             ("coverage", ""),
             ("dedupe", ""),
@@ -7620,6 +7631,12 @@ pub struct LabelView {
     pub person_only: bool,
     #[serde(default = "default_label_view_lapsed")]
     pub lapsed: Vec<LapsedEntry>,
+    #[serde(default = "default_label_view_can_disclose")]
+    pub can_disclose: bool,
+    #[serde(default = "default_label_view_disclosure_target")]
+    pub disclosure_target: Option<String>,
+    #[serde(default = "default_label_view_can_share")]
+    pub can_share: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -9998,6 +10015,8 @@ pub enum KnowledgeSearchHitMatchedByItem {
     Title,
     #[serde(rename = "filter")]
     Filter,
+    #[serde(rename = "citation_prior")]
+    CitationPrior,
     #[serde(other)]
     Unknown,
 }
@@ -11220,6 +11239,12 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citation_prior: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub expand: Option<Option<ExpandRequest>>,
@@ -11306,6 +11331,7 @@ impl KnowledgeSearchInput {
             lifecycle: None,
             machine_authored: None,
             include_hidden: None,
+            citation_prior: None,
             expand: None,
             facets: None,
             facet_counts: None,
@@ -11591,6 +11617,10 @@ impl KnowledgeSearchInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn citation_prior(mut self, citation_prior: f64) -> Self {
+        self.citation_prior = Some(citation_prior);
         self
     }
     pub fn expand(mut self, expand: ExpandRequest) -> Self {
@@ -15207,6 +15237,21 @@ impl MemorySearchInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DisclosurePreview {
+    #[serde(default = "default_disclosure_preview_items")]
+    pub items: Option<Vec<String>>,
+    pub item_count: Integer,
+    #[serde(default = "default_disclosure_preview_target_readers")]
+    pub target_readers: Option<Integer>,
+    #[serde(default = "default_disclosure_preview_newly_reading")]
+    pub newly_reading: Option<Integer>,
+    #[serde(default = "default_disclosure_preview_readers_over")]
+    pub readers_over: Option<Integer>,
+    pub preview_sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum WithheldReason {
@@ -15345,6 +15390,8 @@ pub struct OntologyNote {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetOutput {
+    #[serde(default = "default_memory_set_output_disclosure_preview")]
+    pub disclosure_preview: Option<DisclosurePreview>,
     #[serde(default = "default_memory_set_output_applied")]
     pub applied: Option<Vec<Applied>>,
     #[serde(default = "default_memory_set_output_withheld")]
@@ -15402,6 +15449,33 @@ pub struct MemorySetOutput {
     pub private_to: String,
     #[serde(default = "default_memory_set_output_recorded_conversation_note")]
     pub recorded_conversation_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Disclosure {
+    pub target: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub disclose_items: Option<Vec<String>>,
+}
+impl Disclosure {
+    pub fn new(target: impl Into<String>) -> Self {
+        Self {
+            target: target.into(),
+            disclose_items: None,
+        }
+    }
+    pub fn disclose_items(
+        mut self,
+        disclose_items: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.disclose_items = Some(disclose_items.into_iter().map(Into::into).collect());
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15572,6 +15646,18 @@ impl Citation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub disclosure: Option<Option<Disclosure>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub preview_sha256: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -15830,6 +15916,8 @@ pub struct MemorySetInput {
 impl MemorySetInput {
     pub fn new(memory_key: impl Into<String>, value: impl Into<Value>) -> Self {
         Self {
+            disclosure: None,
+            preview_sha256: None,
             per_item_outcome: None,
             audience: None,
             org: None,
@@ -15875,6 +15963,22 @@ impl MemorySetInput {
             derived_from: None,
             include_per_item: None,
         }
+    }
+    pub fn disclosure(mut self, disclosure: Disclosure) -> Self {
+        self.disclosure = Some(Some(disclosure));
+        self
+    }
+    pub fn disclosure_null(mut self) -> Self {
+        self.disclosure = Some(None);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(Some(preview_sha256.into()));
+        self
+    }
+    pub fn preview_sha256_null(mut self) -> Self {
+        self.preview_sha256 = Some(None);
+        self
     }
     pub fn per_item_outcome(mut self, per_item_outcome: MemorySetInputPerItemOutcome) -> Self {
         self.per_item_outcome = Some(per_item_outcome);
@@ -47626,10 +47730,6 @@ pub enum CredentialEntryRoot {
     Sealing,
     #[serde(rename = "sealing_previous")]
     SealingPrevious,
-    #[serde(rename = "jwt")]
-    Jwt,
-    #[serde(rename = "jwt_previous")]
-    JwtPrevious,
     #[serde(rename = "none")]
     None,
 }
@@ -56947,6 +57047,8 @@ pub enum GovernanceLabelledListOutputView {
     DeclaredComplete,
     #[serde(rename = "external_content")]
     ExternalContent,
+    #[serde(rename = "disclosures")]
+    Disclosures,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57071,6 +57173,37 @@ pub struct ExternalCount {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DisclosedItem {
+    pub id: String,
+    #[serde(default = "default_disclosed_item_title")]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DisclosedSource {
+    pub source: String,
+    pub count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DisclosureRow {
+    pub memory_id: String,
+    #[serde(default = "default_disclosure_row_from_memory_id")]
+    pub from_memory_id: String,
+    pub op: String,
+    pub person: String,
+    pub disclosed_at: String,
+    pub item_count: Integer,
+    #[serde(default = "default_disclosure_row_items")]
+    pub items: Option<Vec<DisclosedItem>>,
+    #[serde(default = "default_disclosure_row_sources")]
+    pub sources: Vec<DisclosedSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GovernanceLabelledListOutput {
     #[serde(default = "default_governance_labelled_list_output_audience")]
     pub audience: Option<String>,
@@ -57085,6 +57218,8 @@ pub struct GovernanceLabelledListOutput {
     pub declared: Vec<DeclaredRow>,
     #[serde(default = "default_governance_labelled_list_output_external")]
     pub external: Vec<ExternalCount>,
+    #[serde(default = "default_governance_labelled_list_output_disclosures")]
+    pub disclosures: Vec<DisclosureRow>,
     #[serde(default = "default_governance_labelled_list_output_next_cursor")]
     pub next_cursor: Option<String>,
 }
@@ -57104,6 +57239,8 @@ pub enum GovernanceLabelledListInputView {
     DeclaredComplete,
     #[serde(rename = "external_content")]
     ExternalContent,
+    #[serde(rename = "disclosures")]
+    Disclosures,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81623,6 +81760,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub exclude_authors: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_bot_threads")]
     pub bot_threads: Option<KnowledgeSourceBotThreads>,
+    #[serde(default = "default_knowledge_source_inspect_output_disclosure")]
+    pub disclosure: String,
     #[serde(default = "default_knowledge_source_inspect_output_participants")]
     pub participants: KnowledgeSourceInspectOutputParticipants,
     #[serde(default = "default_knowledge_source_inspect_output_missing_scope")]
@@ -82014,6 +82153,8 @@ pub struct KnowledgeSourceEntry {
     pub exclude_authors: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_entry_bot_threads")]
     pub bot_threads: Option<KnowledgeSourceBotThreads>,
+    #[serde(default = "default_knowledge_source_entry_disclosure")]
+    pub disclosure: String,
     #[serde(default = "default_knowledge_source_entry_participants")]
     pub participants: KnowledgeSourceEntryParticipants,
     #[serde(default = "default_knowledge_source_entry_missing_scope")]
@@ -85349,6 +85490,15 @@ impl UnfurlInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputDisclosure {
+    #[serde(rename = "declassify_role")]
+    DeclassifyRole,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateInput {
@@ -85676,6 +85826,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub disclosure: Option<Option<KnowledgeSourceUpdateInputDisclosure>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceUpdateInput {
@@ -85735,6 +85891,7 @@ impl KnowledgeSourceUpdateInput {
             tier: None,
             tier_override_reason: None,
             unfurl: None,
+            disclosure: None,
             include_per_item: None,
         }
     }
@@ -86149,6 +86306,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn unfurl_null(mut self) -> Self {
         self.unfurl = Some(None);
+        self
+    }
+    pub fn disclosure(mut self, disclosure: KnowledgeSourceUpdateInputDisclosure) -> Self {
+        self.disclosure = Some(Some(disclosure));
+        self
+    }
+    pub fn disclosure_null(mut self) -> Self {
+        self.disclosure = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -86575,6 +86740,12 @@ pub struct KnowledgeSourceWorkerCounts {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub mailbox_refused: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub fields_dropped: Option<Integer>,
     #[serde(
         default,
@@ -86723,6 +86894,7 @@ impl KnowledgeSourceWorkerCounts {
             access_missing: None,
             acl_stale: None,
             withheld_n1: None,
+            mailbox_refused: None,
             fields_dropped: None,
             redactions_domain: None,
             redactions_mask: None,
@@ -86793,6 +86965,10 @@ impl KnowledgeSourceWorkerCounts {
     }
     pub fn withheld_n1(mut self, withheld_n1: impl Into<Integer>) -> Self {
         self.withheld_n1 = Some(withheld_n1.into());
+        self
+    }
+    pub fn mailbox_refused(mut self, mailbox_refused: impl Into<Integer>) -> Self {
+        self.mailbox_refused = Some(mailbox_refused.into());
         self
     }
     pub fn fields_dropped(mut self, fields_dropped: impl Into<Integer>) -> Self {
@@ -117022,6 +117198,18 @@ pub struct MemoryPinInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub disclosure: Option<Option<Disclosure>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub preview_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub per_item_outcome: Option<MemoryPinInputPerItemOutcome>,
@@ -117277,6 +117465,8 @@ pub struct MemoryPinInput {
 impl MemoryPinInput {
     pub fn new(memory_key: impl Into<String>, value: impl Into<Value>) -> Self {
         Self {
+            disclosure: None,
+            preview_sha256: None,
             per_item_outcome: None,
             audience: None,
             org: None,
@@ -117322,6 +117512,22 @@ impl MemoryPinInput {
             derived_from: None,
             include_per_item: None,
         }
+    }
+    pub fn disclosure(mut self, disclosure: Disclosure) -> Self {
+        self.disclosure = Some(Some(disclosure));
+        self
+    }
+    pub fn disclosure_null(mut self) -> Self {
+        self.disclosure = Some(None);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(Some(preview_sha256.into()));
+        self
+    }
+    pub fn preview_sha256_null(mut self) -> Self {
+        self.preview_sha256 = Some(None);
+        self
     }
     pub fn per_item_outcome(mut self, per_item_outcome: MemoryPinInputPerItemOutcome) -> Self {
         self.per_item_outcome = Some(per_item_outcome);
@@ -125771,6 +125977,8 @@ impl MemoryUpdateInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryUpdateByIdOutput {
+    #[serde(default = "default_memory_update_by_id_output_disclosure_preview")]
+    pub disclosure_preview: Option<DisclosurePreview>,
     #[serde(default = "default_memory_update_by_id_output_withheld")]
     pub withheld: Option<Withheld>,
     #[serde(default = "default_memory_update_by_id_output_withheld_from_readers")]
@@ -125790,6 +125998,8 @@ pub struct MemoryUpdateByIdOutput {
     pub idempotent_replay: String,
     #[serde(default = "default_memory_update_by_id_output_ontology_notes")]
     pub ontology_notes: Vec<OntologyNote>,
+    #[serde(default = "default_memory_update_by_id_output_dry_run")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125817,6 +126027,18 @@ pub enum MemoryUpdateByIdInputPerItemOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryUpdateByIdInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub disclosure: Option<Option<Disclosure>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub preview_sha256: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -125890,10 +126112,18 @@ pub struct MemoryUpdateByIdInput {
         deserialize_with = "present_value"
     )]
     pub per_item_outcome: Option<MemoryUpdateByIdInputPerItemOutcome>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
 }
 impl MemoryUpdateByIdInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
         Self {
+            disclosure: None,
+            preview_sha256: None,
             org: None,
             memory_id: memory_id.into(),
             value: None,
@@ -125907,7 +126137,24 @@ impl MemoryUpdateByIdInput {
             entity_types: None,
             evidence_class: None,
             per_item_outcome: None,
+            dry_run: None,
         }
+    }
+    pub fn disclosure(mut self, disclosure: Disclosure) -> Self {
+        self.disclosure = Some(Some(disclosure));
+        self
+    }
+    pub fn disclosure_null(mut self) -> Self {
+        self.disclosure = Some(None);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(Some(preview_sha256.into()));
+        self
+    }
+    pub fn preview_sha256_null(mut self) -> Self {
+        self.preview_sha256 = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -125982,6 +126229,10 @@ impl MemoryUpdateByIdInput {
         per_item_outcome: MemoryUpdateByIdInputPerItemOutcome,
     ) -> Self {
         self.per_item_outcome = Some(per_item_outcome);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub async fn send(
@@ -140737,6 +140988,8 @@ pub struct ObserveRecordOutput {
     pub narrative_chars: Integer,
     #[serde(default = "default_observe_record_output_skipped_reason")]
     pub skipped_reason: String,
+    #[serde(default = "default_observe_record_output_queued")]
+    pub queued: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154730,6 +154983,8 @@ pub enum CatalogSearchHitMatchedByItem {
     Title,
     #[serde(rename = "filter")]
     Filter,
+    #[serde(rename = "citation_prior")]
+    CitationPrior,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155243,6 +155498,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citation_prior: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub sections: Option<Option<Vec<SearchInputSectionsItem>>>,
@@ -155447,6 +155708,7 @@ impl SearchInput {
             include_superseded: None,
             page: None,
             include_turns: None,
+            citation_prior: None,
             sections: None,
             coverage: None,
             snippet_chars: None,
@@ -155705,6 +155967,10 @@ impl SearchInput {
     }
     pub fn include_turns(mut self, include_turns: bool) -> Self {
         self.include_turns = Some(include_turns);
+        self
+    }
+    pub fn citation_prior(mut self, citation_prior: f64) -> Self {
+        self.citation_prior = Some(citation_prior);
         self
     }
     pub fn sections(mut self, sections: Vec<SearchInputSectionsItem>) -> Self {
@@ -170343,6 +170609,15 @@ fn default_label_view_person_only() -> bool {
 fn default_label_view_lapsed() -> Vec<LapsedEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_label_view_can_disclose() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_label_view_disclosure_target() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_label_view_can_share() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_get_output_label() -> Option<LabelView> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -172212,6 +172487,21 @@ fn default_memory_search_output_pending_extraction() -> u64 {
 }
 fn default_memory_search_output_derived_aggregate(
 ) -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_disclosure_preview_items() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_disclosure_preview_target_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_disclosure_preview_newly_reading() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_disclosure_preview_readers_over() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_set_output_disclosure_preview() -> Option<DisclosurePreview> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_set_output_applied() -> Option<Vec<Applied>> {
@@ -179390,6 +179680,21 @@ fn default_governance_labelled_list_output_declared() -> Vec<DeclaredRow> {
 fn default_governance_labelled_list_output_external() -> Vec<ExternalCount> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_disclosure_row_from_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_disclosed_item_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_disclosure_row_items() -> Option<Vec<DisclosedItem>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_disclosure_row_sources() -> Vec<DisclosedSource> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_governance_labelled_list_output_disclosures() -> Vec<DisclosureRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_governance_labelled_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -183426,6 +183731,9 @@ fn default_knowledge_source_bot_threads_keep_authors() -> Vec<String> {
 fn default_knowledge_source_inspect_output_bot_threads() -> Option<KnowledgeSourceBotThreads> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_disclosure() -> String {
+    serde_json::from_str("\"declassify_role\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_participants() -> KnowledgeSourceInspectOutputParticipants
 {
     serde_json::from_str("\"\"").expect("schema default")
@@ -184119,6 +184427,9 @@ fn default_knowledge_source_entry_exclude_authors() -> Option<Vec<String>> {
 }
 fn default_knowledge_source_entry_bot_threads() -> Option<KnowledgeSourceBotThreads> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_disclosure() -> String {
+    serde_json::from_str("\"declassify_role\"").expect("schema default")
 }
 fn default_knowledge_source_entry_participants() -> KnowledgeSourceEntryParticipants {
     serde_json::from_str("\"\"").expect("schema default")
@@ -190328,6 +190639,9 @@ fn default_memory_update_output_idempotent_replay() -> String {
 fn default_memory_update_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_update_by_id_output_disclosure_preview() -> Option<DisclosurePreview> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_update_by_id_output_withheld() -> Option<Withheld> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -190354,6 +190668,9 @@ fn default_memory_update_by_id_output_idempotent_replay() -> String {
 }
 fn default_memory_update_by_id_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_update_by_id_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_user_corrections_accept_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -192373,6 +192690,9 @@ fn default_observe_record_output_narrative_chars() -> Integer {
 }
 fn default_observe_record_output_skipped_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_observe_record_output_queued() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_ops_incident_age_s() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")

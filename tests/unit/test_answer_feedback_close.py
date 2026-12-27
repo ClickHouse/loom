@@ -6,12 +6,14 @@ namespace, and one whose reach could not be verified is refused 503 with a retry
 namespace's history rules judge a close its admin check admitted there. A close copies the
 label with its `ts` and the next version (the round trip on clickhouse-local, and a newer
 label replacing it, is in test_answer_report_worklist.py), unless an erasure that deletes
-the label reached it since the close began or a full page of erasures is open; an unread
-erasure ledger or directory fails the close. CH-free: the label read, the gates, the
+the label reached it since the close began (a person erasure of a namespace that holds it
+among them) or a full page of erasures is open; an unread erasure ledger or directory
+fails the close. CH-free: the label read, the gates, the
 erasure ledger, the directory and the insert are stubbed."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -37,6 +39,7 @@ from server.settings import settings
 from server.transport.mcp_op import _INSTEAD, _NO_WORKAROUND, PERSON_DECISION, person_decision
 
 ORG, HOME, READ, OTHER = "acme", "support", "policies", "billing"
+MIRROR = "acl-0123456789abcdef01234567"  # a mirror's name (`naming.is_mirror_name`)
 RUN = "assistant-" + "a" * 32
 LABELER = "ada@example.com"
 TS = datetime(2026, 3, 1, 12, 1, 0, 250000)
@@ -75,6 +78,12 @@ def _label(**kw: Any) -> dict[str, Any]:
     }
 
 
+def _fence(namespaces: list[str]) -> str:
+    """A person erasure's scope as a ledger read returns it (`ledger_sql.FENCE_SCOPE_VALUE`)."""
+    fence = {"v": "speaker:fence", "namespaces": namespaces, "decisions_reach": "scope"}
+    return json.dumps({**fence, "mirrors": {}})
+
+
 class World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.label: dict[str, Any] | None = _label()
@@ -89,6 +98,8 @@ class World:
         # spellings were read, and the reads that raise (`ledger`, `directory`).
         self.erased: set[str] = set()
         self.erased_users: set[str] = set()
+        # The namespaces of each unfinished person erasure.
+        self.persons: list[list[str]] = []
         self.abandoned: set[str] = set()
         self.ledger: list[tuple[str, int]] = []
         self.spelled: list[str] = []
@@ -124,6 +135,7 @@ class World:
             rows = [{"scope_type": "namespace", "scope_value": n} for n in sorted(erased)] + [
                 {"scope_type": "user_id", "scope_value": u} for u in sorted(self.erased_users)
             ]
+            rows += [{"scope_type": "speaker", "scope_value": _fence(ns)} for ns in self.persons]
             return rows[:limit]
 
         async def spellings(org: str, subject: str, **_: Any) -> list[str]:
@@ -301,6 +313,56 @@ async def test_an_erasure_that_deletes_the_label_refuses_its_copy(
         await world.close()
     assert refused.value.status_code == 409
     assert world.inserted == []
+
+
+@pytest.mark.parametrize(
+    ("covered", "refused"),
+    [(HOME, True), (READ, True), (OTHER, False)],
+    ids=["home", "a namespace read", "another namespace"],
+)
+async def test_a_person_erasure_of_a_namespace_holding_the_label_refuses_its_copy(
+    world: World, covered: str, refused: bool
+) -> None:
+    """Fails when the fence lets a person erasure through: its receipts step deletes the
+    labels of an answer asked in or reading its namespaces that name its person by an
+    address that is no Loom account, so a close that read the label before the step ran
+    would write it back after. One of a namespace the answer was neither asked in nor read
+    leaves the close alone, and no user erasure is open, so no directory is read."""
+    world.persons = [[covered]]
+    if refused:
+        with pytest.raises(ErasureRunningError) as stopped:
+            await world.close()
+        assert stopped.value.status_code == 409
+    else:
+        assert await world.close() is True
+    assert len(world.inserted) == int(not refused)
+    assert len(world.ledger) == 1 and world.spelled == []
+
+
+@pytest.mark.parametrize(
+    ("read", "refused"),
+    [(MIRROR, True), (OTHER, False)],
+    ids=["a mirror", "an ordinary namespace"],
+)
+async def test_a_person_erasure_counts_for_any_mirror_the_answer_read(
+    world: World, read: str, refused: bool
+) -> None:
+    """Fails when the fence reads a mirror's name as its scope's alone: the receipts step
+    deletes in every mirror its namespaces have had, those removed or left out of the
+    request too (`mirrors_of`), and a mirror's name does not say whose it is. The answer
+    was asked outside the erasure's namespace and read one other namespace: a mirror
+    refuses the close, an ordinary namespace does not."""
+    world.label = _label(namespaces_read=[HOME, read])
+    world.reach = {HOME: True, read: True}
+    world.persons = [["ledgers"]]
+    if refused:
+        with pytest.raises(ErasureRunningError) as stopped:
+            await world.close()
+        assert stopped.value.status_code == 409
+    else:
+        assert await world.close() is True
+    assert len(world.inserted) == int(not refused)
+    assert len(world.ledger) == 1 and world.spelled == []
 
 
 @pytest.mark.parametrize(

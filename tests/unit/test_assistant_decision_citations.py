@@ -817,7 +817,7 @@ def test_a_history_source_s_offset_names_its_recording_file() -> None:
 
 
 def test_a_decision_version_of_the_wrong_shape_reads_as_absent() -> None:
-    row = decision_reads.history_row(7, "Ship it on Monday.")
+    row = decision_reads.history_row(7)
     assert history_version(row, ["rec-2", {"memory_versions": "7"}]) is None
     # A lineage entry that is no mapping is no source, and a flag that is no bool no state.
     odd = {**V7, "lineage": [None, "meeting"], "current": "yes"}

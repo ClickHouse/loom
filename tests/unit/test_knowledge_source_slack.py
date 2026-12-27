@@ -113,6 +113,7 @@ class _World(SimpleNamespace):
             "bot_threads_keep_channels": [],
             "bot_threads_keep_authors": [],
             "backfill_days": None,
+            "disclosure": "",
             "version": 1,
         }
 
