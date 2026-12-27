@@ -166,9 +166,8 @@ class SweepResult:
         now = time.time()
         for row in rows:
             self.left += 1
-            gone = [_gone_epoch(e, now) for e in row.edges if not e.live]
-            if gone:
-                self.oldest_left_at = min(self.oldest_left_at or now, *gone)
+            if (gone := _gone_since(row, now)) is not None:
+                self.oldest_left_at = min(self.oldest_left_at or now, gone)
 
     def wait_purge(self, rows: Sequence[Candidate], heads: Mapping[str, MemoryRow]) -> None:
         """`leave(rows)`, and lower `purge_waiting_since` to their heads' tombstones (now
@@ -178,13 +177,30 @@ class SweepResult:
         for row in rows:
             head = heads.get(row.memory_key)
             at = head.tombstoned_at if head is not None else None
-            since = as_aware_utc(at).timestamp() if at is not None else now
-            self.purge_waiting_since = min(self.purge_waiting_since or since, since)
+            self._purge_since(as_aware_utc(at).timestamp() if at is not None else now)
+
+    def wait_version_purge(self, row: Candidate) -> None:
+        """`leave([row])` for a served decision whose versions' purge waits for the
+        mutation tables, and lower `purge_waiting_since` to when the oldest gone document
+        behind it left (now with none): its head is not tombstoned, so the removal of
+        that document starts the wait."""
+        self.leave([row])
+        now = time.time()
+        gone = _gone_since(row, now)
+        self._purge_since(now if gone is None else gone)
+
+    def _purge_since(self, since: float) -> None:
+        self.purge_waiting_since = min(self.purge_waiting_since or since, since)
 
 
 def _gone_epoch(edge: Any, now: float) -> float:
     """When a candidate edge's document left: its tombstone, now with no row."""
     return as_aware_utc(edge.superseded_at).timestamp() if edge.superseded_at is not None else now
+
+
+def _gone_since(row: Candidate, now: float) -> float | None:
+    """When the oldest gone document behind `row` left (`_gone_epoch`); None with none."""
+    return min((_gone_epoch(e, now) for e in row.edges if not e.live), default=None)
 
 
 _SEEN: OrderedDict[tuple[str, str], _Seen] = OrderedDict()  # LRU, at most SEEN_MAX
@@ -714,7 +730,9 @@ async def _decide_batch(
                     verdict = await act_versions(
                         batch, row.memory_key, verdict, frozen, now, behind=behind
                     )
-        if verdict is None:
+        if verdict is None and row.memory_key in batch.purge_waits:
+            res.wait_version_purge(row)
+        elif verdict is None:
             res.leave([row])  # an author not read, or a version act left for the next pass
         elif verdict.action == "delete":
             deletes.append((row, verdict))

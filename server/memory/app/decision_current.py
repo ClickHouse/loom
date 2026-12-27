@@ -69,10 +69,12 @@ def settled_changes(
     and superseded) once `retire` is tombstoned and `purging` (the versions its caller
     purges next) is left out: the version said latest (ingest time breaking ties) becomes
     active and takes the revision `ordinal` + 1 when it was not active, an active one it
-    replaces is superseded (an active version of `purging` too, held until its purge),
-    and each remaining version's `valid_to` becomes the next one's start, None for the
-    latest. A change is made only where a value moves. None and no change when no
-    version would remain."""
+    replaces is superseded, and each remaining version's `valid_to` becomes the next
+    one's start, None for the latest. A version of `purging` is held until its purge with
+    an empty interval (`valid_to` at its own start), superseded when it was active, so a
+    read about any time answers the version left in its place while the version reader
+    still lists it for the purge. A change is made only where a value moves. None and no
+    change when no version would remain."""
     left = [r for r in held if r.record_id not in retire and r.record_id not in purging]
     if not left:
         return None, {}
@@ -86,12 +88,17 @@ def settled_changes(
             svc.parse_record_json(r.record_json), read_version=r.version, status="tombstoned"
         )
     for rid in sorted((set(purging) - set(retire)) & by_id.keys()):
-        if (gone := by_id[rid]).status == "active":
-            changes[rid] = RecordChange(
-                svc.parse_record_json(gone.record_json),
-                read_version=gone.version,
-                status="superseded",
-            )
+        gone = by_id[rid]
+        empty = to_naive_utc(decision_versions.start(stamp_of(gone)))
+        active = gone.status == "active"
+        if not active and _same_time(gone.valid_to, empty):
+            continue
+        changes[rid] = RecordChange(
+            svc.parse_record_json(gone.record_json),
+            read_version=gone.version,
+            valid_to=empty,
+            status="superseded" if active else UNSET,
+        )
     for n, stamp in enumerate(ordered):
         r = by_id[stamp.record_id]
         after = ordered[n + 1] if n + 1 < len(ordered) else None
@@ -158,11 +165,11 @@ async def retire_versions(
     time, so a version gone from the middle leaves no world-time gap, and the memory row
     states it with its people tags, or keeps its text when `move_row` is False (a person
     or a process stands behind it). `purging` names the versions the caller purges once
-    this returns: they are left out of the settle, an active one superseded, and the
-    ordinal is read while their records stand, so it never falls back to a revision one
-    of them holds. A settle that writes leaves a `decision.version` audit row. Answers
-    the current record id; None, with nothing written, when no version would remain:
-    the caller deletes the row."""
+    this returns: they are left out of the settle, each with an empty interval and an
+    active one superseded, and the ordinal is read while their records stand, so it never
+    falls back to a revision one of them holds. A settle that writes leaves a
+    `decision.version` audit row. Answers the current record id; None, with nothing
+    written, when no version would remain: the caller deletes the row."""
     held = await held_versions(org, namespace, key)
     with own_write_reads():
         history = await records.held_decision_record_history(org, namespace, [key])

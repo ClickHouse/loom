@@ -41,9 +41,7 @@ from server.memory.app import (
 )
 from server.memory.app.decision_review import review_lease
 from server.memory.domain import lock
-from server.memory.domain.decision_people import tagged_keys
 from server.memory.domain.decision_removal import (
-    RESTORED,
     DocRef,
     VersionPlan,
     decide_versions,
@@ -60,6 +58,7 @@ from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     MARKABLE_STATES,
+    RESTORED,
     EdgeView,
     HeadView,
     LineageEdge,
@@ -104,7 +103,9 @@ DERIVED_GROUPS_PER_PASS: Final = 50
 class Batch:
     """One batch of one namespace's keys as the cascade read it. `edges`: each key's
     edges that are not deleted, in address order; `live`: whether each cited document is
-    live where its last write is; `causes`: (cause, record time) of each gone edge."""
+    live where its last write is; `causes`: (cause, record time) of each gone edge;
+    `purge_waits`: the keys whose version purge `act_versions` left for the mutation
+    tables."""
 
     org: str
     namespace: str
@@ -115,6 +116,7 @@ class Batch:
     causes: Mapping[tuple[str, str, str], tuple[str, datetime | None]]
     counts: Counter[str]
     subjects: list[dict[str, Any]] = field(default_factory=list)
+    purge_waits: set[str] = field(default_factory=set)
 
     def key(self, memory_key: str) -> MemoryKey:
         return (self.namespace, EXTRACTOR_AGENT, "-", "-", memory_key)
@@ -314,7 +316,7 @@ async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
         batch.counts["kept"] += 1
         batch.audit(
             memory_key,
-            "restored" if verdict.kept_by == "restored" else "kept",
+            "restored" if verdict.kept_by == RESTORED else "kept",
             f"source_removed:{verdict.cause}",
             verdict.cause,
             next(
@@ -482,7 +484,8 @@ async def act_versions(
     applied or while a lock holds the row against a removal with no privacy cause (the
     row's live edge at the gone document brings the key back at the namespace's next
     sweep); None leaves the key for the next pass (a busy lease, a head or edge moved
-    since the read, a purge left for a later pass, a write contended or failed)."""
+    since the read, a purge left for a later pass, which `batch.purge_waits` names, a
+    write contended or failed)."""
     head = batch.heads[memory_key]
     try:
         async with review_lease(batch.org, str(head.memory_id), wait_s=0):
@@ -604,7 +607,7 @@ async def _plan(batch: Batch, memory_key: str, head: MemoryRow, frozen: str) -> 
         batch.own(memory_key),
         _removals(batch, memory_key),
         frozen=reasons,
-        tagged=tagged_keys(head.tags or ()),
+        row_tags=head.tags or (),
     )
 
 
@@ -646,13 +649,15 @@ async def _apply(
     settle left: those a kept version keeps written `kept` (their quotes emptied under a
     privacy cause), the `kept` or `retired` ones at a document left released, and the
     others at a removed or gone document dropped, or while the purge waits emptied of a
-    removed document's words and left for it, counted `purge_deferred`. False leaves the
-    key: a purge left for a later pass, a derived row left, an edge rewritten since the
-    read."""
+    removed document's words and left for it, counted `purge_deferred`, the key named in
+    `batch.purge_waits`. False leaves the key: a purge left for a later pass, a derived
+    row left, an edge rewritten since the read."""
     key = batch.key(memory_key)
     await decision_purge.settle_versions(batch.org, key, plan)
     deferred = behind and bool(plan.purged)
-    if not deferred:
+    if deferred:
+        batch.purge_waits.add(memory_key)
+    else:
         if plan.terms and plan.purged:
             due = due_by(batch, [memory_key], now)
             done = await purge_derived_of(

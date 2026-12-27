@@ -3,7 +3,9 @@ by version: the version the removed document alone stated is purged and the vers
 before it is current again (its record active, the row stating it, the ordinal above the
 purged version's revision, a document resting on the purged version reading `revised`),
 the memory version that served the purged one is redacted, and no text of the removed
-document stays in a record, a memory version or an edge; a version a person pinned stays,
+document stays in a record, a memory version or an edge; while the purge waits for the
+mutation tables, the row and a record read about any time already answer the version
+left; a version a person pinned stays,
 its record marked `source_gone` and its removed edge kept with no quote; a decision whose
 every source was removed for privacy and that no person stood behind is purged whole; a
 locked key does not hold the removal back; the owner an issue's assignee gave a pinned
@@ -235,6 +237,53 @@ async def test_a_privacy_removal_of_the_source_of_the_current_version_purges_it_
     # Settled: a further pass finds nothing to do.
     again = await _cascade(org, purged)
     assert again["versions_purged"] == 0 and again["deleted"] == 0
+
+
+async def test_a_version_whose_purge_waits_answers_no_time_meanwhile(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a version whose purge waits for the mutation tables still answers
+    `memory.record.query` about a time inside its interval, or the row still states it:
+    the record holding the removed document's text stays until the purge runs, so the
+    version left must answer every time the purged one did meanwhile."""
+    from server.memory.app import decision_purge
+
+    key = v.key()
+    v1, v2 = await _changed(org)
+    await lineage.privacy_remove(org, NS, "design/b.md")
+    caught_up = decision_purge.mutations_behind
+
+    async def behind() -> bool:
+        return True
+
+    monkeypatch.setattr(decision_purge, "mutations_behind", behind)
+
+    async def moved() -> bool:
+        return v.active(await v.records_of(org, NS, key)) == v1
+
+    counts = await _cascade(org, moved)
+    assert counts["purge_deferred"] >= 1 and counts["versions_purged"] == 0, dict(counts)
+    recs = await v.records_of(org, NS, key)
+    assert recs[v2]["state"] == "superseded"
+    v2_start = as_aware_utc(recs[v2]["valid_at"] or recs[v2]["created_at"])
+    for at in (v2_start, v2_start + timedelta(seconds=1), None):
+        assert (await v.as_of(org, NS, key, at)).record_id == v1, at
+    assert (await v.head(org, NS, key)).value == v.statement(recs[v1])
+
+    monkeypatch.setattr(decision_purge, "mutations_behind", caught_up)
+
+    async def purged() -> bool:
+        return v2 not in await v.records_of(org, NS, key)
+
+    counts = await _cascade(org, purged)
+    assert counts["versions_purged"] == 1, dict(counts)
+    assert (await v.as_of(org, NS, key, None)).record_id == v1
+    assert await _residue(org, NS, key, FIVE_WORDS) == {
+        "memory_records": 0,
+        "memory_record_versions": 0,
+        "memory_versions": 0,
+        "decision_sources": 0,
+    }
 
 
 async def test_a_pinned_version_stays_without_its_removed_source(org: str) -> None:

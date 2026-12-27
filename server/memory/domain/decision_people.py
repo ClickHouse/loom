@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Final, NamedTuple
@@ -230,11 +230,6 @@ def key_tags(person_keys: Sequence[str], prefixes: Sequence[str] = PEOPLE_FAMILY
     """The people tags that name `person_keys` in the fields of `prefixes` (`OWNER_TAG`,
     `MAKER_TAG`): prefix by prefix, the keys in their order, each tag once."""
     return list(dict.fromkeys(f"{prefix}{k}" for prefix in prefixes for k in person_keys))
-
-
-def tagged_keys(tags: Iterable[str]) -> list[str]:
-    """The person keys the people tags among `tags` name, each once: `key_tags` read back."""
-    return list(dict.fromkeys(t[len(p) :] for t in tags for p in PEOPLE_FAMILY if t.startswith(p)))
 
 
 def people_tags(people: People) -> list[str]:

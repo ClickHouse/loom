@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from server.memory.domain.decision_people import People, PersonRef, people_tags, tagged_keys
+from server.memory.domain.decision_people import People, PersonRef, people_tags
 from server.memory.domain.decision_removal import VersionPlan, decide_versions
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
 from server.memory.domain.lineage import LineageEdge
@@ -32,8 +32,9 @@ SOURCED = People(
     due_basis="reviewed",
 )
 NOBODY = People()
-# The person keys a row stating SOURCED is tagged with.
-SOURCED_TAGS = tuple(tagged_keys(people_tags(SOURCED)))
+# The tags of a row stating SOURCED, and its people tags sorted.
+SOURCED_TAGS = ("decision", *people_tags(SOURCED))
+SOURCED_PEOPLE_TAGS = ("decision:maker:pk-ana", "decision:owner:pk-ben")
 
 
 def _at(hours: float) -> datetime:
@@ -124,7 +125,7 @@ def test_a_version_no_live_source_supports_is_purged_and_the_one_before_is_curre
 def test_a_version_a_person_stood_behind_stays_with_its_source_gone() -> None:
     versions, edges = _two_versions(people=SOURCED)
     plan = decide_versions(
-        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, tagged=SOURCED_TAGS
+        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, row_tags=SOURCED_TAGS
     )
     (step,) = [s for s in plan.steps if s.record_id == "v2"]
     assert (step.action, step.source_gone, step.frozen) == ("keep_source_gone", True, "pinned")
@@ -133,7 +134,7 @@ def test_a_version_a_person_stood_behind_stays_with_its_source_gone() -> None:
     assert (plan.current, plan.move_row, plan.purged) == ("v2", False, ())
     (kept,) = plan.kept
     assert (kept.edge.address, kept.kept_by, kept.cause) == (MEETING, "pinned", PRIVACY)
-    assert plan.untagged == ("pk-ana", "pk-ben") and plan.restamped == (step,)
+    assert plan.stale_tags == SOURCED_PEOPLE_TAGS and plan.restamped == (step,)
 
 
 def test_a_frozen_version_another_source_supports_is_kept_never_re_derived() -> None:
@@ -174,10 +175,10 @@ def test_a_removed_restating_or_folded_source_leaves_the_version_as_it_is() -> N
     for stance in ("restates", "folded"):
         versions, edges = _two_versions(people=SOURCED)
         edges.append(_edge(ISSUE, stance, ("v2",)))
-        plan = decide_versions(versions, edges, {ISSUE: PRIVACY}, frozen={}, tagged=SOURCED_TAGS)
+        plan = decide_versions(versions, edges, {ISSUE: PRIVACY}, frozen={}, row_tags=SOURCED_TAGS)
         (step,) = [s for s in plan.steps if s.record_id == "v2"]
         assert (step.action, step.cleared, step.source_gone) == ("keep", (), False), stance
-        assert plan.purged == () and plan.current == "v2" and plan.untagged == ()
+        assert plan.purged == () and plan.current == "v2" and plan.stale_tags == ()
         assert [e.address for e in plan.dropped] == [ISSUE]
 
 
@@ -257,8 +258,27 @@ def test_a_purged_version_s_people_tags_leave_the_row_but_those_the_current_one_
         _version("v2", 2, status="active", people=SOURCED),
     ]
     edges = [_edge(CHAT, "states", ("v1",)), _edge(MEETING, "changes", ("v2",))]
-    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={}, tagged=SOURCED_TAGS)
-    assert plan.untagged == ("pk-ana",)
+    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={}, row_tags=SOURCED_TAGS)
+    assert plan.stale_tags == ("decision:maker:pk-ana",)
+
+
+def test_a_person_still_named_in_another_field_loses_the_tag_of_the_field_emptied() -> None:
+    """Fails when the tags to clear are read by person: a pinned version whose owner came
+    from the removed meeting's assignee field, and whose decision maker, the same person,
+    a reviewer set, keeps the owner tag, so an owner query still finds the decision on
+    the word of the removed meeting."""
+    dana = PersonRef("Dana", ("pk-dana",))
+    both = People(
+        decision_maker=dana, decision_maker_basis="reviewed", owner=dana, owner_basis="field"
+    )
+    versions, edges = _two_versions(people=both)
+    row_tags = ("decision", *people_tags(both))
+    plan = decide_versions(
+        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, row_tags=row_tags
+    )
+    (step,) = [s for s in plan.steps if s.record_id == "v2"]
+    assert (step.action, step.cleared) == ("keep_source_gone", ("owner",))
+    assert plan.stale_tags == ("decision:owner:pk-dana",)
 
 
 def test_a_replay_after_the_restamp_still_takes_the_removed_author_s_tags_off_the_row() -> None:
@@ -268,20 +288,20 @@ def test_a_replay_after_the_restamp_still_takes_the_removed_author_s_tags_off_th
     versions, edges = _two_versions(people=SOURCED)
     edges.append(_edge(ISSUE, "restates", ("v2",)))
     first = decide_versions(
-        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, tagged=SOURCED_TAGS
+        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, row_tags=SOURCED_TAGS
     )
-    assert first.untagged == ("pk-ana", "pk-ben") and not first.move_row
+    assert first.stale_tags == SOURCED_PEOPLE_TAGS and not first.move_row
     # The restamp landed: v2's record holds only the due date a person set.
     kept = People(due=T0.date(), due_basis="reviewed")
     versions[1] = replace(versions[1], people=kept)
     replay = decide_versions(
-        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, tagged=SOURCED_TAGS
+        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, row_tags=SOURCED_TAGS
     )
     assert replay.restamped == () and not replay.idle
-    assert replay.untagged == ("pk-ana", "pk-ben")
+    assert replay.stale_tags == SOURCED_PEOPLE_TAGS
     # Once the tags are off the row, nothing is left to clear.
     cleared = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"})
-    assert cleared.untagged == ()
+    assert cleared.stale_tags == ()
 
 
 def test_a_restore_outlives_the_return_of_one_of_its_documents() -> None:

@@ -406,7 +406,7 @@ def _purge_plan(**kw: Any) -> VersionPlan:
         "active": "v2",
         "move_row": True,
         "scrub": (7,),
-        "untagged": (),
+        "stale_tags": (),
         "proposals": ("p1",),
         "kept": (),
         "dropped": (),
@@ -458,6 +458,9 @@ async def test_a_version_purge_reads_its_floor_inside_the_scope_before_the_purge
     (changes,) = reads.restamps
     assert (changes["v1"].status, changes["v1"].record_json["revision"]) == ("active", 5)
     assert changes["v2"].status == "superseded"
+    # v2 is held for its purge with an empty interval, so no time selects it.
+    assert changes["v2"].valid_to == _at(2).replace(tzinfo=None)
+    assert changes["v1"].valid_to is None
     # The row moves to v1 before anything is deleted.
     assert reads.moves == ["v1"] and steps == []
     await decision_purge.purge_versions("o", key, _purge_plan())
@@ -465,6 +468,39 @@ async def test_a_version_purge_reads_its_floor_inside_the_scope_before_the_purge
     assert steps == [("redact", [7], 1), ("records", ["v2"], 1), ("proposals", ["p1"], 1)]
     ((_event, subject),) = reads.audits
     assert subject["purged_record_ids"] == ["v2"] and subject["retired_record_ids"] == []
+
+
+async def test_a_version_to_purge_between_two_is_held_with_an_empty_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a superseded version left for its purge keeps its interval: while the
+    purge waits for the mutation tables, `memory.record.query` about a time inside it
+    would answer the removed document's text rather than the version before it. Once
+    empty, a replay writes nothing more to it."""
+    from server.memory.app import decision_purge
+
+    held = [_held("v1", 1, to=2), _held("v2", 2, to=3), _held("v3", 3, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v1", "keep", True),
+            VersionStep("v2", "purge", False),
+            VersionStep("v3", "keep", True),
+        ),
+        current="v3",
+        active="v3",
+    )
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    (changes,) = reads.restamps
+    assert sorted(changes) == ["v1", "v2"]
+    assert changes["v2"].valid_to == _at(2).replace(tzinfo=None)
+    assert changes["v2"].status is records_app.UNSET
+    assert changes["v1"].valid_to == _at(3).replace(tzinfo=None)
+
+    settled = [_held("v1", 1, to=3), _held("v2", 2, to=2), held[2]]
+    reads = _Reads(monkeypatch, settled, ordinal=4)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    assert reads.restamps == []
 
 
 async def test_a_version_purge_that_finds_the_row_s_head_left_purges_no_record(
@@ -493,7 +529,7 @@ def _with(r: KindRecord, people: People | None = None, **extra: Any) -> KindReco
 
 
 def _kept_restamps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """The kept versions' restamps `purge_versions` asks for: (changes, keywords)."""
+    """The kept versions' restamps `settle_versions` asks for: (changes, keywords)."""
     from server.memory.app import decision_purge
 
     calls: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -528,13 +564,13 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
     reads = _Reads(monkeypatch, held, ordinal=4)
     steps = _purge_steps(monkeypatch, reads)
     restamps = _kept_restamps(monkeypatch)
-    cleared: list[tuple[Any, bool]] = []
+    cleared: list[list[str]] = []
 
-    async def clear_people(org: str, key: Any, keys: Any, *, own_row: bool = False) -> int:
-        cleared.append((sorted(keys), own_row))
+    async def clear_tags(org: str, key: Any, tags: Any) -> int:
+        cleared.append(sorted(tags))
         return 1
 
-    monkeypatch.setattr(decision_purge, "clear_people", clear_people)
+    monkeypatch.setattr(decision_purge, "clear_tags", clear_tags)
     plan = _purge_plan(
         steps=(
             VersionStep("v0", "keep_source_gone", False, source_gone=True, frozen="outcome"),
@@ -544,7 +580,7 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
         current="v2",
         move_row=False,
         scrub=(),
-        untagged=("pk-dana",),
+        stale_tags=("decision:owner:pk-dana",),
         proposals=(),
     )
     await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
@@ -555,8 +591,8 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
     assert all(v1.record_json[k] is None for k in ("owner", "owner_ref", "owner_basis"))
     assert list(marked) == ["v0"] and mark_kw == {"scrub": False, "conflict_keys": None}
     assert marked["v0"].record_json == {**json.loads(held[0].record_json), "source_gone": True}
-    # The owner's tags leave the extractor's row alone, and nothing is deleted.
-    assert cleared == [(["pk-dana"], True)]
+    # The owner's tag leaves the extractor's row, and nothing is deleted.
+    assert cleared == [["decision:owner:pk-dana"]]
     assert steps == []
 
 

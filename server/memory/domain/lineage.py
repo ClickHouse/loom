@@ -92,7 +92,9 @@ REMOVAL_CAUSES: Final = (
     "excluded_author",
     "unknown",
 )
-KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", "restored")
+# The frozen reason of a row a person restored while one of its documents is gone (R7).
+RESTORED: Final = "restored"
+KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 CASCADE_ACTIONS: Final = ("retired", "deleted", "kept", "restored")
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
@@ -341,7 +343,7 @@ def frozen_reason(
         return "edited"
     if OUTCOME_KNOWN_TAG in tags:
         return "outcome"
-    return "restored" if edge_kept_by == "restored" else ""
+    return RESTORED if edge_kept_by == RESTORED else ""
 
 
 class _HasMemoryId(Protocol):
@@ -702,8 +704,8 @@ def _served(
     document is gone: once every one is live the row answers to them again, so R11
     releases its edges, or under the mark R9 purges it."""
     if gone and any(e.state == "retired" for e in own):
-        return Verdict("keep", cause, "restored")  # R7: a person restored the row
-    if frozen == "restored" and live:
+        return Verdict("keep", cause, RESTORED)  # R7: a person restored the row
+    if frozen == RESTORED and live:
         frozen = ""
     if frozen and (gone or m):
         return Verdict("keep", cause, frozen)  # R8

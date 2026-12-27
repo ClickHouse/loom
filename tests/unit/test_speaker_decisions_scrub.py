@@ -176,32 +176,30 @@ async def test_the_people_tags_are_cleared_over_heads_read_again_after_a_content
     assert written == [[{"over": 5, "tags": ["decision", "decision:owner:pk-ben"]}]]
 
 
-async def test_a_clear_of_the_own_row_leaves_another_writer_s_row_at_the_key(
+async def test_a_tag_clear_takes_its_tags_off_the_own_row_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the people tags a removal of a decision's source takes off the
-    extractor's row are taken off another writer's row at the same key too."""
-    own, other = ("acme", *KEY), ("acme", KEY[0], "agent-b", "-", "-", KEY[4])
-    tags = ["decision", f"decision:owner:{KEYS[0]}"]
+    extractor's row are taken off another writer's row at the same key too, or take the
+    same person's tag of a field that stays with them."""
+    owner, maker = f"decision:owner:{KEYS[0]}", f"decision:maker:{KEYS[0]}"
     read: list[Any] = []
-
-    async def tagged_heads(*_a: Any, **_kw: Any) -> list[Any]:
-        return [other, own]
+    written: list[Any] = []
 
     async def rows_by_identity(idents: Any, **_kw: Any) -> dict[Any, Any]:
         read.extend(idents)
-        return {i: SimpleNamespace(tags=tags, version=3) for i in idents}
+        return {i: SimpleNamespace(tags=["decision", owner, maker], version=3) for i in idents}
 
     async def insert(rows: Any, heads: Any) -> None:
-        return None
+        written.extend(rows)
 
-    monkeypatch.setattr(decision_purge.store, "tagged_heads", tagged_heads)
     monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
-    monkeypatch.setattr(decision_purge, "build_memory_version_row", lambda head, **kw: kw)
+    monkeypatch.setattr(decision_purge, "build_memory_version_row", lambda head, **kw: kw["tags"])
     monkeypatch.setattr(decision_purge, "version_over", lambda head, version: version)
     monkeypatch.setattr(decision_purge, "insert_versions_over_heads", insert)
-    assert await decision_purge.clear_people("acme", KEY, KEYS, own_row=True) == 1
-    assert read == [own]
+    assert await decision_purge.clear_tags("acme", KEY, [owner]) == 1
+    assert read == [("acme", *KEY)]
+    assert written == [["decision", maker]]
 
 
 async def test_a_scrub_stamps_the_edges_reports_those_left_and_redacts_each_memory_version(

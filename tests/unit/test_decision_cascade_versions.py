@@ -5,8 +5,9 @@ are judged so, a removal that leaves a version applies the plan under the decisi
 with its edges written last and the links sent with `erase`, one that leaves none, or
 whose version left the row cannot state, hands the whole key to the delete, a lock read
 before any write holds the row, a version a standing review names stays, the purge waits
-while the mutation tables are behind while the row still moves off what goes, the writes
-run past the protection rule, a busy lease or a head moved since the read leaves the key,
+while the mutation tables are behind while the row still moves off what goes, and the
+purge lag counts that wait from the removed document's removal, the writes run past the
+protection rule, a busy lease or a head moved since the read leaves the key,
 an edge the whole decision's release turns live unmarks its versions under the lease, and
 before the version gate the whole decision is judged as before."""
 
@@ -33,6 +34,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
+from server.memory.store.decision_sources import CandidateEdge
 from server.memory.store.pg_memory import AdmissionContendedError
 
 pytestmark = pytest.mark.asyncio
@@ -364,6 +366,53 @@ async def test_a_plan_s_purge_waits_while_the_mutation_tables_are_behind(
     assert batch.counts == Counter(versions_retired=1)
 
 
+async def test_a_version_purge_left_for_the_mutation_tables_counts_in_the_purge_lag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version whose purge waits for the mutation tables leaves its key as
+    any unfinished act does: `loom.decision.purge.lag_s` reads 0 for as long as the
+    removed document's words stay stored. The wait runs from the document's removal."""
+    head = _head(
+        pinned=False,
+        pinned_by="",
+        verified_by="",
+        verified_sha256="",
+        content_sha256="sha-v2",
+        value="Decided.",
+        tags=["decision"],
+    )
+    world = _World(monkeypatch, head, VERSIONS)
+
+    async def ready() -> bool:
+        return True
+
+    monkeypatch.setattr(dc.decision_gates, "versions_ready", ready)
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", ready)
+    batch = _batch(head, EDGES, gone={"m.md": "retention"})
+    # m.md's edge as the candidate read saw it: its document tombstoned at T0.
+    removed = CandidateEdge(
+        doc_namespace="docs",
+        source_uri="m.md",
+        state="live",
+        cause="",
+        kept_by="",
+        changed_at=None,
+        judged_version=3,
+        present=True,
+        live=False,
+        superseded_at=T0,
+        doc_id="d-m",
+        earlier=False,
+    )
+    row = dc.Candidate(memory_key=KEY, memory_id=MID, edges=(removed,), fresh=False)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: "worker:knowledge-source-sync"}, set(), res)
+    assert world.named("settle_versions") == [(("v2",), "v1")]
+    assert world.named("purge_versions") == []
+    assert batch.purge_waits == {KEY}
+    assert (res.left, res.purge_waiting_since) == (1, T0.timestamp())
+
+
 async def test_a_lock_read_before_any_write_holds_the_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -373,13 +422,12 @@ async def test_a_lock_read_before_any_write_holds_the_row(
     the whole delete, another waits without leaving the key (a key left keeps its
     namespace swept every pass for as long as the lock stands), and a `no_delete` lock
     lets the row move."""
-    until = datetime(2099, 1, 1)
     for mode, cause, left, settled in (
         ("read_only", "retention", Verdict("delete", "retention"), 0),
         ("read_only", "deleted", Verdict("none"), 0),
         ("no_delete", "retention", Verdict("none"), 1),
     ):
-        head = _head(lock_mode=mode, lock_until=until)
+        head = _head(lock_mode=mode, lock_until=None)  # a lock with no end
         world = _World(monkeypatch, head, VERSIONS)
         batch = _batch(head, EDGES, gone={"m.md": cause})
         assert await acts.act_versions(batch, KEY, Verdict("delete", cause), "", T0) == left
@@ -448,11 +496,11 @@ async def test_a_pass_stopped_before_the_tag_clear_clears_the_tag_on_the_next(
     edges = [*EDGES, _edge("c.md", "restates", ("v2",))]
     world = _World(monkeypatch, head, versions)
     world.stored = edges
-    untagged: list[tuple[str, ...]] = []
+    stale: list[tuple[str, ...]] = []
 
     async def settle(org: str, key: Any, plan: Any) -> None:
-        untagged.append(plan.untagged)
-        if len(untagged) == 1:
+        stale.append(plan.stale_tags)
+        if len(stale) == 1:
             raise AdmissionContendedError("the row kept changing")
 
     monkeypatch.setattr(acts.decision_purge, "settle_versions", settle)
@@ -461,7 +509,7 @@ async def test_a_pass_stopped_before_the_tag_clear_clears_the_tag_on_the_next(
     # The first pass's restamp landed: v2's record names no owner any more.
     versions[1] = VERSIONS[1]
     assert await acts.act_versions(batch, KEY, Verdict("keep"), "pinned", T0) == Verdict("none")
-    assert untagged == [("pk-dana",), ("pk-dana",)]
+    assert stale == [("decision:owner:pk-dana",), ("decision:owner:pk-dana",)]
     assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
 
 

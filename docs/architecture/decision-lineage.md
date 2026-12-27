@@ -552,7 +552,8 @@ count the cascade's edges by state.
 ([terms causes](#terms-causes)). `loom.decision.cascade.lag_s`
 is the oldest of: a gone document a served decision still answers for, a namespace left
 with work, a namespace no pass reached since its last visit. `loom.decision.purge.lag_s`
-is the longest wait of a decision removed for privacy for its purge. M1, the served
+is the longest wait of a decision removed for privacy, or of a version of one a
+removal purges, for its purge. M1, the served
 extractor decisions with an own `live` edge whose every own document is gone (a PR's
 address reads live), is `decision_sources.orphans(org)` (namespace → count); it should
 read 0 once a pass ran.
@@ -1397,8 +1398,10 @@ key's live edge at the gone document brings it back at the namespace's next swee
    key reaches: a due date, or a person or group named without keys), and the
    `source_gone` mark alone by an insert, so that record's history stays.
 2. The versions are settled (`decision_current.retire_versions`): a retired version is
-   tombstoned, a purged active one superseded until its purge, the latest-said version
-   left made active with a revision above the ordinal read while the purged records
+   tombstoned, and each purged one is held until its purge with an empty interval (its
+   `valid_to` at its own start), superseded when it was active, so `memory.record.query`
+   about any time answers the version left in its place; the latest-said version left
+   is made active with a revision above the ordinal read while the purged records
    still stand, so it never falls back to a revision a confirmation holds, the
    intervals re-tiled, and the memory row moved to it unless a person stands behind
    the active version. A pin holds the row, so it stays on the version the row moves
@@ -1407,10 +1410,12 @@ key's live edge at the gone document brings it back at the namespace's next swee
    version left because the blacklist refuses its text, the decision goes whole as with
    none left; so does a privacy removal when a lock set since the plan's read refuses
    the move, and any other removal then waits until the lock lapses.
-3. The people tags of the extractor's row that name a person the current version no
-   longer names leave that row, and no other writer's row at the key. They are read off
-   the row rather than the versions, so a pass that stopped after step 1 emptied a
-   field still finds the tag that field left.
+3. The people tags of the extractor's row that the current version does not hold, once
+   the fields its removed author's source gave it are emptied, leave that row, and no
+   other writer's row at the key. A tag names a person in one field, so a person the
+   version still names in another field loses the tag of the emptied one. They are
+   read off the row rather than the versions, so a pass that stopped after step 1
+   emptied a field still finds the tag that field left.
 4. A provider's terms purge the rows derived from the decision
    ([terms causes](#terms-causes)).
 5. The memory versions that held only the text of a version that goes are redacted
@@ -1441,12 +1446,15 @@ key's live edge at the gone document brings it back at the namespace's next swee
    ([lineage links](#lineage-links)).
 
 Steps 1 to 3 delete nothing from the mutation tables, so they run at once, as a delete's
-phase 1 does: the row states no version that goes. While the mutation tables are behind
-(`decision_purge.mutations_behind`, the check the whole decision's purge makes), a plan
-that purges a version leaves steps 4 to 6 and the deletes of step 7 for a later pass,
-counted `purge_deferred`, and writes the rest of step 7: the edges it would delete at a
-removed document keep their state but take its cause and lose their quotes, check flags
-and speaker, so the served decision quotes nothing of that document meanwhile.
+phase 1 does: neither the row nor a record read about any time states a version that
+goes. While the mutation tables are behind (`decision_purge.mutations_behind`, the check
+the whole decision's purge makes), a plan that purges a version leaves steps 4 to 6 and
+the deletes of step 7 for a later pass, counted `purge_deferred`, and writes the rest of
+step 7: the edges it would delete at a removed document keep their state but take its
+cause and lose their quotes, check flags and speaker, so the served decision quotes
+nothing of that document meanwhile. Until the deferred redaction of step 5 runs,
+`memory.history` still serves the memory version that stated a purged version, and
+`loom.decision.purge.lag_s` counts the wait from the removed document's removal.
 
 The edges come last, so a pass that stops earlier finds the key again and runs the plan
 once more; a step whose rows are gone or already settled writes nothing. A head or edge

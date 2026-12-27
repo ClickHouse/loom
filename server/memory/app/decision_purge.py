@@ -37,8 +37,8 @@ lineage: the shared proven-query records a user erasure removes by their writer.
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
 that stay, without what the removed sources gave them, and moves the row off those that
 go, and the second purges those, which waits while the mutation tables are behind.
-`clear_people` takes people tags off a decision's rows, for such a plan and for a
-decision a speaker erasure keeps.
+`clear_tags` takes the people tags such a plan leaves stale off the decision's row, and
+`clear_people` a person's people tags off every row of a decision a speaker erasure keeps.
 """
 
 from __future__ import annotations
@@ -279,14 +279,14 @@ async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
     restamped first, without the people fields their removed author's source gave them
     (the erasure form, which deletes their lower rows) and marked `source_gone` once no
     live source is left; then the settle (`decision_current.retire_versions`) tombstones
-    the retired versions, supersedes a purged active one, makes the latest said of the
-    rest the active record, its revision above the ordinal read while the purged
-    versions' records still stand, and moves the memory row to it; then the people tags
-    the row holds of a person the current version no longer names leave it. So the row
-    states no version that goes, and each step is one a replay finds settled: the plan
-    reads the tags off the row, so a replay after the restamp still finds them. A record
-    or row moved since the plan's read raises PreconditionFailedError, and the next pass
-    plans again."""
+    the retired versions, gives each purged version an empty interval (an active one
+    superseded), makes the latest said of the rest the active record, its revision above
+    the ordinal read while the purged versions' records still stand, and moves the memory
+    row to it; then the people tags the row holds that the current version does not hold
+    leave it. So neither the row nor a read about any time states a version that goes,
+    and each step is one a replay finds settled: the plan reads the tags off the row, so
+    a replay after the restamp still finds them. A record or row moved since the plan's
+    read raises PreconditionFailedError, and the next pass plans again."""
     namespace, memory_key = key[0], key[4]
     await _restamp_kept(org, namespace, memory_key, plan)
     current = await decision_current.retire_versions(
@@ -294,8 +294,8 @@ async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
     )
     if current is None:
         raise PreconditionFailedError(f"decision {memory_key!r} holds no version to keep")
-    if plan.untagged:
-        await clear_people(org, key, plan.untagged, own_row=True)
+    if plan.stale_tags:
+        await clear_tags(org, key, plan.stale_tags)
 
 
 async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
@@ -345,9 +345,9 @@ async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: Version
         record = parse_record_json(r.record_json)
         emptied = without_fields(record, step.cleared)
         kept = {**emptied, "source_gone": True} if step.source_gone else emptied
-        if _set(kept) == _set(record):
+        if _valued(kept) == _valued(record):
             continue
-        if _set(emptied) == _set(record):
+        if _valued(emptied) == _valued(record):
             marked[step.record_id] = RecordChange(kept, read_version=r.version)
         else:
             scrubbed[step.record_id] = RecordChange(kept, read_version=r.version)
@@ -376,7 +376,7 @@ async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: Version
             )
 
 
-def _set(record: Mapping[str, Any]) -> dict[str, Any]:
+def _valued(record: Mapping[str, Any]) -> dict[str, Any]:
     """`record`'s keys that hold a value: an absent key and an emptied one read alike."""
     return {k: v for k, v in record.items() if v is not None}
 
@@ -415,33 +415,40 @@ async def redact_decision_versions(
     return left
 
 
-async def clear_people(
-    org: str, key: MemoryKey, person_keys: Collection[str], *, own_row: bool = False
-) -> int:
-    """The person's people tags out of every live row of the decision's key, or with
-    `own_row` out of the row of the key's writer alone: one memory version over each head
-    with the head's content and said time, so no decision version is added. Under the
-    Postgres authority a head written since its read answers a contention, and the heads
-    are read and written again. Answers the rows written."""
-    tags = set(key_tags(sorted(set(person_keys))))
+async def clear_people(org: str, key: MemoryKey, person_keys: Collection[str]) -> int:
+    """The person's people tags out of every live row of the decision's key (`_untag`).
+    Answers the rows written."""
     # A decision statement: a row it misses keeps the person's tags.
     with decision_reads():
         idents = await store.tagged_heads(org, key[0], [key[4]], sorted(person_keys))
-    if own_row:
-        idents = [i for i in idents if i[1:] == key]
-    if not idents:
+    return await _untag(idents, key_tags(sorted(set(person_keys))))
+
+
+async def clear_tags(org: str, key: MemoryKey, tags: Collection[str]) -> int:
+    """`tags` out of the row of the decision's writer at `key` alone (`_untag`), which
+    another writer's row at the key keeps. Answers the rows written."""
+    return await _untag([(org, *key)], tags)
+
+
+async def _untag(idents: Sequence[IdentityKey], tags: Collection[str]) -> int:
+    """`tags` out of each live row of `idents` that holds one: one memory version over its
+    head with the head's content and said time, so no decision version is added. Under
+    the Postgres authority a head written since its read answers a contention, and the
+    heads are read and written again. Answers the rows written."""
+    gone = set(tags)
+    if not idents or not gone:
         return 0
     version = next_version()
     for _ in range(settings.pg_admission_rounds):
-        # A decision statement too: a head it misses keeps the person's tags.
+        # A decision statement: a head it misses keeps the tags.
         with decision_reads():
             heads = await memory_rows_by_identity_keys(idents, sequential=True)
         rows, read = [], []
         for ident in idents:
             head = heads.get(ident)
-            if head is None or tags.isdisjoint(head.tags or ()):
+            if head is None or gone.isdisjoint(head.tags or ()):
                 continue
-            kept = [t for t in head.tags or () if t not in tags]
+            kept = [t for t in head.tags or () if t not in gone]
             rows.append(
                 build_memory_version_row(head, version=version_over(head, version), tags=kept)
             )
