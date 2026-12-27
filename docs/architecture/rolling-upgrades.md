@@ -22642,14 +22642,16 @@ in ClickHouse as before.
      gate does not check this rule.
 928. **A redaction finds a promoted copy by the value ClickHouse serves too**
      (`memory.redact`; no migration, no wire change). ClickHouse serves an object without
-     its null members and empty objects, and `memory.promote` copies the served value. N
+     its null members and empty objects, with a whole float as an integer and a dotted key
+     nested, and `memory.promote` copies the served value. N
      scrubs a copy in `loom.shared` that holds the redacted version's text as stored or as
      served. N-1 compares the stored text's hash alone, so it answers `redacted=true` and
-     leaves the copy of a value with a null member, and N finds no such copy by repeating
-     the redaction: the version no longer holds its value. For a redaction N-1 served of a
-     promoted value with a null member or an empty object, once every server is on N write
-     the same value to the key again under the same identity, overwrite it, and redact the
-     version you wrote. That redaction scrubs the older copies, which are matched by the
+     leaves the copy of such a value, and N finds no such copy by repeating the redaction:
+     the version no longer holds its value. For a redaction N-1 served of a promoted value
+     with a null member, an empty object, a whole float or a dotted key, once every server
+     is on N write the value to the key again under the same identity, spelled as ClickHouse
+     serves it (`{"score": 1}` for `{"score": 1.0, "owner": null}`), overwrite it, and redact
+     the version you wrote. That redaction scrubs the older copies, which are matched by the
      key and the text. The mixed-version gate does not check this rule.
 
 ## What checks them

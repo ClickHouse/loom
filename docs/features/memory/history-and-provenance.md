@@ -1186,11 +1186,13 @@ Writes that race the redaction of a shared copy:
   stays until that version is redacted again.
 
 A redaction repeated on a scrubbed version finds a copy by the hash of the stored text
-alone, since the served value is gone. On ClickHouse a value with a null member or an empty
-object is served, and promoted, without it, so a repeat misses a copy of it that such a
-demote left. Under Postgres, a redaction that fails after its commit can leave the same copy
-in ClickHouse's `loom.shared_versions`. To remove either, write the same value to the key
-again under the same identity, overwrite it, and redact the version you wrote.
+alone, since the served value is gone. ClickHouse serves, and promotes, an object without its
+null members and empty objects, with a whole float as an integer and a dotted key nested, so a
+repeat misses a copy of such a value that such a demote left. Under Postgres, a redaction that
+fails after its commit can leave the same copy in ClickHouse's `loom.shared_versions`. To remove
+either, write the value to the key again under the same identity, spelled as ClickHouse serves it
+(`{"score": 1}` for `{"score": 1.0, "owner": null}`), overwrite it, and redact the version you
+wrote.
 
 A write that races the redaction of a decision's record: a `decision.record` of the same
 key that lands while the purge runs can copy the record being deleted, as the superseded

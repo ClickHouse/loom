@@ -1077,6 +1077,11 @@ async def _scrub_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
+    if not shared_keys:
+        # After `redact_versions`, which under Postgres waits out a publisher of the old text
+        # in flight; on ClickHouse, for a head that held the text and is overwritten by now.
+        # First of the scrubs, since a repeat after one that fails could not match the copy.
+        shared_keys = await _scrub_shared_copies(org, target, head_now)
     records = await _purge_kind_records(
         org, target, [version, *copies], head_now, stated_only=stated_only
     )
@@ -1097,10 +1102,6 @@ async def _scrub_version(
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
-    if not shared_keys:
-        # After `redact_versions`, which under Postgres waits out a publisher of the old text
-        # in flight; on ClickHouse, for a head that held the text and is overwritten by now.
-        shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 
     await redact_candidates(org, target, head_now, copies)
