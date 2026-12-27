@@ -1113,7 +1113,7 @@ async def test_a_skipped_decision_cannot_qualify_a_later_reply(
 
 
 @pytest.mark.usefixtures("pages")
-@pytest.mark.parametrize("older", [0.4, 0.32])
+@pytest.mark.parametrize("older", [0.48, 0.44, 0.4, 0.32])
 @pytest.mark.parametrize("explain", [False, True])
 @pytest.mark.parametrize("removed", [False, True])
 async def test_ranked_pages_keep_history_and_its_warning(
@@ -1138,6 +1138,9 @@ async def test_ranked_pages_keep_history_and_its_warning(
         replace(new, distance=0.59, rank_score=0.41),
         replace(old, distance=1 - older, rank_score=older),
     ]
+    history_first = older > 0.41
+    if history_first:
+        world.hits_by_ns["ns"].reverse()
     asked = SearchInput(
         org="o",
         namespace="ns",
@@ -1153,13 +1156,18 @@ async def test_ranked_pages_keep_history_and_its_warning(
         return [(h["memory_key"], bool(h.get("below_threshold"))) for h in section["results"]]
 
     complete = await handle_search(asked)
-    expected = rows(complete.model_dump()["memory"])
-    assert expected == [("new", True), ("old", True)]
+    # With both hits available the answer can lead with a current
+    # fact within 0.03. A one-row page has only the ranked hit.
+    expected = [("new", True), ("old", True)]
+    assert sorted(rows(complete.model_dump()["memory"])) == expected
+    if history_first:
+        expected.reverse()
     first = await handle_search(asked.model_copy(update={"top_k": 1}))
     memory = first.model_dump()["memory"]
+    assert rows(memory) == expected[:1]
     if removed:
         world.heads.setdefault("new", {}).update(status="deleted")
-        if not explain and older < 0.34:
+        if history_first or (not explain and older < 0.34):
             expected.pop()
     next_args = memory["cut"]["next"]["arguments"]
     second = await handle_search(SearchInput.model_validate({"org": "o", **next_args}))

@@ -187,6 +187,15 @@ def _defer_history(ctx: SearchContext, hits: list[_MemorySearchHit]) -> list[_Me
         input.include_superseded and input.paging and ctx.page_tail and input._answer_candidate
     ):
         return hits
+    # When every row is flagged the combined answer keeps the warnings.
+    # A row above its precision floor can stay on this page on its own.
+    rows = (*hits, *ctx.page_tail)
+    if all(
+        h.below_threshold and not supports_history(h, input._answer_candidate, explain=False)
+        for h in rows
+    ):
+        for hit in rows:
+            hit._kept_warning = True
     needed = {(h.namespace, h.superseded_by) for h in hits if h.superseded_by}
     if not needed:
         return hits
@@ -217,14 +226,6 @@ def _history_tail(
         return tail, {}
     # A first-page decision can itself point to the answer that qualified it.
     rows = (*first_page, *tail)
-    # The combined answer keeps weak evidence if every row was flagged.
-    # Record that before saving which decisions can explain earlier ones.
-    if all(
-        h.below_threshold and not supports_history(h, input._answer_candidate, explain=False)
-        for h in rows
-    ):
-        for hit in rows:
-            hit._kept_warning = True
     needed = {(h.namespace, h.superseded_by) for h in rows if h.superseded_by}
     answers = _history_answers(input, rows, needed)
     previous = [h for h in first_page if id(h) in answers]
