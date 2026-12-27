@@ -28,6 +28,7 @@ from server.identity.domain.label_settings_audit import CHANGED_EVENT
 from server.insights.api.models_audit import AuditListInput
 from server.insights.app import audit as handler
 from server.insights.store.audit import AuditRow
+from server.memory.domain.copy_rules import RUN_EVENT, SOURCE_NAMING_EVENTS
 from server.observability import audit
 from server.operations.base import Role
 
@@ -93,9 +94,7 @@ async def test_a_label_settings_row_answers_its_hash_only_beside_every_name(
     assert await _answered(row) == (whole, row.row_hash if whole else "")
 
 
-@pytest.mark.parametrize(
-    "event", ["memory.copy_rule.run", "memory.copy_rule.set", "memory.copy_to"]
-)
+@pytest.mark.parametrize("event", sorted(SOURCE_NAMING_EVENTS))
 async def test_a_copy_row_answers_its_hash_only_to_a_reader_of_its_source(
     caller: dict[str, set[str]], event: str
 ) -> None:
@@ -103,6 +102,17 @@ async def test_a_copy_row_answers_its_hash_only_to_a_reader_of_its_source(
     assert await _answered(row) == (False, "")
     caller["reads"].add("board")
     assert await _answered(row) == (True, row.row_hash)
+
+
+@pytest.mark.parametrize("subject", ["not json", "[]"])
+async def test_a_run_row_whose_subject_is_no_object_answers_no_hash(
+    caller: dict[str, set[str]], subject: str
+) -> None:
+    """Its source cannot be read from it, so the subject is withheld whole, to a reader
+    of every namespace too."""
+    row = _stored(RUN_EVENT, RUN).model_copy(update={"subject": subject})
+    caller["reads"].add("board")
+    assert await _answered(row) == (False, "")
 
 
 @pytest.mark.parametrize("event", [SET_OP, DELETE_OP])
