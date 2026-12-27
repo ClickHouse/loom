@@ -1066,7 +1066,7 @@ async def test_a_page_whose_field_classes_cannot_be_read_serves_no_title(
         },
         heads={
             ("knowledge", "cited", ONE): _head("loom.documents", "cited", ONE, "Call with ACME-7"),
-            ("memory", "cited", "known"): _head("loom.memory", "cited", "known", "Known fact"),
+            **known,
         },
     )
     with refused:

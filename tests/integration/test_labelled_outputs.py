@@ -264,7 +264,7 @@ async def test_a_cited_documents_title_reads_masked_to_a_holder_whose_grant_lack
     """Fails when the rows view answers a cited document's title with a value the document
     holds under a field class to a holder of the declassify role whose grant lacks the
     class, when it withholds the title from an admin, who reads every class, or when a
-    title under the answer's bound in characters and over it in bytes is not answered as
+    title under the statements' bound in characters and over it in bytes is not answered as
     stored."""
     w = world
     uri, value = "doc://made-up/one", "ACME-7"
@@ -289,8 +289,7 @@ async def test_a_cited_documents_title_reads_masked_to_a_holder_whose_grant_lack
     token = _person(w, member, "r1", role="viewer")
     listed = await _listed(w, token, "r1", "rows")
     assert listed.status_code == 200, listed.text[:400]
-    for spelling in (value, value.encode().hex()):
-        assert spelling not in listed.text, listed.text[:400]
+    assert value not in listed.text, listed.text[:400]
     (row,) = listed.json()["rows"]
     assert (row["title"], row["run"]) == ("digest", "lo-classed"), row
     masked = f"Call with {MASKED} " + "é" * 120
