@@ -1314,21 +1314,6 @@ def _live_head(monkeypatch, **update: Any) -> MemoryRow:
     return head
 
 
-def _stored_documents(monkeypatch, ch: Any) -> None:
-    """The key's search documents as a read under FINAL finds them among `ch`'s inserts: the
-    newest of each scope and model, the one inserted last where two share a version."""
-
-    async def live(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        newest: dict[tuple[str, str], dict[str, Any]] = {}
-        for row in _documents(ch):
-            slot = (row["scope"], row["embedding_model"])
-            if slot not in newest or row["version"] >= newest[slot]["version"]:
-                newest[slot] = row
-        return list(newest.values())
-
-    monkeypatch.setattr(memory_repo, "live_embedding_rows_for_key", live)
-
-
 @pytest.mark.asyncio
 async def test_a_keys_next_value_answers_pending_over_a_stub_of_its_document(monkeypatch) -> None:
     """Fails when a write over a live key waits for its verdict; when the replaced value's
@@ -1405,7 +1390,6 @@ async def test_a_keys_next_value_whose_step_ends_before_its_document_leaves_its_
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     queued = _queued(monkeypatch)
     drops = _drops(monkeypatch)
-    _stored_documents(monkeypatch, ch)
 
     async def embed(*_: Any, **__: Any) -> None:
         if ends == "failed":
@@ -1424,17 +1408,71 @@ async def test_a_keys_next_value_whose_step_ends_before_its_document_leaves_its_
 
 
 @pytest.mark.asyncio
+async def test_the_queue_a_failed_step_sends_finds_its_held_stub_and_writes_nothing(
+    monkeypatch,
+) -> None:
+    """The queue reads the key's held stub in the slot it fills, under the row's content
+    hash, so it writes nothing over it; with no document of that content there, it writes a
+    stub in the same slot. Fails when the stub the write stores sits in another slot than
+    the queue's (its scope or model) or under another hash: the worker would fill the
+    queue's stub beside the held one."""
+    from server.embedding.embedder import served_model_label
+    from server.memory.store import embeddings
+    from server.memory.store.sweeps import EMBEDDING_MIRROR
+
+    # The served embedder's name is the label the queue stores (`get_embedder`).
+    monkeypatch.setattr(_Embedder, "model_name", served_model_label(settings.embedding_model))
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    drops = _drops(monkeypatch)
+
+    def mirror(row: dict[str, Any]) -> dict[str, Any]:
+        """A stored row as `memory_mirror_rows_for_keys` reads it."""
+        columns = {column: row.get(column) for column in EMBEDDING_MIRROR}
+        return {
+            **columns,
+            "content_excerpt": row["value"],
+            "verified": 0,
+            "version": row["version"],
+        }
+
+    async def heads(keys: list[Any], **_: Any) -> list[dict[str, Any]]:
+        return [mirror(row) for row in ch.heads.values() if identity_key(row) in keys]
+
+    async def stored(_ch: Any, keys: list[Any], **_: Any) -> list[dict[str, Any]]:
+        return [row for row in _documents(ch) if identity_key(row) in keys]
+
+    async def no_documents(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def embed(*_: Any, **__: Any) -> None:
+        raise ProviderUnavailableError("the embedder did not answer")
+
+    monkeypatch.setattr(embeddings, "memory_mirror_rows_for_keys", heads)
+    monkeypatch.setattr(embeddings, "_live_rows_for_keys", stored)
+    monkeypatch.setattr(set_after_answer, "_set_embed", embed)
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    [held] = _documents(ch)
+    assert held["version"] == out.version and held["embed_retry_at"] > utc_now()
+    assert drops == [("test", "personal", "set.verdict", "step_failed")]
+    [row] = ch.heads.values()
+    monkeypatch.setattr(embeddings, "_live_rows_for_keys", no_documents)
+    await embed_queue.queue_written([row], ch=ch)
+    [_, queued] = _documents(ch)
+    assert (queued["scope"], queued["embedding_model"]) == (held["scope"], held["embedding_model"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ends", ["failed", "cancelled"])
 async def test_a_keys_next_value_whose_step_ends_after_its_document_keeps_it(
     monkeypatch, ends: str
 ) -> None:
     """Fails when a step that stops after its document is in, at its read of the row after
-    the insert, frees the stub over the document: no search would serve the key until the
-    worker embedded it again. The row is queued, which writes nothing over a document of its
-    content."""
+    the insert, writes over that document or leaves the row out of the queue. The queue
+    writes nothing over a document of the row's content."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     queued = _queued(monkeypatch)
-    _stored_documents(monkeypatch, ch)
     document_head = set_after_answer._document_head
     reads: list[Any] = []
 
@@ -1461,11 +1499,11 @@ async def test_a_keys_next_value_whose_every_document_is_dropped_queues_the_row(
 ) -> None:
     """Another op keeps changing the row, so the insert drops each document the step sends,
     and each change copies the held stub, hold and all, above the row's version, as a lock
-    or a label does. Fails when the step writes over the newest copy or leaves the row out
-    of the queue: the worker fills the copy once its hold ends."""
+    or a label does. Fails when the step writes over the newest copy, leaves the row out of
+    the queue or records no drop: the worker fills the copy once its hold ends."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     queued = _queued(monkeypatch)
-    _stored_documents(monkeypatch, ch)
+    drops = _drops(monkeypatch)
 
     def changed(status: str) -> Any:
         def change_and_copy() -> None:
@@ -1485,6 +1523,7 @@ async def test_a_keys_next_value_whose_every_document_is_dropped_queues_the_row(
     copy = _documents(ch)[-1]
     [row] = ch.heads.values()
     assert queued == [[out.memory_id]] and out.version < copy["version"] == row["version"]
+    assert drops == [("test", "personal", "set.verdict", "document_dropped")]
     assert copy["embed_retry_at"] > utc_now() and copy["status"] == "conflicted"
     assert [d["embedding_dim"] for d in _documents(ch)] == [0] * 4
 

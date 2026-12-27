@@ -330,11 +330,14 @@ until then `memory.get` reads it and `memory.search` does not find it. A write o
 live value holds its stub from the worker for as long, so the worker does not embed the row
 beside its step; after a step that fails or is cancelled the worker fills the stub once the
 hold ends, and until then `memory.search` serves neither of the key's values. After a hard
-stop, one whose stub was not stored is the exception: the worker takes it only when it was
-written less than `LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` minus that grace (300 s by
-default) after its key's first write; otherwise its replaced value serves until the key is
-written again or `memory.reindex` runs with `force`. A failed step records a `set.verdict`
-drop (`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
+stop, or while ClickHouse stays down through the step, one whose stub was not stored is the
+exception: the worker takes it only when it was written less than
+`LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` minus that grace (300 s by default) after its
+key's first write; otherwise its replaced value serves until the key is written again or
+`memory.reindex` runs with `force`. A failed step records a `set.verdict` drop
+(`step_failed`), one cancelled at shutdown records one too (`cancelled`), and so does one
+whose every insert of its document was dropped because the row kept changing
+(`document_dropped`), whose key then serves as after a failed step ([ingest
 drops](../../operations/maintenance.md#memory-ingest-drops)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close

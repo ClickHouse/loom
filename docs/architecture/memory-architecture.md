@@ -383,8 +383,8 @@ Writers that store a memory without its vector (`memory.promote` on an embed fai
 writes its stub in the same call, held from `embedding_worker` for
 `orphan_vector_reconcile_grace_seconds` (`embed_retry_at`) so the worker leaves it to the
 step after the answer. A step that fails or is cancelled before its search document is
-stored queues the row, as for a new key, which writes nothing over the held stub: the worker
-fills the stub once its hold ends (`memory/app/set_after_answer.py`). Under the Postgres
+stored queues the row, as for a new key; the queue writes nothing over the held stub, which
+the worker fills once its hold ends (`memory/app/set_after_answer.py`). Under the Postgres
 authority a restore batch its request did not publish is queued by the delivery worker when
 it publishes the batch. The orphan scan of `embedding_worker` queues a memory whose key
 holds no live embedding row, such as a write that stopped before its stub, once the memory

@@ -941,9 +941,10 @@ async def _land_plain_clickhouse(
 async def _insert_stub(stub: dict[str, Any], ch: Any) -> None:
     """Insert the stub of a row's search document. Never raises: the row is stored, and a
     search serves the value it replaced until its document is in. When the process stops
-    first, the worker's walk passes over the key, which holds a document, and its scan of
-    recent memories takes it only when the row was written less than the scan's window minus
-    the orphan grace after the key's first write."""
+    first, or ClickHouse stays down through the step, which then queues nothing, the
+    worker's walk passes over the key, which holds a document, and its scan of recent
+    memories takes it only when the row was written less than the scan's window minus the
+    orphan grace after the key's first write."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 

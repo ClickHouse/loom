@@ -39,11 +39,12 @@ a row marked a duplicate of it (`_land_duplicate`).
 
 A step that fails or is cancelled before its document is in queues the row for the embedding
 worker (`embed_queue.queue_written`), and a process that stops first leaves it to the
-worker's orphan scan. A key's next value leaves its held stub, which the queue writes
-nothing over: the worker fills it once its hold ends. The row then gets its vector with no
-verdict, and a key's next value with no restate probe of the value it replaced; a later
-write close to it is judged against it. A step whose every insert dropped the document,
-since the row kept changing, queues the row too, and still reaches its verdict.
+worker's orphan scan. A key's next value keeps its held stub in either case, which the queue
+writes nothing over and the orphan scan passes over: the worker fills it once its hold ends.
+The row then gets its vector with no verdict, and a key's next value with no restate probe
+of the value it replaced; a later write close to it is judged against it. A step whose every
+insert dropped the document, since the row kept changing, queues the row too, records a
+`set.verdict` drop (`document_dropped`), and still reaches its verdict.
 """
 
 from __future__ import annotations
@@ -280,6 +281,11 @@ async def judge_after_answer(
         head, marked, owed = await _write_search_document(w, ch, cfg)
         if head is None or head["status"] not in SERVED_STATUSES:
             return
+        if owed:
+            log.warning("memory.set %s: every insert of its document was dropped", w.memory_id)
+            record_drop(
+                input.org, input.namespace, "set.verdict", "document_dropped", item=input.memory_key
+            )
         # Its `updated_at` second, as its peers are dated (`written_before`): a key's next
         # value keeps the `created_at` of its first.
         written_s = calendar.timegm(w.memory_row["updated_at"].utctimetuple())
