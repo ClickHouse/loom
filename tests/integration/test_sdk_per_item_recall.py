@@ -491,9 +491,9 @@ async def _recall(agent: Any) -> tuple[set[str], list[dict[str, Any]]]:
 async def _searched_unmarked(w: PerItemWorld, token: str) -> set[str]:
     """The rows of `TEXTS` the application's own `memory.search` on `token` serves, one for
     each row's text, asking for per-item content without the automatic read mark, which no
-    collection limit binds. It names `include_per_item`: a search that names none from this
-    tree's SDK, whose version is below its `client_build.PER_ITEM_RELEASE` entry until a
-    release sets it, is served as an earlier release's read, its writer's own rows alone."""
+    collection limit binds. It names `include_per_item`, so it is served the same whether
+    this tree's SDK is below its `client_build.PER_ITEM_RELEASE` entry, where a search that
+    names none reads its writer's own rows alone, or at it."""
     from loom.memory import recall_body
     from loom.per_item import FIELD
 
@@ -904,7 +904,7 @@ async def _vitest(report: Path, env: dict[str, str]) -> None:
         stderr=STDOUT,
     )
     out, _ = await child.communicate()
-    result = _vitest_report(report)
+    result = await asyncio.to_thread(_vitest_report, report)
     failed = [
         message
         for file in result.get("testResults", [])
