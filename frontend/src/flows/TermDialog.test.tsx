@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ORG_LAYER,
   RELATION_DEFAULTS,
+  type AppliedFile,
   listOntologyNames,
   ontologyVerbs,
   previewOntologyEntry,
@@ -1041,7 +1042,7 @@ describe("TermDialog", () => {
     // Fails if a new relation is not compared with the spellings of a seed relation the
     // namespace never stored, which the register's `relation_alias_conflict` refuses, or if
     // that comparison refuses an entity type, or a relation with no relation field, which
-    // registers as a memory verb.
+    // registers as a memory verb, or if it names a hide, which frees no relation spelling.
     it("refuses a new relation's name that a listed relation spells, once a relation field is set", async () => {
       const seedReferences = term("relation_verb", "references", {
         ...RELATION_DEFAULTS,
@@ -1060,9 +1061,7 @@ describe("TermDialog", () => {
       await userEvent.type(screen.getByLabelText("Inverse"), "relates_from");
       expect(name).toHaveAccessibleDescription("related_to is an alias of relation references (Accepted).");
       expect(saveButton).toHaveAttribute("aria-disabled", "true");
-      expect(saveButton).toHaveAccessibleDescription(
-        "Change the name, or hide references in team from its row menu if team does not use it.",
-      );
+      expect(saveButton).toHaveAccessibleDescription("Change the name, or open references.");
       await userEvent.click(screen.getByRole("button", { name: "Open references" }));
       expect(onOpenOther).toHaveBeenCalledWith(seedReferences);
       await userEvent.clear(name);
@@ -1227,6 +1226,70 @@ describe("TermDialog", () => {
       expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled");
     });
 
+    /** The seed `blocks` as a namespace lists it while the org hides it. */
+    const blocksHiddenAtOrg = {
+      ...seedFixes,
+      name: "blocks",
+      inverse: "blocked_by",
+      status: "tombstoned" as const,
+      off_at_org: "hidden" as const,
+    };
+
+    // Fails if a seed relation the org hides holds a folded name, which the register does not
+    // count, as it applies nowhere here, or the save names its hide, which the server refuses.
+    it("counts no seed relation the org hides in a new name's folded check", async () => {
+      vi.mocked(listOntologyNames).mockResolvedValue([blocksHiddenAtOrg]);
+      open(null, [blocksHiddenAtOrg]);
+      await userEvent.type(screen.getByLabelText("Name"), "Block");
+      await waitFor(() => expect(listOntologyNames).toHaveBeenCalled());
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(screen.getByLabelText("Name")).toHaveAccessibleDescription("");
+      expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled");
+    });
+
+    // Fails if an org term still pending at the org holds a folded name in a namespace, where
+    // it applies nowhere and the register does not count it, or if the org's own pending term
+    // stops holding it at the org scope.
+    it.each([
+      ["a namespace", scope, ""],
+      [
+        "the org",
+        { org: "acme", namespace: ORG_LAYER },
+        "Customers matches the same words as entity type customer (Pending).",
+      ],
+    ])("counts an org term pending at the org in a new name's folded check in %s", async (_, at, said) => {
+      const customer = term("entity_type", "customer", { origin: "org", status: "pending" });
+      vi.mocked(listOntologyNames).mockResolvedValue([customer]);
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      render(<TermDialog scope={at} entry={null} entries={[customer]} delivery={null} verb={null} {...props} />);
+      const name = screen.getByLabelText("Name");
+      await userEvent.type(name, "Customers");
+      await waitFor(() => expect(listOntologyNames).toHaveBeenCalledWith(at, ["Customers"], expect.anything()));
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(name).toHaveAccessibleDescription(said);
+      const saveButton = screen.getByRole("button", { name: "Save" });
+      if (said) expect(saveButton).toHaveAttribute("aria-disabled", "true");
+      else expect(saveButton).not.toHaveAttribute("aria-disabled");
+    });
+
+    // Fails if a new relation may take the spelling of a seed relation hidden here or at the
+    // org, which the register's `relation_alias_conflict` counts at any status, or if the
+    // refusal names a hide, which frees no relation spelling.
+    it.each([
+      ["at the org", blocksHiddenAtOrg],
+      ["here", { ...blocksHiddenAtOrg, off_at_org: null, hidden: true }],
+    ])("refuses a new relation the spelling of a seed relation hidden %s", async (_, blocks) => {
+      open(null, [blocks]);
+      const name = screen.getByLabelText("Name");
+      await choose("Kind", "Relation");
+      await userEvent.type(name, "blocked_by");
+      await userEvent.type(screen.getByLabelText("Inverse"), "blocks_back");
+      expect(name).toHaveAccessibleDescription("blocked_by is the inverse of relation blocks (Hidden).");
+      const saveButton = screen.getByRole("button", { name: "Save" });
+      expect(saveButton).toHaveAttribute("aria-disabled", "true");
+      expect(saveButton).toHaveAccessibleDescription("Change the name, or open blocks.");
+    });
+
     it("names the hide for a seed relation that holds a new name", async () => {
       vi.mocked(listOntologyNames).mockResolvedValue([{ ...seedFixes, name: "blocks" }]);
       open(null);
@@ -1292,6 +1355,35 @@ describe("TermDialog", () => {
       const button = screen.getByRole("button", { name: "Save" });
       expect(button).toHaveAttribute("aria-disabled", "true");
       expect(button).toHaveAccessibleDescription(said);
+      await save();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    // Fails if a namespace can save a seed relation the org hides, which applies nowhere
+    // there until an org admin shows it, or the dialog offers hiding it from the row menu,
+    // or says what a save would do to it.
+    it("shows a seed relation the org hides read-only", async () => {
+      vi.mocked(previewOntologyEntry).mockResolvedValue({ ...line(), layer_effect: "follows" });
+      open(
+        term("relation_verb", "blocks", {
+          origin: "seed",
+          status: "tombstoned",
+          sha256: "absent",
+          inherited_sha256: "b".repeat(64),
+          off_at_org: "hidden",
+        }),
+      );
+      const said = "Hidden at org acme; an org admin shows it.";
+      const button = screen.getByRole("button", { name: "Save" });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      // The line has answered with its layer effect, which a read-only dialog does not say.
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalled());
+      expect(await screen.findByText("- Customer (entity type): A paying account.")).toBeInTheDocument();
+      expect(button).toHaveAccessibleDescription(said);
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).not.toHaveTextContent(/from the row menu/);
+      expect(dialog).not.toHaveTextContent(/makes a copy for team/);
+      expect(dialog).not.toHaveTextContent(/keeps following the seed/);
       await save();
       expect(registerOntologyTerm).not.toHaveBeenCalled();
     });
@@ -2131,6 +2223,57 @@ describe("TermDialog", () => {
       await waitFor(() => expect(calls().at(-1)).not.toHaveProperty("parent_type"), PAST_WAIT);
       await waitFor(() => expect(screen.getByText("- Customer (entity type): A paying account.")).toBeInTheDocument());
       expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+    });
+  });
+
+  describe("a term a file manages", () => {
+    const files: AppliedFile[] = [
+      {
+        source: "acme/shop:ontology.yaml",
+        commit: "3f2a1c9e4b7d9a1b",
+        at: "2026-11-02T10:00:00Z",
+        by: "ci-bot",
+        terms_written: 3,
+      },
+    ];
+    const note = "An edit here is kept until the file changes the same field; then the next apply reports a conflict.";
+    const openWith = (entry: OntologyEntry) =>
+      render(
+        <TermDialog
+          scope={scope}
+          entry={entry}
+          entries={[]}
+          files={files}
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+          onOpenOther={vi.fn()}
+          onSubtypes={vi.fn()}
+        />,
+      );
+
+    // Fails if an admin editing a term a file manages is not told that the next apply
+    // reports a conflict on a field the file changes too, whatever version of it set the term.
+    it("says an edit is kept until the file changes the same field, under the file that set it", async () => {
+      openWith(term("entity_type", "customer", { source: "file:acme/shop:ontology.yaml@0123456789abcdef" }));
+      const dialog = screen.getByRole("dialog", { name: "Entity type customer" });
+      expect(within(dialog).getByText(note)).toBeInTheDocument();
+      expect(within(dialog).getByText("Applied from acme/shop:ontology.yaml at 0123456789ab")).toBeInTheDocument();
+      expect(await axeViolations(dialog)).toEqual([]);
+    });
+
+    // Fails if the note shows where no apply compares with a file: one applied with no label,
+    // a file the list does not hold, a starter, or a read-only term no edit reaches.
+    it("carries no note on a term no labelled file the list holds manages, or a read-only one", () => {
+      for (const extra of [
+        { source: "file:" },
+        { source: "file:acme/other:ontology.yaml@3f2a1c9e4b7d9a1b" },
+        { source: "starter:engineering@1" },
+        { source: "file:acme/shop:ontology.yaml", origin: "org" as const, off_at_org: "retired" as const },
+      ]) {
+        openWith(term("entity_type", "customer", extra));
+        expect(screen.getByRole("dialog", { name: "Entity type customer" })).not.toHaveTextContent(note);
+        cleanup();
+      }
     });
   });
 
