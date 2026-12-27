@@ -23641,12 +23641,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_context_pack_copied.py` check N's side; the mixed-version gate does
      not check this rule.
 
-921. **An issue's field changes are written as event turns only once every live build
-     reads `turn_kind`** (`466_discussion_turn_kind.sql`, additive: one array column of
+962. **An issue's field changes are written as event turns only once every live build
+     reads `turn_kind`** (`479_discussion_turn_kind.sql`, additive: one array column of
      `discussion_turns` with an empty default). N-1 does not name the column, so it
      reads an event turn as one more comment of its issue thread and serves no
      `turn_kind`. N reads no issue history, on a `github` or a `linear` team or workspace
-     source, until every live replica runs migration 466
+     source, until every live replica runs migration 479
      (`instances.fleet_at_cached(ISSUE_EVENTS_MIGRATION)`); until then its issue documents
      are what N-1 writes. A `knowledge.source.add` or `knowledge.source.update` that sends
      `kind_options.issue_event_fields` answers 503 `OVERLOADED`, reason

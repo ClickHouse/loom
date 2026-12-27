@@ -308,7 +308,7 @@ costs a second Keeper round trip after the row read's, so the request is priced 
 author kind. A row whose array is not as long as `turn_speaker`, such as the default `[]`
 of a row a build without the column wrote, reads `''` for every turn, and a kind the
 reading build does not know reads `''`; the document's next write fills the array.
-`turn_kind` (migration `466_discussion_turn_kind.sql`) holds each turn's kind the same
+`turn_kind` (migration `479_discussion_turn_kind.sql`) holds each turn's kind the same
 way, written only for a map that holds an event turn: every other map writes the default
 `[]`, and a row whose array does not match its turns reads every turn as a message. The
 `participants` JSON holds `non_human: true` only for such a participant,
@@ -583,8 +583,8 @@ whose attachments or blocks add a line is written again by each in turn
 ignores a participant's `email_verified` and `person_keys` and writes the column's default
 `[]`, so no writer stamps a participant's keys until every live replica runs migration 395
 ([rule 779](rolling-upgrades.md#the-rules)). No source reads an issue's history, and no
-call that sets `issue_event_fields` is taken, until every live replica runs migration 466,
+call that sets `issue_event_fields` is taken, until every live replica runs migration 479,
 since a build without `turn_kind` reads an event turn as a comment
-([rule 921](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
+([rule 962](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
 `email_thread` item types before any source writes one, so a build that predates them
 never meets an issue or email thread's map.

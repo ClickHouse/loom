@@ -237,7 +237,7 @@ GITHUB_BOARDS_MIGRATION = 438
 # (`discussion_turns.turn_kind`) and reads the `github` and `linear` kinds'
 # `issue_event_fields` option. Before every live process runs it, a turn reads no history
 # and the option is refused: an older build would write the event turns as messages.
-ISSUE_EVENTS_MIGRATION = 466
+ISSUE_EVENTS_MIGRATION = 479
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
