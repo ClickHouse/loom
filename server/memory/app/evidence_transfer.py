@@ -26,6 +26,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Collection
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -37,6 +38,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.errors import AuthInsufficientError
 from server.core.naming import named
+from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_evidence_transfer import (
@@ -199,19 +201,18 @@ async def _export_evidence(input: MemoryExportEvidenceInput) -> MemoryExportEvid
     if input.kind == "edges":
         return await _export_edges(input)
     params: dict[str, Any] = {"org": input.org}
-    # The chunks an export serves take the request's label condition (after FINAL); the
-    # digests, which hold no label column, the namespace's names alone, and they follow the
-    # rows they repeat (`verified_summary_page`).
-    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
     where = ["org = {org:String}", "tombstoned_at IS NULL"]
     if named(input.session_id):
         where.append("session_id = {sid:String}")
         params["sid"] = input.session_id
     if input.kind == "chunks":
-        return await _export_chunks(input, [names, *where], params)
+        return await _export_chunks(input, where, params)
 
     from server.memory.store.summary_pages import verified_summary_page
 
+    # The digests hold no label column: they take the namespace's names alone, and follow
+    # the rows they repeat (`verified_summary_page`).
+    key = label_scope.key_sql(await label_scope.scope(input.org, [input.namespace]), params)
     rows = await verified_summary_page(
         get_client(),
         org=input.org,
@@ -247,23 +248,32 @@ def _chunk_at(row: dict[str, Any]) -> tuple[str, int]:
 async def _export_chunks(
     input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any]
 ) -> MemoryExportEvidenceOutput:
-    """`kind: chunks`: the live chunks `where` admits, paged by `(session_id, chunk_index)`,
-    each with its links to the keys the caller reads a row of."""
+    """`kind: chunks`: the live chunks `where` admits of the rows the request serves, paged
+    by `(session_id, chunk_index)`, each with its links to the keys the caller reads a row
+    of. The chunk table names no writer, so the statement reads the chunks of every row the
+    caller's per-item check admits, and `serve` keeps those of the rows the key reads serve
+    under the request's rows: under `own`, the caller's own."""
     from server.memory.app.chunk_links import chunk_memory_keys
 
     ch = get_client()
     links: dict[tuple[str, int], list[str]] = {}
     hidden: set[str] = set()
+    # Taken under the request's rows before any page is read: it counts what they leave
+    # out whether or not a page holds a chunk, and judges a chunk no live row stands for.
+    label = await label_scope.scope(input.org, [input.namespace])
+    with per_item_scope.bound(replace(per_item_scope.current(), rows=Rows.ADMITTED)):
+        names = await label_scope.where(params, org=input.org, targets=[input.namespace])
 
     async def read_chunks(after: tuple[str, int] | None, size: int) -> list[dict[str, Any]]:
-        clauses, bound = list(where), {**params, "lim": size}
+        clauses, bound = [names, *where], {**params, "lim": size}
         if after is not None:
             clauses.append("(session_id, chunk_index) > ({c_sid:String}, {c_idx:UInt32})")
             bound["c_sid"], bound["c_idx"] = after
         return await ch.query_all(
             f"""
             SELECT session_id, chunk_index, content_sha256, content, agent, user_id,
-                   parent_memory_key, line_start, line_end, created_at, source_url, embedding_dim
+                   parent_memory_key, line_start, line_end, created_at, source_url,
+                   embedding_dim, namespace, label_set_id, reach_removed
             FROM loom.memory_chunks FINAL
             WHERE {" AND ".join(clauses)}
             ORDER BY session_id ASC, chunk_index ASC
@@ -275,7 +285,9 @@ async def _export_chunks(
     async def serve(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # A chunk follows the row it was cut from, its parent key at its writer: it is left
         # out when the caller reads no row of that key or does not read one of its writer's
-        # rows of it, and its link to a key the caller reads no row of is dropped.
+        # rows of it, and its link to a key the caller reads no row of is dropped. One of a
+        # label set that names no live row is kept only where the request's own scope keeps
+        # it: the statement read it under every row the check admits.
         found = await chunk_memory_keys(
             ch, org=input.org, namespace=input.namespace, chunks=[_chunk_at(r) for r in rows]
         )
@@ -296,7 +308,13 @@ async def _export_chunks(
         return [
             r
             for r, parent in zip(rows, parents, strict=True)
-            if parent.memory_key not in keys.hidden and parent not in withheld
+            if parent.memory_key not in keys.hidden
+            and parent not in withheld
+            and (
+                not r.get("label_set_id")
+                or parent.memory_key in keys.live
+                or label_scope.admits(r, label)
+            )
         ]
 
     shown, last = await filled(

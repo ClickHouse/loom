@@ -18,7 +18,15 @@ from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.label_scope import LabelScope
-from server.core.naming import ANONYMOUS_IDS, is_shadow, key_names, named, shadow_of, target_of
+from server.core.naming import (
+    ANONYMOUS_IDS,
+    SHADOW_SUFFIX,
+    is_shadow,
+    key_names,
+    named,
+    shadow_of,
+    target_of,
+)
 from server.core.per_item_scope import OwnKept
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
@@ -2441,12 +2449,13 @@ async def evidence_marks(
 # key, set of the label columns `label_scope.admits` tests, shadow writer and state, live or
 # deleted: a key answers as many rows as it has label sets, and in the shadow writers,
 # however many users and sessions hold it. `admits` reads the writer (`actor`) of a shadow
-# row alone, so a row of the namespace answers none, and its writers fold into one row.
-# Each carries its newest version (`newest`: an aggregate aliased to its own column is
-# refused) and, when deleted, its newest deletion (`deleted_at`, NULL for the live rows).
+# row alone (its name ends with `{suffix}`, `naming.SHADOW_SUFFIX`), so a row of the
+# namespace answers none, and its writers fold into one row. Each carries its newest
+# version (`newest`: an aggregate aliased to its own column is refused) and, when deleted,
+# its newest deletion (`deleted_at`, NULL for the live rows).
 _KEY_LABELS_SQL = """
         SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
-               if(namespace = {shadow:String}, actor, '') AS actor,
+               if(endsWith(namespace, {suffix:String}), actor, '') AS actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
@@ -2462,7 +2471,7 @@ _KEY_LABELS_SQL = """
 _WRITER_LABELS_SQL = """
         SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
                label_set_id, reach_removed, input_namespaces,
-               if(namespace = {shadow:String}, actor, '') AS actor,
+               if(endsWith(namespace, {suffix:String}), actor, '') AS actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
@@ -2584,9 +2593,8 @@ async def _judged[K](
     namespace, as the transports do first. Each row is judged under the rows the request
     serves (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's
     own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
-    shadow = shadow_of(namespace)
-    params["shadow"] = shadow
-    every = label_scope.every_row(namespace, shadow)
+    params["suffix"] = SHADOW_SUFFIX
+    every = label_scope.every_row(namespace, shadow_of(namespace))
     sql = label_scope.fill(sql, every, params)
     with query_step_tag(step), decision_reads():
         rows = await query_all_sliced(

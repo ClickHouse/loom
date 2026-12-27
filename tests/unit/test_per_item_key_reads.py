@@ -2,11 +2,11 @@
 `memory.bulk_get` answers and the rows the two key reads behind an evidence export and
 `memory.backlinks` judge (`reads.hidden_keys`, `reads.withheld_writer_keys`): `own` serves
 the caller's own rows that carry per-item entries, by the writer each row names, and `none`
-serves none. A bulk key whose row is left out answers as missing. `memory.bulk_get` and an
-export answer the count their label scopes take of the rows they leave out
-(`per_item_scope.counting_rows`), an edge page the same whether or not it read a link; an
-export's chunk statement, on a table that names no writer, serves no chunk of a per-item
-set under `own`."""
+serves none. A bulk key whose row is left out answers as missing. `memory.bulk_get`,
+`memory.keys` and an export answer the count their label scopes take of the rows they leave
+out (`per_item_scope.counting_rows`), an edge page the same whether or not it read a link.
+An export's chunk statement, on a table that names no writer, reads the chunks of every row
+the caller's check admits, and the page keeps those of the rows the request serves."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from server.core import label_scope, per_item_scope, request_work
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.api.models_bulk import MemoryBulkGetInput
+from server.memory.api.models_crud import MemoryKeysInput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import chunk_links, evidence_transfer, query
 from server.memory.store import HiddenKeys, reads
@@ -114,8 +115,8 @@ def _assert_shadow_writer(read: Any) -> None:
     """Fails when a key read groups a row of the namespace by its writer, which `admits`
     reads of a shadow row alone: each writer of a plain key would answer a row of its own."""
     select, grouped = read.sql.split("GROUP BY")
-    assert "if(namespace = {shadow:String}, actor, '') AS actor" in select
-    assert "actor" in grouped and read.params["shadow"] == SHADOW
+    assert "if(endsWith(namespace, {suffix:String}), actor, '') AS actor" in select
+    assert "actor" in grouped and SHADOW.endswith(read.params["suffix"])
 
 
 async def test_a_writers_key_is_judged_by_the_writer_its_rows_name() -> None:
@@ -246,49 +247,87 @@ async def test_a_bulk_read_that_serves_every_row_answers_no_count(store: _Store)
     assert sorted(out.results) == ["mine", "theirs"]
 
 
+async def test_memory_keys_answers_the_count_its_label_scope_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `memory.keys` leaves out the rows `memory.list` leaves out and answers no
+    count of them, or answers one for a read that serves every row."""
+
+    async def live_keys(org: str, namespace: str, **_: Any) -> list[dict[str, str]]:
+        await label_scope.scope(org, [namespace])
+        return [{"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "mine"}]
+
+    monkeypatch.setattr(memory_repo, "live_keys", live_keys)
+    answers = []
+    for bound in (OWN, NONE, EVERY):
+        with per_item_scope.bound(bound), request_work.collect_served():
+            out = await query.handle_memory_keys(MemoryKeysInput(org="acme", namespace="team"))
+            entry = per_item_scope.applied_entry()
+        answers.append(([k.memory_key for k in out.keys], entry.left_out if entry else None))
+    assert answers == [(["mine"], 1), (["mine"], 1), (["mine"], None)]
+
+
 # --- the export's chunks --------------------------------------------------------------
 
 
-def _chunk(index: int) -> dict[str, Any]:
+def _chunk(index: int, parent: str = "", namespace: str = "team", label: int = 0) -> dict[str, Any]:
     return {
         "session_id": "s",
         "chunk_index": index,
         "content": f"chunk {index}",
         "agent": "a",
         "user_id": "-",
-        "parent_memory_key": "",
+        "parent_memory_key": parent,
         "embedding_dim": 2,
+        "namespace": namespace,
+        "label_set_id": label,
+        "reach_removed": [],
     }
 
 
+# Chunks of set 9 cut from the caller's own row and from another writer's, one of the
+# namespace that names no row, and one of set 9 that names none.
+_CHUNKS = [
+    _chunk(0, "mine", SHADOW, 9),
+    _chunk(1, "theirs", SHADOW, 9),
+    _chunk(2),
+    _chunk(3, "", SHADOW, 9),
+]
+
+
 @pytest.mark.parametrize(
-    ("bound", "reads_nine", "left_out"),
-    [(OWN, False, 1), (NONE, False, 1), (EVERY, True, None)],
+    ("bound", "served", "left_out"),
+    [(OWN, [0, 2], 1), (NONE, [2], 1), (EVERY, [0, 1, 2, 3], None)],
     ids=["own", "none", "admitted"],
 )
-async def test_an_export_counts_what_its_label_scope_leaves_out(
+async def test_an_export_serves_the_chunks_of_the_rows_the_request_serves(
     monkeypatch: pytest.MonkeyPatch,
     no_blacklisted_values: None,
     bound: PerItemScope,
-    reads_nine: bool,
+    served: list[int],
     left_out: int | None,
 ) -> None:
-    """Fails when the chunk statement reads a per-item set's chunks under `own`, though the
-    chunk table names no writer, or when an export does not answer the count its label
-    scope took."""
+    """Fails when the chunk statement leaves a per-item set's chunks out because the chunk
+    table names no writer, so `own` serves none of the caller's own; when the page serves a
+    chunk of a row the request's rows leave out, or one of such a set that names no row; or
+    when an export does not answer the count its label scope took."""
     read: list[dict[str, Any]] = []
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             assert "loom.memory_chunks" in sql
             read.append(params)
-            return [_chunk(0)]
+            return [dict(c) for c in _CHUNKS]
 
     async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
         return {}
 
-    async def nothing_hidden(_org: str, _ns: str, keys: Any) -> HiddenKeys:
-        return HiddenKeys(set(), set(keys))
+    async def judged(_org: str, _ns: str, keys: Any) -> HiddenKeys:
+        """The key read's answer under the request's rows, as
+        `test_a_key_read_judges_each_row_under_the_requests_rows` holds it."""
+        rows = per_item_scope.rows_served()
+        hidden = {Rows.OWN: {"theirs"}, Rows.NONE: {"mine", "theirs"}}.get(rows, set())
+        return HiddenKeys(hidden & set(keys), {"mine", "theirs"} & set(keys))
 
     async def nothing_withheld(_org: str, _ns: str, _keys: Any) -> set[Any]:
         return set()
@@ -298,7 +337,7 @@ async def test_an_export_counts_what_its_label_scope_leaves_out(
 
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
-    monkeypatch.setattr(memory_repo, "hidden_keys", nothing_hidden)
+    monkeypatch.setattr(memory_repo, "hidden_keys", judged)
     monkeypatch.setattr(memory_repo, "withheld_writer_keys", nothing_withheld)
     monkeypatch.setattr(memory_repo, "evidence_marks", marks)
     with per_item_scope.bound(bound):
@@ -306,9 +345,10 @@ async def test_an_export_counts_what_its_label_scope_leaves_out(
             MemoryExportEvidenceInput(org="acme", namespace="team", kind="chunks", limit=5)
         )
         entry = per_item_scope.applied_entry()
-    assert [c.chunk_index for c in page.chunks] == [0]
+    assert [c.chunk_index for c in page.chunks] == served
     assert (entry.left_out if entry else None) == left_out
-    assert any(isinstance(v, list) and 9 in v for v in read[0].values()) is reads_nine
+    # Set 9 is bound whatever the request's rows: the page judges its chunks by their rows.
+    assert any(isinstance(v, list) and 9 in v for v in read[0].values())
 
 
 # --- the export's edges ---------------------------------------------------------------

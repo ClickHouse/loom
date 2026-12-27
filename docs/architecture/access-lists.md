@@ -298,12 +298,14 @@ names no writer column serves none of the caller's own labelled rows. The reads 
 `memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`, `memory.for_file`, the
 pinned and recent sections of the memory stack, and the two key reads an evidence export
 and `memory.backlinks` judge links and chunks by name it; the ranked legs of
-`memory.search` read embeddings and chunks, and an export reads chunks, which name no
-writer, so a search an earlier release's client makes, or one sent with `own`, ranks none
-of them. The profile reads its sections under a scope bound for its statement that serves
-every row the check admits with no collection limit, and a snapshot reads its memories
-under one that admits every item too; each then serves them as the call's `rows` and
-limits say and counts the rest.
+`memory.search` read embeddings and chunks, which name no writer, so a search an earlier
+release's client makes, or one sent with `own`, ranks none of them. The profile reads its
+sections under a scope bound for its statement that serves every row the check admits
+with no collection limit, and a snapshot reads its memories under one that admits every
+item too; each then serves them as the call's `rows` and limits say and counts the rest.
+An evidence export reads its chunks the same way, under a scope that admits every row the
+check admits, and keeps each by the row it was cut from, judged by those key reads
+([labels](labels.md#reading-labelled-rows)).
 
 A request under `none` or `own` rows that counts what it leaves out, the keyed read of an
 earlier release's client among them, checks the items of every label set its scopes read,
@@ -322,14 +324,14 @@ leave rows out that no count holds, so the answer names no count. A request that
 nothing and serves no such row checks no item.
 
 A label scope counts toward the answer of a read that counts the rows it leaves out,
-`memory.list`, `memory.bulk_get`, `memory.export_evidence` and `context.pack`
-(`per_item_scope.counting_rows`), and of any other read of the call that counts, such as a
-search's document count, which then holds the memories its memory legs left out. They
-answer the entry with `left_out: null` when the scope's load left rows out unchecked, even
-where it counted none. `memory.bulk_get` answers a key whose row its rows leave out as
-missing. `memory.keys` leaves out the rows `memory.list` leaves out under the same scope,
-and answers no entry. A read that counts nothing, such as `knowledge.get`, answers no
-entry for what its label scope leaves out.
+`memory.list`, `memory.keys`, `memory.bulk_get`, `memory.export_evidence` and
+`context.pack` (`per_item_scope.counting_rows`), and of any other read of the call that
+counts, such as a search's document count, which then holds the memories its memory legs
+left out. They answer the entry with `left_out: null` when the scope's load left rows out
+unchecked, even where it counted none. `memory.bulk_get` answers a key whose row its rows
+leave out as missing. `memory.keys` leaves out the rows `memory.list` leaves out under the
+same scope. A read that counts nothing, such as `knowledge.get`, answers no entry for what
+its label scope leaves out.
 
 A content op that serves a mirrored copy makes a per-item read of it, whatever the call
 sent and whichever client made it: the request's record takes the copy as an item read,

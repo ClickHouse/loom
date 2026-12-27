@@ -428,8 +428,8 @@ def note_rows_left_out(items: frozenset[Hashable]) -> None:
 def counting_rows() -> Iterator[None]:
     """Around a read whose answer counts the per-item rows its label scopes leave out
     (`note_rows_left_out`), or names no count when one left rows out unchecked
-    (`note_uncounted`): `memory.list`, `memory.bulk_get`, `memory.export_evidence` and
-    `context.pack`."""
+    (`note_uncounted`): `memory.list`, `memory.keys`, `memory.bulk_get`,
+    `memory.export_evidence` and `context.pack`."""
     token = _rows_counted.set(True)
     try:
         yield

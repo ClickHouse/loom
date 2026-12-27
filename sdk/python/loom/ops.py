@@ -39417,6 +39417,7 @@ class MemoryKeysBody(TypedDict, total=False):
 class MemoryKeysOutput(TypedDict, total=False):
     keys: Required[list["MemoryKeyRef"]]
     truncated: NotRequired[bool]
+    applied: NotRequired[list["Applied"]]
 
 
 class MemoryKeyRef(TypedDict, total=False):

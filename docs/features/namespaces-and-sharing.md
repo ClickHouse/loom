@@ -376,14 +376,14 @@ document searches (`knowledge.search`, `search.query`) and the knowledge of
 `context.pack`, then answer the `include_per_item` entry of `applied` with
 `reason: "clamped"` and the limit's name in `setting`
 ([the read envelope](../reference/read-envelope.md)), and so do `memory.list`,
-`memory.bulk_get`, `memory.export_evidence`, the memories of `context.pack`,
-`profile.render` and `namespace.snapshot` when a label set they read carries a document
-the limit refuses. A search's entry counts the memories its memory legs leave out with its
-documents. Any other read, such as `knowledge.get`, `knowledge.list` or `memory.get`,
-leaves the collection's content out and answers no entry. The entry names the limit
-whether or not any of the collection's documents or memories matched, and counts in
-`left_out` only what the caller's own access admits: each such document once, whether the
-document, a memory or a profile section carrying it was left out. A failed read of the
+`memory.keys`, `memory.bulk_get`, `memory.export_evidence`, the memories of
+`context.pack`, `profile.render` and `namespace.snapshot` when a label set they read
+carries a document the limit refuses. A search's entry counts the memories its memory legs
+leave out with its documents. Any other read, such as `knowledge.get`, `knowledge.list` or
+`memory.get`, leaves the collection's content out and answers no entry. The entry names
+the limit whether or not any of the collection's documents or memories matched, and counts
+in `left_out` only what the caller's own access admits: each such document once, whether
+the document, a memory or a profile section carrying it was left out. A failed read of the
 limits serves no per-item content and answers `left_out: null`; a document read notes
 `mirror_unread` in `degraded`.
 

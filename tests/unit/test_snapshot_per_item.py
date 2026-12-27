@@ -218,7 +218,7 @@ async def test_a_check_that_fails_in_a_snapshot_names_no_count(
     """Fails when an item check that raised under the snapshot's own scope leaves the
     request's count exact: the rows it hid are counted nowhere."""
 
-    async def check(org: str, items: Any) -> Any:
+    async def check(org: str, items: Any, *, as_count: bool = False) -> Any:
         raise RuntimeError("directory unreachable")
 
     async def scope(org: str, targets: Any) -> LabelScope:

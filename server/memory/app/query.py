@@ -1520,12 +1520,15 @@ async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOu
 async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
     """The identity and key of every row memory.list serves with `include_superseded` and
     `include_duplicates`, in one read: a set an exporter can check its paged listing
-    against. A row that moves while pages are read can be skipped."""
+    against. A row that moves while pages are read can be skipped. The answer counts the
+    per-item rows its label scope leaves out, as memory.list's does
+    (`per_item_scope.counting_rows`)."""
     import server.memory.store as memory_repo
 
-    rows = await memory_repo.live_keys(
-        input.org, input.namespace, scope=request_scope(), limit=input.limit
-    )
+    with per_item_scope.counting_rows():
+        rows = await memory_repo.live_keys(
+            input.org, input.namespace, scope=request_scope(), limit=input.limit
+        )
     keys = [MemoryKeyRef(**r) for r in rows[: input.limit]]
     _record_read_exposure("memory.keys", input, list(dict.fromkeys(k.memory_key for k in keys)))
     return MemoryKeysOutput(keys=keys, truncated=len(rows) > input.limit)

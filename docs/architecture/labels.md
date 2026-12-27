@@ -757,11 +757,16 @@ row of those keys in the namespace and its shadow under the plain filter, a dele
 included, one per label set and, in the shadow, per writer, and judge a key, or a writer's
 key, by its live rows, else by its newest deleted one (`label_scope.judged_rows`), each
 tested with `admits` on the memory table under the rows the request serves: `own` admits a
-row the caller wrote. The chunk table names no writer, so under `own` the chunk statement
-serves none of the caller's own chunks of a set that carries items. An export counts the
-documents of the rows its label scopes leave out in its `include_per_item` entry
+row the caller wrote. The chunk table names no writer, so the chunk statement reads the
+chunks of every row the caller's per-item check admits, under a scope bound for it, and
+those reads then keep a chunk by its row: under `own` the caller's own chunks of a set
+that carries items, and under `none` none of them. A chunk that names no live row of its
+key is kept only where the request's own scope keeps it, which under `own` and `none` is
+no chunk of such a set. An export counts the documents of the rows its label scopes leave
+out in its `include_per_item` entry
 ([access lists](access-lists.md#which-reads-serve-per-item-content)), and takes the scope
-before it reads a page, so the entry is the same whether or not a link matched. A
+before it reads a page, so the entry is the same whether or not a link or a chunk matched.
+A
 tombstone carries the label of the row it replaced, so a link or a chunk that names a
 deleted row stays hidden from a caller who could not read it, and a key no row holds hides
 nothing. A link with an end at a session's digest key (`summary:<session>`) that no live
