@@ -152,6 +152,9 @@ async def test_a_named_set_names_the_namespaces_its_vector_search_ended_before(
             "agent": "a",
             "memory_key": f"note-{ns}",
             "value": question,
+            # A seed from outside Loom: with auth on, a bot's write declares where its
+            # content comes from.
+            "labels": [],
         }
         _post(control_plane_url, token, "memory.set", body)
 
