@@ -467,6 +467,31 @@ def connected(listing):
     return repo, edge
 
 
+@pytest.mark.parametrize("retained", [ROOT, MODULE])
+async def test_verified_metadata_cannot_supply_an_older_link_endpoint(connected, retained):
+    from server.code.app.index import declaration_digest
+    from server.code.domain.extract.treesitter import ParsedFile, Symbol
+
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    symbol = rows[retained][0]
+    parsed = Symbol(symbol["qualified_name"], symbol["name"], "function", "()", retained, 1, 4)
+    symbol.update(symbol_id=parsed.id, indexed_commit="b" * 40)
+    live = repo.file_rows_for_paths.return_value[retained]
+    live["blob_sha"] = "d" * 40
+    live["declaration_digest"] = declaration_digest.parsed(
+        ParsedFile(path=retained, lang="python", symbols=[parsed]),
+        live["indexed_commit"],
+        live["blob_sha"],
+    )
+    out = await _call(include_declarations=True, include_links=True)
+    assert all(r["declarations"] and "links" not in r for r in out.files)
+    assert "declaration_digest" not in out.model_dump_json()
+    repo.edges_for_symbols.assert_not_awaited()
+    rows[retained].append({**symbol, "tier": "scip"})
+    assert (await _call(include_declarations=True)).files == repo.list_files.return_value[0]
+
+
 async def test_file_links_use_only_positions_in_the_returned_declarations(connected):
     repo, edge = connected
     repo.edges_for_symbols.return_value.extend(
@@ -486,6 +511,80 @@ async def test_file_links_use_only_positions_in_the_returned_declarations(connec
     assert files.schedule_code_trace.call_args.kwargs["tokens_returned"] == estimate_json_tokens(
         out.files
     )
+
+
+@pytest.mark.parametrize("compiler_first", [True, False])
+async def test_equal_compiler_spans_leave_a_verified_parser_link_usable(connected, compiler_first):
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    for path in (ROOT, MODULE):
+        parser = rows[path][0]
+        compiler = {**parser, "tier": "scip", "symbol_id": "compiler-" + path}
+        rows[path].insert(0 if compiler_first else 1, compiler)
+    plain = await _call(include_declarations=True)
+    assert [file["declarations"][0]["tier"] for file in plain.files] == ["scip", "scip"]
+    linked = await _call(include_declarations=True, include_links=True)
+    assert [file["links"] for file in linked.files] == [[[0, 1, 0, "calls"]], []]
+    assert [file["declarations"][0]["tier"] for file in linked.files] == [
+        "treesitter",
+        "treesitter",
+    ]
+    assert repo.edges_for_symbols.await_args.args == (*SCOPE, ["start", "run"])
+    assert "symbol_id" not in linked.model_dump_json() and "hidden" not in linked.model_dump_json()
+    assert (await _call(include_declarations=True)).files == plain.files
+
+
+@pytest.mark.parametrize("case", ["weak", "compiler", "unowned", "budget"])
+async def test_tied_compiler_spans_stay_visible_without_the_parser_link(connected, case):
+    from server.core.read_envelope import ReplyBudget, bind_budget
+
+    repo, edge = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[ROOT].append({**rows[ROOT][0], "tier": "scip"})
+    plain = await _call(include_declarations=True)
+    if case == "weak":
+        edge["confidence"] = 0.6
+    if case == "compiler":
+        edge["tier"] = "scip"
+    if case == "unowned":
+        repo.chunk_tag_owners.return_value = []
+    size = reply_chars(plain.model_dump(mode="json")) if case == "budget" else 100_000
+    with bind_budget(ReplyBudget(chars=size)):
+        out = await _call(include_declarations=True, include_links=True)
+    assert out.files[0]["declarations"] == plain.files[0]["declarations"]
+    assert out.files[0]["declarations"][0]["tier"] == "scip"
+    assert not any(row.get("links") for row in out.files)
+    if case == "budget":
+        assert out.files == plain.files
+
+
+async def test_longer_compiler_span_cannot_stand_in_for_the_parser_body(connected):
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[MODULE][0]["end_line"] = 1
+    rows[MODULE].append({**rows[MODULE][0], "end_line": 3, "tier": "scip"})
+    out = await _call(include_declarations=True, include_links=True)
+    assert out.files[1]["declarations"][0]["tier"] == "scip"
+    assert all("links" not in row for row in out.files)
+    repo.edges_for_symbols.assert_not_awaited()
+
+
+@pytest.mark.parametrize("limit", [2, 3])
+async def test_a_tied_declaration_cannot_evict_a_parser_link(connected, monkeypatch, limit):
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    other = {
+        **rows[ROOT][0],
+        "qualified_name": "entry::other",
+        "name": "other",
+        "symbol_id": "other",
+    }
+    rows[ROOT].extend([other, {**other, "tier": "scip"}])
+    monkeypatch.setattr(file_links, "_MAX_SYMBOLS", limit)
+    out = await _call(include_declarations=True, include_links=True)
+    assert [file["links"] for file in out.files] == [[[0, 1, 0, "calls"]], []]
+    assert out.files[0]["declarations"][1]["tier"] == "scip"
+    assert len(repo.edges_for_symbols.await_args.args[2]) == limit
 
 
 async def test_file_links_follow_file_order_and_collapsed_declarations(connected):
@@ -614,6 +713,104 @@ async def test_too_many_declarations_skip_the_graph_read(connected, monkeypatch)
     out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in r and r["declarations"] for r in out.files)
     repo.edges_for_symbols.assert_not_awaited()
+
+
+def _extra_callers(repo, count, *, tied=False):
+    rows, _ = repo.outline_rows_for_paths.return_value
+    for _ in range(count):
+        name = f"other{len(rows[ROOT])}"
+        row = {
+            **rows[ROOT][0],
+            "qualified_name": f"entry::{name}",
+            "name": name,
+            "symbol_id": name,
+        }
+        rows[ROOT].append(row)
+        if tied:
+            rows[ROOT].append({**row, "tier": "scip"})
+
+
+@pytest.mark.parametrize("count", [2560, 3500, 3501])
+async def test_sparse_links_can_spend_seven_reads_on_edges(connected, count):
+    repo, edge = connected
+    _extra_callers(repo, count - 2)
+    repo.edges_for_symbols.side_effect = [[edge]] + [[]] * 6
+    out = await _call(include_declarations=True, include_links=True)
+    if count > 3500:
+        assert all("links" not in f and f["declarations"] for f in out.files)
+        repo.edges_for_symbols.assert_not_awaited()
+        return
+    batches = [c.args[2] for c in repo.edges_for_symbols.await_args_list]
+    assert max(map(len, batches)) <= 500 and sum(map(len, batches)) == count
+    assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
+    assert repo.chunk_tag_owners.await_count == 1
+
+
+async def test_optional_ties_do_not_expand_an_ordinary_four_batch_graph(connected, monkeypatch):
+    repo, edge = connected
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
+    _extra_callers(repo, 2)
+    _extra_callers(repo, 1, tied=True)
+    repo.edges_for_symbols.side_effect = [[edge], [], [], []]
+    repo.chunk_tag_owners.side_effect = [[r] for r in repo.chunk_tag_owners.return_value]
+    out = await _call(include_declarations=True, include_links=True)
+    assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
+    assert repo.edges_for_symbols.await_count == 4
+
+
+async def test_more_endpoints_than_owner_slots_skips_verification(connected, monkeypatch):
+    repo, edge = connected
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 2)
+    _extra_callers(repo, 11)
+    other = {**edge, "from_symbol_id": "other1", "from_qualified_name": "entry::other1"}
+    repo.edges_for_symbols.side_effect = [[edge, other]] + [[]] * 6
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in f and f["declarations"] for f in out.files)
+    repo.chunk_tag_owners.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("callers", "retry_at", "sent", "owner_batches", "linked"),
+    [
+        (5, 1, 8, 2, True),
+        (6, 0, 8, 2, True),
+        (6, 1, 7, 0, False),
+        (6, 8, 8, 2, False),
+        (7, 0, 7, 0, False),
+        (7, 7, 7, 0, False),
+    ],
+)
+async def test_file_link_reads_reserve_owners_and_charge_retries(
+    connected, monkeypatch, callers, retry_at, sent, owner_batches, linked
+):
+    from clickhouse_connect.driver.exceptions import OperationalError
+
+    from tests.unit.test_ch_client_hygiene import _NET, _client, _FakeAsync
+
+    repo, edge = connected
+    _extra_callers(repo, callers - 2)
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
+    monkeypatch.setattr(file_links, "_SECONDS", 10)
+    plan = {"SELECT": [None] * (retry_at - 1) + [OperationalError(_NET)]} if retry_at else {}
+    client = _client(monkeypatch, _FakeAsync(plan=plan))
+
+    async def edges(org, ns, ids, **kwargs):
+        await client.query_all("SELECT 1")
+        return [edge] if ids == ["start"] else []
+
+    async def owners(org, ns, ids, model):
+        await client.query_all("SELECT 2")
+        return [r for r in repo.chunk_tag_owners.return_value if r["symbol_id"] in ids]
+
+    repo.edges_for_symbols.side_effect = edges
+    repo.chunk_tag_owners.side_effect = owners
+    out = await _call(include_declarations=True, include_links=True)
+    assert sum(len(driver.calls) for driver in client.fakes) == sent
+    assert repo.chunk_tag_owners.await_count == owner_batches
+    if linked:
+        assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
+    else:
+        assert all("links" not in f and f["declarations"] for f in out.files)
 
 
 @pytest.mark.parametrize("repair", [False, True])

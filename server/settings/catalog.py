@@ -1773,8 +1773,10 @@ class CodeSettings(BaseModel):
     code_sandbox_cpu_seconds: int = 7200
     # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
     # repository job may use, in MiB. Not address space: node reserves far more of
-    # that than it uses. Linux only: macOS refuses to lower the limit.
-    code_sandbox_memory_mb: int = 16384
+    # that than it uses. Linux only: macOS refuses to lower the limit. At least 1024:
+    # a tier job's heap is capped at three quarters of it, which stays above
+    # code_scip_jvm_heap_mb's floor of 512.
+    code_sandbox_memory_mb: int = Field(default=16384, ge=1024)
     # Processes and threads one job may run at once (RLIMIT_NPROC, set inside
     # the job's user namespace, so other jobs and the server do not count;
     # Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes
@@ -2467,8 +2469,9 @@ class CodeSettings(BaseModel):
     # item could not be written.
     ontology_code_refs_reconcile_interval_seconds: int = Field(default=3_600, ge=60, le=86_400)
     # --- dependents, closure repair and call guards ---------------------------
-    # Recompute edges for files that depend on changed symbols or import changed
-    # Python, JavaScript or TypeScript modules. Each ingest pass drains the overflow.
+    # Recheck callers of changed symbols and importers of changed Java, Python,
+    # JavaScript or TypeScript files. A competing Kotlin or Scala file also
+    # triggers a Java import check. Each ingest pass drains the overflow.
     code_ingest_dependents_enabled: bool = True
     # Dependent files re-extracted per commit; the overflow queues for the drain.
     code_ingest_dependents_max_files: int = 200
@@ -2481,9 +2484,9 @@ class CodeSettings(BaseModel):
     # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
     # of the pass time; also what a first index slice's drains share.
     code_ingest_dependents_drain_per_pass: Annotated[int, LIVE] = Field(default=2000, ge=1)
-    # Closure repair: a bare function name the commit added with exactly ONE
-    # live definition repo-wide binds its `unresolved` sites at 0.6 without
-    # re-parsing; several definitions leave them declined. Capped per commit.
+    # Bind unresolved calls at 0.6 when a name the commit adds has one live
+    # definition in the repository. With dependent repair on, Java callers
+    # go through the parser to check imports and overloads. Capped per commit.
     code_closure_repair_enabled: bool = True
     # Added and removed names per commit closure repair considers; the rest are skipped.
     code_closure_repair_max_names: int = 500
@@ -3780,6 +3783,13 @@ class KnowledgeSettings(BaseModel):
     # reads from its index before it applies the other filters; a page it cuts short holds
     # fewer rows with a next_cursor. ClickHouse-only reads the namespace whole.
     knowledge_corrections_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
+
+    # ---- citation checks ----
+    # Rows a draft's citation check may read in one namespace to find the documents a bare
+    # link names; past it, a link that is no document's address reads `over_budget`.
+    knowledge_citation_link_rows_read: Annotated[int, LIVE] = Field(
+        default=2_000_000, ge=100_000, le=100_000_000
+    )
 
     # ---- chunking ----
     # Tokens of the serving embedder in one window of a prose document, context included;
@@ -10304,7 +10314,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # more. A reference into a restricted namespace other than the request's own adds
     # that namespace's audit-row wait, which this handler makes, not the transport's
     # gate; the budget absorbs it. Priced with bench/knowledge_citations_cost.py; the
-    # larger call is the `bulk` shape below.
+    # larger call is the `bulk` shape below, and a draft that reads memory or looks a link
+    # up by source link is the `draft` shape.
     "knowledge.citations.check": 300,
     # The live document and the catalog rows, and with sample_rows the first rows of the
     # first 20 datasets: three reads, the last about 20 ms (a key range a dataset).
@@ -11410,7 +11421,17 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # ClickHouse authority, four under the Postgres authority, for up to four namespaces),
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
-    "knowledge.citations.check": {"bulk": 750},
+    # "draft": a draft (`text`) that reads memory or looks links up by source link, read in
+    # the request's namespace alone: up to 50 memory reads one after another, each of the
+    # cited version from the key's version history with its head and bounds, about the
+    # reads of a memory.history call (4,000 ms at memory.history's 80 ms each; memory.get's
+    # 25 ms prices a read of the head alone), two head reads and the lookup by source link,
+    # which reads up to `knowledge_citation_link_rows_read` rows (500 ms together at the
+    # default), and the quoted documents' comparison at the `bulk` bound (750 ms). A draft
+    # that does neither is priced as the structured form. The history policy's ask before
+    # each memory read and the audit-row wait of a memory read of a `high` value are waits
+    # the budget does not price. Not measured.
+    "knowledge.citations.check": {"bulk": 750, "draft": 5250},
     # "plan": an answer that serves a change plan, which adds one quote check of at most
     # 50 citations under the caller's token and a read of each item's target row: a get,
     # a cancel that rejects a plan, an open that resumes a correction holding one and a

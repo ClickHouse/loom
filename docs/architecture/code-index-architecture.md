@@ -553,6 +553,19 @@ existing indexes need that stage re-derived before missing source becomes readab
 
 ### Symbols and edges
 
+A file edit can leave parser symbol rows unchanged. When the symbol stage
+keeps rows, a successful parse can write a `declaration_digest` on the file
+row. The digest covers the file path, revision, Git blob ID and the sorted
+identities, names, kinds and spans of all parser declarations a complete
+`code.files` listing can return. A listing can use an earlier parser row only
+if the complete set matches, before it combines parser and compiler rows.
+
+The digest certifies declaration metadata alone. Compiler rows and call
+links still require their own revision checks. A snapshot import clears the
+local digest. A writer that omits the column leaves it empty, so a reader
+requires matching revisions. A reader that ignores the column can withhold
+the optional declarations on a revision mismatch.
+
 A call edge keeps its line key for adjacency. For ordinary calls the parser records
 one `site_ranges` entry per distinct call expression in that row, including nested
 calls. The same holds for a call the resolver declined. Each entry is a half-open
@@ -613,6 +626,7 @@ graded:
 | Confidence | Rule                                                                    |
 | ---------- | ----------------------------------------------------------------------- |
 | 1.0        | Unique definition in the same file                                      |
+| 0.9        | Typed receiver or verified static call on an imported Java class        |
 | 0.8        | Method of the enclosing class                                           |
 | 0.6        | Unique match in the repository-wide symbol name table                   |
 | none       | Ambiguous or unknown: no edge; recorded in `code_call_sites_unresolved` |
@@ -622,6 +636,15 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `T::T`. Receiver-type modules (`cpp_receivers.py`, `py_receivers.py`, `ts_receivers.py`,
 `go_receivers.py`) bind member calls. Edge kinds are `calls`, `includes`, `inherits`,
 `overrides`, `uses_type`, `fixture_use`, `reads` and `writes`.
+
+For a Java `Type.method(...)` call at 0.6, the ingest checks the explicit import and the
+owner's source at the indexed commit. A public static method with one matching fixed
+argument count gets 0.9 and the matching overload's symbol id. The check requires an
+unshadowed type, a single indexed class file under the same source root and a live method
+id. Each caller up to 128 KiB checks at most three class files of up to 64 KiB each.
+The check probes up to nine exact paths per class in the pinned Git tree. A competing
+Java, Kotlin or Scala file or an incomplete probe leaves the original grade in place.
+The cache holds method ids by revision.
 
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
@@ -641,9 +664,17 @@ cause disclosed when the compiler tier cannot rule it out.
 **Dependents.** Edges resolve against a repository-wide name table, so a commit that
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
 A Python, TypeScript or JavaScript module can also re-export a different definition
-without changing any symbol. Loom follows live `includes` edges back to importers of
-each changed module. This can revisit an importer after a body-only edit. It cannot
-find an import that never resolved to a file.
+without changing any symbol. A Java method can lose `static` without changing its id.
+Loom follows live `includes` edges back to importers of each changed file. This can revisit
+an importer after a body-only edit. A changed JVM source also triggers one lookup for
+the Java file of the same name in the corresponding source root. Java calls keep their
+original grade when the possible owners would require different reverse lookups.
+With dependent repair on, an unresolved Java call whose name gains a definition goes
+through the parser so it can check the import and overloads.
+
+Reverse lookups cannot find an import that never resolved to a file. If the first pass
+or the cached path list missed the owner, run `loom code backfill --paths-file` on the
+Java callers after the owner is indexed.
 
 `server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
 targets at a time. The ambiguous targets, every definition of a name the commit adds that
@@ -2509,6 +2540,23 @@ named definitions:
 History anchors and `sort_by: "fan_in"` apply after the reranker, as they do after
 every relevance stage, and saturation leaves every unit up to the last one the
 reranker ordered where they put it.
+
+A caller setting both `rerank: "builtin:pick"` and `allow_source_pick: true`
+allows the server to answer a single location question from indexed source before
+calling the configured pick model. The option defaults to false. It has no effect
+without a pick model. A low-risk search must have a leading file supported by both
+retrieval legs and by at least two distinct definitions. The check compares the
+question with the names and body openings of up to 40 ranked units. A competing
+file within one word of the leading score keeps the model call. Separate reports,
+constrained searches and questions with signs of a failure also keep that call.
+
+A source pick puts its two supporting definitions first in the unit ranking
+for a single namespace. It skips files the prompt hook hides and carries no
+model confidence or cause. `retrieval_work.source_picks` counts the definitions
+chosen before pagination. A later page, a file preview or a combined search can
+show different units. For this option the memo and
+cursor distinguish the exact query text, since a line break can introduce a
+second request.
 
 `rerank: "builtin:pick"` is the listwise pick, a reranker for a query that reads as a
 bug report: twelve words or more, or the vocabulary of a failure. One call of the

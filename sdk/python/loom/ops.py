@@ -9091,7 +9091,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
-    "decision.precedents": {"namespaces": "", "page": "", "audience": "audience"},
+    "decision.precedents": {
+        "decision_maker": "",
+        "origin": "",
+        "owner": "",
+        "since": "",
+        "until": "",
+        "namespaces": "",
+        "page": "",
+        "audience": "audience",
+    },
     "decision.record": {
         "depends_on": "",
         "due": "people",
@@ -9412,6 +9421,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].labels": "labels_applied",
         "per_item_outcome": "",
         "entries[].valid_to": "valid_to_written",
+    },
+    "memory.list": {
+        "decision_maker": "",
+        "origin": "",
+        "owner": "",
+        "since": "",
+        "until": "",
+        "reply_offset": "",
+        "audience": "audience",
     },
     "memory.search": {
         "entity_type": "",
@@ -9833,7 +9851,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.instructions_plan": {"audience": "audience"},
     "memory.keys": {"reply_offset": ""},
     "memory.lineage": {"reply_offset": "", "audience": "audience"},
-    "memory.list": {"reply_offset": "", "audience": "audience"},
     "memory.move": {"audience": "audience"},
     "memory.outline": {"reply_offset": "", "audience": "audience"},
     "memory.owner_report": {"reply_offset": ""},
@@ -16018,6 +16035,7 @@ class CodeSearchInput(TypedDict, total=False):
     cursor: NotRequired[str]
     exclude_unit_ids: NotRequired[list[str]]
     rerank: NotRequired[str]
+    allow_source_pick: NotRequired[bool]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none", "preview", "paths"]]]
@@ -16077,6 +16095,7 @@ class CodeSearchBody(TypedDict, total=False):
     cursor: NotRequired[str]
     exclude_unit_ids: NotRequired[list[str]]
     rerank: NotRequired[str]
+    allow_source_pick: NotRequired[bool]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none", "preview", "paths"]]]
@@ -17413,6 +17432,14 @@ class ConflictRow(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     memory_id: Required[str]
     memory_key: Required[str]
     memory_type: Required[str]
@@ -18009,6 +18036,14 @@ class ContextUseGuidance(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     section: Required[str]
     citation: Required[str]
     item_index: Required[int]
@@ -19897,6 +19932,13 @@ class PrBlockNotCurrent(TypedDict, total=False):
 
 
 class DecisionPrecedentsInput(TypedDict, total=False):
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
@@ -19912,6 +19954,13 @@ class DecisionPrecedentsInput(TypedDict, total=False):
 
 
 class DecisionPrecedentsBody(TypedDict, total=False):
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
@@ -24185,7 +24234,7 @@ class PushedSet(TypedDict, total=False):
 
 
 class KnowledgeCitationsCheckInput(TypedDict, total=False):
-    "Check, without a model, whether each quote is in the document revision it cites."
+    "Check, without a model, each quote against its cited revision, or every citation of a draft."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -24194,7 +24243,10 @@ class KnowledgeCitationsCheckInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
-    citations: Required[list["Citation"]]
+    citations: NotRequired[list["Citation"]]
+    text: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
     include_turns: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -24218,7 +24270,7 @@ class CitationRef(TypedDict, total=False):
 
 
 class KnowledgeCitationsCheckBody(TypedDict, total=False):
-    "Check, without a model, whether each quote is in the document revision it cites."
+    "Check, without a model, each quote against its cited revision, or every citation of a draft."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -24227,7 +24279,10 @@ class KnowledgeCitationsCheckBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
-    citations: Required[list["Citation"]]
+    citations: NotRequired[list["Citation"]]
+    text: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
     include_turns: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -24238,6 +24293,9 @@ class KnowledgeCitationsCheckOutput(TypedDict, total=False):
     verdict_counts: Required[dict[str, int]]
     reason_counts: NotRequired[dict[str, int]]
     note: Required[str]
+    state_counts: NotRequired[dict[str, int]]
+    text_citations: NotRequired[list["TextCitation"]]
+    text_citations_over_limit: NotRequired[int]
 
 
 class CitationAnswer(TypedDict, total=False):
@@ -24246,6 +24304,19 @@ class CitationAnswer(TypedDict, total=False):
     recheck: NotRequired[str]
     text_sha256: NotRequired[str]
     discussion: NotRequired[Optional["DiscussionHit"]]
+    state: NotRequired[Optional[Literal["resolved", "unresolved", "stale", "quote_not_found"]]]
+
+
+class TextCitation(TypedDict, total=False):
+    "One citation a draft holds and what its check found."
+
+    kind: Required[Literal["doc", "memory", "live", "link", "help", "code", "sql"]]
+    start: Required[int]
+    end: Required[int]
+    ref: Required[str]
+    quoted: NotRequired[bool]
+    state: Required[Literal["resolved", "unresolved", "stale", "quote_not_found"]]
+    reason: NotRequired[str]
 
 
 class KnowledgeCompositeApproveInput(TypedDict, total=False):
@@ -35471,6 +35542,14 @@ class MemorySearchHit(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     content_excerpt: Required[str]
@@ -35853,21 +35932,21 @@ class MemoryGetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
-    decision_maker: NotRequired[Optional[str]]
-    decision_maker_basis: NotRequired[
-        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
-    ]
     decision_maker_address: NotRequired[Optional[str]]
-    owner: NotRequired[Optional[str]]
-    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     owner_address: NotRequired[Optional[str]]
-    due: NotRequired[Optional[str]]
-    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[
         Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     dependencies_changed: NotRequired[list["DependencyChange"]]
     dependencies_changed_more: NotRequired[int]
     dependencies_note: NotRequired[str]
@@ -37409,6 +37488,14 @@ class MemoryEvidenceOutput(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     found: Required[bool]
     memory_key: NotRequired[str]
     memory_id: NotRequired[str]
@@ -37746,6 +37833,14 @@ class MemoryForFileHit(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     value: Required[str]
@@ -37993,21 +38088,21 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     version_text: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     kind_state: NotRequired[Optional["KindState"]]
-    decision_maker: NotRequired[Optional[str]]
-    decision_maker_basis: NotRequired[
-        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
-    ]
     decision_maker_address: NotRequired[Optional[str]]
-    owner: NotRequired[Optional[str]]
-    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     owner_address: NotRequired[Optional[str]]
-    due: NotRequired[Optional[str]]
-    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[
         Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]
@@ -38610,6 +38705,14 @@ class InspectRow(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     memory_key: Required[str]
     memory_id: Required[str]
     version: Required[int]
@@ -39057,6 +39160,13 @@ class KeptOldEdge(TypedDict, total=False):
 class MemoryListInput(TypedDict, total=False):
     "List memory keys under this identity, optionally filtered."
 
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -39104,6 +39214,13 @@ class MemoryListInput(TypedDict, total=False):
 class MemoryListBody(TypedDict, total=False):
     "List memory keys under this identity, optionally filtered."
 
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -39165,6 +39282,7 @@ class MemoryListOutput(TypedDict, total=False):
     private_entries: NotRequired[list["MemoryListEntry"]]
     private_total: NotRequired[int]
     private_namespace: NotRequired[str]
+    applied: NotRequired[list["Applied"]]
 
 
 class MemoryListEntry(TypedDict, total=False):
@@ -39176,6 +39294,14 @@ class MemoryListEntry(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]
@@ -40481,6 +40607,14 @@ class MemoryRelatedHit(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     content_excerpt: Required[str]
@@ -41397,6 +41531,14 @@ class StackEntry(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     section: Required[Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]]
     memory_key: NotRequired[str]
@@ -41707,6 +41849,14 @@ class MemoryTimelineEntry(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     content_excerpt: Required[str]
@@ -44994,6 +45144,14 @@ class WorklistItem(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     kind: Required[str]
     memory_key: Required[str]
     memory_id: Required[str]
@@ -46982,13 +47140,20 @@ class QuestionPrecedent(TypedDict, total=False):
     ]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     memory_key: Required[str]
     namespace: Required[str]
     source_class: NotRequired[str]
     scenario: NotRequired[str]
     outcome: NotRequired[str]
     similarity: NotRequired[float]
-    decision_maker: NotRequired[str]
     answered_via: NotRequired[str]
     addressed_to: NotRequired[str]
     made_at: NotRequired[str]

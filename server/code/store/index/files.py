@@ -929,10 +929,11 @@ class FilesMixin(CodeRepoBase):
         return digests, origins
 
     async def file_rows_for_paths(
-        self, org: str, ns: str, paths: list[str]
+        self, org: str, ns: str, paths: list[str], *, with_declarations: bool = False
     ) -> dict[str, dict[str, Any]]:
         """Path to language, indexed revision, blob hash, line count, source chunk count
-        and the index error its ingest recorded ('' for none).
+        and the index error its ingest recorded ('' for none). A declaration listing
+        also reads the parser digest to check any retained metadata against the blob.
 
         A result requires a live file record. A cited line beyond `loc` is outside that
         file. One read on the (org, namespace, path) key, the list bound by
@@ -942,9 +943,10 @@ class FilesMixin(CodeRepoBase):
         if not wanted:
             return {}
         in_paths, params = ch_params.one_of("path", wanted, "paths")
+        proof = ", declaration_digest" if with_declarations else ""
         rows = await self._ch.query_all(
             f"""
-            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error
+            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error{proof}
             FROM loom.code_files FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {in_paths} AND tombstoned_at IS NULL
@@ -959,6 +961,7 @@ class FilesMixin(CodeRepoBase):
                 "blob_sha": _hex(r.get("blob_sha")),
                 "chunk_count": int(r.get("chunk_count") or 0),
                 "index_error": str(r.get("index_error") or ""),
+                **({"declaration_digest": r["declaration_digest"]} if with_declarations else {}),
             }
             for r in rows
         }

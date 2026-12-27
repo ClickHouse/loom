@@ -22513,6 +22513,12 @@ in ClickHouse as before.
      and keeps the decision, which N-1 deletes; otherwise it deletes the decision as N-1
      does, first dropping every live edge of the decision, another document's naming a
      proposal included, so no edge left live reads the tombstone as a person's delete.
+     N's decision cascade judges a decision a removal reached in part version by version
+     only once the same gate holds; before it every edge supports the active version and
+     the cascade decides the whole decision, as N-1 does. An older cascade still running
+     beside N deletes under a privacy removal a decision N keeps in part: it removes only
+     the extractor's own rows, and N keeps only versions another live source supports or
+     a person or a process stood behind.
      **Rollback**: the versions, edges and proposals stay; N-1 serves the current version,
      and its next mining of a source of a decision with several sources acts on that
      decision as on one with a single source. N-1's world-time `memory.record.query`
@@ -22660,6 +22666,50 @@ in ClickHouse as before.
      `tests/unit/test_per_item_ready.py`, `tests/unit/test_doctor_rollback.py`,
      `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
+
+929. **`knowledge.citations.check` checks a draft and answers each citation with a state**
+     (no migration, nothing stored; wire change). N takes `text`, `user_id` and
+     `session_id`, and `citations` is optional: a request sends `citations` or `text`,
+     and both or neither is a 422 with the reason `citations_or_text`. N-1 still requires
+     `citations`, at least one, so it refuses a request that sends only `text` with a
+     422; beside `citations` it names `text`, `user_id` and `session_id` in
+     `ignored_args` and checks the citations, where N refuses `text` beside them. N-1's
+     answers carry no `state`, `state_counts`, `text_citations` or
+     `text_citations_over_limit`. The SDKs read a missing `state` as absent, never as a
+     state, and the dashboard's quote check branches on `verdict` and `reason`, so it
+     reads both builds alike. Until every replica runs N, a caller reads a structured
+     check's outcome from `verdict` and `reason`, and a draft may reach N-1 and be
+     refused. `knowledge_citation_link_rows_read` is a live setting N-1 does not read, and
+     N-1's `ops.capabilities` lists no `draft` budget shape for the op. The ledger fact
+     `out_state_counts` is a key of the row's existing map, with no DDL, and a row an N-1
+     replica writes lacks it. A draft's memory citations leave the read receipts, audit
+     rows and exposure rows a `memory.get` leaves, which erasure already covers, so a
+     rollback needs no step ([checking a
+     draft](../features/knowledge.md#checking-a-draft)).
+     `tests/unit/test_citation_check.py` and `tests/unit/test_citation_check_text.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+930. **A decision is mined with removals only once every live build keeps them on its
+     record** (`464_decision_removals_gate.sql`, no statement;
+     `DECISION_REMOVALS_MIGRATION` in `server/memory/domain/decision_schema.py`). N writes
+     a decision's record and its field rows with the removals its row carries, so a record
+     read leaves the record out as it leaves out the row. N-1 writes them with none: its
+     rewrite of a decision N mined with removals (`decision.outcome`, a review,
+     `decision.record` or its own miner) keeps the removals on the row, which takes those
+     of the version it replaces, and writes a record that every reader of the namespace
+     reads. So until `machines.fleet_at` says every live process runs migration 464
+     (`decision_gates.removals_ready`), N's miner stops on a document whose decisions
+     would carry removals before any chunk read or model call and reports
+     `rollout_incomplete` as a wait (`ExtractReport.label_wait`): `loom decisions extract`
+     exits 1, and the source sync counts no try and tries the document again on a later
+     pass. It stops the source's turn at a document that carries no label of its own,
+     since every document of its namespace waits with it. A document whose decisions
+     carry no removal is mined as before. **Rollback**: below the migration the rows and
+     records N wrote stay, and N-1 reads them by their label columns; N-1's rewrite of
+     such a decision writes the new record version without the removals.
+     `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
+     file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -28,7 +28,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz
+from server.auth import authz, fail_closed
 from server.auth.single_user import acting_subject
 from server.core import instances, leases
 from server.core.background import bounded_gather
@@ -478,8 +478,12 @@ async def approve_draft(
     refused, so no older record's literals stay in it. A refusal leaves the draft pending.
     The handlers run as on the Live tab, with the caller's authority, and each writes the
     audit row its op writes: a caller who is not a namespace admin is answered as for a
-    missing draft."""
-    if await authz.row_reach(org, namespace, Role.ADMIN) is not True:
+    missing draft, and so is one whose admin check could not be read, which marks the
+    request the server's."""
+    reach = await authz.row_reach(org, namespace, Role.ADMIN)
+    if reach is None:  # an admin check that could not be read: the server's refusal
+        fail_closed.note_answered_unverified()
+    if reach is not True:
         raise NotFoundError(f"candidate not found: {row['candidate_id']}")
     value, name, op_id = _proposed(row)
     reg = await registrations.row(org, namespace, name, fresh=True)

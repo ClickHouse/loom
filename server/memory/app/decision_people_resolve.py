@@ -21,7 +21,6 @@ from collections.abc import Iterable, Sequence
 from itertools import batched
 
 from server.core.error_summary import error_summary
-from server.core.keyed_hash import CONTACT_RE
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
 from server.memory.app import person_identity
 from server.memory.domain.decision_people import (
@@ -31,7 +30,6 @@ from server.memory.domain.decision_people import (
     PersonRef,
     names_person,
 )
-from server.memory.domain.entity_kinds import names_entity_address
 from server.memory.domain.person_identity import IDENTITIES_MAX, PersonIdentity, identity_keys
 from server.observability import degradations
 
@@ -50,12 +48,7 @@ async def identify_sent(org: str, values: Iterable[str]) -> dict[str, PersonRef]
 
 async def _keys_of(org: str, value: str) -> tuple[str, ...]:
     try:
-        if CONTACT_RE.fullmatch(value):
-            identity: PersonIdentity | None = await person_identity.identify_principal(org, value)
-        elif names_entity_address(value):
-            identity = await person_identity.keys_of_address(org, value)
-        else:
-            return ()
+        identity = await person_identity.identity_of(org, value)
     except Exception as e:  # noqa: BLE001 — an unread identity leaves the person a name
         log.warning("decision.record: a person not identified: %s", error_summary(e))
         degradations.partial("decision_people", "person_unread", e)

@@ -26,7 +26,9 @@ _GAP = r"[ \t]*"
 # Every repeat in a bracket marker but a gap is bounded, and a source or section ends on a
 # character no gap takes, so a run of unterminated markers or of blanks is cheap to reject.
 _QUOTE = rf'(?:{_GAP}\|{_GAP}"(?P<quote>[^"\[\]\n]{{1,{QUOTE_PARSE_CHARS}}})")?'
-_SECTION = rf"(?:{_GAP}§{_GAP}(?P<section>[^\[\]\n]{{0,511}}?[^\[\]\s]))?"
+# The blanks after `§` are taken whole: a section that may start with them would retry
+# its bounded scan from each of them.
+_SECTION = rf"(?:{_GAP}§[ \t]*+(?P<section>[^\[\]\n]{{0,511}}?[^\[\]\s]))?"
 # A key may hold `@` (an email): it runs to the last `@v<version>` before the quote or `]`.
 _MEMORY = re.compile(
     r"\[memory:(?P<key>[^\[\]\s]{1,1024})@v(?P<version>\d{1,20})" + _QUOTE + _GAP + r"\]"
@@ -44,7 +46,9 @@ _HELP = re.compile(r"\[help:(?P<path>[^\[\]§\s]{1,512}?)" + _SECTION + _GAP + r
 _CODE = re.compile(r"\[code:(?P<path>[^\[\]\s]{1,2048}?):(?P<line>\d{1,20})\]")
 # Twelve hex digits at least: a shorter marker stays plain text.
 _LIVE = re.compile(r"\[live:(?P<digest>[0-9a-f]{12,64})" + _QUOTE + _GAP + r"\]")
-_SQL = re.compile(r"```sql[ \t]*\n(?P<sql>.*?)\n```", re.DOTALL | re.IGNORECASE)
+# A block holds no fence, so a scan from an unclosed block's start stops at the next one
+# and a draft of many unclosed blocks parses in linear time.
+_SQL = re.compile(r"```sql[ \t]*\n(?P<sql>(?:[^`]|`(?!``))*?)\n```", re.IGNORECASE)
 _BRACKETED = (_MEMORY, _DOC, _HELP, _CODE, _LIVE)
 
 

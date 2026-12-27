@@ -813,6 +813,11 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.list:private_namespace"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.list:applied"
+    );
 }
 #[test]
 fn memory_related() {
@@ -2734,44 +2739,14 @@ fn memory_get_by_id() {
         "memory.get_by_id:kind_state"
     );
     assert_eq!(
-        encoded["decision_maker"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:decision_maker"
-    );
-    assert_eq!(
-        encoded["decision_maker_basis"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:decision_maker_basis"
-    );
-    assert_eq!(
         encoded["decision_maker_address"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:decision_maker_address"
     );
     assert_eq!(
-        encoded["owner"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:owner"
-    );
-    assert_eq!(
-        encoded["owner_basis"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:owner_basis"
-    );
-    assert_eq!(
         encoded["owner_address"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:owner_address"
-    );
-    assert_eq!(
-        encoded["due"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:due"
-    );
-    assert_eq!(
-        encoded["due_basis"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:due_basis"
     );
     assert_eq!(
         encoded["origin"],
@@ -2787,6 +2762,36 @@ fn memory_get_by_id() {
         encoded["check_flags"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:check_flags"
+    );
+    assert_eq!(
+        encoded["decision_maker"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker"
+    );
+    assert_eq!(
+        encoded["decision_maker_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker_basis"
+    );
+    assert_eq!(
+        encoded["owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner"
+    );
+    assert_eq!(
+        encoded["owner_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner_basis"
+    );
+    assert_eq!(
+        encoded["due"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due"
+    );
+    assert_eq!(
+        encoded["due_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due_basis"
     );
     assert_eq!(
         encoded["code_state"],
@@ -4098,6 +4103,36 @@ fn memory_evidence() {
         encoded["check_flags"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.evidence:check_flags"
+    );
+    assert_eq!(
+        encoded["decision_maker"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:decision_maker"
+    );
+    assert_eq!(
+        encoded["decision_maker_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:decision_maker_basis"
+    );
+    assert_eq!(
+        encoded["owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:owner"
+    );
+    assert_eq!(
+        encoded["owner_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:owner_basis"
+    );
+    assert_eq!(
+        encoded["due"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:due"
+    );
+    assert_eq!(
+        encoded["due_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:due_basis"
     );
     assert_eq!(
         encoded["memory_key"],
@@ -9776,8 +9811,7 @@ fn knowledge_corrections_apply() {
 #[test]
 fn knowledge_citations_check() {
     let value: clickhouse_loom::KnowledgeCitationsCheckInput =
-        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"citations\":[]}")
-            .unwrap();
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::KnowledgeCitationsCheckOutput =
@@ -9794,6 +9828,21 @@ fn knowledge_citations_check() {
         encoded["reason_counts"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "knowledge.citations.check:reason_counts"
+    );
+    assert_eq!(
+        encoded["state_counts"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.citations.check:state_counts"
+    );
+    assert_eq!(
+        encoded["text_citations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.citations.check:text_citations"
+    );
+    assert_eq!(
+        encoded["text_citations_over_limit"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.citations.check:text_citations_over_limit"
     );
 }
 #[test]

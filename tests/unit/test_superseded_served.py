@@ -431,13 +431,16 @@ async def test_list_score_path_hides_superseded_by_default_and_serves_with_statu
     monkeypatch.setattr(mq, "get_client", lambda: ch)
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
     await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score")
+        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score"), None
     )
     sql, _ = ch.calls[0]
     assert "status != 'superseded'" in sql and "status != 'duplicate'" in sql
     ch.calls.clear()
     out = await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score", include_superseded=True)
+        MemoryListInput(
+            org="o", namespace="n", agent="a", sort_by="score", include_superseded=True
+        ),
+        None,
     )
     sql, _ = ch.calls[0]
     assert "status != 'superseded'" not in sql and "status != 'duplicate'" in sql
@@ -469,13 +472,13 @@ async def test_list_recency_path_passes_the_flag_to_the_repository(
 
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
-    await mq._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"))
+    await mq._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"), None)
     assert (
         seen["list"]["include_superseded"] is False and seen["list"]["include_duplicates"] is False
     )
     assert all(c["include_superseded"] is False for c in seen["counts"])
     await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", include_superseded=True)
+        MemoryListInput(org="o", namespace="n", agent="a", include_superseded=True), None
     )
     assert seen["list"]["include_superseded"] is True
 

@@ -24,8 +24,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import authz
-from server.core import leases, naming
+from server.auth import authz, fail_closed
+from server.core import leases, naming, request_work
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
     ErasureRunningError,
@@ -513,20 +513,26 @@ async def test_a_hash_of_other_golden_parameters_refuses(world: World) -> None:
     assert world.draft()["status"] == "pending"
 
 
-async def test_a_reviewer_who_is_not_an_admin_is_answered_as_for_a_missing_draft(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("verdict", "marked"), [(None, True), (False, False)])
+async def test_only_an_unread_admin_check_of_the_approval_marks_the_request_the_servers(
+    world: World, monkeypatch: pytest.MonkeyPatch, verdict: bool | None, marked: bool
 ) -> None:
+    """A caller who is not a namespace admin is answered as for a missing draft, and so is
+    one whose admin check of the approval could not be read, which alone marks the
+    request the server's; neither writes."""
     await _ready(world)
     written = (len(world.store.rows), len(world.store.specs))
 
-    async def viewer(org: str, ns: str, role: Any = None) -> bool:
-        return False
+    async def reach(org: str, ns: str, role: Any = None) -> bool | None:
+        return verdict
 
-    monkeypatch.setattr(authz, "row_reach", viewer)
+    monkeypatch.setattr(authz, "row_reach", reach)
+    request_work.begin()
     with pytest.raises(NotFoundError):
-        await proven.approve_draft("acme", "team", world.draft(), approved_sha256=_sha(world))
+        await learnings.handle_learnings_review(_review(world))
+    assert fail_closed.answered_unverified() is marked
     assert (len(world.store.rows), len(world.store.specs)) == written
-    assert world.checked == []
+    assert world.checked == [] and world.draft()["status"] == "pending"
 
 
 async def test_a_reviewer_who_cannot_read_private_drafts_gets_404(

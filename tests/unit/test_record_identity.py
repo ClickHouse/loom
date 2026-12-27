@@ -118,7 +118,11 @@ class _CH:
         return [{**row, "namespace": params["names"][0], "version": 1}]
 
 
-def _write(fields: dict[str, dict[str, Any]], memory_key: str = "") -> tuple[Any, _CH]:
+def _write(
+    fields: dict[str, dict[str, Any]], memory_key: str = "", removals: tuple[str, ...] = ()
+) -> tuple[Any, _CH]:
+    """memory.record.write of `fields`, or the record write of a writer whose row carries
+    `removals`."""
     from server.memory.api.models_records import MemoryRecordWriteInput
     from server.memory.app import records as h
 
@@ -164,7 +168,10 @@ def _write(fields: dict[str, dict[str, Any]], memory_key: str = "") -> tuple[Any
         patch.object(h, "_schema_fields", new=schema_fields),
         patch.object(h, "get_client", return_value=ch),
     ):
-        out = asyncio.run(h.handle_memory_record_write(inp))
+        if removals:
+            out = asyncio.run(h.write_record(inp, removals=removals))
+        else:
+            out = asyncio.run(h.handle_memory_record_write(inp))
     return out, ch
 
 
@@ -190,6 +197,20 @@ def test_write_without_key_derives_it_and_supersedes_on_it() -> None:
     assert again.memory_key == out.memory_key, (
         "a second extraction of the same invoice lands on the same key"
     )
+
+
+def test_a_record_carries_the_removals_of_its_writers_row() -> None:
+    """Fails when a record whose writer's row carries removals is stored without them, on
+    its row or its field rows: a reader the row's removal leaves out would be served the
+    record."""
+    removed = ("k#3:default_label",)
+    _, ch = _write(
+        {"invoice_number": {"value": "X"}, "vendor_name": {"value": "Y"}}, removals=removed
+    )
+    (records, [record]), (fields, rows) = ch.inserts
+    assert (records, fields) == ("loom.memory_records", "loom.memory_record_fields")
+    assert record["reach_removed"] == list(removed)
+    assert len(rows) == 2 and all(r["reach_removed"] == list(removed) for r in rows)
 
 
 def test_caller_key_wins_and_missing_identity_is_rejected() -> None:

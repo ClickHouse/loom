@@ -1858,6 +1858,22 @@ async def test_item_entries_and_namespace_rows_are_bounded_apart(store: _CH) -> 
     assert got.truncated and not got.items_truncated and len(got.items) == 1
 
 
+async def test_a_truncated_level_still_collects_its_parents_items_and_markers(store: _CH) -> None:
+    store.levels["run:r1"] = [
+        _parent("run:r1", "run:r2"),
+        *_level_rows("item", READS_MAX + 1),
+    ]
+    store.levels["run:r2"] = [
+        {**row, "run_key": "run:r2"}
+        for row in _level_rows("item_incomplete", 1) + _level_rows("item", 1)
+    ]
+    got = await run_reads.label_reads(ORG, "run:r1")
+    assert got.items_truncated and not got.truncated
+    assert len(got.items) == READS_MAX + 1 and got.items[-1].key == "run:r2"
+    assert got.items_lost == {"run:r2"}
+    assert len(store.reads) == 2
+
+
 async def test_item_markers_are_bounded_with_the_item_entries(store: _CH) -> None:
     """A level bounds its item markers with its item entries, as both stores' statements
     do: a write's label read (no marker read of its own) finds the marker, and the
