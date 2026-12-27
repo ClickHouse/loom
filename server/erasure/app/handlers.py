@@ -529,8 +529,9 @@ def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
 
 # A section's page: its rows as served, and the position of its next page (None: the last).
 _Page = tuple[list[dict[str, object]], dict[str, Any] | None]
-# A per-user section's page within one subject: its rows and the key of its last row while
-# more follow; an empty key reads the subject again from its first row.
+# A per-user section's page within one subject: its rows and, while more follow, the key
+# the next page reads past, which is the key of its last row or, for a user's audit rows,
+# of the last stored row it read; an empty key reads the subject again from its first row.
 _KeyPage = tuple[list[dict[str, object]], tuple[Any, ...] | None]
 
 
@@ -802,12 +803,15 @@ async def _as_the_caller_reads(
     return ledger, audited
 
 
-# The stored rows one page of a user's audit section reads: at most `_USER_AUDIT_READS`
-# reads, the first of `section_limit` rows and each later one of `_USER_AUDIT_BATCH`, or
-# `section_limit` when that is more. Constants, not settings: they bound the reads of one
-# call, and a page that stops at the bound names the position the next call reads on from.
+# The stored rows one page of a user's audit section reads for one user id: at most
+# `_USER_AUDIT_READS` reads, the first of `section_limit` rows and each later one of
+# `_USER_AUDIT_BATCH`, or `section_limit` when that is more. A page that stops at the
+# bound names the position the next call reads on from.
+# not a setting: with `_USER_AUDIT_READS` it bounds the reads a call makes for a user id
 _USER_AUDIT_BATCH = 1_000
 _USER_AUDIT_READS = 8
+# The stored subject of a row, carried beside it through `_as_the_caller_reads`.
+_STORED_SUBJECT = "_stored_subject"
 
 
 async def _user_audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
@@ -817,10 +821,12 @@ async def _user_audit_page(export: _Export, subject: int, after: Sequence[Any] |
     The store matches the id as a substring of the stored subject, which can hold a name
     this caller is not answered (`_as_the_caller_reads`), so a stored match only makes a
     row a candidate: one whose answered subject does not hold the id is not served and
-    takes no place on the page. A row whose answered subject names several of a person's
-    user ids, or one id inside another, is served under the first of them alone. The
-    page reads on until it holds `section_limit` rows or the rows end, within the bound
-    above; at the bound it serves the rows it has, with the position it read to."""
+    takes no place on the page. A row is served under the first of a person's user ids
+    that its stored and its answered subject both hold: once when it names several of
+    them, or one id inside another, and never by a word only the answer holds
+    (`source_counts`). The page reads on until it holds `section_limit` rows or the rows
+    end, within the bound above; at the bound it serves the rows it has, with the
+    position it read to."""
     limit, key = export.limit, erasure_exports.AUDIT_KEY
     user = export.subjects[subject][1]
     earlier = [value for _type, value in export.subjects[:subject]]
@@ -837,10 +843,11 @@ async def _user_audit_page(export: _Export, subject: int, after: Sequence[Any] |
             after=after,
             as_of=export.as_of,
         )
+        rows = [{**row, _STORED_SUBJECT: str(row.get("subject"))} for row in rows]
         _, answered = await _as_the_caller_reads(export.org, [], rows)
         for row in answered:
-            text = str(row.get("subject"))
-            if user in text and not any(other in text for other in earlier):
+            stored, text = str(row.pop(_STORED_SUBJECT)), str(row.get("subject"))
+            if user in text and not any(o in stored and o in text for o in earlier):
                 served.append(row)
         if len(served) > limit:
             return erasure_exports.page_cut(served, limit, key)
@@ -901,7 +908,7 @@ _SECTION_KEYS: dict[str, erasure_exports.Key] = {
 
 async def _user_page(export: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
     """A per-user section's page: each subject's rows in turn, the position holding the
-    key of the last row served (`k`) and, in a person's export, the user id whose rows
+    key the next page reads past (`k`) and, in a person's export, the user id whose rows
     it reads (`u`). A subject with no rows left passes to the next in the same call."""
     values = [value for _type, value in export.subjects]
     i, raw = 0, []

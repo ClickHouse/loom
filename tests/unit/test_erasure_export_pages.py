@@ -307,7 +307,7 @@ def _audited(n: int, subject: dict[str, Any]) -> dict[str, Any]:
 def audited(held: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """An audit log the store reads by substring in `AUDIT_KEY` order (`rows`, each read
     kept in `reads` as its position and limit), answered to a caller who is served no row
-    marked `labelled` and no `source`."""
+    marked `labelled`, no `source` and the word `withheld` for a row's `counts`."""
     state: dict[str, Any] = {"rows": [], "reads": []}
 
     async def _audit(org, needle, *, limit, shown, after, as_of):
@@ -319,7 +319,9 @@ def audited(held: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         ][:limit]
 
     def _answered(subject: dict[str, Any]) -> str:
-        return json.dumps(subject | {"source": ""} if "source" in subject else subject)
+        blank = {"source": ""} if "source" in subject else {}
+        word = {"counts": "withheld"} if "counts" in subject else {}
+        return json.dumps(subject | blank | word)
 
     async def _as_read(org, events, rows):
         subjects = [(r, json.loads(r["subject"])) for r in rows]
@@ -373,6 +375,7 @@ async def test_a_users_audit_page_fills_with_the_rows_whose_answered_subject_nam
     rows, after = await h._user_page(export, "audit_log", None)
     assert [r["request_id"] for r in rows] == ["r00", "r03", "r05"]
     assert all(json.loads(r["subject"]) == named for r in rows)
+    assert all(set(r) == set(_audited(0, named)) for r in rows)
     assert after == _position(5)
     rows, after = await h._user_page(export, "audit_log", after)
     assert [r["request_id"] for r in rows] == ["r06"] and after is None
@@ -436,6 +439,23 @@ async def test_a_persons_audit_row_naming_two_of_their_user_ids_is_served_once(
         if after is None:
             break
     assert served == ["r00", "r01", "r02", "r03"]
+
+
+async def test_a_word_only_the_answer_holds_gives_a_persons_audit_row_to_no_other_id(
+    audited: dict[str, Any],
+) -> None:
+    """An answer puts words of its own in a subject, `withheld` for the counts of a source
+    the caller does not read, and a user id can be a part of such a word. Fails when a
+    row is left out under the id its stored subject names because its answered subject
+    holds an earlier id of the person that the stored one does not."""
+    subjects = [{"counts": 3, "user_id": "bo.li"}, {"user_id": "held"}]
+    audited["rows"] = [_audited(n, subject) for n, subject in enumerate(subjects)]
+    export = _user_export(10, "held", "bo.li")
+    under = [
+        [r["request_id"] for r in (await h._user_rows(export, "audit_log", i, None))[0]]
+        for i in range(2)
+    ]
+    assert under == [["r01"], ["r00"]]
 
 
 async def test_a_scopes_own_section_names_no_user(held: dict[str, Any]) -> None:

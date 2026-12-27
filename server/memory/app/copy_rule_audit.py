@@ -78,7 +78,7 @@ async def readable_names(
     (`audit_names`: a copy's source, a label settings change's label namespaces, a
     document move's other end, a declassification's dropped namespaces) and the sources
     the copy ledger rows of `ledger_rows` name. `rows` are `(event_type, subject)` pairs
-    and `ledger_rows` agent_events rows of one answer of `op`.
+    and `ledger_rows` agent_events rows of one read that `op` answers from.
 
     Each distinct name takes one viewer check (`named_namespaces`), and a namespace the
     caller reads leaves the restricted-access audit row such a read leaves. A check

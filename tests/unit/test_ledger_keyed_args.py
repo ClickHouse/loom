@@ -28,7 +28,7 @@ each list names (`attribution_settings.audit_subject`). Their inputs mark each l
 namespaces it drops from labels. The ledger row of each is filed under the namespace the
 call addresses and keeps neither name, and the audit row names them only to a reader of
 them (`audit_naming.NAMING_EVENTS`). Their inputs mark the field `LEDGER_HIDDEN`, so the
-digest covers no namespace the row does not name."""
+digest of the two covers no namespace the row does not name."""
 
 from __future__ import annotations
 
