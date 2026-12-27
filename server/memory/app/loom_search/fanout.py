@@ -1415,13 +1415,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
                 payload["memory"],
                 payload[SERVED_MEMORY_HITS],
             )
-        payload[SERVED_APPLIED] = [
-            a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
-        ]
-        payload[SERVED_PAST] = [
-            r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
-        ]
-        payload[SERVED_LOOKED] = {r.name: r.looked for r in results.values()}
+        _note_legs(payload, results.values())
         if knowledge is not None:
             # The rechecks are named for the hits the answer serves, after every step
             # above that leaves hits out.
@@ -1842,6 +1836,16 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
     if "code_note" in memory:
         states = (str(h.get("code_state") or "") for h in memory["results"])
         memory["code_note"] = code_change.compared(states)
+
+
+def _note_legs(payload: dict[str, Any], results: Iterable[SectionResult]) -> None:
+    """What the served legs applied and their past-time reads, and what every leg looked
+    at."""
+    results = list(results)
+    served = [r for r in results if r.leg.state in SERVED_STATES]
+    payload[SERVED_APPLIED] = [a for r in served for a in r.applied]
+    payload[SERVED_PAST] = [r.past for r in served if r.past]
+    payload[SERVED_LOOKED] = {r.name: r.looked for r in results}
 
 
 def _note_folds_of_served(knowledge: dict[str, Any], result: SectionResult | None) -> None:

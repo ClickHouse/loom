@@ -37,9 +37,10 @@ from server.settings import settings
 _Field = Callable[[Any, str], Any]
 
 # not a setting: what `knowledge.search` keeps of its budget for the reply after the
-# credit read, and the least time the read gets, so a search that spent its budget before
-# the read still applies the prior from a store that answers at once
+# credit read
 _REPLY_RESERVE_S = 0.05
+# not a setting: the least time the credit read gets, so a search that spent its budget
+# before the read still applies the prior from a store that answers at once
 _MIN_READ_S = 0.1
 
 
