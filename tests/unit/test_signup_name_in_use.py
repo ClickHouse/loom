@@ -548,10 +548,9 @@ class _OrgProbe:
 
 def _probe_statements(
     monkeypatch: pytest.MonkeyPatch, *, postgres: bool
-) -> tuple[_OrgProbe, list[str]]:
-    """The statements of a sign-up's org probe under the authority `postgres` names: the
-    faked ClickHouse client, which keeps the probe's statement, and the Postgres statements
-    it sent."""
+) -> tuple[list[str], list[str]]:
+    """The ClickHouse and Postgres statements of a sign-up's org probe under the authority
+    `postgres` names."""
     from server.core import pg
     from server.identity.app.directory import IdentityDirectory
 
@@ -565,7 +564,7 @@ def _probe_statements(
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(namespace_census, "_default_client", lambda: probe)
     assert not asyncio.run(IdentityDirectory().org_in_use("acme"))
-    return probe, sent
+    return probe.probes, sent
 
 
 def test_under_postgres_the_org_probe_reads_no_table_a_boot_step_copied(
@@ -576,8 +575,8 @@ def test_under_postgres_the_org_probe_reads_no_table_a_boot_step_copied(
     the probe leaves each such table out and Postgres answers for its rows."""
     from server.erasure.store.steps_pg import PG_ORG_COPIES
 
-    probe, sent = _probe_statements(monkeypatch, postgres=True)
-    (statement,) = probe.probes
+    probes, sent = _probe_statements(monkeypatch, postgres=True)
+    (statement,) = probes
     assert "FROM loom.memory WHERE" in statement
     assert [t for t in copied_org_tables() if f"FROM {t} WHERE" in statement] == []
     (held,) = sent
@@ -588,8 +587,8 @@ def test_under_postgres_the_org_probe_reads_no_table_a_boot_step_copied(
 def test_under_clickhouse_only_the_org_probe_reads_every_org_table_but_the_logs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    probe, sent = _probe_statements(monkeypatch, postgres=False)
-    (statement,) = probe.probes
+    probes, sent = _probe_statements(monkeypatch, postgres=False)
+    (statement,) = probes
     for table in copied_org_tables() | {"loom.memory"}:
         assert f"FROM {table} WHERE org = {{org:String}} LIMIT 1" in statement
     assert "loom.agent_events" not in statement
