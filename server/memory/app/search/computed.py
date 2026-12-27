@@ -308,7 +308,12 @@ async def _floor_and_computed_evidence(
         getattr(input, "paging", False) or ctx.actual_work.get("identifier_pinned")
     ) and ctx.page_tail:
         ctx.page_tail = _apply_min_similarity_floor(
-            ctx.page_tail, floor, top_k=len(ctx.page_tail), mode=mode, chosen=chosen
+            ctx.page_tail,
+            floor,
+            top_k=len(ctx.page_tail),
+            mode=mode,
+            chosen=chosen,
+            beside=final_hits,
         )
     # Computed-evidence injection: a computed scalar rides results[] as the
     # first row, before the abstain/calibration block so confidence accounts

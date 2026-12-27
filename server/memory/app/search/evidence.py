@@ -4,6 +4,7 @@ similarity floor for memory.search."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
@@ -306,7 +307,13 @@ def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
 
 
 def _apply_min_similarity_floor(
-    hits: list[Any], floor: float, *, top_k: int = 0, mode: str = "readmit", chosen: bool = False
+    hits: list[Any],
+    floor: float,
+    *,
+    top_k: int = 0,
+    mode: str = "readmit",
+    chosen: bool = False,
+    beside: Sequence[Any] = (),
 ) -> list[Any]:
     """Order floor-clearing hits first; keep the caller's top_k ask filled.
 
@@ -315,7 +322,7 @@ def _apply_min_similarity_floor(
     "ids_only" appends them with an empty `content_excerpt`, so the caller
     learns a weak match exists without its text entering the agent's
     context; "drop" skips the small-pool exemption and appends only the replaced
-    facts whose successor cleared the floor (`replaced_facts`), and none under a
+    facts whose successor cleared the floor here or on the earlier page (`beside`), and none under a
     floor the request or its namespace set (`chosen`), so the floor is a bound
     rather than a label.
 
@@ -371,7 +378,7 @@ def _apply_min_similarity_floor(
             )
         return kept
     if mode == "drop":
-        replaced = [] if chosen else replaced_facts(hits, kept)
+        replaced = [] if chosen else replaced_facts(hits, kept, beside=beside)
         for h in replaced:
             h.score_components["below_floor"] = 1.0
         log.info(

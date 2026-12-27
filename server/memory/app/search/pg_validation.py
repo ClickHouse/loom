@@ -24,6 +24,7 @@ from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed, wait_searchable
 from server.memory.app.search.knobs import fill_places
+from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import is_named_match, without_held_values
@@ -379,7 +380,14 @@ def _refill(
     if not lost:
         return gone_hits, kept, rest, eligible[:count]
     session_cap = int(ctx.actual_work.get("diversify_session_cap") or 0)
-    added = fill_places(ctx.input, kept, eligible, count, session_cap=session_cap)
+    added = fill_places(
+        ctx.input,
+        kept,
+        eligible,
+        count,
+        session_cap=session_cap,
+        per_key_cap=rows_per_key(ctx.query_shape),
+    )
     return gone_hits, kept, rest, added
 
 

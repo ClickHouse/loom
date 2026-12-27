@@ -412,7 +412,9 @@ def without_held_values(ranked: list[Any]) -> list[Any]:
     return [h for h in ranked if not is_replaced(h) or (hit_row(h), h.content_excerpt) not in held]
 
 
-def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False) -> list[Any]:
+def cap_rows_per_key(
+    ranked: list[Any], cap: int, *, settled_only: bool = False, fixed: int = 0
+) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, memory_key), the key's
     best-ranked, each in its place; a cap of 0 caps nothing. A key holds a row per writer
     and session, and the rows of a value that changed are served side by side, so above a
@@ -432,6 +434,9 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
     every row dated after its instant before this step, so the newest row here is the one
     valid then.
 
+    When filling a vacancy, the first `fixed` rows already passed the head read.
+    They count towards their keys' limits and cannot give up their places.
+
     A key's replaced rows are capped apart from those that hold, and take no seat of
     theirs. So are its rows that may be undecided under `settled_only`, where the caller
     drops the undecided rows later."""
@@ -440,7 +445,7 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
     seats: dict[tuple[str, str, bool, bool], list[int]] = {}
     newest: dict[tuple[str, str, bool, bool], tuple[str, Any]] = {}
     out: list[Any] = []
-    for h in ranked:
+    for i, h in enumerate(ranked):
         ident = (
             str(getattr(h, "namespace", "") or ""),
             str(getattr(h, "memory_key", "") or ""),
@@ -451,13 +456,13 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
         if date and (ident not in newest or date > newest[ident][0]):
             newest[ident] = (date, h)
         held = seats.setdefault(ident, [])
-        if len(held) < cap:
+        if i < fixed or len(held) < cap:
             held.append(len(out))
             out.append(h)
     if cap > 1:
         for ident, (_date, h) in newest.items():
             held = seats[ident]
-            if not any(out[i] is h for i in held):
+            if held[-1] >= fixed and not any(out[i] is h for i in held):
                 out[held[-1]] = _seated(h, _rank_of(out[held[-1]]))
     return out
 
@@ -498,7 +503,15 @@ def repeats_of_named(hits: list[Any], confirmed: set[int], *, quality_filter: bo
     return repeated
 
 
-def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -> list[Any]:
+def next_rows(
+    ranked: list[Any],
+    block: list[Any],
+    count: int,
+    namespace: str,
+    *,
+    per_key_cap: int = 0,
+    settled_only: bool = False,
+) -> list[Any]:
     """The first `count` rows of `ranked` that repeat neither the memory (`hit_row`, in a read
     of `namespace`) nor the text of a row of `block` or of one taken before it. A replaced
     row of `block` keeps no row out."""
@@ -518,12 +531,17 @@ def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -
     seen = {name for hit in block if not is_replaced(hit) for name in names(hit)}
     out: list[Any] = []
     for h in ranked:
-        if len(out) >= count:
+        if per_key_cap <= 0 and len(out) >= count:
             break
         if seen.isdisjoint(names(h)):
             seen |= names(h)
             out.append(h)
-    return out
+    if per_key_cap <= 0:
+        return out
+    capped = cap_rows_per_key(
+        [*block, *out], per_key_cap, settled_only=settled_only, fixed=len(block)
+    )
+    return capped[len(block) : len(block) + count]
 
 
 def cap_summaries(ranked: list[Any], cap: int) -> list[Any]:

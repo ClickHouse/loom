@@ -2895,7 +2895,8 @@ async def test_stale_named_hits_cannot_hide_a_later_match_or_its_fallback(
     monkeypatch.setattr(pg_memory, "live_versions", live)
     monkeypatch.setattr(pg_memory, "chunk_heads", heads)
     ctx = SimpleNamespace(
-        input=SimpleNamespace(org="o", namespace="n", as_of=None),
+        input=_page_input(1),
+        query_shape="default",
         final_hits=named[:1],
         page_tail=[*named[1:], *rest],
         candidates_total=len(named) + len(rest),

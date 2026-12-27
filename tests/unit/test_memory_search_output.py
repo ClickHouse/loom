@@ -460,7 +460,9 @@ async def test_a_lost_name_can_leave_a_warned_result_on_the_first_memory_page(
     assert not out.next_page
 
 
-def _stale_key(monkeypatch: pytest.MonkeyPatch, key: str) -> list[str]:
+def _stale_key(
+    monkeypatch: pytest.MonkeyPatch, key: str, *, session: str | None = None
+) -> list[str]:
     """Validate the first page against Postgres, where only this key changed."""
     from server.memory.app.search import pg_validation
 
@@ -468,7 +470,10 @@ def _stale_key(monkeypatch: pytest.MonkeyPatch, key: str) -> list[str]:
     seen: list[str] = []
 
     async def stale(org: str, namespace: str, hits: list[Any]) -> list[bool]:
-        return [h.memory_key == key for h in hits]
+        return [
+            h.memory_key == key and (session is None or (h.session_id or "") == session)
+            for h in hits
+        ]
 
     async def validate_page(ctx: Any) -> list[Any]:
         seen.extend(h.memory_key for h in ctx.final_hits)
@@ -479,6 +484,99 @@ def _stale_key(monkeypatch: pytest.MonkeyPatch, key: str) -> list[str]:
     monkeypatch.setattr(pg_validation, "stale_flags", stale)
     monkeypatch.setattr(pg_validation, "validate", validate_page)
     return seen
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("paging", [True, False])
+@pytest.mark.parametrize("cap", [0, 1, 2])
+@pytest.mark.parametrize("stale", ["obsolete", "guide"])
+async def test_a_name_refill_counts_surviving_sessions_of_each_key(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    paging: bool,
+    cap: int,
+    stale: str,
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_per_key_cap", cap)
+    _hold(world, obsolete=(HERE,), guide=(HERE,), other=(HERE,), fallback=(HERE,))
+    obsolete, guide, second, fallback = world.hits_by_ns["ns"]
+    rows = [
+        replace(obsolete, content_excerpt="AccountSweep checks for an open incident."),
+        replace(guide, content_excerpt="AccountSweep opens the bank ledger."),
+        replace(
+            second,
+            memory_key="guide",
+            identity=("a", "-", "s2"),
+            session_id="s2",
+            content_excerpt="AccountSweep shows the monthly reconciliation report.",
+        ),
+        replace(fallback, content_excerpt="Read the reconciliation guide."),
+    ]
+    world.hits_by_ns["ns"] = [replace(hit, status="active") for hit in rows]
+    target = ("a", "-", "-", stale)
+    world.heads[target] = {"version": 2, "content_sha256": "changed"}
+    already = {"obsolete": "guide", "guide": "obsolete"}[stale]
+    if postgres:
+        _stale_key(monkeypatch, stale, session="")
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query="AccountSweep",
+            top_k=2,
+            retrieval_budget="deep",
+            key_match_mode="always",
+            paging=paging,
+        )
+    )
+    expect = [already, "fallback" if stale == "obsolete" and cap == 1 else "guide"]
+    assert _keys(out) == expect
+    if expect[1] == "guide":
+        assert out.results[1].session_id == "s2"
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("chosen", [True, False])
+@pytest.mark.parametrize("size", [2, 3])
+async def test_a_replaced_answer_survives_the_page_boundary_at_the_default_floor(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, chosen: bool, size: int
+) -> None:
+    from server.memory.store.dedup import SupersededSuccessor
+
+    async def successors(org: str, rows: list[Any], *, scope: Any) -> list[SupersededSuccessor]:
+        return [
+            SupersededSuccessor.from_row(
+                row._asdict()
+                | {"superseded_by": "an-id", "successor_key": "new", "superseded_at": "2026-09-10"}
+            )
+            for row in rows
+            if row.memory_key == "old"
+        ]
+
+    monkeypatch.setattr(settings, "memory_search_min_similarity", 0.25)
+    monkeypatch.setattr(store, "superseded_successors", successors)
+    _hold(world, first=(HERE,), new=(HERE,), old=(HERE,))
+    first, new, old = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(first, status="active", memory_type="decision"),
+        replace(new, status="active", memory_type="decision"),
+        replace(old, status="superseded", memory_type="decision", distance=0.90, rank_score=0.10),
+    ]
+    out = await handler.handle_memory_search_op(
+        _asked(
+            top_k=size,
+            paging=True,
+            include_superseded=True,
+            floor_mode="drop",
+            min_similarity=0.25 if chosen else None,
+        )
+    )
+    keys = _keys(out)
+    if out.next_page:
+        more = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=size))
+        assert not more.next_page
+        keys.extend(_keys(more))
+    assert keys == (["first", "new"] if chosen else ["first", "new", "old"])
 
 
 def _session_hit(fact: SearchHit, source: str, session: str, score: float) -> SearchHit:

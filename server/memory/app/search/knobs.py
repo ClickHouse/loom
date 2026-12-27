@@ -23,11 +23,19 @@ def fill_places(
     count: int,
     *,
     session_cap: int,
+    per_key_cap: int,
 ) -> list[_MemorySearchHit]:
     """Fill a rejected name's places within the limits of the original request."""
     held = {id(h) for h in kept}
     # A repeated excerpt must not spend its session's or its summary's place.
-    distinct = next_rows(ranked, kept, len(ranked), input.namespace)
+    distinct = next_rows(
+        ranked,
+        kept,
+        len(ranked),
+        input.namespace,
+        per_key_cap=per_key_cap,
+        settled_only=input._serve_line is not None,
+    )
     pool = apply_speaker_quota(
         [*kept, *distinct], int(getattr(input, "per_speaker_quota", None) or 0)
     )

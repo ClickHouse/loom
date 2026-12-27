@@ -25,6 +25,7 @@ from server.memory.app.search import pg_validation
 from server.memory.app.search.assemble import _diversify_session_cap
 from server.memory.app.search.evidence import _decorate_hits, mark_below_floor
 from server.memory.app.search.knobs import _noise_floor, can_promote, fill_places, tag_demoted
+from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.verdict import _flag_below_threshold
@@ -102,7 +103,14 @@ def _next(
         [*window, *ranked], _diversify_session_cap(ctx.input, ctx.query_shape)
     )
     tail = [h for h in capped if id(h) not in held]
-    return next_rows(tail, window, places, ctx.input.namespace)
+    return next_rows(
+        tail,
+        window,
+        places,
+        ctx.input.namespace,
+        per_key_cap=rows_per_key(ctx.query_shape),
+        settled_only=ctx.input._serve_line is not None,
+    )
 
 
 async def rising(
@@ -280,6 +288,7 @@ def put_back(
                 eligible,
                 vacancies,
                 session_cap=_diversify_session_cap(input, ctx.query_shape),
+                per_key_cap=rows_per_key(ctx.query_shape),
             )
             if vacancies
             else []
