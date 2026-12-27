@@ -2,21 +2,24 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import {
+  isOrgScope,
   type OntologyFileFormat,
   type OntologyPlan,
   type PlanAction,
   type PlanRequest,
   planOntology,
+  scopeWords,
 } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { Alert, ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
-import { useMounted } from "../../lib/hooks";
+import { useMounted, useUnmountSignal } from "../../lib/hooks";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { wait } from "../../lib/wait";
@@ -36,6 +39,7 @@ import {
   writes,
 } from "./ReviewTable";
 import { mibUp, PLAN_LIMIT_MIB, PLAN_MAX_BYTES } from "./planLimit";
+import { confirmApplyReach } from "./ReachConfirm";
 import { SourceView } from "./SourceView";
 
 type Mode = NonNullable<PlanRequest["mode"]>;
@@ -67,18 +71,21 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
 /**
  * Apply file, from the toolbar's More menu or the first-run block: a loom-ontology/1 file
  * planned against the namespace (`namespace.plan_ontology`) and shown in the review table,
- * then applied with the plan's `expect` (`namespace.apply_ontology`), so it writes exactly
- * what the table shows. Mode, Prune, a base and Apply to this namespace anyway re-plan; a
- * resolution, Keep Loom's and Skip refused are sent with Apply. A viewer previews: Apply is
- * unavailable with the apply op's role reason. No `source` is sent: a file record is for a
- * file a repository keeps, which the CI workflow applies. A busy server is tried once more
- * after its wait while planning; an apply that meets another save's claim on the
- * vocabulary is sent once more after 1 s. An apply refused for terms changed since the
- * preview, or refused now, shows those terms as the server planned them now, to be chosen
- * again or skipped, and the next apply expects them as Loom holds them now. A plan with no
- * row to review says the file changes nothing. The earlier version is read in the
- * file's format: a file picked in the other format drops it. A document fault shows the
- * faulty line in the document that holds it.
+ * then applied as that plan's request with its `expect` (`namespace.apply_ontology`), so it
+ * writes exactly what the table shows, also after a re-plan that failed. Mode, Prune, a base
+ * and Apply to this namespace anyway re-plan; a resolution, Keep Loom's and Skip refused are
+ * sent with Apply. A viewer previews: Apply is unavailable with the apply op's role reason.
+ * No `source` is sent: a file record is for a file a repository keeps, which the CI
+ * workflow applies. A busy server is tried once more after its wait while planning; an
+ * apply that meets another save's claim on the vocabulary is sent once more after 1 s. A
+ * plan that retires more terms with Prune ticked is asked before it is shown. An apply
+ * refused for terms changed since the preview, or refused now, shows those terms as the
+ * server planned them now, to be chosen again or skipped, and the next apply expects them
+ * as Loom holds them now. A plan with no row to review says the file changes nothing. The
+ * earlier version is read in the file's format: a file picked in the other format drops
+ * it. A document fault shows the faulty line in the document that holds it. At the org
+ * scope Apply first confirms where what it sends reaches; a sent apply holds the dialog
+ * open until it answers.
  */
 export function ApplyFileDialog({
   scope,
@@ -92,25 +99,40 @@ export function ApplyFileDialog({
   onApplied: (said: string) => void;
   onClose: () => void;
 }) {
-  const namespace = scope.namespace;
+  const where = scopeWords(scope);
   const [file, setFile] = useState<Picked | null>(null);
   const [base, setBase] = useState<Picked | null>(null);
   const [mode, setMode] = useState<Mode>("create_update");
   const [prune, setPrune] = useState(false);
   const [retarget, setRetarget] = useState(false);
   const [plan, setPlan] = useState<OntologyPlan | null>(null);
+  // The request `plan` answered, which Apply sends: a re-plan that failed leaves the controls
+  // on values no shown plan answered, and the table's `expect` covers only this request.
+  const [shown, setShown] = useState<PlanRequest | null>(null);
   const [choices, setChoices] = useState<Choices>(() => new Map());
   const [filter, setFilter] = useState<PlanAction | null>(null);
   const [status, setStatus] = useState("");
   const [planError, setPlanError] = useState<unknown>(null);
-  const [applyError, setApplyError] = useState<unknown>(null);
+  // `reach`: the failure is the org apply's reach plan, a read, so nothing was applied.
+  const [applyError, setApplyError] = useState<{ err: unknown; reach: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  // While the org apply's reach is read. The status line says so: a screen reader hears the
+  // dialog's status region, not the app's, which the modal hides.
+  const [checking, setChecking] = useState(false);
+  // How many plans run. Apply and Skip refused wait for them: a plan that answers while an
+  // apply runs replaces the table that apply answers for.
+  const [planning, setPlanning] = useState(0);
   const [changedSince, setChangedSince] = useState(0);
+  // The retire count of the plan shown with Prune ticked, which the person agreed to.
+  const agreed = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const baseInput = useRef<HTMLInputElement>(null);
+  const baseButton = useRef<HTMLButtonElement>(null);
   const summary = useRef<HTMLParagraphElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
   const mounted = useMounted();
+  // Aborted as the dialog goes, so no reach or prune confirm opens or stays over another page.
+  const gone = useUnmountSignal();
   const helpId = useId();
   const request = (over: Partial<PlanRequest> = {}): PlanRequest | null =>
     file && {
@@ -130,6 +152,11 @@ export function ApplyFileDialog({
     retried = false,
   ): Promise<OntologyPlan | null> => {
     if (!r) return null;
+    // Counted until `finally`. A re-plan started from here (after a no to Prune, or a busy
+    // retry) counts itself first, so the count never drops to 0 in between.
+    setPlanning((n) => n + 1);
+    // A plan without Prune leaves nothing agreed, even when it fails: ticking Prune again asks.
+    if (!r.prune) agreed.current = 0;
     setPlanError(null);
     // The moved terms' sentence describes the plan this one replaces.
     setChangedSince(0);
@@ -137,23 +164,35 @@ export function ApplyFileDialog({
     try {
       const answer = await planOntology(scope, r);
       if (!mounted.current) return null;
+      // Asked before the plan is shown, as Apply sends the shown plan: a no unticks Prune,
+      // and the table keeps its plan while the plan without Prune runs.
+      if (!(await pruneAgreed(r, answer))) {
+        if (!mounted.current) return null;
+        setPrune(false);
+        return replan({ ...r, prune: false }, name);
+      }
       // Choices stay for the terms the new plan still lists: one now same or kept is there
       // again when a Mode change brings the change back.
       setChoices((c) => new Map([...c].filter(([key]) => answer.rows.some((row) => termKey(row) === key))));
       setPlan(answer);
-      setStatus(reviewable(answer) ? planSummary(answer) : docsText("ui.structure.review.nothing", { namespace }));
+      setShown(r);
+      setStatus(
+        reviewable(answer) ? planSummary(answer) : docsText("ui.structure.review.nothing", { namespace: where }),
+      );
       return answer;
     } catch (err) {
       if (!mounted.current) return null;
       const s = fileBusySeconds(err);
       if (s !== null && !retried) {
-        setStatus(docsText("ui.structure.review.file_busy_retrying", { namespace, s: fmtInt(s) }));
+        setStatus(docsText("ui.structure.review.file_busy_retrying", { namespace: where, s: fmtInt(s) }));
         await wait(s * 1000);
         return replan(r, name, true);
       }
       setStatus("");
       setPlanError(err);
       return null;
+    } finally {
+      setPlanning((n) => n - 1);
     }
   };
 
@@ -193,33 +232,53 @@ export function ApplyFileDialog({
     await replan({ document: text, format: next.format, base: kept?.text, mode, prune, retarget }, next.name);
   };
 
-  const togglePrune = async (on: boolean) => {
-    setPrune(on);
-    const answer = await replan(request({ prune: on }));
-    const retiring = answer?.rows.filter((r) => r.action === "retire").length ?? 0;
-    if (!on || !answer || retiring === 0) return;
-    const ok = await confirmAction({
+  // Asks again whenever a plan retires more than the one agreed to, so a later pick never
+  // retires terms unasked.
+  const pruneAgreed = async (r: PlanRequest, answer: OntologyPlan): Promise<boolean> => {
+    const retiring = r.prune ? answer.rows.filter((row) => row.action === "retire").length : 0;
+    const before = agreed.current;
+    agreed.current = retiring;
+    if (retiring <= before) return true;
+    return confirmAction({
       title: docsCount("ui.structure.review.prune_title", retiring),
-      message: docsText(base === null ? "ui.structure.review.prune_no_base" : "ui.structure.review.prune_base"),
+      message: docsText(r.base === undefined ? "ui.structure.review.prune_no_base" : "ui.structure.review.prune_base"),
       confirmLabel: docsText("ui.structure.review.prune_confirm"),
       danger: true,
+      signal: gone.current,
     });
-    if (!ok && mounted.current) {
-      setPrune(false);
-      await replan(request({ prune: false }));
-    }
+  };
+
+  const togglePrune = (on: boolean) => {
+    setPrune(on);
+    void replan(request({ prune: on }));
+  };
+
+  const removeBase = () => {
+    setBase(null);
+    // The Remove button leaves with the earlier version: the picker in its place takes the focus.
+    baseButton.current?.focus();
+    void replan(request({ base: undefined }));
   };
 
   const apply = async (skipRefused: boolean) => {
-    const r = request({ ...chosenFields(), onRefusal: skipRefused ? "skip" : "stop" });
-    if (!r || !plan) return;
+    if (!shown || !plan) return;
+    const r: PlanRequest = { ...shown, ...chosen(plan, choices), onRefusal: skipRefused ? "skip" : "stop" };
     setBusy(true);
-    setApplyError(null);
-    setChangedSince(0);
+    // Until the apply is sent, only the reach plan has run: its failure applied nothing, and
+    // a Cancel in its confirm leaves the status line and the last failure as they were.
+    let sent = false;
     try {
+      // An org apply writes every namespace that follows the org: confirm its reach first.
+      // It sends the table's `expect`, so a term moved since the table showed it is refused.
+      const ok = !isOrgScope(scope) || (await confirmApplyReach("file", sending, scope, r, gone.current, setChecking));
+      if (!mounted.current) return;
+      if (!ok) return setBusy(false);
+      sent = true;
+      setApplyError(null);
+      setChangedSince(0);
       const answer = await applyRetried(scope, r, plan.expect);
       if (!mounted.current) return;
-      onApplied(appliedWords(answer, namespace));
+      onApplied(appliedWords(answer, where));
       onClose();
     } catch (err) {
       if (!mounted.current) return;
@@ -239,23 +298,27 @@ export function ApplyFileDialog({
         if (moved.length > 0) focusFirstRow(moved);
         return;
       }
-      setApplyError(err);
+      setApplyError({ err, reach: !sent });
       primary.current?.focus();
     }
   };
-  const chosenFields = () => (plan ? chosen(plan, choices) : {});
 
   const { conflicts, refused } = plan ? blockers(plan, choices, false) : { conflicts: [], refused: [] };
   const sending = plan ? plan.rows.filter((r) => writes(r, choices)).length : 0;
   const after = plan ? typesAfter(plan, choices) : null;
   const fault = documentFault(planError);
   const faulty = fault?.inBase ? base : file;
-  const busyFor = fileBusySeconds(applyError);
+  const busyFor = fileBusySeconds(applyError?.err);
+  // Cancel, Close and Escape wait for the apply, not for the reach read before it: that read
+  // writes nothing, and closing the dialog aborts it (`gone`).
+  const holdOpen = busy && !checking;
+  const applyHeld = busy || planning > 0;
 
   return (
     <Modal
       open
       onOpenChange={(v) => !v && onClose()}
+      closeDisabled={holdOpen}
       title={docsText("ui.structure.review.title")}
       className="w-full max-w-[960px]"
     >
@@ -265,6 +328,7 @@ export function ApplyFileDialog({
             type="secondary"
             htmlType="button"
             iconLeft="upload"
+            disabled={busy}
             onClick={() => fileInput.current?.click()}
             aria-describedby={helpId}
           >
@@ -288,12 +352,29 @@ export function ApplyFileDialog({
         </div>
         {file && (
           <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
-            <div>
-              <Button type="secondary" htmlType="button" onClick={() => baseInput.current?.click()}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                ref={baseButton}
+                type="secondary"
+                htmlType="button"
+                disabled={busy}
+                onClick={() => baseInput.current?.click()}
+              >
                 {base
                   ? docsText("ui.structure.review.base_picked", { file: base.name })
                   : docsText("ui.structure.review.base_label")}
               </Button>
+              {base && (
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  aria-label={docsText("ui.structure.review.base_remove_named", { file: base.name })}
+                  disabled={busy}
+                  onClick={removeBase}
+                >
+                  {docsText("ui.structure.review.base_remove")}
+                </Button>
+              )}
               <input
                 ref={baseInput}
                 type="file"
@@ -318,17 +399,18 @@ export function ApplyFileDialog({
                 void replan(request(m === "create_only" ? { mode: m, prune: false } : { mode: m }));
               }}
               options={MODES}
+              disabled={busy}
             />
             <Checkbox
               label={docsText("ui.structure.review.prune")}
               checked={prune}
-              disabled={mode === "create_only"}
-              onCheckedChange={(c) => void togglePrune(c === true)}
+              disabled={busy || mode === "create_only"}
+              onCheckedChange={(c) => togglePrune(c === true)}
             />
           </div>
         )}
         <p ref={summary} tabIndex={-1} role="status" className="m-0 text-sm">
-          {status}
+          {checking ? docsText("ui.structure.review.reach_checking") : status}
           {changedSince > 0 && ` ${docsCount("ui.structure.review.changed_since", changedSince)}`}
         </p>
         {planError !== null &&
@@ -344,7 +426,7 @@ export function ApplyFileDialog({
               role="alert"
               state="warning"
               text={docsText("ui.structure.review.file_busy", {
-                namespace,
+                namespace: where,
                 s: fmtInt(fileBusySeconds(planError) ?? 1),
               })}
             />
@@ -354,14 +436,10 @@ export function ApplyFileDialog({
                 role="alert"
                 state="danger"
                 title={docsText("ui.structure.review.plan_failed")}
-                text={
-                  planError instanceof ApiError
-                    ? errorLine(planError, { read: true })
-                    : String((planError as Error).message)
-                }
+                text={errorLine(planError, { read: true })}
               />
               {file && (
-                <Button type="secondary" htmlType="button" onClick={() => void replan(request())}>
+                <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void replan(request())}>
                   {docsText("ui.structure.review.retry")}
                 </Button>
               )}
@@ -372,8 +450,9 @@ export function ApplyFileDialog({
             <Alert role="status" state="warning" text={plan.scope_mismatch} />
             {prune && (
               <Checkbox
-                label={docsText("ui.structure.review.retarget", { namespace })}
+                label={docsText("ui.structure.review.retarget", { namespace: where })}
                 checked={retarget}
+                disabled={busy}
                 onCheckedChange={(c) => {
                   setRetarget(c === true);
                   void replan(request({ retarget: c === true }));
@@ -388,7 +467,7 @@ export function ApplyFileDialog({
             role="status"
             state="warning"
             text={docsText("ui.structure.review.types_warning", {
-              namespace,
+              namespace: where,
               n: fmtInt(after),
               offered: fmtInt(plan.offered_per_input ?? 0),
             })}
@@ -397,26 +476,27 @@ export function ApplyFileDialog({
         {plan && reviewable(plan) && (
           <ReviewTable
             plan={plan}
-            base={base !== null}
+            base={shown?.base !== undefined}
             choices={choices}
             onChoices={setChoices}
             filter={filter}
             onFilter={setFilter}
+            disabled={busy}
           />
         )}
         {applyError !== null && (
           <Alert
             role="alert"
             state="danger"
-            title={docsText("ui.structure.review.apply_failed")}
+            title={docsText(applyError.reach ? "ui.structure.review.reach_failed" : "ui.structure.review.apply_failed")}
             text={
               busyFor !== null
-                ? docsText("ui.structure.review.file_busy", { namespace, s: fmtInt(busyFor) })
-                : leaseBusy(applyError)
-                  ? docsText("ui.structure.review.lease_busy", { namespace })
-                  : isOpAbsent(applyError)
+                ? docsText("ui.structure.review.file_busy", { namespace: where, s: fmtInt(busyFor) })
+                : leaseBusy(applyError.err)
+                  ? docsText("ui.structure.review.lease_busy", { namespace: where })
+                  : isOpAbsent(applyError.err)
                     ? docsText("ui.structure.files_unsupported")
-                    : errorLine(applyError)
+                    : errorLine(applyError.err, { read: applyError.reach })
             }
           />
         )}
@@ -433,27 +513,27 @@ export function ApplyFileDialog({
           </Button>
         )}
         {refused.length > 0 && conflicts.length === 0 && !applyReason && (
-          <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void apply(true)}>
+          <BusyButton type="secondary" htmlType="button" busy={applyHeld} onClick={() => void apply(true)}>
             {docsText("ui.structure.review.skip_refused")}
-          </Button>
+          </BusyButton>
         )}
-        <Button type="secondary" htmlType="button" onClick={onClose}>
+        <Button type="secondary" htmlType="button" disabled={holdOpen} onClick={onClose}>
           {docsText("ui.dialog.cancel")}
         </Button>
         {plan && sending > 0 && (
           <Unavailable reason={applyReason}>
-            <Button
+            <BusyButton
               ref={primary}
               type="primary"
               htmlType="button"
-              loading={busy}
+              busy={applyHeld}
               aria-disabled={conflicts.length > 0 || refused.length > 0 || undefined}
               onClick={() => {
-                if (conflicts.length === 0 && refused.length === 0 && !busy) void apply(false);
+                if (conflicts.length === 0 && refused.length === 0) void apply(false);
               }}
             >
               {docsCount("ui.structure.review.apply", sending)}
-            </Button>
+            </BusyButton>
           </Unavailable>
         )}
       </ModalFooter>

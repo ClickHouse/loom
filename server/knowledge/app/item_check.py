@@ -12,8 +12,9 @@ admits, though search and listing show it only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by whoever may fetch it. An
 audience-narrowed request gets a plain plan, which admits no item. The plan takes no
 collection limit: of the items it admits, those whose collection sets a limit the
-request's clamp refuses are answered apart (`label_scope.ItemsChecked.clamped`), so the
-reader's own rows that carry them are still read. For a count that serves no item
+request's clamp refuses are answered apart with the limit's name
+(`label_scope.ItemsChecked.clamped`), so the reader's own rows that carry them are still
+read and the answer counts them and names the limit. For a count that serves no item
 (`label_scope.counts_items`), the plan binds the sources it would serve without marking
 the request as one that read a mirror, and checks the items as a read that counts what it
 leaves out checks them (`ReadPlan.check_left_out`); it asks no source live, so a copy
@@ -40,7 +41,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -84,10 +85,10 @@ _COUNTS: Final = per_item_scope.PerItemScope(
 async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     """The items of `items` whose current list admits the current request, those of them
     whose collection, the namespace their mirror mirrors, sets a limit the request's
-    clamp refuses answered as `clamped` (`source_access.refused_collections`); None when
-    an answer could not be verified (a namespace's reach unverified, a plan unread or a
-    failed read), which admits none. A failed read of the limits raises, which admits
-    none too."""
+    clamp refuses answered as `clamped`, each with that limit's name
+    (`source_access.refused_collections`); None when an answer could not be verified (a
+    namespace's reach unverified, a plan unread or a failed read), which admits none. A
+    failed read of the limits raises, which admits none too."""
     by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
     for item in dict.fromkeys(items):
         by_mirror[item.mirror].append(item)
@@ -124,8 +125,8 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     refused = await source_access.refused_collections(
         org, sorted({owners[i.mirror] for i in admitted})
     )
-    clamped = frozenset(i for i in admitted if owners[i.mirror] in refused)
-    return ItemsChecked(frozenset(admitted) - clamped, clamped)
+    clamped = {i: limit for i in admitted if (limit := refused.get(owners[i.mirror]))}
+    return ItemsChecked(frozenset(admitted.difference(clamped)), clamped)
 
 
 async def _plan(org: str, namespaces: list[str], *, counted: bool) -> source_access.ReadPlan | None:
@@ -172,6 +173,17 @@ def _memo(name: str, decision: bool) -> dict[Any, Any]:
     """The request's memo `name` of reads of one kind: a decision's never holds a plain
     read's answer."""
     return request_work.memo(f"{name}.decision" if decision else name)
+
+
+async def refused_mirrors(org: str, mirrors: Collection[str]) -> dict[str, str]:
+    """Each of `mirrors` whose collection's limit the request's clamp refuses the caller,
+    with that limit's name (`source_access.refused_collections`). Reads no mirror's
+    collection under a scope no limit clamps. A failed read raises."""
+    if not per_item_scope.current().clamp or not mirrors:
+        return {}
+    owners = await collections_of(org, mirrors)
+    refused = await source_access.refused_collections(org, sorted(set(owners.values())))
+    return {m: refused[ns] for m, ns in owners.items() if ns in refused}
 
 
 # One item's list and the (mirror, source id) whose group evidence it reads.

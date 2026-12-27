@@ -38,7 +38,12 @@ FILE is the caller's JSONL of `{"run_id", "query"}`, such as a bench harness's
 log of the questions it asked with their run ids. A run's question becomes a
 pair when the run credited at least `--min-relied` of the documents its read
 receipts say it was served; a credit for a document the run was not served is
-dropped and counted.
+dropped and counted. Each question also names the gold documents a run that did
+not ask it credited too (`gold_credited_elsewhere`), within the window a search's
+citation prior reads (`--prior-days`, default the deployment's
+`retention_read_receipts_days`, its stored override included): the prior counts
+the asking run's own credit of its gold, and the sweep reads the prior's lift
+again on these alone.
 
     python bench/relied_on_set.py --org <org> --days 7 --kind document \\
         --queries runs.jsonl
@@ -58,7 +63,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -80,6 +85,9 @@ class Pair:
     # position bias, and the sweep weights it by 1/propensity(rank) to undo
     # that.
     shown_ranks: dict[str, int] = field(default_factory=dict)
+    # A document question's relied keys that a run other than the ones that
+    # asked it credited too; None for a memory question.
+    credited_elsewhere: list[str] | None = None
 
 
 @dataclass
@@ -158,11 +166,18 @@ def dedupe_pairs(pairs: list[Pair]) -> list[Pair]:
                 p.agent,
                 p.shape,
                 dict(p.shown_ranks),
+                None if p.credited_elsewhere is None else list(p.credited_elsewhere),
             )
         else:
             for k in p.relied_keys:
                 if k not in cur.relied_keys:
                     cur.relied_keys.append(k)
+                if (
+                    cur.credited_elsewhere is not None
+                    and k in (p.credited_elsewhere or ())
+                    and k not in cur.credited_elsewhere
+                ):
+                    cur.credited_elsewhere.append(k)
                 r = p.shown_ranks.get(k)
                 if r and (k not in cur.shown_ranks or r < cur.shown_ranks[k]):
                     cur.shown_ranks[k] = r  # the best position it was ever shown at
@@ -205,17 +220,25 @@ def document_pairs(
     credited: list[dict[str, Any]],
     *,
     min_relied: int = 1,
+    crediting_runs: dict[tuple[str, str], set[str]] | None = None,
 ) -> tuple[dict[str, list[Pair]], int]:
     """Pure core of `--kind document`. `served`: rows with namespace, run_id, served_at,
     agent and returned_keys (the run's served documents, in served order); `credited`: rows
-    with namespace, run_id and relied_keys (the documents the run credited). Gold is the
-    credits the run was served, in served order. The pairs by namespace, and how many
-    credits named a document the run was not served (dropped). Read receipts hold no
-    rank, so a pair carries no shown ranks."""
+    with namespace, run_id and relied_keys (the documents the run credited);
+    `crediting_runs`: the runs that credited each (namespace, document) within the window
+    a search's citation prior reads. Gold is the credits the run was served, in served
+    order. A gold document one of those runs credited that did not ask the same question
+    (by `queries`) is credited elsewhere. The pairs by namespace, and how many credits
+    named a document the run was not served (dropped). Read receipts hold no rank, so a
+    pair carries no shown ranks."""
     credits = {
         (str(c["namespace"]), str(c["run_id"])): {str(k) for k in c["relied_keys"]}
         for c in credited
     }
+    crediting_runs = crediting_runs or {}
+    asked_by: dict[str, set[str]] = defaultdict(set)
+    for run, question in queries.items():
+        asked_by[question].add(run)
     pairs: dict[str, list[Pair]] = defaultdict(list)
     dropped = 0
     for row in served:
@@ -227,8 +250,18 @@ def document_pairs(
         dropped += len(relied_set) - len(relied)
         if not query or len(relied) < max(1, int(min_relied)):
             continue
+        asked = asked_by[query]
         pairs[namespace].append(
-            Pair(query, returned, relied, row["served_at"], agent=str(row.get("agent") or ""))
+            Pair(
+                query,
+                returned,
+                relied,
+                row["served_at"],
+                agent=str(row.get("agent") or ""),
+                credited_elsewhere=[
+                    k for k in relied if crediting_runs.get((namespace, k), set()) - asked
+                ],
+            )
         )
     # A run credited in a namespace its receipts never served there.
     dropped += sum(len(keys) for keys in credits.values())
@@ -268,6 +301,12 @@ def to_dataset(
             "shape": p.shape,
             # 1-based rank each gold key was shown at by the labelling retrieval.
             "gold_shown_ranks": {k: p.shown_ranks[k] for k in p.relied_keys if k in p.shown_ranks},
+            # A document question's gold that a run which did not ask it credited too.
+            **(
+                {}
+                if p.credited_elsewhere is None
+                else {"gold_credited_elsewhere": p.credited_elsewhere}
+            ),
         }
         for p in ns_set.pairs
     ]
@@ -340,11 +379,29 @@ async def _fetch(
     return [dict(t) for t in traces], [dict(u) for u in used], instrument
 
 
+class DocumentReads(NamedTuple):
+    """What `--kind document` reads: `document_pairs`' served and credited rows and its
+    crediting runs, and the instrument the datasets record."""
+
+    served: list[dict[str, Any]]
+    credited: list[dict[str, Any]]
+    crediting_runs: dict[tuple[str, str], set[str]]
+    instrument: dict[str, Any]
+
+
 async def _fetch_documents(
-    org: str, namespaces: list[str] | None, days: int, runs: list[str], ch: Any
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    org: str,
+    namespaces: list[str] | None,
+    days: int,
+    runs: list[str],
+    ch: Any,
+    *,
+    prior_days: int,
+) -> DocumentReads:
     """For each run of `runs`, by namespace: the documents its read receipts say it was
-    served, distinct in served order, and the documents it credited."""
+    served, distinct in served order, and the documents it credited; and every run that
+    credited each of those documents within the last `prior_days`, the window a search's
+    citation prior reads its credits in (`credit_counts`)."""
     ns_clause = " AND namespace IN {nss:Array(String)}" if namespaces else ""
     params: dict[str, Any] = {"org": org, "days": int(days), "runs": runs}
     if namespaces:
@@ -372,22 +429,63 @@ async def _fetch_documents(
         """,
         params=params,
     )
+    docs = sorted({(str(c["namespace"]), str(k)) for c in credited for k in c["relied_keys"]})
+    counted = (
+        await ch.query_all(
+            """
+            SELECT namespace, item_key, groupUniqArray(run_id) AS runs
+            FROM loom.citation_credits
+            WHERE org = {org:String} AND kind = 'document'
+              AND (namespace, item_key) IN {docs:Array(Tuple(String, String))}
+              AND ts >= now() - toIntervalDay({prior_days:UInt16})
+            GROUP BY namespace, item_key
+            """,
+            params={"org": org, "docs": docs, "prior_days": int(prior_days)},
+        )
+        if docs
+        else []
+    )
     health = await ch.query_one("SELECT version() AS ch_version")
-    instrument = {"ch_version": str((health or {}).get("ch_version") or ""), "kind": "document"}
-    return [dict(r) for r in served], [dict(c) for c in credited], instrument
+    return DocumentReads(
+        served=[dict(r) for r in served],
+        credited=[dict(c) for c in credited],
+        crediting_runs={
+            (str(r["namespace"]), str(r["item_key"])): {str(run) for run in r["runs"]}
+            for r in counted
+        },
+        instrument={"ch_version": str((health or {}).get("ch_version") or ""), "kind": "document"},
+    )
+
+
+async def _prior_days_in_force(ch: Any) -> int:
+    """The days a server's citation prior reads credits in: `retention_read_receipts_days`
+    with the deployment's stored override laid over it, as a server's refresh lays it."""
+    from server.core import settings_overrides
+    from server.settings import settings
+
+    await settings_overrides.refresh(ch=ch)
+    return int(settings.retention_read_receipts_days)
 
 
 async def _documents_main(args: argparse.Namespace, namespaces: list[str] | None, ch: Any) -> int:
     queries = read_queries(Path(args.queries))
-    served, credited, instrument = await _fetch_documents(
-        args.org, namespaces, args.days, sorted(queries), ch
+    prior_days = args.prior_days or await _prior_days_in_force(ch)
+    reads = await _fetch_documents(
+        args.org, namespaces, args.days, sorted(queries), ch, prior_days=prior_days
     )
-    by_ns, dropped = document_pairs(queries, served, credited, min_relied=args.min_relied)
+    by_ns, dropped = document_pairs(
+        queries,
+        reads.served,
+        reads.credited,
+        min_relied=args.min_relied,
+        crediting_runs=reads.crediting_runs,
+    )
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     print(
-        f"relied-on documents: org={args.org} days={args.days} runs={len(queries)} "
-        f"served_runs={len(served)} credited_runs={len(credited)} "
+        f"relied-on documents: org={args.org} days={args.days} prior_days={prior_days} "
+        f"runs={len(queries)} "
+        f"served_runs={len(reads.served)} credited_runs={len(reads.credited)} "
         f"credits_not_served={dropped} namespaces={len(by_ns)}"
     )
     total = 0
@@ -398,7 +496,7 @@ async def _documents_main(args: argparse.Namespace, namespaces: list[str] | None
             continue
         ds = to_dataset(
             NamespaceSet(args.org, ns, pairs),
-            instrument=instrument,
+            instrument=reads.instrument,
             window_seconds=0,
             days=args.days,
             kind="document",
@@ -407,7 +505,11 @@ async def _documents_main(args: argparse.Namespace, namespaces: list[str] | None
         path.write_text(json.dumps(ds, indent=1, default=str))
         total += len(pairs)
         avg_gold = sum(len(p.relied_keys) for p in pairs) / len(pairs)
-        print(f"  {ns:<40} questions={len(pairs):>5} avg_gold={avg_gold:.2f}  -> {path.name}")
+        elsewhere = sum(1 for p in pairs if p.credited_elsewhere)
+        print(
+            f"  {ns:<40} questions={len(pairs):>5} avg_gold={avg_gold:.2f} "
+            f"gold_credited_elsewhere={elsewhere:>5}  -> {path.name}"
+        )
     print(f"wrote {total} questions under {out_dir}")
     return 0 if total else 1
 
@@ -503,6 +605,14 @@ def main(argv: list[str] | None = None) -> int:
         "--queries",
         default="",
         help="With --kind document: JSONL of {run_id, query}, the question each run asked.",
+    )
+    p.add_argument(
+        "--prior-days",
+        type=int,
+        default=0,
+        help="With --kind document: the days back other runs' credits of a gold document "
+        "are read, as a search's citation prior reads them; default (0) the deployment's "
+        "retention_read_receipts_days, its stored override included.",
     )
     args = p.parse_args(argv)
     if args.kind == "document" and not args.queries:

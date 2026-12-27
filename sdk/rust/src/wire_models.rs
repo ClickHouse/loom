@@ -3591,6 +3591,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "knowledge.search",
         &[
+            ("citation_prior", ""),
             ("collapse_documents", ""),
             ("contains_whole", ""),
             ("date", ""),
@@ -3944,6 +3945,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("bodies", ""),
             ("body_budget_tokens", ""),
             ("brute_force", ""),
+            ("citation_prior", ""),
             ("collapse_sections", ""),
             ("coverage", ""),
             ("dedupe", ""),
@@ -10013,6 +10015,8 @@ pub enum KnowledgeSearchHitMatchedByItem {
     Title,
     #[serde(rename = "filter")]
     Filter,
+    #[serde(rename = "citation_prior")]
+    CitationPrior,
     #[serde(other)]
     Unknown,
 }
@@ -11235,6 +11239,12 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citation_prior: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub expand: Option<Option<ExpandRequest>>,
@@ -11321,6 +11331,7 @@ impl KnowledgeSearchInput {
             lifecycle: None,
             machine_authored: None,
             include_hidden: None,
+            citation_prior: None,
             expand: None,
             facets: None,
             facet_counts: None,
@@ -11606,6 +11617,10 @@ impl KnowledgeSearchInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn citation_prior(mut self, citation_prior: f64) -> Self {
+        self.citation_prior = Some(citation_prior);
         self
     }
     pub fn expand(mut self, expand: ExpandRequest) -> Self {
@@ -47715,10 +47730,6 @@ pub enum CredentialEntryRoot {
     Sealing,
     #[serde(rename = "sealing_previous")]
     SealingPrevious,
-    #[serde(rename = "jwt")]
-    Jwt,
-    #[serde(rename = "jwt_previous")]
-    JwtPrevious,
     #[serde(rename = "none")]
     None,
 }
@@ -86729,6 +86740,12 @@ pub struct KnowledgeSourceWorkerCounts {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub mailbox_refused: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub fields_dropped: Option<Integer>,
     #[serde(
         default,
@@ -86877,6 +86894,7 @@ impl KnowledgeSourceWorkerCounts {
             access_missing: None,
             acl_stale: None,
             withheld_n1: None,
+            mailbox_refused: None,
             fields_dropped: None,
             redactions_domain: None,
             redactions_mask: None,
@@ -86947,6 +86965,10 @@ impl KnowledgeSourceWorkerCounts {
     }
     pub fn withheld_n1(mut self, withheld_n1: impl Into<Integer>) -> Self {
         self.withheld_n1 = Some(withheld_n1.into());
+        self
+    }
+    pub fn mailbox_refused(mut self, mailbox_refused: impl Into<Integer>) -> Self {
+        self.mailbox_refused = Some(mailbox_refused.into());
         self
     }
     pub fn fields_dropped(mut self, fields_dropped: impl Into<Integer>) -> Self {
@@ -140976,6 +140998,8 @@ pub struct ObserveRecordOutput {
     pub narrative_chars: Integer,
     #[serde(default = "default_observe_record_output_skipped_reason")]
     pub skipped_reason: String,
+    #[serde(default = "default_observe_record_output_queued")]
+    pub queued: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154969,6 +154993,8 @@ pub enum CatalogSearchHitMatchedByItem {
     Title,
     #[serde(rename = "filter")]
     Filter,
+    #[serde(rename = "citation_prior")]
+    CitationPrior,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155482,6 +155508,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citation_prior: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub sections: Option<Option<Vec<SearchInputSectionsItem>>>,
@@ -155686,6 +155718,7 @@ impl SearchInput {
             include_superseded: None,
             page: None,
             include_turns: None,
+            citation_prior: None,
             sections: None,
             coverage: None,
             snippet_chars: None,
@@ -155944,6 +155977,10 @@ impl SearchInput {
     }
     pub fn include_turns(mut self, include_turns: bool) -> Self {
         self.include_turns = Some(include_turns);
+        self
+    }
+    pub fn citation_prior(mut self, citation_prior: f64) -> Self {
+        self.citation_prior = Some(citation_prior);
         self
     }
     pub fn sections(mut self, sections: Vec<SearchInputSectionsItem>) -> Self {
@@ -192666,6 +192703,9 @@ fn default_observe_record_output_narrative_chars() -> Integer {
 }
 fn default_observe_record_output_skipped_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_observe_record_output_queued() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_ops_incident_age_s() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")

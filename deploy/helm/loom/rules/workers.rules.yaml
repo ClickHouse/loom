@@ -69,6 +69,19 @@ groups:
           summary: "Conversation turns wait more than an hour for their vectors"
           description: "The conversation embedding repair walk trails the turns it takes by {{ $value | humanizeDuration }}: appended turns whose vector did not land after their answer are found by their words but not by meaning, and a turn older than conversation_embed_repair_window_seconds is never repaired. The pass's last_outcome in /v1/admin/workers.status counts what it tried, embedded and failed."
           runbook_url: __RUNBOOK_URL__#loomconversationembedrepairbehind
+      # The capture sweep's process, while it holds the workers' lease, reports the age of the
+      # oldest capture inbox entry for an hour after each pass, counted on from the pass: a
+      # sweep that stops passing with entries left fires this and LoomWorkerSuccessOld.
+      - alert: LoomCaptureLandingBehind
+        expr: max(loom_capture_inbox_age_seconds{job="__JOB__"}) > 300
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Captures wait more than five minutes to land in memory"
+          description: "The oldest capture in loom.capture_inbox was accepted {{ $value | humanizeDuration }} ago and has not landed in loom.memory: observe.record answered for it, and memory.get does not find it yet. The capture_sweep pass's last_outcome in /v1/admin/workers.status counts what it landed, refused, left and held, and the log line 'captures left in loom.capture_inbox' names the error a landing met. Captures of an org whose work is refused, and of one whose landing waits only for an erasure still running, are left out of the age."
+          runbook_url: __RUNBOOK_URL__#loomcapturelandingbehind
       # The census walks every org on the workers-lease holder, and each gauge here holds
       # what it found until a repair clears it. Five gauges stay out. graph_facts_unlinked
       # counts what the last relink pass fixed. divergent_entities counts search documents

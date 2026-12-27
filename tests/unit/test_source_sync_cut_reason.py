@@ -44,7 +44,6 @@ from tests.unit.test_knowledge_source_sync import (
     _uri,
     _World,
 )
-from tests.unit.test_knowledge_source_sync import mined as mined  # the fixture
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_mirror import _mirrored, _own
 from tests.unit.test_knowledge_source_sync_mirror import mirror as mirror  # the fixture
@@ -235,21 +234,6 @@ def test_the_pass_names_its_first_bound(world: _World, monkeypatch: pytest.Monke
 
     # An uncut pass names none.
     assert outcome(source_sync.PassResult())["cut_reason"] == ""
-
-
-@pytest.mark.usefixtures("mined")
-def test_a_mining_leg_with_too_little_read_time_names_the_time_bound(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the leg that stops before either bound is reached leaves the pass cut
-    without a word: it stops for time."""
-    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
-    monkeypatch.setattr(source_sync, "_read_deadline", lambda run: time.monotonic())
-    result = asyncio.run(source_sync.run_sync())
-    assert (result.changed, result.extract_deferred, world.mined) == (1, 1, [])
-    assert outcome(result)["cut"] is True and outcome(result)["cut_reason"] == CUT_TIME
-    # The source's own turn ran to its end.
-    assert "cut_reason" not in _shown(world)
 
 
 def test_the_request_workers_pass_names_the_time_bound(setup: Any) -> None:

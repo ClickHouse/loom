@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 360 tables + 8 views + 29 materialized views.
+-- Counts: 362 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (360)
+-- Tables (362)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -610,6 +610,22 @@ CREATE TABLE IF NOT EXISTS loom.blob_uploads
 ENGINE = MergeTree
 ORDER BY (org, user_id, namespace, sha256)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.capture_inbox
+CREATE TABLE IF NOT EXISTS loom.capture_inbox
+(
+    `entry` String,
+    `org` String,
+    `namespace` String,
+    `agent` String,
+    `user_id` String,
+    `session_id` String,
+    `accepted_at` DateTime64(3),
+    `judged` Bool,
+    `row` String
+)
+ENGINE = KeeperMap('/loom/capture_inbox', 20000)
+PRIMARY KEY entry;
 
 -- loom.carry_acks
 CREATE TABLE IF NOT EXISTS loom.carry_acks
@@ -2629,6 +2645,32 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, dataset_id, doc_version)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
 
+-- loom.decision_mining
+CREATE TABLE IF NOT EXISTS loom.decision_mining
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` UUID,
+    `doc_namespace` String,
+    `source_uri` String,
+    `revision` String,
+    `origin` LowCardinality(String),
+    `said_at` DateTime64(3, 'UTC'),
+    `ripe_at` DateTime64(3, 'UTC'),
+    `state` LowCardinality(String),
+    `reason` LowCardinality(String) DEFAULT '',
+    `tries` UInt8 DEFAULT 0,
+    `waits` UInt16 DEFAULT 0,
+    `mined_revision` String DEFAULT '',
+    `mined_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,
+    `spent_usd` Float64 DEFAULT 0,
+    `version` UInt64,
+    INDEX source_uri_bloom_idx source_uri TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, source_id, doc_namespace, source_uri)
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
 -- loom.decision_proposals
 CREATE TABLE IF NOT EXISTS loom.decision_proposals
 (
@@ -4470,7 +4512,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_group_members
     `members` Array(String),
     `read_at` DateTime64(3, 'UTC'),
     `deleted` Bool DEFAULT false,
-    `version` UInt64
+    `version` UInt64,
+    INDEX members_spelled_bloom arrayMap(m -> lowerUTF8(trimBoth(m)), members) TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_id, group)
@@ -4818,7 +4861,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `bot_threads_keep_authors` Array(String) DEFAULT [],
     `backfill_days` Nullable(UInt16) DEFAULT NULL,
     `unfurl_json` String DEFAULT '',
-    `disclosure` LowCardinality(String) DEFAULT ''
+    `disclosure` LowCardinality(String) DEFAULT '',
+    `mining_json` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)
@@ -9873,7 +9917,8 @@ FROM
 (
     SELECT
         *,
-        max(sensitivity = 'high') OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS ever_high
+        max(sensitivity = 'high') OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS ever_high,
+        argMax(tombstoned_at IS NOT NULL, version) OVER (PARTITION BY org, namespace, agent, user_id, session_id, memory_key) AS head_deleted
     FROM loom.memory_versions
     FINAL
     WHERE (((org, namespace) IN (
@@ -9896,7 +9941,26 @@ FROM
         FROM restricted
     )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'))
 )
-WHERE status != 'rejected';
+WHERE (status != 'rejected') AND (NOT (head_deleted AND (cityHash64(org, namespace, agent, user_id, session_id, memory_key) IN (
+    SELECT cityHash64(org, replaceRegexpOne(namespace, '~derived$', ''), agent, user_id, session_id, memory_key)
+    FROM loom.memory
+    FINAL
+    PREWHERE endsWith(namespace, '~derived')
+    WHERE (((org, namespace) IN (
+        SELECT
+            org,
+            concat(namespace, '~derived')
+        FROM scope
+    )) OR (org IN (
+        SELECT org
+        FROM scope
+        WHERE namespace = '*'
+    )) OR ((
+        SELECT count()
+        FROM scope
+        WHERE org = '*'
+    ) > 0)) AND (tombstoned_at IS NULL)
+))));
 
 -- loom.sql_v1_runs
 CREATE VIEW IF NOT EXISTS loom.sql_v1_runs

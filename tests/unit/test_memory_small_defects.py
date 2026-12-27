@@ -72,6 +72,9 @@ def _list_row(agent: str) -> dict[str, Any]:
         "agent": agent,
         "user_id": "-",
         "session_id": "-",
+        "namespace": "n",
+        "label_set_id": 0,
+        "reach_removed": [],
         "value": json.dumps({"t": 1}),
         "value_truncated": 0,
     }

@@ -75,6 +75,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    MINING_NS_EQ,
     MIRROR_NS_EQ,
     MISS_ASKER,
     NS_EQ,
@@ -753,6 +754,19 @@ _CENSUS: tuple[Substrate, ...] = (
         "decision_strata.delete",
         "decision_strata.delete",
         ns_pred=STRATA_NS_EQ,
+        sequential=True,
+    ),
+    # A document's mining state: its address, the revision to mine and where its mining
+    # stands, never its text or its writer. The namespace scope counts the rows of the
+    # namespace's sources and of documents stored there (MINING_NS_EQ); no user scope: a
+    # user's documents go, and the mining worker deletes the row of each one it reads as
+    # removed.
+    Substrate(
+        "loom.decision_mining",
+        None,
+        "decision_mining.delete",
+        None,
+        ns_pred=MINING_NS_EQ,
         sequential=True,
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
@@ -1593,6 +1607,12 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # beside the runs, not counted. Under the Postgres authority the first boot empties it,
     # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
     "agent_runs.delete": ("loom.agent_run_claims",),
+    # Captures accepted under the ClickHouse authority whose rows have not landed in
+    # loom.memory (KeeperMap); deleted, not counted, when accepted before the erasure was
+    # requested or within `CAPTURE_SKEW_S` after, as their landing would be refused
+    # (`refusals.landing_captures`). One accepted later waits while the erasure runs, then
+    # lands.
+    "capture_inbox.delete": ("loom.capture_inbox",),
     # What a grant, an invitation, a group and the collection tree say about a user
     # as a principal: identifiers, and a grant's reason (free text its granter wrote,
     # blanked in the rows rewritten); no memory content; rewritten, not counted.

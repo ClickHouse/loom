@@ -525,11 +525,13 @@ async def _audit_answer(
     premise: Any,
     precedent_key: str,
     precedent_shape: str,
+    read_turns: bool,
     carried: set[str | tuple[str, str]],
 ) -> tuple[Any, str, str, Any]:
     """After the answer is final: the answer-vs-citation judge (inline or
     deferred), the citation fallback, the premise and contradiction notes,
-    and the precedent store. Returns (verdict,
+    and the precedent store, which keeps no answer of an ask that read a raw
+    session turn (`read_turns`). Returns (verdict,
     consistency note, premise note, the deferred judge run or None). The deferred
     judge runs after the response, so it carries the answer's namespaces, `carried`,
     itself (`endpoint_posture.carrying`)."""
@@ -598,9 +600,11 @@ async def _audit_answer(
         if verdict.span:
             note = f"{note}: {verdict.span}"
     # A fresh answer becomes the precedent for its question+shape when it
-    # passed the citation contract on the excerpt window: cited, not hedged,
-    # not contradicted by its own evidence, no raw-turn evidence outside the
-    # window. The write hashes the window off the request path.
+    # passed the citation contract on the excerpt window (cited, not hedged,
+    # not contradicted by its own evidence) and the ask read no raw session
+    # turn: which turns an ask reads depends on its caller, and a stored
+    # answer is served to every caller whose window matches. The write
+    # hashes the window off the request path.
     if codes_only():
         return verdict, note, premise_text, None
     # An answer a fallback served is no precedent: its reuse would drop the `degraded`.
@@ -613,7 +617,7 @@ async def _audit_answer(
         and marked_cited
         and not holds_definitions_of_one_name(run.memories)
         and not any(getattr(m, "upstream_changed", None) for m in run.memories)
-        and not ans.deep_fired
+        and not read_turns
         and not _policy.cheap_answer_failed(ans.answer, ans.cited)
         and degradations.keepable()
     )

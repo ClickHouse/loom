@@ -208,6 +208,8 @@ async def _run_vector_legs(
             results_per_ns = list(results_per_ns) + list(tier)
             if best_similarity(tier) >= TIER_HIT_THRESHOLD:
                 break
+        # The memory leg names the namespaces this loop ended before (`Looked.tier_stopped`).
+        ctx.looked.token_tiers = True
     else:
         # ---- unscoped path (no scoped-token order): visibility-based private-first
         # fallback, else a flat concurrent fan-out. Visibility is TTL-cached, so a
@@ -350,6 +352,8 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         wire_hit._record_parent = parent  # type: ignore[attr-defined]
     if "folded_from_chunk" in (getattr(leg_hit, "score_components", None) or {}):
         wire_hit._chunk_typed = True  # type: ignore[attr-defined]
+        if kind := getattr(leg_hit, "chunk_parent_type", ""):
+            wire_hit._row_fact = (kind, leg_hit.status, leg_hit.source_class, leg_hit.verified)  # type: ignore[attr-defined]
     if (repeats := getattr(leg_hit, "repeats_unattested_external", None)) is not None:
         wire_hit._repeats_unattested_external = repeats  # type: ignore[attr-defined]
     return wire_hit

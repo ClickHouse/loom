@@ -3945,6 +3945,18 @@ completes leaves the erased namespace's, user's or person's credits
 ([read receipts](../architecture/read-receipts.md#citation-credits), rule 950). No
 setting is turned off first: the newer build writes no credit once it reads a live
 replica of that build.
+Before rolling back to a build without the capture inbox (one before
+`489_capture_inbox.sql`), roll the workers back last, and before the last process of the
+newer build exits, wait until `capture_sweep`'s last pass in `/v1/admin/workers.status`
+reads `left` 0 and `entries` equal to `held`: only the newer build lands an entry, and one
+left when its last process exits stays unread, and out of reach of the older build's
+erasures, until the newer build serves again ([memory
+architecture](../architecture/memory-architecture.md#the-capture-inbox), rule 976). A held
+entry is of an org whose work is refused; it waits for the org under either build. A `left`
+that does not fall to 0 is worked through as [captures landing
+behind](monitoring.md#captures-landing-behind) says: step 4 for an entry no landing passes,
+`LoomErasureBehind` for an erasure that does not finish. The newer build stops queueing
+captures within 30 s of the first replica of the older build starting.
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),

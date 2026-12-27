@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import NamedTuple
 
 _REQUEST = re.compile(r"\b(?:where|which|what|why|how|who)\b", re.I)
@@ -66,6 +67,37 @@ def command_text(query: str) -> str:
     return query
 
 
+_INLINE = re.compile(r"(?<!\S)`([a-zA-Z_]\w*)`(?=[.,?]?(?: |$))", re.ASCII)
+
+
+def inline_names(query: str, owners: Collection[str]) -> str:
+    """Read standalone inline code names only when every span names a declaration."""
+    if "`" not in query or len(query) > 256:
+        return query
+    # Quoted strings, operators and code fragments can carry literal backticks.
+    prose = query.replace("’", "'")
+    if not re.fullmatch(r"[a-zA-Z0-9_ ,.?'`-]+", prose) or re.search(
+        r"(?<!\w)['-]|['-](?!\w)", prose
+    ):
+        return query
+    names = _INLINE.findall(query)
+    if len(names) * 2 != query.count("`"):
+        return query
+    # A capital at the start of a word or sentence is not enough evidence.
+    if any(
+        name not in owners
+        or not name.strip("_")
+        or not ("_" in name or re.search("[A-Z]", name[1:]))
+        for name in names
+    ):
+        return query
+    return query.replace("`", "")
+
+
+def source_command(query: str, owners: Collection[str]) -> str:
+    return command_text(inline_names(query, owners))
+
+
 class Sentence(NamedTuple):
     """Retain spelling and word order, including the object of a negation."""
 
@@ -108,3 +140,49 @@ def sentences(query: str) -> tuple[Sentence, ...]:
             return ()
         result.append(Sentence(prose, asked, words))
     return tuple(result)
+
+
+class LocationPair(NamedTuple):
+    report: str
+    first: str
+    second: str
+
+
+_PAIR_OPEN = re.compile(
+    r"^(?:(?:show|tell|find|identify|locate|point) (?:me )?(?:to )?)?(?:both )?",
+    re.I,
+)
+_PAIR_JOIN = re.compile(r",? and (?=(?:where|which|what|how) )", re.I)
+_PAIR_HEAD = re.compile(r"(?:where|which|what|how) ", re.I)
+_FILE_ROLE = re.compile(r"which (file|module|function|method|helper) ", re.I)
+_REFERENCE = re.compile(r"which one ", re.I)
+
+
+def paired_locations(query: str) -> LocationPair | None:
+    """Keep a shared report separate. Resolve 'which one' only after a named role."""
+    if len(query) > 256 or " and " not in query.lower():
+        return None
+    parts = sentences(query)
+    if not 1 <= len(parts) <= 2:
+        return None
+    report = ""
+    if len(parts) == 2:
+        lead = parts[0]
+        if (
+            lead.asked
+            or _COMMAND.match(lead.action)
+            or _PAIR_HEAD.match(lead.action)
+            or lead.action.partition(" ")[0].lower()
+            in {"inspect", "review", "compare", "check", "list"}
+        ):
+            return None
+        report = lead.text
+    steps = _PAIR_JOIN.split(_PAIR_OPEN.sub("", parts[-1].action, count=1))
+    if len(steps) != 2 or not _PAIR_HEAD.match(steps[0]) or _REFERENCE.match(steps[0]):
+        return None
+    first, second = steps
+    if reference := _REFERENCE.match(second):
+        if not (role := _FILE_ROLE.match(first)):
+            return None
+        second = role[0] + second[reference.end() :]
+    return LocationPair(report, first, second)

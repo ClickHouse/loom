@@ -456,8 +456,9 @@ of the taken-up or private-note reads beside it, less any namespace the caller n
 reads; a page call that sends another `entity_type` answers 422. A server that does not
 know the field answers hits of every type and names it in `ignored_args`: the Python and
 TypeScript SDKs raise `NotAppliedError`, and `loom memory-search --entity-type <type>`
-prints no hit and exits with status 1. `search.query` takes the field too and answers its
-memory section alone ([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
+prints no hit and exits with status 1. `search.query` takes the field too and answers
+its memory section alone
+([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 
 #### Memories kept for one session, branch or person
 
@@ -788,14 +789,27 @@ The key's other rows are on later pages. Under `include_superseded` the bound co
 key's replaced rows apart from those that hold, and a replaced row whose text the key
 still holds is on a later page too. With `paging=true`, a larger pool is parked and
 `next_page` returns a handle to pass as `page=`. The `loom_search` tool always asks, and
-names the memory leg's next page in `memory.cut.next`, the call to send as it is. A page
-serves its rows in their parked rank order and applies
-the `full`, `excerpt` or `none` bodies and the `short_summaries` of the call that reads
-it; under `unit` and `source` it expands only governed definitions. Every page of a
-search made with `reviewed_only` checks its rows again, whether or not the page call
-sends the field: a row whose review was revoked since the first page is dropped and
-counted in `stale_dropped`, and the page fills from the rows after it. A page call that
-sends `reviewed_only: true` for a page searched without it answers 422.
+names the memory leg's next page in `memory.cut.next`, the call to send as it is.
+
+A page keeps the saved order and applies the reader's `bodies` and `short_summaries`.
+On a ranked page, `unit` asks for the stored value and `source` asks for the passage
+behind the match, subject to the page's body budget. A weak match saved with
+`floor_mode: "ids_only"` stays empty. If the reply limit cut an answer short,
+the next call continues with the bodies the first call selected. Both kinds of
+page check governed definitions again. A review of the memory does not verify
+an excerpt from another source.
+
+Every page of a search made with `reviewed_only` checks its rows again, even if
+the page call omits the field or sends `false`. Request `bodies: "full"` to read
+the reviewed text. Loom refuses `"unit"` and `"source"` on every page because
+the review does not cover other text. Loom drops a row whose review was revoked
+since the first page, counts it in `stale_dropped` and fills its place from the
+following rows. A request with `reviewed_only: true` on a page searched without
+that option returns 422.
+
+When you request `bodies: "source"` on a later ranked page, Loom keeps the first
+search's user, session and run filters on the source passage. You can omit the
+filters or repeat them. To change a filter, start another search.
 
 When the unified search includes [replaced facts](../unified-search.md#replaced-facts), a weak older result can
 follow a stronger result from an earlier page. A result the reader did not see cannot qualify it. The continuation
@@ -949,6 +963,19 @@ copied from outside Loom is fenced in the synthesis prompt as a memory's text is
 prompt names the role of a source turn or a dated turn as `user`, `assistant` or `tool`,
 and as `turn` for any other role its row stores, `system` included; a dated turn that
 stores no role is named `user`.
+
+An ask reads raw conversation turns inside what its caller may read. The dated turns are
+`memory.recall`'s, so they lie in the caller's
+[session reach](../../architecture/security.md#session-reach). The turns that state a
+value a count question names and the turns of a batch still waiting for extraction are
+read inside the same reach and the request's read scope, the first only from the user the
+ask names. Where the caller reads only its own sessions, another writer's turn joins no
+pool and counts as no statement. The source turns behind the selected facts are the
+evidence of memories the caller reads. A caller who reads fewer turns gets an answer
+written from fewer turns, never a refusal; when the namespace directory cannot be read,
+the ask reads none of the turns its reach decides and `degraded` names the drop. An ask
+that read a raw turn on any of these paths stores no answer, so its answer is served to
+no later ask.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).

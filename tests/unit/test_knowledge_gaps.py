@@ -571,6 +571,14 @@ def _held(name: str, count: int, reason: HeldBackReason) -> LegCoverage:
             "",
             False,
         ),
+        # A tier stop left no namespace out of the scope: the miss is recorded, as under
+        # `memory.search`.
+        (
+            {},
+            {**_EMPTY, _LEGS: [_leg("memory", "partial", reason="tier_stop", namespaces=["o"])]},
+            "",
+            True,
+        ),
         # a governed definition answers; a term leg that did not finish may have held one
         (
             {},

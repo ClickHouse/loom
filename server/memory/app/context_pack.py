@@ -3718,8 +3718,10 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
 async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
     from server.knowledge.app import source_publication
 
-    checked = await run_checked_pack(input)
-    output = await checked.current()
+    # Its answer counts the per-item rows its label scopes leave out.
+    with per_item_scope.counting_rows():
+        checked = await run_checked_pack(input)
+        output = await checked.current()
     for proof in checked.publication_proofs():
         source_publication.retain(proof)
     # Every render sets it (`_render_checked_pack`); the metric never fails the pack.

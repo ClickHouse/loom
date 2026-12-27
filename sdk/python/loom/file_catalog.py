@@ -11,9 +11,12 @@ from typing import Any
 
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
-from loom.file_intent import _COMMAND, Sentence, command_text, sentences
+from loom.file_headers import response_header
+from loom.file_intent import _COMMAND, Sentence, inline_names, sentences, source_command
+from loom.file_intervals import names_boundary
 from loom.file_links import Link, connected, read_links
-from loom.file_ordering import OrderSite, read_orders
+from loom.file_ordering import OrderSite, read_orders, reports_tie
+from loom.file_ownership import needs_copy
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -34,6 +37,7 @@ from loom.file_sources import (
     source_catalog,
     source_paths,
 )
+from loom.file_string_parts import string_request
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -142,7 +146,11 @@ class FileCatalog:
         if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
             return ()
         paths = self.source_paths
-        return paths if paths and can_use_sources(command_text(query), paths, self) else ()
+        return (
+            paths
+            if paths and can_use_sources(source_command(query, self._owners), paths, self)
+            else ()
+        )
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str
@@ -249,6 +257,9 @@ class FileCatalog:
             or not query.isprintable()
         ):
             return ()
+        # Interpret the same names here and in source checks. Otherwise an
+        # input or return type in inline code can pass for a requested file.
+        query = inline_names(query, self._owners)
         name, implementation = definition_reference(query)
         if (exact := self._definition(name, implementation)) is not None:
             return exact
@@ -271,6 +282,12 @@ class FileCatalog:
                 if len(set(owners)) != len(parts):
                     return ()
                 return _locations(query, tuple(owners))
+        if (
+            response_header(query, self)
+            or reports_tie(query, self._owners)
+            or names_boundary(query)
+        ):
+            return ()
         anchors = _ordered_anchors(query)
         if self._unresolved_definitions(parts, anchors):
             return ()
@@ -292,6 +309,8 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
+        if needs_copy(query, self) or string_request(self, query) is not None:
+            return ()
         answer = _locations(query, match(self._modules, query)) or _locations(
             query, connected(query, (), self._owners, self._links)
         )

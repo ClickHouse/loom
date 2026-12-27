@@ -56,6 +56,8 @@ def test_a_condition_does_not_hide_specifiers_or_another_request(clause):
 @pytest.mark.parametrize(
     "question",
     [
+        "Where does the priority check make the upper limit exclusive? With the priority configured to 5, my @Ceiling(5) field disappears.",
+        "With priority configured to 5, my @Ceiling(5) field disappears. Which priority check enforces the exclusive upper limit?",
         "With the priority set to exactly 5, a field marked @Ceiling(5) disappears. Where does the code make the upper bound exclusive?",
         "At priority 5, my @Ceiling(5) field is missing. Which check enforces the exclusive upper limit?",
         "A field with @Ceiling(5) gets skipped at priority 5. Where is the upper bound checked as exclusive?",
@@ -349,3 +351,107 @@ def test_a_request_prefix_cannot_remove_a_condition(text, expected):
 
     (part,) = sentences(text)
     assert part.action == expected
+
+
+@pytest.mark.parametrize("opener", ["Which file", "Which method", "Which module"])
+def test_a_reference_repeats_the_requested_role_only(opener):
+    from loom.file_intent import paired_locations
+
+    request = paired_locations(
+        f"One value is missing. {opener} writes the key, and which one reads it?"
+    )
+    assert request == ("One value is missing", opener + " writes the key", opener + " reads it")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Where is the key and which one reads it?",
+        "Which one writes the key and which one reads it?",
+        "Which file writes the key and which one reads it and where is it stored?",
+        "Does caching help? Which file writes the key and which one reads it?",
+        "Which file reads and writes this key?",
+    ],
+)
+def test_a_missing_or_ambiguous_role_leaves_the_pair_unresolved(text):
+    from loom.file_intent import paired_locations
+
+    assert paired_locations(text) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "changed"),
+    [
+        ("priority check", "deadline check"),
+        ("priority check", "Priority check"),
+        ("priority configured", "deadline configured"),
+        ("configured to 5", "configured to 6"),
+        ("configured to", "not configured to"),
+        ("upper limit", "upper duration limit"),
+        ("exclusive", "inclusive"),
+        ("disappears", "appears"),
+    ],
+)
+def test_an_explicit_property_must_agree_with_the_measured_boundary(source, changed):
+    question = (
+        "Where does the priority check make the upper limit exclusive? "
+        "With the priority configured to 5, my @Ceiling(5) field disappears."
+    ).replace(source, changed)
+    catalog, texts = bounds._catalog()
+    for local in (
+        catalog.with_sources(texts, expected_commit=bounds._COMMIT),
+        catalog.defer_sources(lambda *_: texts, expected_commit=bounds._COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(question, expected_commit=bounds._COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("query", "plain"),
+    [
+        ("Trace `readItem` from here.", "Trace readItem from here."),
+        ("Where is `read_item`?", "Where is read_item?"),
+        ("Please trace `HTTPWriter`, then `readItem`.", "trace HTTPWriter, then readItem."),
+        ("I’m using `readItem` now.", "I’m using readItem now."),
+        ("`readItem` does not call `read_item`", "readItem does not call read_item"),
+    ],
+)
+def test_known_identifiers_keep_case_and_modifiers_in_source_questions(query, plain):
+    from loom.file_intent import source_command
+
+    assert source_command(query, {"readItem", "read_item", "HTTPWriter"}) == plain
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use `readItem` alongside `readIt`.",
+        "Use `ReadItem`.",
+        "Where is `version`?",
+        "Where is `Version`?",
+        "Find `readItem()`.",
+        "Use `readItem.first`.",
+        "Use `readItem`.first.",
+        "Use `readItem`(a).",
+        "Find `readItem`-specific logic.",
+        "Write `readItem` + other.",
+        "Use `readItem or read_item`.",
+        "Find `12`.",
+        "Use `readItem.",
+        "Use ``readItem``.",
+        "Use ```readItem```.",
+        "Use a`readItem`.",
+        "Use `readItem`s.",
+        r"Use \`readItem`.",
+        'Find "text `readItem` today".',
+        "Find 'text `readItem` today'.",
+        "Use `readItem` to match 'read_item'.",
+        "Use `readItem` here.\nDo it.",
+        "Use `readItem` to read π.",
+        "Use `readItem` " + "a" * 243,
+    ],
+)
+def test_literals_expressions_and_unverified_spans_are_intact(text):
+    from loom.file_intent import source_command
+
+    assert source_command(text, {"readItem", "read_item", "Version", "version", "12"}) == text

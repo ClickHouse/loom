@@ -243,7 +243,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.graph_holders:live_holders",
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
-            "server.memory.app.observe:handle_observe_crystallize",
+            "server.memory.app.observe:_mark_session_ready",
             "server.memory.app.ops:_recalled_rows",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
@@ -706,6 +706,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_governance:stored_items",
             "server.knowledge.store.source_governance:thread_page",
             "server.knowledge.store.sources:_copy_rows",
+            "server.knowledge.store.sources:_count_assigned",
             "server.knowledge.store.sources:_count_by_source",
             "server.knowledge.store.sources:_live_chunk_keys",
             "server.knowledge.store.sources:addresses_in",
@@ -716,7 +717,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:container_counts",
             "server.knowledge.store.sources:copies_at",
             "server.knowledge.store.sources:copies_named",
-            "server.knowledge.store.sources:count_assigned_copies",
             "server.knowledge.store.sources:count_documents",
             "server.knowledge.store.sources:count_items",
             "server.knowledge.store.sources:document_at",
@@ -831,6 +831,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:opening_turns",
             "server.knowledge.store.conversations:titler_candidates",
             "server.knowledge.store.conversations:turns_to_embed",
+            # the decision mining pass's heads of the documents it pends and mines
+            "server.knowledge.store.documents:mining_heads",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
             # the promotion pass's count of a live source's statement shapes
@@ -854,6 +856,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.core.label_scope:_own_sql": (
+        "the label condition's own-row term of a table of search documents: it names the "
+        "memory rows the reader wrote under the term's own sets, by key, and serves no row"
+    ),
+    "server.auth.namespace_labels:_read_own_sets": (
+        "the label scope's loader asks which of a shadow's sets hold a row the reader wrote, "
+        "to check the items of those alone and to note no other on the run's read record; "
+        "the scope it builds decides what is served, and it serves no row"
+    ),
     "server.identity.app.namespace_validate:meaning": _DETAIL,
     "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
     **dict.fromkeys(

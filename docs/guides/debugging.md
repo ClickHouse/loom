@@ -122,7 +122,7 @@ alone (no fusion, assembly or reranker), returning, per hit, `similarity`, `dist
 | `calibration_explanation`                 | Which similarity gates were in force (calibrated from the embedder, or the scalar fallbacks).                                              |
 | `degraded`                                | What this read fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`; absent when nothing was noted. |
 | `pending_extraction`                      | Deferred `set_from_messages` batches not yet extracted; above 0, an empty answer is not proof of absence.                                  |
-| `namespaces_searched`, `candidates_total` | Whether the search reached the namespaces and rows you expected.                                                                           |
+| `namespaces_searched`, `candidates_total` | Whether the search's scope and its candidates held the namespaces and rows you expected.                                                   |
 
 `calibration.get` shows the thresholds calibration gives a namespace and which tier
 (namespace, cluster, scalar) produced them; a search's `min_similarity`, or the

@@ -1114,13 +1114,15 @@ async def test_a_request_reads_each_collections_limits_once(world, monkeypatch):
     request reads again, so a limit an administrator narrowed binds it. Fails when each
     plan reads the limits, or when a read outlives its request."""
     read = _limits(monkeypatch, {"docs": {"recall_per_item": "off"}})
-    with per_item_scope.bound(_clamped()):
-        plans = await asyncio.gather(*(app.prepare("acme", ["docs"]) for _ in range(2)))
-        plans.append(await app.prepare("acme", ["docs"]))
+    # Each request binds its own scope, as the transport does; a block a request binds
+    # inside it (`per_item_scope.bound`) shares the request's read.
+    per_item_scope.bind(_clamped())
+    plans = await asyncio.gather(*(app.prepare("acme", ["docs"]) for _ in range(2)))
+    plans.append(await app.prepare("acme", ["docs"]))
     assert read.await_count == 1
     assert all(plan.sources == {} for plan in plans)
-    with per_item_scope.bound(_clamped()):
-        await app.prepare("acme", ["docs"])
+    per_item_scope.bind(_clamped())
+    await app.prepare("acme", ["docs"])
     assert read.await_count == 2
 
 

@@ -1160,9 +1160,10 @@ jobs:
     # tests/unit/test_test_shards.py holds a numbered part's files to the minutes of the
     # seconds in tests/shard_weights.json that end inside this limit (`_FIT`, with its
     # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
-    # isolation part runs its named files against its servers in turn, about 56 minutes
-    # with its setup, and then the analyzer corpus and the steps after it.
-    timeout-minutes: ${{ matrix.part == 'isolation' && 90 || 60 }}
+    # isolation part runs its named files against its servers in turn, about 75 minutes
+    # with its setup (its auth-on step about 60 of them), and then the analyzer corpus and
+    # the steps after it, about 10.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1714,8 +1715,9 @@ jobs:
           tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
       # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
+      # and its memory retriever over the rows drawn from a copy, served in this process,
       # with the SDK's langchain extra in a private target, outside the server's environment.
-      # The import check comes first: without the extra the case would skip, not fail.
+      # The import check comes first: without the extra the cases would skip, not fail.
       - name: Install the LangChain client in a private target
         id: langchain_client
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
@@ -1733,6 +1735,7 @@ jobs:
         run: |
           python -c 'import langchain_core.tools.retriever'
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_framework_recalls_read_as_the_client_asks
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
       # private target, outside the server's environment. The import check comes first:
@@ -2445,6 +2448,7 @@ jobs:
           tests/integration/test_namespaces_head_pg.py
           tests/integration/test_content_directory_pg.py
           tests/integration/test_content_source_keys_pg.py
+          tests/integration/test_access_groups_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py

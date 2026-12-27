@@ -8,9 +8,9 @@ listing, so it counts only when the listing was the whole source: a `full` turn 
 counts at least one listed document. A timeout, a partial listing and an empty listing
 retire nothing.
 
-A whole listing that lacks a large share of the source's copies is more often a broken
+A whole listing that lacks a large share of the source's documents is more often a broken
 upstream, a moved root or a narrowed permission than that many deletions, so a turn
-whose absent total is over a share of the copies retires none of them
+whose absent total is over a share of the documents retires none of them
 (`absent_over_share`) until a person accepts the loss.
 """
 
@@ -22,12 +22,12 @@ import math
 import unicodedata
 import zlib
 
-from server.knowledge.domain import issue_thread
+from server.knowledge.domain import email_thread, issue_thread
 
 # The kind of observation that is an inference from a listing, not the upstream's own
 # answer about one document.
 ABSENT = "absent"
-# A source of fewer copies is not held: one removal is already a large share of it.
+# A source of fewer documents is not held: one removal is already a large share of it.
 ABSENT_GUARD_MIN_COPIES = 20  # not a setting: the floor of the share rule
 
 MAX_TITLE_CHARS = 512  # not a setting: the put op's wire contract
@@ -37,11 +37,12 @@ MAX_PAYLOAD_CHARS = 8_000_000  # not a setting: the put op's wire contract
 # A page of `stored` stops at this many bytes of items.
 MAX_STORED_PAGE_BYTES = 1_000_000  # not a setting: the stored op's wire contract
 # The media types a put's text is sent as, each with the copy's `ingested_format`: an issue
-# thread's record is composed by the server (`issue_thread`).
+# or email thread's record is composed by the server (`issue_thread`, `email_thread`).
 MIME_TYPES = {
     "text/plain": "text",
     "text/markdown": "markdown",
     issue_thread.MEDIA_TYPE: issue_thread.FORMAT,
+    email_thread.MEDIA_TYPE: email_thread.FORMAT,
 }
 MAX_TAGS = 32  # not a setting: the put op's wire contract
 MAX_TAG_CHARS = 64  # not a setting: the put op's wire contract
@@ -83,9 +84,9 @@ def absent_refusal(
 
 def absent_over_share(total: int, *, copies: int, share_max: float) -> bool:
     """Whether a turn that finds `total` documents absent loses more of a source of
-    `copies` copies than the share `share_max` allows. A total at exactly the share is
-    inside it, a source under ABSENT_GUARD_MIN_COPIES copies is never over, and a share
-    of 1 allows any total."""
+    `copies` documents, an email thread once, than the share `share_max` allows. A total
+    at exactly the share is inside it, a source under ABSENT_GUARD_MIN_COPIES documents
+    is never over, and a share of 1 allows any total."""
     if share_max >= 1 or copies < ABSENT_GUARD_MIN_COPIES:
         return False
     # The product of a share and a count can fall just under the whole number it means

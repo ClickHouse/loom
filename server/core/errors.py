@@ -468,7 +468,9 @@ class ValidationError(LoomServerError):
     plan's `procedure` item, and `procedure.record_run` for `ledger_folded_through`
     alone, before it records its run; nothing was written. The row's writer writes it
     again in Loom's shape: with `procedure.add` when a name makes its key, with
-    `memory.set` of the value otherwise, and a copied row by the import that copied it."""
+    `memory.set` of the value otherwise, and a copied row by the import that copied it. A
+    procedure of more than 256 steps or nodes is written again as several, each within
+    the bound, and a `graph` of more than 66,560 edges without its repeated transitions."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -2496,11 +2498,11 @@ class OverloadedError(LoomServerError):
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
     preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`), a `knowledge.source.worker.put` of an issue thread's record and
-    a `knowledge.source.worker.put_batch` entry of one, which answers `failed` with this
-    code, a `content.screen_terms.set` while a live replica lacks the outbound screen's
-    terms table, and a `learnings.review` promote of a proposed live operation, which a
-    later build approves; a live source's add, rotate or remove while another change of
+    (`delegation.revoke`), a `knowledge.source.worker.put` of an issue or an email thread's
+    record and a `knowledge.source.worker.put_batch` entry of one, which answers `failed`
+    with this code, a `content.screen_terms.set` while a live replica lacks the outbound
+    screen's terms table, and a `learnings.review` promote of a proposed live operation,
+    which a later build approves; a live source's add, rotate or remove while another change of
     the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
@@ -3063,12 +3065,12 @@ class ProviderUnavailableError(LoomServerError):
     last try, once the call's retry budget (`LOOM_LLM_RETRY_TOTAL_S`,
     `LOOM_EMBEDDING_RETRY_TOTAL_S`) leaves no time for another. The op that
     needed the answer stops there: `memory.set` and `memory.bulk_set` embed before they
-    write, so they have stored nothing (a new memory that answers before its embed raises
-    none: the embedding worker embeds it), and `memory.ask` has no answer without its
-    synthesis. `provider` and `model` name the call; the message names the last failure's
-    status and any error code the body adds to it, never the provider's answer body. A
-    request the provider refused (another 4xx) keeps its own error, and a leg that can do
-    without the call drops and is named in `degraded` instead."""
+    write, so they have stored nothing (a write that answers before its embed raises none:
+    the embedding worker embeds it), and `memory.ask` has no answer without its synthesis.
+    `provider` and `model` name the call; the message names the last failure's status and
+    any error code the body adds to it, never the provider's answer body. A request the
+    provider refused (another 4xx) keeps its own error, and a leg that can do without the
+    call drops and is named in `degraded` instead."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503

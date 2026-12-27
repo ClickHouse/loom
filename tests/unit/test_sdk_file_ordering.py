@@ -556,3 +556,180 @@ def test_higher_and_lower_are_relative_to_the_verified_comparison() -> None:
     view = catalog.with_sources(texts, expected_commit=_COMMIT)
     assert view and not view.shortlist(_RELATIVE, expected_commit=_COMMIT)
     assert view.shortlist(_RELATIVE.replace("higher", "lower"), expected_commit=_COMMIT) == (_PATH,)
+
+
+_SEGMENTS = (
+    _SOURCE.partition("        // Archived")[0].replace("TaskRank", "QueueLabel")
+    + """        let first = self.as_str().split('-');
+        let second = other.as_str().split('-');
+        for (a, b) in first.zip(second) {
+            let number = |x: u8| x.is_ascii_digit();
+            let result = match (a.bytes().all(number), b.bytes().all(number)) {
+                (true, true) => {
+                    let x = a.trim_start_matches('0');
+                    let y = b.trim_start_matches('0');
+                    x.len().cmp(&y.len())
+                        .then_with(|| x.cmp(y))
+                        .then_with(|| a.len().cmp(&b.len()))
+                }
+                _ => a.cmp(b),
+            };
+            if result != Ordering::Equal {
+                return result;
+            }
+        }
+        self.as_str().len().cmp(&other.as_str().len())
+    }
+}
+"""
+)
+_WIDTH = "QueueLabel values sort as test-7, test-007, test-12. Which rule resolves ties for decimal parts with leading zeros?"
+
+
+def _segment_catalog(source, *, duplicate=False):
+    root = """#[derive(Eq, PartialEq)]
+pub struct QueueLabel(String);
+impl QueueLabel { fn as_str(&self) -> &str { &self.0 } }
+mod ranks;
+"""
+    name = "crate::ranks::QueueLabel::"
+    rows = [
+        _file("src/lib.rs", root, ("crate::QueueLabel", "struct", 2, 2)),
+        _file(
+            _PATH,
+            source,
+            (name + "partial_cmp", "function", 5, 7),
+            (name + "cmp", "function", 11, len(source.splitlines()) - 1),
+        ),
+    ]
+    if duplicate:
+        rows[1]["declarations"].append(dict(rows[1]["declarations"][-1]))
+    return _listing(rows), {"src/lib.rs": root, _PATH: source}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _WIDTH,
+        _WIDTH.replace("QueueLabel", "queue label"),
+        "The queue label sorts as r-0, then r-00. What comparison breaks the tie?",
+        "My queue label is sorted as a-4, a-04, then a-11. Where are ties between numeric components broken?",
+    ],
+)
+def test_sort_examples_can_show_a_secondary_comparison(query):
+    catalog, texts = _segment_catalog(_SEGMENTS)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(texts)
+    for view in (
+        catalog.with_sources(texts, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT),
+    ):
+        assert view and not view.shortlist(query, expected_commit="c" * 40)
+        assert view.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("test-007", "test-8"),
+        ("test-007", "live-007"),
+        ("test-12", "test-3"),
+        ("test-7, test-007", "test-007, test-7"),
+        ("test-", "test."),
+        ("QueueLabel", "QueueLabel and JobRank"),
+        ("sort as", "sort in reverse as"),
+        ("decimal", "alphabetic"),
+        ("leading", "trailing"),
+        ("zeros?", "zeros or spaces?"),
+        ("zeros?", "zeros? Which file tests it?"),
+    ],
+)
+def test_examples_must_agree_on_the_sort_key_and_direction(old, new):
+    catalog, texts = _segment_catalog(_SEGMENTS)
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view
+    query = _WIDTH.replace(old, new)
+    assert not view.shortlist(query, expected_commit=_COMMIT)
+    assert not view.shortlist(query.replace("QueueLabel", "queue label"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("other.as_str()", "self.as_str()"),
+        ("other.as_str().split('-')", "other.as_str().split('.')"),
+        ("first.zip(second)", "second.zip(first)"),
+        ("b.bytes()", "a.bytes()"),
+        ("is_ascii_digit", "is_ascii_alphabetic"),
+        ("(true, true)", "(false, false)"),
+        ("b.trim_start", "a.trim_start"),
+        ("matches('0')", "matches('1')"),
+        ("x.cmp(y)", "y.cmp(x)"),
+        ("a.len().cmp(&b.len())", "b.len().cmp(&a.len())"),
+        ("a.len().cmp(&b.len())", "x.len().cmp(&y.len())"),
+        ("a.len().cmp(&b.len()))", "a.len().cmp(&b.len())).reverse()"),
+        ("return result;", "return result.reverse();"),
+        ("_ => a.cmp(b)", "_ => Ordering::Less"),
+    ],
+)
+def test_the_tie_break_must_compare_the_original_widths_in_order(old, new):
+    catalog, texts = _segment_catalog(_SEGMENTS.replace(old, new))
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view and not view.shortlist(_WIDTH, expected_commit=_COMMIT)
+
+
+def test_iterator_advance_and_associated_comparisons_preserve_operand_order():
+    source = (
+        _SEGMENTS.replace("let second", "let mut second")
+        .replace(
+            "for (a, b) in first.zip(second) {",
+            """for a in first {
+            let Some(b) = second.next() else { return Ordering::Greater; };""",
+        )
+        .replace("x.len().cmp(&y.len())", "Ord::cmp(&x.len(), &y.len())")
+        .replace("x.cmp(y)", "Ord::cmp(x, y)")
+        .replace("a.len().cmp(&b.len())", "Ord::cmp(&a.len(), &b.len())")
+        .replace(
+            "_ => a.cmp(b)",
+            """(true, false) => return Ordering::Less,
+                (false, true) => return Ordering::Greater,
+                (false, false) => Ord::cmp(a, b)""",
+        )
+        .replace("split('-')", "split('.')")
+    )
+    query = _WIDTH.replace("test-", "row.")
+    catalog, texts = _segment_catalog(source)
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view and view.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
+    catalog, texts = _segment_catalog(source.replace("second.next()", "first.next()"))
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view and not view.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_an_ambiguous_comparison_cannot_fall_back_to_the_type_declaration():
+    catalog, texts = _segment_catalog(_SEGMENTS, duplicate=True)
+    query = _WIDTH.replace("QueueLabel", "queue label")
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view and not view.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does the results sort in v1.2 resolve timestamp ties?",
+        "Where does the sort for round-1 resolve timestamp ties?",
+    ],
+)
+def test_a_single_version_or_round_is_not_a_reported_order(query: str) -> None:
+    rows, texts = _rows(_SOURCE)
+    path = "src/results.rs"
+    texts[path] = "pub fn sort_results(scores: &mut [Score]) { resolve_timestamp_ties(scores); }\n"
+    rows.append(_file(path, texts[path], ("crate::results::sort_results", "function", 1, 1)))
+    catalog = _listing(rows)
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT)
+    assert view and lazy
+    for target in (view, lazy):
+        assert target.shortlist(query, expected_commit=_COMMIT) == (path,)

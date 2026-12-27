@@ -9,7 +9,7 @@ import base64
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
@@ -22,7 +22,8 @@ from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.sealed_columns import STORED, SealedColumn
-from server.identity.api.models_credentials import CredentialsListInput
+from server.core.secrets_at_rest import Root
+from server.identity.api.models_credentials import CredentialEntry, CredentialsListInput
 from server.identity.app import credentials as handler
 from server.identity.domain.credentials import Cursor, encode_cursor
 from server.identity.store import credentials as store
@@ -199,7 +200,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     def sealed_root(purpose: str, enc: str, keys: Any = None) -> str:
         state["roots"].append(enc)
-        return "jwt"
+        return "sealing"
 
     def root_keys(purpose: str) -> tuple[()]:
         state["keys"].append(purpose)
@@ -329,6 +330,13 @@ async def test_a_platform_admin_sees_a_bot_keys_every_role(world: dict[str, Any]
     assert [(u.namespace, u.role) for u in bot.uses] == [("r", "writer"), ("n", "viewer")]
     deployment = await _list(scope="deployment")
     assert ("signing_key", "") in _kinds(deployment)
+
+
+def test_the_root_field_lists_the_roots_a_stored_value_is_told_under() -> None:
+    """Fails when the wire model lists a root `sealed_root` never tells, or lacks one it
+    tells."""
+    listed, _ = get_args(CredentialEntry.model_fields["root"].annotation)
+    assert set(get_args(listed)) == set(get_args(Root))
 
 
 @pytest.mark.parametrize(
