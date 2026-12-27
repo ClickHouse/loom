@@ -375,8 +375,6 @@ def _scope_rows(terms: Sequence[str] = ()) -> str:
     )
 
 
-SCOPE_ROWS = _scope_rows()
-
 # The rows a namespace's graph of a model and width holds once built: a value row for
 # each servable head, and a key row beside it for a key vector of that width, in both
 # scopes. A dry run of `hnsw` prices the graph by them.
@@ -732,28 +730,58 @@ async def candidates(
     count: int,
     candidate_list: int,
     seconds: int,
-    per_row: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The memory keys of the scope's `count` index rows nearest to `vector`, nearest
     first, each with its exact distance and its rows among them (`n`): a search's read
-    through the scope's graph (`index_store.graph_read`). `per_row`: those rows
-    themselves, each with its leg (`LEG_ROWS`), a write's conflict read."""
+    through the scope's graph (`index_store.graph_read`)."""
     return await index_store.graph_read(
-        LEG_ROWS if per_row else CANDIDATES,
-        {
-            "org": org,
-            "ns": namespace,
-            "model": model,
-            "scope": scope,
-            "q": list(vector),
-            "c": count,
-        },
+        CANDIDATES,
+        _nearest_params(org, namespace, model, scope, vector, count),
         count=count,
         candidate_list=candidate_list,
         seconds=seconds,
         ch=ch,
     )
+
+
+async def leg_rows(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    scope: str,
+    vector: Sequence[float],
+    count: int,
+    candidate_list: int,
+    seconds: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The scope's `count` index rows nearest to `vector` themselves, nearest first, each
+    with its leg and its exact distance (`LEG_ROWS`): a write's conflict read through the
+    scope's graph, as a search reads it."""
+    return await index_store.graph_read(
+        LEG_ROWS,
+        _nearest_params(org, namespace, model, scope, vector, count),
+        count=count,
+        candidate_list=candidate_list,
+        seconds=seconds,
+        ch=ch,
+    )
+
+
+def _nearest_params(
+    org: str, namespace: str, model: str, scope: str, vector: Sequence[float], count: int
+) -> dict[str, Any]:
+    """The parameters of a read of the scope's `count` index rows nearest to `vector`."""
+    return {
+        "org": org,
+        "ns": namespace,
+        "model": model,
+        "scope": scope,
+        "q": list(vector),
+        "c": count,
+    }
 
 
 async def scope_rows(
@@ -767,7 +795,8 @@ async def scope_rows(
     ch: _Reads | None = None,
 ) -> int:
     """The value rows of the scope's partition of the index table that every one of
-    `terms` keeps, with the `params` they name (`SCOPE_ROWS` with none)."""
+    `terms` keeps, with the `params` they name: every value row with no term
+    (`_scope_rows`)."""
     bound = {**(params or {}), "org": org, "ns": namespace, "model": model, "scope": scope}
     return await index_store.count(_scope_rows(terms), bound, ch)
 

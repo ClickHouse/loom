@@ -371,7 +371,7 @@ def test_an_indexed_scope_ranks_the_live_heads_of_the_keys_its_index_proposes(
             "model": get_embedder().model_name,
             "vector": _BASE["emb"],
             "limit": 12,
-            "scope": WHOLE_NAMESPACE,
+            "read_scope": WHOLE_NAMESPACE,
             "skipped": {"me"},
         }
     ]
@@ -397,7 +397,7 @@ def test_a_narrowed_writer_asks_the_index_for_the_keys_of_its_own_scope(
     params = {**_BASE, "renamed_key": "old"}
     asyncio.run(cf.nearest_peer_rows(ch, params, alice, write_scope=EVERYWHERE_KEY))
     [read] = asked
-    assert read["scope"] == alice and read["skipped"] == {"me", "old"}
+    assert read["read_scope"] == alice and read["skipped"] == {"me", "old"}
     [stage_a] = [sql for sql, p in ch.calls if "k" in p]
     assert "peer_keys" in stage_a and "user_id = {scope_uid:String}" in stage_a
 
@@ -482,13 +482,13 @@ def test_a_close_pinned_row_past_the_proposed_keys_still_refuses_the_write(
         return verified
 
     async def graph_read(*_a: Any, **kw: Any) -> list[dict[str, Any]]:
-        assert kw["per_row"] and kw["count"] == count
+        assert kw["count"] == count
         return rows
 
     memory_vector_leg.reset_caches()
     monkeypatch.setattr(cf, "_serving_method", serving)
     monkeypatch.setattr(index_state, "verified_states", verified_states)
-    monkeypatch.setattr(memory_vector_leg.repo, "candidates", graph_read)
+    monkeypatch.setattr(memory_vector_leg.repo, "leg_rows", graph_read)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     ch = _TwoStageCH(near, set(), pinned=[("rule", 0.1)])
     res = _gate(monkeypatch, ch)

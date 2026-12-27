@@ -319,5 +319,5 @@ def test_a_writes_rows_are_one_scopes_rows_each_with_its_leg_and_its_writers_cou
         ("both", "value"),
     ]
     writer = repo._scope_rows(["user_id = {scope_uid:String}"])
-    assert int(ch.run(repo.SCOPE_ROWS, **of)[0]["n"]) == 2
+    assert int(ch.run(repo._scope_rows(), **of)[0]["n"]) == 2
     assert [int(ch.run(writer, **of, scope_uid=u)[0]["n"]) for u in ("u", "v")] == [2, 0]

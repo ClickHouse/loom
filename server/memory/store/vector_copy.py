@@ -175,7 +175,7 @@ def _fact_scope_rows(terms: Sequence[str] = ()) -> str:
     """The value rows of one scope that every one of `terms` keeps: the rows its
     clusters propose keys from, which a search weighs the share its narrowing terms keep
     against, and a write's conflict read the share its writer's user or session keeps,
-    as `vector_index.SCOPE_ROWS` does for a graph."""
+    as `vector_index._scope_rows` does for a graph."""
     kept = "".join(f" AND {t}" for t in terms)
     return (
         f"SELECT count() AS n FROM {COPY_TABLE} WHERE {_OF_COPY} AND scope = {{scope:String}} "
@@ -190,7 +190,6 @@ FACT_CANDIDATES: Final = _fact_candidates(_PROBED)
 # one.
 FACT_VALUES: Final = _fact_values(_PROBED)
 _FACT_VALUES_EVERY: Final = _fact_values("")
-FACT_SCOPE_ROWS: Final = _fact_scope_rows()
 _FACT_LIVE = (
     f"SELECT {_VERSION} FROM loom.memory_embeddings FINAL "
     f"WHERE {_OF_SOURCE} AND {fact_index.SERVABLE}"
@@ -469,7 +468,6 @@ async def candidates(
     seconds: float,
     scope: str = "",
     exact: bool = False,
-    per_row: bool = False,
     ch: _Reads | None = None,
 ) -> list[dict[str, Any]]:
     """The keys of the `count` copy rows of the clusters `cids` nearest to `vector`, one
@@ -477,24 +475,79 @@ async def candidates(
     first, with a shortlist of `count` x `multiplier`, or at full precision for `exact`
     or a copy without the codec, rescored from the same column. For `memory_ivf` the
     rows of `scope`. None for `cids` reads every cluster (a recall check's reference, or
-    a copy read as one cluster). `per_row`, for `memory_ivf`: the scope's `count` value
-    rows themselves, each with its leg (`FACT_VALUES`), a write's conflict read. The
-    read has `seconds`, in ClickHouse and in this process."""
-    if per_row:
-        sql = _FACT_VALUES_EVERY if cids is None else FACT_VALUES
-    else:
-        sql = copy.every_cluster if cids is None else copy.candidates
+    a copy read as one cluster). The read has `seconds`, in ClickHouse and in this
+    process."""
+    sql = copy.every_cluster if cids is None else copy.candidates
     params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "q": list(vector)}
-    params["c"] = count
-    if cids is not None:
-        params["cids"] = [int(c) for c in cids]
     if copy.scoped:
         params["scope"] = scope
-    fragment = vector_search_settings(
-        limit=count,
-        table=copy.table,
-        fetch_multiplier=multiplier,
+    return await _nearest(
+        sql,
+        copy.table,
+        params,
+        cids=cids,
+        count=count,
+        multiplier=multiplier,
         quantized=False if exact else None,
+        seconds=seconds,
+        ch=ch,
+    )
+
+
+async def value_rows(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    scope: str,
+    vector: Sequence[float],
+    cids: Sequence[int] | None,
+    count: int,
+    multiplier: float | None,
+    seconds: float,
+    ch: _Reads | None = None,
+) -> list[dict[str, Any]]:
+    """The scope's `count` value rows of `loom.memory_ivf` nearest to `vector`
+    themselves, one row each with its leg, nearest first, of the clusters `cids`, or of
+    every cluster for None (`FACT_VALUES`): a write's conflict read, codes first with a
+    shortlist of `count` x `multiplier`. The read has `seconds`, in ClickHouse and in
+    this process."""
+    params = {"org": org, "ns": namespace, "model": model, "scope": scope, "q": list(vector)}
+    return await _nearest(
+        _FACT_VALUES_EVERY if cids is None else FACT_VALUES,
+        COPY_TABLE,
+        params,
+        cids=cids,
+        count=count,
+        multiplier=multiplier,
+        quantized=None,
+        seconds=seconds,
+        ch=ch,
+    )
+
+
+async def _nearest(
+    sql: str,
+    table: str,
+    params: dict[str, Any],
+    *,
+    cids: Sequence[int] | None,
+    count: int,
+    multiplier: float | None,
+    quantized: bool | None,
+    seconds: float,
+    ch: _Reads | None,
+) -> list[dict[str, Any]]:
+    """The rows of `sql`, a read of the `count` rows of `table` nearest to the vector
+    `params` names, in the clusters `cids`, every one for None: codes first with a
+    shortlist of `count` x `multiplier` where they apply (`vector_search_settings`),
+    at full precision for `quantized` False. The read has `seconds`, in ClickHouse and
+    in this process."""
+    params = {**params, "c": count}
+    if cids is not None:
+        params["cids"] = [int(c) for c in cids]
+    fragment = vector_search_settings(
+        limit=count, table=table, fetch_multiplier=multiplier, quantized=quantized
     )
     with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(
@@ -513,7 +566,7 @@ async def scope_rows(
     ch: _Reads | None = None,
 ) -> int:
     """The value rows of the scope in `loom.memory_ivf` that every one of `terms` keeps,
-    with the `params` they name (`FACT_SCOPE_ROWS` with none)."""
+    with the `params` they name: every value row with no term (`_fact_scope_rows`)."""
     bound = {**(params or {}), "org": org, "ns": namespace, "model": model, "scope": scope}
     return await index_store.count(_fact_scope_rows(terms), bound, ch)
 

@@ -405,10 +405,10 @@ async def test_a_foreign_pinned_row_blocks_a_narrowed_write_single_and_bulk(
 # The rows of the indexed scope a write's conflict read is measured on: few here, and
 # 250,000 or 2,500,000 for the scope sizes its CPU budget is stated for.
 _INDEXED_ROWS = int(os.environ.get("LOOM_TEST_CONFLICT_ROWS") or 2_000)
-# The CPU one write's conflict read may spend on a scope its graph or clusters serve,
-# whatever the scope's size: one read of the index, one keyed rank of at most
-# `memory_conflict_candidates_max` keys, one keyed read of their memory rows and, for a
-# write that names its user, one read of the namespace's pinned rows.
+# The CPU one write's conflict read may spend on a scope its graph or clusters serve:
+# one read of the index, one keyed rank of at most `memory_conflict_candidates_max` keys,
+# one keyed read of their memory rows and, for a write that names its user, one read of
+# the namespace's pinned rows.
 _CPU_BUDGET_S = 0.2
 # The topics the indexed scope's vectors gather around: a row's nearest neighbours are
 # its topic's, as in a real scope, so a graph passes its recall check.
@@ -430,9 +430,9 @@ def _topic_vec(n: str, hair: str = "") -> str:
 
 
 async def _seed_topics(ch: Any, org: str, model: str, rows: int, user: str) -> None:
-    """`rows` live semantic memories of `user`, row n under key `k<n>`, each with its
-    search document of `model`; the `_DECOY` topic's rows with a key vector a hair from
-    row `_PROBED`'s value vector, every other row with none."""
+    """`rows` live semantic memories of `user`, none pinned, row n under key `k<n>`, each
+    with its search document of `model`; the `_DECOY` topic's rows with a key vector a
+    hair from row `_PROBED`'s value vector, every other row with none."""
     key = "concat('k', toString(number))"
     decoy = f"number % {_TOPICS} = {_DECOY}"
     await ch.execute(
@@ -483,8 +483,14 @@ async def test_a_writes_conflict_read_on_an_indexed_scope_fits_its_cpu_budget(
     peers are its own topic's, its exact match first, whatever key rows sit nearer.
     Every statement named by the peer read's step in the query log is one of those, and
     together they take at most the CPU budget. Prints each read's rows, bytes and CPU.
-    `LOOM_TEST_CONFLICT_ROWS` sets the scope's size: the budget holds at any size, since
-    no statement reads the scope."""
+
+    `LOOM_TEST_CONFLICT_ROWS` sets the scope's size. No statement of a namespace-wide
+    writer's read reads the scope, so its budget holds at any size. The scope holds no
+    pinned row: a named user's read of the namespace's pinned rows reads the vectors of
+    every granule that holds one, as on a scan method, and with pins spread over every
+    granule it costs about a namespace-wide scan (the first case of this file). So the
+    named user's budget holds only where the namespace's pinned rows sit in few
+    granules."""
     from server.core.ch import set_query_tag
     from server.embedding import get_embedder
     from server.memory.app import conflicts

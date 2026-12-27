@@ -429,7 +429,7 @@ async def _indexed_keys(
         model=get_embedder().model_name,
         vector=params["emb"],
         limit=k,
-        scope=scope,
+        read_scope=scope,
         skipped={params[key] for key in ("self_key", "renamed_key") if key in params},
     )
 

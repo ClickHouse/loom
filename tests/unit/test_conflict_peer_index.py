@@ -30,7 +30,6 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import MEMORY_INDEX
-from server.memory.store import vector_copy as copy_store
 from server.settings import settings
 
 ORG, NS, MODEL = "acme", "team", "m"
@@ -41,7 +40,7 @@ ALICE = ReadFilters(scope="own_user", user_id="alice", session_id=None)
 def _row(
     key: str, distance: float, *, leg_name: str = "value", user: str = "-", session: str = "-"
 ) -> dict[str, Any]:
-    """One row of an index read, as `LEG_ROWS` and `FACT_VALUES` return it."""
+    """One row of an index read, as `leg_rows` and `value_rows` return it."""
     return {
         "agent": "bot",
         "user_id": user,
@@ -98,17 +97,14 @@ def index(monkeypatch: pytest.MonkeyPatch):
         assert spec is MEMORY_INDEX and org == ORG
         return held["verified"]
 
-    async def candidates(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
-        held["reads"].append({"index": "graph", "org": org, "namespace": namespace, **kw})
-        if held["fail"] is not None:
-            raise held["fail"]
-        return held["rows"]
+    def read(index: str) -> Any:
+        async def rows(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+            held["reads"].append({"index": index, "org": org, "namespace": namespace, **kw})
+            if held["fail"] is not None:
+                raise held["fail"]
+            return held["rows"]
 
-    async def copy_candidates(copy: Any, org: str, namespace: str, **kw: Any) -> list[dict]:
-        held["reads"].append({"index": "copy", "copy": copy, "org": org, **kw})
-        if held["fail"] is not None:
-            raise held["fail"]
-        return held["rows"]
+        return rows
 
     def scope_rows(index: str) -> Any:
         async def count(org: str, namespace: str, **kw: Any) -> int:
@@ -128,8 +124,8 @@ def index(monkeypatch: pytest.MonkeyPatch):
         return held["fleet"]
 
     monkeypatch.setattr(index_state, "verified_states", verified_states)
-    monkeypatch.setattr(leg.repo, "candidates", candidates)
-    monkeypatch.setattr(leg.copy_repo, "candidates", copy_candidates)
+    monkeypatch.setattr(leg.repo, "leg_rows", read("graph"))
+    monkeypatch.setattr(leg.copy_repo, "value_rows", read("copy"))
     monkeypatch.setattr(leg.repo, "scope_rows", scope_rows("graph"))
     monkeypatch.setattr(leg.copy_repo, "scope_rows", scope_rows("copy"))
     monkeypatch.setattr(leg.copy_routers, "centroids", centroids)
@@ -147,7 +143,7 @@ async def _keys(
 ) -> leg.PeerKeys | None:
     served = cast("Method", method)
     return await leg.peer_keys(
-        ORG, NS, served, model=MODEL, vector=VECTOR, limit=limit, scope=scope, skipped=skipped
+        ORG, NS, served, model=MODEL, vector=VECTOR, limit=limit, read_scope=scope, skipped=skipped
     )
 
 
@@ -164,12 +160,7 @@ async def test_a_ready_graph_proposes_the_nearest_keys_of_the_namespaces_own_row
     assert await _keys("hnsw") == leg.PeerKeys(_first(12), 0.12)
     count = leg._candidate_count(12)
     (read,) = index["reads"]
-    assert (read["index"], read["org"], read["namespace"], read["per_row"]) == (
-        "graph",
-        ORG,
-        NS,
-        True,
-    )
+    assert (read["index"], read["org"], read["namespace"]) == ("graph", ORG, NS)
     assert (read["scope"], read["model"], read["vector"], read["count"]) == (
         "private",
         MODEL,
@@ -189,14 +180,9 @@ async def test_served_clusters_propose_the_nearest_keys_of_the_namespaces_own_ro
     as one, codes first with the setting's multiplier."""
     assert await _keys("ivf") == leg.PeerKeys(_first(12), 0.12)
     (read,) = index["reads"]
-    assert (read["index"], read["copy"], read["scope"], read["model"]) == (
-        "copy",
-        copy_store.FACTS,
-        "private",
-        MODEL,
-    )
+    assert (read["index"], read["org"], read["namespace"]) == ("copy", ORG, NS)
+    assert (read["scope"], read["model"], read["vector"]) == ("private", MODEL, VECTOR)
     assert read["cids"] is None and read["count"] == leg._candidate_count(12)
-    assert read["per_row"] is True
     assert read["multiplier"] == settings.vector_ivf_codes_multiplier
     assert read["seconds"] == vi.SEARCH_READ_SECONDS
 

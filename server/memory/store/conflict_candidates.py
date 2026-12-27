@@ -66,9 +66,9 @@ async def peer_candidates(
     (`label`) and read scope (`in_scope`), nearest first: namespace, agent, user_id,
     session_id, memory_key and dist, in one statement. With `keys`, the memory keys
     (agent, user_id, session_id, memory_key) the scope's graph or clusters proposed, it
-    ranks those keys' live heads alone, at full precision, and no key sends none.
-    Without, it ranks the scope by its serving vector `method`: `exact` at full
-    precision, any other the codes first where they apply."""
+    ranks those keys' live heads alone, at full precision; with an empty `keys` it sends
+    no statement and returns no row. Without, it ranks the scope by its serving vector
+    `method`: `exact` at full precision, any other the codes first where they apply."""
     if keys is not None and not keys:
         return []
     bound: dict[str, Any] = {**params, "k": k}

@@ -294,6 +294,7 @@ CACHE_NAMES = frozenset(
         "memory.index_kept_counts",
         "memory.index_scope_rows",
         "memory.index_skips",
+        "memory.index_writer_rows",
         "memory.instruction_refs_org",
         "memory.instruction_refs_present",
         "memory.key_axis_shares",

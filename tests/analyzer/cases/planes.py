@@ -1075,18 +1075,16 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     if facts:
         # A write's conflict read of the probed clusters' value rows, and of every cluster.
         for cids in ([1, 2], None):
-            await C.candidates(
-                copy,
+            await C.value_rows(
                 ORG,
                 NS,
                 model=MODEL,
+                scope="private",
                 vector=[0.0] * 8,
                 cids=cids,
                 count=40,
                 multiplier=4.0,
                 seconds=1,
-                scope="private",
-                per_row=True,
                 ch=ch,
             )
         await C.scope_rows(ORG, NS, model=MODEL, scope="private", ch=ch)
@@ -1308,8 +1306,8 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
     await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
     # A search's candidates, and a write's conflict read of the same rows, unfolded.
-    for per_row in (False, True):
-        await V.candidates(
+    for read in (V.candidates, V.leg_rows):
+        await read(
             ORG,
             NS,
             model="m",
@@ -1318,7 +1316,6 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
             count=160,
             candidate_list=256,
             seconds=1,
-            per_row=per_row,
             ch=ch,
         )
     # The scope's value rows, and those a writer's user and session keep.
