@@ -2920,7 +2920,9 @@ async def _list_answer(
 
 
 # The org changes a namespace list names, of those of the last `ORG_CHANGES_DAYS` days.
-ORG_CHANGES_MAX: Final = 3
+ORG_CHANGES_MAX: Final = 3  # not a setting: the wire contract; org_changes_total counts them all
+# not a setting: the wire contract, and the dashboard's Changed in the last 7 days reads the
+# same window (`ORG_CHANGES_MS`).
 ORG_CHANGES_DAYS: Final = 7
 
 

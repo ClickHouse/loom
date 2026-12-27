@@ -7294,14 +7294,15 @@ what it names:
   `reason` `limit_exceeded`, with `field` `linked_to`, the `setting` and its `limit`.
   Name relations or a direction, or ask a platform admin to raise the setting.
 - **Documents holding a link.** `not_linked` reads its candidates, the documents of the
-  namespaces searched and the mirrored copies of the sources registered there that pass
-  the search's sources, kinds, tags, `uri_prefix` and dates, and leaves out at most
-  `knowledge_links_traverse_max_nodes` of them. More answers `limit_exceeded` with
-  `field` `not_linked`: narrow the search by kinds, sources, tags, `uri_prefix` or
-  dates.
+  namespaces searched and the mirrored copies of the sources registered there that a
+  search shows you, that pass the search's sources, kinds, tags, `uri_prefix` and dates,
+  and leaves out at most `knowledge_links_traverse_max_nodes` of them. More answers
+  `limit_exceeded` with `field` `not_linked`: narrow the search by kinds, sources, tags,
+  `uri_prefix` or dates.
 - **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
   answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
-  read.
+  read. Mirrored copies are read within the time one read may run, and a search whose
+  copies take longer answers the same reason.
 
 When the finding records cannot be read, a link with a finding at an end or owned by one
 counts for neither filter, and the answer's `degraded` names

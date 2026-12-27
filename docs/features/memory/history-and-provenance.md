@@ -1246,6 +1246,15 @@ version it was written over, and the rollback's audit row names who rolled back
   applies it.
 - `memory_keys` (up to 500) restricts it; `max_keys` (default 5,000) bounds one call and
   `truncated` says to call again.
+- It covers the namespace's derived shadow too, where a memory with a label is stored, by
+  the shadow's own history and within the same `max_keys`. A version it reinstates there
+  comes back with the label entries, documents and kept entry it carried, so the readers
+  who read that version read it again. Nothing the caller read is added to its label. The
+  answer names a key of the shadow only where the caller reads its rows (its live row, and
+  the version it goes back to): `sample` leaves the others out, `held` lists none of them
+  and `held_total` counts them, and a refusal counts them without naming them or the
+  pattern that refuses them. A memory kept for another person, or one whose documents'
+  access lists refuse the caller, is such a key.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
@@ -1392,6 +1401,64 @@ found after the target's namespace row and the caller's admin grant are written,
 namespace that restore created or reactivated stays. A payload whose values are too long
 to check against the regex patterns in one request is refused as one such value is, with
 no row list.
+
+### Per-item memories in a snapshot
+
+A memory whose label carries a document read through its own access list, or that is kept
+for one person, is a per-item memory. `namespace.snapshot` is a bulk read, so
+`include_per_item` decides which of them the payload holds in `labelled_memories`, each
+with its entries and its `items` (the mirror and source URI of each document):
+
+| `include_per_item` | What `labelled_memories` holds                                                                                                                                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| absent or `"own"`  | the per-item memories the caller wrote                                                                                                                                                                                                            |
+| `false`            | none                                                                                                                                                                                                                                              |
+| `true`             | every one the caller's access check admits, except those of another writer that carry a document of a collection whose `bulk_per_item` limit refuses the caller ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
+
+`memories` holds every other memory the caller reads. The answer's `applied` entry counts
+the per-item memories the caller could read that the payload leaves out, and
+`kept_left_out` counts the memories kept for a person that it does not hold, the caller's
+own included when they are left out. Those memories stay in the namespace, and no restore
+of the payload brings them back. The audit tail leaves out the documents a write cited.
+
+Where the deployment has a sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`),
+each row carries a `seal`, a keyed hash of the row as the snapshot served it, with the
+payload's org and source namespace. `version_text` carries the exact version, which a
+JavaScript client rounds as a number. The seal covers that field and not `version`, and
+any other change to the row breaks it.
+
+`namespace.restore` decides the label of each row before it writes any:
+
+1. A row whose `memory_id`, version and text match a stored version of the organization,
+   in a namespace the caller administers, is stored with that version's entries, removals
+   and documents. The payload's entries are not read. A file an earlier release took has
+   no `version_text`; when a JavaScript client saved it, each version was rounded, and the
+   row matches the stored version of its text nearest that number.
+2. Otherwise, a row whose seal verifies under the deployment's sealing root, or the
+   previous one, is stored with its own entries and documents.
+3. Any other row is written as the caller's content. Its namespace entries and removals
+   are kept and its documents dropped, and what the caller read labels it as it labels any
+   write of that text into the target. A person entry of the caller's own stays. A row
+   that only another person reads, kept for them or not, is not written.
+
+`counts` names the rows of the third kind when there are any: `written_as_content`, of
+them `kept` (kept for the caller) and `labelled` (labelled by what the caller read), and
+`skipped_foreign_person`. A kept or labelled row carries the tag
+`restored:<snapshot_id>`, so the Memories list can show them. A restore answers 503 when
+a grant, the sealing root or the caller's reads cannot be read, and writes nothing.
+
+During a rolling upgrade, a replica of the earlier build can answer a restore. That build
+does not read `labelled_memories`: it restores the rest of the file, answers
+`counts.memories` equal to the file's `memory_count` alone, and records the restore as
+done ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)). Restoring the
+same file into that namespace again then answers `restored: false`, and its per-item
+memories stay out. Once the upgrade is complete, restore the file into a new namespace.
+
+In the dashboard, **Health → Repairs** downloads a snapshot with `include_per_item:
+false`, shows how many memories the file leaves out, and saves the file without `applied`
+and `kept_left_out`. A restore there shows its counts, with a link to the restored
+memories in the Memories list when some were kept or labelled; a kept one is shared by
+publishing it from that list.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).

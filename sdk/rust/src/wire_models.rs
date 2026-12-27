@@ -134631,6 +134631,12 @@ pub struct SnapshotMemoryRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub version_text: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub content_sha256: Option<String>,
     #[serde(
         default,
@@ -134926,6 +134932,12 @@ pub struct SnapshotMemoryRow {
         deserialize_with = "present_value"
     )]
     pub reach_removed: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub seal: Option<String>,
 }
 impl SnapshotMemoryRow {
     pub fn new(required: SnapshotMemoryRowRequired) -> Self {
@@ -134945,6 +134957,7 @@ impl SnapshotMemoryRow {
             expires_at: None,
             entities: None,
             version: None,
+            version_text: None,
             content_sha256: None,
             actor: None,
             source_class: None,
@@ -134995,6 +135008,7 @@ impl SnapshotMemoryRow {
             concepts: None,
             input_namespaces: None,
             reach_removed: None,
+            seal: None,
         }
     }
     pub fn pinned_by(mut self, pinned_by: impl Into<String>) -> Self {
@@ -135015,6 +135029,10 @@ impl SnapshotMemoryRow {
     }
     pub fn version(mut self, version: impl Into<Integer>) -> Self {
         self.version = Some(version.into());
+        self
+    }
+    pub fn version_text(mut self, version_text: impl Into<String>) -> Self {
+        self.version_text = Some(version_text.into());
         self
     }
     pub fn content_sha256(mut self, content_sha256: impl Into<String>) -> Self {
@@ -135296,6 +135314,869 @@ impl SnapshotMemoryRow {
         self.reach_removed = Some(reach_removed.into_iter().map(Into::into).collect());
         self
     }
+    pub fn seal(mut self, seal: impl Into<String>) -> Self {
+        self.seal = Some(seal.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SnapshotLabelledRowStatus {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "conflicted")]
+    Conflicted,
+    #[serde(rename = "tombstoned")]
+    Tombstoned,
+    #[serde(rename = "duplicate")]
+    Duplicate,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "proposed")]
+    Proposed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SnapshotItem {
+    pub mirror: String,
+    pub source_uri: String,
+}
+impl SnapshotItem {
+    pub fn new(mirror: impl Into<String>, source_uri: impl Into<String>) -> Self {
+        Self {
+            mirror: mirror.into(),
+            source_uri: source_uri.into(),
+        }
+    }
+}
+
+/// Required fields for the request constructor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnapshotLabelledRowRequired {
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub run_id: String,
+    pub memory_key: String,
+    pub memory_type: String,
+    pub value: String,
+    pub confidence: f64,
+    pub source_trace: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SnapshotLabelledRow {
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub run_id: String,
+    pub memory_key: String,
+    pub memory_type: String,
+    pub value: String,
+    pub confidence: f64,
+    pub source_trace: String,
+    pub pinned: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pinned_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub entities: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub version: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub version_text: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub content_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub actor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_class: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub evidence_class: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_resource_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub verified_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub verified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub verified_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub verified_via: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub confirmed_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub grounding: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub evidence: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub created_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub updated_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub value_json: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub status: Option<SnapshotLabelledRowStatus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub requires_review: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub conflict_with: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub duplicate_of: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub evidence_count: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recall_count: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub last_recalled_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cross_promoted_from_memory_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cross_promoted_from_namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub superseded_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rejection_reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub temporal_anchor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub temporal_confidence: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub invalid_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub char_limit: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reinforcement_count: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub last_reinforced_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mentioned_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sensitivity: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub redacted_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub redaction_reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub lock_mode: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub lock_reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub lock_until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub locked_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub locked_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub on_expire: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expire_reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub files: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub concepts: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub input_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reach_removed: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub seal: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub items: Option<Vec<SnapshotItem>>,
+}
+impl SnapshotLabelledRow {
+    pub fn new(required: SnapshotLabelledRowRequired) -> Self {
+        Self {
+            memory_id: required.memory_id,
+            agent: required.agent,
+            user_id: required.user_id,
+            session_id: required.session_id,
+            run_id: required.run_id,
+            memory_key: required.memory_key,
+            memory_type: required.memory_type,
+            value: required.value,
+            confidence: required.confidence,
+            source_trace: required.source_trace,
+            pinned: required.pinned,
+            pinned_by: None,
+            expires_at: None,
+            entities: None,
+            version: None,
+            version_text: None,
+            content_sha256: None,
+            actor: None,
+            source_class: None,
+            evidence_class: None,
+            source_resource_id: None,
+            verified_by: None,
+            verified_at: None,
+            verified_sha256: None,
+            verified_via: None,
+            confirmed_at: None,
+            grounding: None,
+            evidence: None,
+            tags: None,
+            valid_at: None,
+            valid_to: None,
+            created_at: None,
+            updated_at: None,
+            value_json: None,
+            status: None,
+            requires_review: None,
+            conflict_with: None,
+            duplicate_of: None,
+            evidence_count: None,
+            recall_count: None,
+            last_recalled_at: None,
+            cross_promoted_from_memory_id: None,
+            cross_promoted_from_namespace: None,
+            superseded_by: None,
+            rejection_reason: None,
+            temporal_anchor: None,
+            temporal_confidence: None,
+            invalid_at: None,
+            char_limit: None,
+            reinforcement_count: None,
+            last_reinforced_at: None,
+            mentioned_at: None,
+            sensitivity: None,
+            redacted_at: None,
+            redaction_reason: None,
+            lock_mode: None,
+            lock_reason: None,
+            lock_until: None,
+            locked_by: None,
+            locked_at: None,
+            on_expire: None,
+            expire_reason: None,
+            files: None,
+            concepts: None,
+            input_namespaces: None,
+            reach_removed: None,
+            seal: None,
+            items: None,
+        }
+    }
+    pub fn pinned_by(mut self, pinned_by: impl Into<String>) -> Self {
+        self.pinned_by = Some(pinned_by.into());
+        self
+    }
+    pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
+        self.expires_at = Some(Some(expires_at.into()));
+        self
+    }
+    pub fn expires_at_null(mut self) -> Self {
+        self.expires_at = Some(None);
+        self
+    }
+    pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.entities = Some(entities.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn version(mut self, version: impl Into<Integer>) -> Self {
+        self.version = Some(version.into());
+        self
+    }
+    pub fn version_text(mut self, version_text: impl Into<String>) -> Self {
+        self.version_text = Some(version_text.into());
+        self
+    }
+    pub fn content_sha256(mut self, content_sha256: impl Into<String>) -> Self {
+        self.content_sha256 = Some(content_sha256.into());
+        self
+    }
+    pub fn actor(mut self, actor: impl Into<String>) -> Self {
+        self.actor = Some(actor.into());
+        self
+    }
+    pub fn source_class(mut self, source_class: impl Into<String>) -> Self {
+        self.source_class = Some(source_class.into());
+        self
+    }
+    pub fn evidence_class(mut self, evidence_class: impl Into<String>) -> Self {
+        self.evidence_class = Some(evidence_class.into());
+        self
+    }
+    pub fn source_resource_id(mut self, source_resource_id: impl Into<String>) -> Self {
+        self.source_resource_id = Some(source_resource_id.into());
+        self
+    }
+    pub fn verified_by(mut self, verified_by: impl Into<String>) -> Self {
+        self.verified_by = Some(verified_by.into());
+        self
+    }
+    pub fn verified_at(mut self, verified_at: impl Into<String>) -> Self {
+        self.verified_at = Some(Some(verified_at.into()));
+        self
+    }
+    pub fn verified_at_null(mut self) -> Self {
+        self.verified_at = Some(None);
+        self
+    }
+    pub fn verified_sha256(mut self, verified_sha256: impl Into<String>) -> Self {
+        self.verified_sha256 = Some(verified_sha256.into());
+        self
+    }
+    pub fn verified_via(mut self, verified_via: impl Into<String>) -> Self {
+        self.verified_via = Some(verified_via.into());
+        self
+    }
+    pub fn confirmed_at(mut self, confirmed_at: impl Into<String>) -> Self {
+        self.confirmed_at = Some(Some(confirmed_at.into()));
+        self
+    }
+    pub fn confirmed_at_null(mut self) -> Self {
+        self.confirmed_at = Some(None);
+        self
+    }
+    pub fn grounding(mut self, grounding: impl Into<String>) -> Self {
+        self.grounding = Some(grounding.into());
+        self
+    }
+    pub fn evidence(mut self, evidence: impl Into<String>) -> Self {
+        self.evidence = Some(evidence.into());
+        self
+    }
+    pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn valid_at(mut self, valid_at: impl Into<String>) -> Self {
+        self.valid_at = Some(Some(valid_at.into()));
+        self
+    }
+    pub fn valid_at_null(mut self) -> Self {
+        self.valid_at = Some(None);
+        self
+    }
+    pub fn valid_to(mut self, valid_to: impl Into<String>) -> Self {
+        self.valid_to = Some(Some(valid_to.into()));
+        self
+    }
+    pub fn valid_to_null(mut self) -> Self {
+        self.valid_to = Some(None);
+        self
+    }
+    pub fn created_at(mut self, created_at: impl Into<String>) -> Self {
+        self.created_at = Some(Some(created_at.into()));
+        self
+    }
+    pub fn created_at_null(mut self) -> Self {
+        self.created_at = Some(None);
+        self
+    }
+    pub fn updated_at(mut self, updated_at: impl Into<String>) -> Self {
+        self.updated_at = Some(Some(updated_at.into()));
+        self
+    }
+    pub fn updated_at_null(mut self) -> Self {
+        self.updated_at = Some(None);
+        self
+    }
+    pub fn value_json(mut self, value_json: impl Into<String>) -> Self {
+        self.value_json = Some(value_json.into());
+        self
+    }
+    pub fn status(mut self, status: SnapshotLabelledRowStatus) -> Self {
+        self.status = Some(status);
+        self
+    }
+    pub fn requires_review(mut self, requires_review: bool) -> Self {
+        self.requires_review = Some(Some(requires_review));
+        self
+    }
+    pub fn requires_review_null(mut self) -> Self {
+        self.requires_review = Some(None);
+        self
+    }
+    pub fn conflict_with(
+        mut self,
+        conflict_with: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.conflict_with = Some(conflict_with.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn duplicate_of(mut self, duplicate_of: impl Into<String>) -> Self {
+        self.duplicate_of = Some(duplicate_of.into());
+        self
+    }
+    pub fn evidence_count(mut self, evidence_count: impl Into<Integer>) -> Self {
+        self.evidence_count = Some(evidence_count.into());
+        self
+    }
+    pub fn recall_count(mut self, recall_count: impl Into<Integer>) -> Self {
+        self.recall_count = Some(recall_count.into());
+        self
+    }
+    pub fn last_recalled_at(mut self, last_recalled_at: impl Into<String>) -> Self {
+        self.last_recalled_at = Some(Some(last_recalled_at.into()));
+        self
+    }
+    pub fn last_recalled_at_null(mut self) -> Self {
+        self.last_recalled_at = Some(None);
+        self
+    }
+    pub fn cross_promoted_from_memory_id(
+        mut self,
+        cross_promoted_from_memory_id: impl Into<String>,
+    ) -> Self {
+        self.cross_promoted_from_memory_id = Some(cross_promoted_from_memory_id.into());
+        self
+    }
+    pub fn cross_promoted_from_namespace(
+        mut self,
+        cross_promoted_from_namespace: impl Into<String>,
+    ) -> Self {
+        self.cross_promoted_from_namespace = Some(cross_promoted_from_namespace.into());
+        self
+    }
+    pub fn superseded_by(mut self, superseded_by: impl Into<String>) -> Self {
+        self.superseded_by = Some(superseded_by.into());
+        self
+    }
+    pub fn rejection_reason(mut self, rejection_reason: impl Into<String>) -> Self {
+        self.rejection_reason = Some(rejection_reason.into());
+        self
+    }
+    pub fn temporal_anchor(mut self, temporal_anchor: impl Into<String>) -> Self {
+        self.temporal_anchor = Some(Some(temporal_anchor.into()));
+        self
+    }
+    pub fn temporal_anchor_null(mut self) -> Self {
+        self.temporal_anchor = Some(None);
+        self
+    }
+    pub fn temporal_confidence(mut self, temporal_confidence: f64) -> Self {
+        self.temporal_confidence = Some(temporal_confidence);
+        self
+    }
+    pub fn invalid_at(mut self, invalid_at: impl Into<String>) -> Self {
+        self.invalid_at = Some(Some(invalid_at.into()));
+        self
+    }
+    pub fn invalid_at_null(mut self) -> Self {
+        self.invalid_at = Some(None);
+        self
+    }
+    pub fn char_limit(mut self, char_limit: impl Into<Integer>) -> Self {
+        self.char_limit = Some(Some(char_limit.into()));
+        self
+    }
+    pub fn char_limit_null(mut self) -> Self {
+        self.char_limit = Some(None);
+        self
+    }
+    pub fn reinforcement_count(mut self, reinforcement_count: impl Into<Integer>) -> Self {
+        self.reinforcement_count = Some(reinforcement_count.into());
+        self
+    }
+    pub fn last_reinforced_at(mut self, last_reinforced_at: impl Into<String>) -> Self {
+        self.last_reinforced_at = Some(Some(last_reinforced_at.into()));
+        self
+    }
+    pub fn last_reinforced_at_null(mut self) -> Self {
+        self.last_reinforced_at = Some(None);
+        self
+    }
+    pub fn mentioned_at(mut self, mentioned_at: impl Into<String>) -> Self {
+        self.mentioned_at = Some(Some(mentioned_at.into()));
+        self
+    }
+    pub fn mentioned_at_null(mut self) -> Self {
+        self.mentioned_at = Some(None);
+        self
+    }
+    pub fn sensitivity(mut self, sensitivity: impl Into<String>) -> Self {
+        self.sensitivity = Some(sensitivity.into());
+        self
+    }
+    pub fn redacted_at(mut self, redacted_at: impl Into<String>) -> Self {
+        self.redacted_at = Some(Some(redacted_at.into()));
+        self
+    }
+    pub fn redacted_at_null(mut self) -> Self {
+        self.redacted_at = Some(None);
+        self
+    }
+    pub fn redaction_reason(mut self, redaction_reason: impl Into<String>) -> Self {
+        self.redaction_reason = Some(redaction_reason.into());
+        self
+    }
+    pub fn lock_mode(mut self, lock_mode: impl Into<String>) -> Self {
+        self.lock_mode = Some(lock_mode.into());
+        self
+    }
+    pub fn lock_reason(mut self, lock_reason: impl Into<String>) -> Self {
+        self.lock_reason = Some(lock_reason.into());
+        self
+    }
+    pub fn lock_until(mut self, lock_until: impl Into<String>) -> Self {
+        self.lock_until = Some(Some(lock_until.into()));
+        self
+    }
+    pub fn lock_until_null(mut self) -> Self {
+        self.lock_until = Some(None);
+        self
+    }
+    pub fn locked_by(mut self, locked_by: impl Into<String>) -> Self {
+        self.locked_by = Some(locked_by.into());
+        self
+    }
+    pub fn locked_at(mut self, locked_at: impl Into<String>) -> Self {
+        self.locked_at = Some(Some(locked_at.into()));
+        self
+    }
+    pub fn locked_at_null(mut self) -> Self {
+        self.locked_at = Some(None);
+        self
+    }
+    pub fn on_expire(mut self, on_expire: impl Into<String>) -> Self {
+        self.on_expire = Some(on_expire.into());
+        self
+    }
+    pub fn expire_reason(mut self, expire_reason: impl Into<String>) -> Self {
+        self.expire_reason = Some(expire_reason.into());
+        self
+    }
+    pub fn files(mut self, files: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.files = Some(files.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn concepts(mut self, concepts: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.concepts = Some(concepts.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn input_namespaces(
+        mut self,
+        input_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.input_namespaces = Some(input_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn reach_removed(
+        mut self,
+        reach_removed: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.reach_removed = Some(reach_removed.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn seal(mut self, seal: impl Into<String>) -> Self {
+        self.seal = Some(seal.into());
+        self
+    }
+    pub fn items(mut self, items: Vec<SnapshotItem>) -> Self {
+        self.items = Some(items);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceRestoreInputApplied {
+    pub field: String,
+    pub requested: Value,
+    pub served: Value,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub setting: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub left_out: Option<Option<Integer>>,
+}
+impl NamespaceRestoreInputApplied {
+    pub fn new(
+        field: impl Into<String>,
+        requested: impl Into<Value>,
+        served: impl Into<Value>,
+    ) -> Self {
+        Self {
+            field: field.into(),
+            requested: requested.into(),
+            served: served.into(),
+            setting: None,
+            reason: None,
+            left_out: None,
+        }
+    }
+    pub fn setting(mut self, setting: impl Into<String>) -> Self {
+        self.setting = Some(Some(setting.into()));
+        self
+    }
+    pub fn setting_null(mut self) -> Self {
+        self.setting = Some(None);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(Some(reason.into()));
+        self
+    }
+    pub fn reason_null(mut self) -> Self {
+        self.reason = Some(None);
+        self
+    }
+    pub fn left_out(mut self, left_out: impl Into<Integer>) -> Self {
+        self.left_out = Some(Some(left_out.into()));
+        self
+    }
+    pub fn left_out_null(mut self) -> Self {
+        self.left_out = Some(None);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135472,6 +136353,30 @@ pub struct NamespaceRestoreInputNamespaceSnapshotOutput {
     pub audit_tail_count: Integer,
     pub include_embeddings: bool,
     pub memories: Vec<SnapshotMemoryRow>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub labelled_memories: Option<Vec<SnapshotLabelledRow>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub labelled_memory_count: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kept_left_out: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub applied: Option<Vec<NamespaceRestoreInputApplied>>,
     pub types: Vec<SnapshotTypeRow>,
     pub grants: Vec<SnapshotGrantRow>,
     pub audit_tail: Vec<SnapshotAuditRow>,
@@ -135490,6 +136395,10 @@ impl NamespaceRestoreInputNamespaceSnapshotOutput {
             audit_tail_count: required.audit_tail_count,
             include_embeddings: required.include_embeddings,
             memories: required.memories,
+            labelled_memories: None,
+            labelled_memory_count: None,
+            kept_left_out: None,
+            applied: None,
             types: required.types,
             grants: required.grants,
             audit_tail: required.audit_tail,
@@ -135501,6 +136410,22 @@ impl NamespaceRestoreInputNamespaceSnapshotOutput {
     }
     pub fn audience_null(mut self) -> Self {
         self.audience = Some(None);
+        self
+    }
+    pub fn labelled_memories(mut self, labelled_memories: Vec<SnapshotLabelledRow>) -> Self {
+        self.labelled_memories = Some(labelled_memories);
+        self
+    }
+    pub fn labelled_memory_count(mut self, labelled_memory_count: impl Into<Integer>) -> Self {
+        self.labelled_memory_count = Some(labelled_memory_count.into());
+        self
+    }
+    pub fn kept_left_out(mut self, kept_left_out: impl Into<Integer>) -> Self {
+        self.kept_left_out = Some(kept_left_out.into());
+        self
+    }
+    pub fn applied(mut self, applied: Vec<NamespaceRestoreInputApplied>) -> Self {
+        self.applied = Some(applied);
         self
     }
 }
@@ -136048,6 +136973,8 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub entities: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_version")]
     pub version: Integer,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_version_text")]
+    pub version_text: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_content_sha256")]
     pub content_sha256: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_actor")]
@@ -136152,6 +137079,176 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub input_namespaces: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_reach_removed")]
     pub reach_removed: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_seal")]
+    pub seal: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceSnapshotOutputSnapshotLabelledRowStatus {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "conflicted")]
+    Conflicted,
+    #[serde(rename = "tombstoned")]
+    Tombstoned,
+    #[serde(rename = "duplicate")]
+    Duplicate,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "proposed")]
+    Proposed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceSnapshotOutputSnapshotItem {
+    pub mirror: String,
+    pub source_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceSnapshotOutputSnapshotLabelledRow {
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub run_id: String,
+    pub memory_key: String,
+    pub memory_type: String,
+    pub value: String,
+    pub confidence: f64,
+    pub source_trace: String,
+    pub pinned: bool,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_pinned_by")]
+    pub pinned_by: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_expires_at")]
+    pub expires_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_entities")]
+    pub entities: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_version")]
+    pub version: Integer,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_version_text")]
+    pub version_text: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_actor")]
+    pub actor: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_source_class")]
+    pub source_class: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_evidence_class")]
+    pub evidence_class: String,
+    #[serde(
+        default = "default_namespace_snapshot_output_snapshot_labelled_row_source_resource_id"
+    )]
+    pub source_resource_id: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_verified_by")]
+    pub verified_by: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_verified_at")]
+    pub verified_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_verified_sha256")]
+    pub verified_sha256: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_verified_via")]
+    pub verified_via: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_confirmed_at")]
+    pub confirmed_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_grounding")]
+    pub grounding: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_evidence")]
+    pub evidence: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_valid_at")]
+    pub valid_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_valid_to")]
+    pub valid_to: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_created_at")]
+    pub created_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_updated_at")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_value_json")]
+    pub value_json: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_status")]
+    pub status: NamespaceSnapshotOutputSnapshotLabelledRowStatus,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_requires_review")]
+    pub requires_review: Option<bool>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_conflict_with")]
+    pub conflict_with: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_duplicate_of")]
+    pub duplicate_of: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_evidence_count")]
+    pub evidence_count: Integer,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_recall_count")]
+    pub recall_count: Integer,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_last_recalled_at")]
+    pub last_recalled_at: Option<String>,
+    #[serde(
+        default = "default_namespace_snapshot_output_snapshot_labelled_row_cross_promoted_from_memory_id"
+    )]
+    pub cross_promoted_from_memory_id: String,
+    #[serde(
+        default = "default_namespace_snapshot_output_snapshot_labelled_row_cross_promoted_from_namespace"
+    )]
+    pub cross_promoted_from_namespace: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_superseded_by")]
+    pub superseded_by: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_rejection_reason")]
+    pub rejection_reason: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_temporal_anchor")]
+    pub temporal_anchor: Option<String>,
+    #[serde(
+        default = "default_namespace_snapshot_output_snapshot_labelled_row_temporal_confidence"
+    )]
+    pub temporal_confidence: f64,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_invalid_at")]
+    pub invalid_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_char_limit")]
+    pub char_limit: Option<Integer>,
+    #[serde(
+        default = "default_namespace_snapshot_output_snapshot_labelled_row_reinforcement_count"
+    )]
+    pub reinforcement_count: Integer,
+    #[serde(
+        default = "default_namespace_snapshot_output_snapshot_labelled_row_last_reinforced_at"
+    )]
+    pub last_reinforced_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_mentioned_at")]
+    pub mentioned_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_sensitivity")]
+    pub sensitivity: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_redacted_at")]
+    pub redacted_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_redaction_reason")]
+    pub redaction_reason: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_lock_mode")]
+    pub lock_mode: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_lock_reason")]
+    pub lock_reason: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_lock_until")]
+    pub lock_until: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_locked_by")]
+    pub locked_by: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_locked_at")]
+    pub locked_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_on_expire")]
+    pub on_expire: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_expire_reason")]
+    pub expire_reason: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_files")]
+    pub files: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_concepts")]
+    pub concepts: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_input_namespaces")]
+    pub input_namespaces: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_reach_removed")]
+    pub reach_removed: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_seal")]
+    pub seal: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_items")]
+    pub items: Vec<NamespaceSnapshotOutputSnapshotItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136205,6 +137302,14 @@ pub struct NamespaceSnapshotOutput {
     pub audit_tail_count: Integer,
     pub include_embeddings: bool,
     pub memories: Vec<NamespaceSnapshotOutputSnapshotMemoryRow>,
+    #[serde(default = "default_namespace_snapshot_output_labelled_memories")]
+    pub labelled_memories: Vec<NamespaceSnapshotOutputSnapshotLabelledRow>,
+    #[serde(default = "default_namespace_snapshot_output_labelled_memory_count")]
+    pub labelled_memory_count: Integer,
+    #[serde(default = "default_namespace_snapshot_output_kept_left_out")]
+    pub kept_left_out: Integer,
+    #[serde(default = "default_namespace_snapshot_output_applied")]
+    pub applied: Vec<Applied>,
     pub types: Vec<NamespaceSnapshotOutputSnapshotTypeRow>,
     pub grants: Vec<NamespaceSnapshotOutputSnapshotGrantRow>,
     pub audit_tail: Vec<NamespaceSnapshotOutputSnapshotAuditRow>,
@@ -189492,6 +190597,9 @@ fn default_namespace_snapshot_output_snapshot_memory_row_entities() -> Vec<Strin
 fn default_namespace_snapshot_output_snapshot_memory_row_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_namespace_snapshot_output_snapshot_memory_row_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_namespace_snapshot_output_snapshot_memory_row_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -189641,6 +190749,197 @@ fn default_namespace_snapshot_output_snapshot_memory_row_input_namespaces() -> V
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_reach_removed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_seal() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_pinned_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_entities() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_evidence_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_source_resource_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_verified_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_verified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_verified_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_verified_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_confirmed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_grounding() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_evidence() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_valid_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_valid_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_created_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_value_json() -> String {
+    serde_json::from_str("\"{}\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_status(
+) -> NamespaceSnapshotOutputSnapshotLabelledRowStatus {
+    serde_json::from_str("\"active\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_requires_review() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_conflict_with() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_duplicate_of() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_evidence_count() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_recall_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_last_recalled_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_cross_promoted_from_memory_id() -> String
+{
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_cross_promoted_from_namespace() -> String
+{
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_superseded_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_rejection_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_temporal_anchor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_temporal_confidence() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_invalid_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_char_limit() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_reinforcement_count() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_last_reinforced_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_mentioned_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_sensitivity() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_redacted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_redaction_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_lock_mode() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_lock_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_lock_until() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_locked_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_locked_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_on_expire() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_expire_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_files() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_concepts() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_reach_removed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_seal() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_items(
+) -> Vec<NamespaceSnapshotOutputSnapshotItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_labelled_memories(
+) -> Vec<NamespaceSnapshotOutputSnapshotLabelledRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_labelled_memory_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_snapshot_output_kept_left_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_snapshot_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_type_row_dedup_threshold() -> Option<f64> {
