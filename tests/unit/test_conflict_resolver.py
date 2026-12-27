@@ -1801,6 +1801,26 @@ async def test_an_update_verdict_needs_a_comparable_compact_measurement(
             "The retry delay changed from 12ms to 50 seconds in production.",
             True,
         ),
+        (
+            "The timeout is 1 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. Measure transfer sizes in MB.",
+            "The timeout is 1 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 12ms. Measure transfer sizes in MB.",
+            "The retry delay is 14ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 12 ms for MB records.",
+            "The retry delay is 14 ms for Mb records.",
+            True,
+        ),
         ("The upload payload is 12 MB.", "The download payload is 12 Mb.", False),
         ("The upload payload is 12 MB.", "The upload payload is 12 Mb.", True),
         (
@@ -1826,6 +1846,45 @@ async def test_a_unit_difference_only_flags_the_same_property_and_scope(
         assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
     else:
         assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        (
+            "The temperature is 3 degrees at station 1, global retry limit 2.",
+            "The temperature is 3 degrees at station 2, global retry limit 4.",
+        ),
+        (
+            "The current temperature is 4 at station 1 with 2 retries.",
+            "The current temperature is 4 at station 2 with 4 retries.",
+        ),
+        (
+            "The global retry limit is 12 and the temperature is 5 degrees at station 1.",
+            "The global retry limit is 40 and the temperature is 5 degrees at station 2.",
+        ),
+        (
+            "The temperature at station 1 is 5 degrees but the global retry limit is 12.",
+            "The temperature at station 2 is 5 degrees but the global retry limit is 40.",
+        ),
+        (
+            "The gate is off but the temperature is 5 degrees at station 1.",
+            "The gate is on but the temperature is 5 degrees at station 2.",
+        ),
+    ],
+)
+async def test_a_location_does_not_settle_a_second_claim(
+    row_env: NS, reverse: bool, verdict: str, left: str, right: str
+) -> None:
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired and not counts.cleared
+    assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if verdict == "update" else [])
+    assert row_env.audits[0][0]["reason"] == "different_targets"
 
 
 @pytest.mark.parametrize("reverse", [True, False])

@@ -345,6 +345,51 @@ def test_matching_values_across_days_keeps_each_services_history(
             "The maximum billing service upload speed is 6MB/s.",
             True,
         ),
+        (
+            "The temperature is 3 degrees at station 1, global retry limit 2.",
+            "The temperature is 3 degrees at station 2, global retry limit 4.",
+            False,
+        ),
+        (
+            "The current temperature is 4 at station 1 with 2 retries.",
+            "The current temperature is 4 at station 2 with 4 retries.",
+            False,
+        ),
+        (
+            "The global retry limit is 12 and the temperature is 5 degrees at station 1.",
+            "The global retry limit is 40 and the temperature is 5 degrees at station 2.",
+            False,
+        ),
+        (
+            "The temperature at station 1 is 5 degrees but the global retry limit is 12.",
+            "The temperature at station 2 is 5 degrees but the global retry limit is 40.",
+            False,
+        ),
+        (
+            "The gate is off but the temperature is 5 degrees at station 1.",
+            "The gate is on but the temperature is 5 degrees at station 2.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. Measure transfer sizes in Mb.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. Measure transfer sizes in MB.",
+            "The timeout is 1 ms. Measure transfer sizes in Mb.",
+            False,
+        ),
+        (
+            "The retry delay is 12ms. Measure transfer sizes in MB.",
+            "The retry delay is 14ms. Measure transfer sizes in Mb.",
+            False,
+        ),
+        (
+            "The retry delay is 12 ms for MB records.",
+            "The retry delay is 14 ms for Mb records.",
+            False,
+        ),
         ("The storage temperature is -5°C.", "The storage temperature is 5°C.", True),
     ],
 )

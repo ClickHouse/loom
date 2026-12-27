@@ -2017,6 +2017,51 @@ async def test_a_policy_with_the_opposite_state_is_never_a_duplicate(
             "The retry delay is 40 seconds in staging. The gate is off.",
             True,
         ),
+        (
+            "The temperature is 3 degrees at station 1, global retry limit 2.",
+            "The temperature is 3 degrees at station 2, global retry limit 4.",
+            True,
+        ),
+        (
+            "The current temperature is 4 at station 1 with 2 retries.",
+            "The current temperature is 4 at station 2 with 4 retries.",
+            True,
+        ),
+        (
+            "The global retry limit is 12 and the temperature is 5 degrees at station 1.",
+            "The global retry limit is 40 and the temperature is 5 degrees at station 2.",
+            True,
+        ),
+        (
+            "The temperature at station 1 is 5 degrees but the global retry limit is 12.",
+            "The temperature at station 2 is 5 degrees but the global retry limit is 40.",
+            True,
+        ),
+        (
+            "The gate is off but the temperature is 5 degrees at station 1.",
+            "The gate is on but the temperature is 5 degrees at station 2.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. Measure transfer sizes in MB.",
+            "The timeout is 1 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 12ms. Measure transfer sizes in MB.",
+            "The retry delay is 14ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 12 ms for MB records.",
+            "The retry delay is 14 ms for Mb records.",
+            True,
+        ),
         ("The upload payload is 12 MB.", "The download payload is 12 Mb.", False),
         (
             "The upload payload is 12MB in staging.",
@@ -2448,6 +2493,8 @@ def test_different_words_stay_apart(old: str, new: str) -> None:
     ("first", "second"),
     [
         ("Room 3 is free.", "Room 3 Is Free."),
+        ("A service timeout is 1ms.", "a service timeout is 1ms."),
+        ("The timeout is 1ms for a database.", "The timeout is 1ms for A database."),
         ("The report is due on 1 January.", "The report is due on 1 january."),
         ("The limit is 12 attempts.", "The limit is 12 Attempts."),
         ("The delay is 12 seconds.", "The delay is 12 Seconds."),

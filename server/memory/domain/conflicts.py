@@ -396,14 +396,21 @@ _UNIT_SYMBOL = re.compile(
 _UNIT_WORD = re.compile(r"[^\W\d_]+")
 
 
+def _symbol_case(text: str, *, prose: bool = False) -> str:
+    # The article before a noun is not an ampere symbol after a number.
+    if prose:
+        text = re.sub(r"\bA(?=\s+[^\W\d_])", "a", text)
+    return _UNIT_WORD.sub(
+        lambda word: word[0] if _UNIT_SYMBOL.fullmatch(word[0]) else word[0].casefold(), text
+    )
+
+
 def _unit(value: str) -> str:
     if _TIME.search(value) and _VALUE_RE.fullmatch(value):
         return "clock"
     # Drop digits only from the amount. The rate can refer to a
     # specific count or identifier, such as “per 1000” or “per pool_2”.
-    value = _UNIT_WORD.sub(
-        lambda word: word[0] if _UNIT_SYMBOL.fullmatch(word[0]) else word[0].casefold(), value
-    )
+    value = _symbol_case(value)
     end = part.start() if (part := re.search(DENOMINATOR, value, re.I)) else len(value)
     # Preserve the case of symbols such as MB and Mb even if the
     # surrounding words differ only in capitalization.
@@ -591,7 +598,9 @@ def _service_name(scope: str) -> str:
 
 
 def multiple_targets(text: str) -> bool:
-    """A record about two services cannot replace a record about one of them."""
+    """A decision about one reading or service cannot retire a whole record."""
+    if _compound_site(text):
+        return True
     if not (mention := _FOR_WORD.search(text)):
         return False
     applies = _APPLIES.search(text)
@@ -922,6 +931,7 @@ _FIELD = r"(?:\b(?:is|are|was|were|equals)\s+(?:now\s+)?|[:=]\s*)"
 _VALUE_PREFIX = rf"(?:{_FIELD}|\breads\s+(?:now\s+)?)"
 _LOCATION_FIELD = re.compile(rf'\b{_LOCATION}"?\s*{_FIELD}', re.I)
 _COORDINATE = re.compile(r"\b(?:latitude|longitude)\s*$", re.I)
+_READING_FIELD = re.compile(_VALUE_PREFIX, re.I)
 _READING = re.compile(rf"{_VALUE_PREFIX}[-−]?[$€£]?\d", re.I)
 
 
@@ -936,10 +946,25 @@ def _has_other_reading(text: str) -> bool:
     return bool(_READING.search(_LOCATION_FIELD.sub(" ", text)))
 
 
+def _compound_site(text: str) -> bool:
+    """A station or coordinate locates one reading, not an independent claim."""
+    if not _PLACE_NUMBER.search(text):
+        return False
+    for sentence in _SENTENCE_GAP.split(text):
+        claim, count = _PLACE_NUMBER.subn(" ", sentence)
+        if not count or not _READING.search(claim):
+            continue
+        # “Station is 5 and pressure reads 10” leaves only one field after
+        # removing the site. A second value or predicate needs its own decision.
+        if len(_VALUE_RE.findall(claim)) > 1 or len(_READING_FIELD.findall(claim)) > 1:
+            return True
+    return False
+
+
 def _locations(text: str) -> dict[str, set[Decimal]]:
     """A coordinate can itself be the disputed value. Treat it as a site only
     alongside another reading in the same statement."""
-    if not _has_other_reading(text):
+    if not _has_other_reading(text) or _compound_site(text):
         return {}
     sites: dict[str, set[Decimal]] = {}
     for match in _PLACE_NUMBER.finditer(text):
@@ -1741,6 +1766,10 @@ def reading_change(a: str, b: str) -> _Reading | None:
     ) != _compact_values(b)
     reading = None
     if compact or (_MEASURE_START.search(a) and _MEASURE_START.search(b)):
+        # Compare symbols before removing a shared service name. The qualifier
+        # itself can name a unit, even without another number.
+        if _context_symbol_change(a, b):
+            return "different_values"
         a, b = _comparable_claims(a, b)
         reading = _compare_amounts(a, b, allow_history=False)
     if not reading and (change := _symbol_change(a, b)):
@@ -1750,6 +1779,25 @@ def reading_change(a: str, b: str) -> _Reading | None:
     # A different scope rules out retirement even when both units
     # were separated from their amounts by spaces.
     return None if reading == "update" else reading
+
+
+def _context_symbol_change(a: str, b: str) -> bool:
+    left, right = (
+        _QUALIFIED_MEASURE.search(a.rstrip(".!?")),
+        _QUALIFIED_MEASURE.search(b.rstrip(".!?")),
+    )
+    if not left or not right:
+        return False
+    # A second amount has a scope of its own. Compare the complete context below.
+    if any(re.search(r"\d", m["context"]) for m in (left, right)):
+        return False
+    first = a[: left.start("value")] + left["context"]
+    second = b[: right.start("value")] + right["context"]
+    return (
+        first != second
+        and first.casefold() == second.casefold()
+        and _symbol_case(first, prose=True) != _symbol_case(second, prose=True)
+    )
 
 
 def _different_amounts(a: str, b: str) -> bool:
@@ -1775,7 +1823,7 @@ def _compare_amounts(a: str, b: str, *, allow_history: bool) -> _Reading | None:
     def context(text: str) -> str:
         # A qualifier may continue onto another line with a second measurement.
         # Treat its unit symbols as carefully as those of the first.
-        return text if re.search(r"\d", text) else text.casefold()
+        return text if re.search(r"\d", text) else _symbol_case(text, prose=True)
 
     if context(a[: left.start("value")]) != context(b[: right.start("value")]) or context(
         left["context"]
