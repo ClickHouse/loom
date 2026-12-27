@@ -438,3 +438,14 @@ def test_other_requests_cannot_reuse_the_same_signature(a, b):
 )
 def test_every_request_must_be_bound_to_the_same_interface(q):
     _decision(q, False)
+
+
+@pytest.mark.parametrize("name", ["a", "an", "the", "my", "exact", "same"])
+@pytest.mark.parametrize("role", ["the type of {}", "{}"])
+def test_single_parameter_names_survive_article_and_identity_parsing(name: str, role: str) -> None:
+    gate = _GATE.replace("message", name)
+    catalog = _listing(_rows(gate))
+    local = catalog.with_sources({_FIRST: gate, _SECOND: _PACKET}, expected_commit=_SHA)
+    assert local
+    query = _QUERY.replace("the exact message type", role.format(name))
+    assert local.shortlist(query, expected_commit=_SHA) == (_FIRST, _SECOND)

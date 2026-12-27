@@ -86,13 +86,13 @@ def _signature(subject: str) -> str:
 
 def _argument(text: str) -> str:
     words = _SUPPLIED.sub("", text).split()
-    if words[:1] in (["the"], ["my"], ["a"], ["an"]):
+    if len(words) > 1 and words[0] in {"the", "my", "a", "an"}:
         words.pop(0)
-    if words and words[0] in _IDENTITY:
+    if len(words) > 1 and words[0] in _IDENTITY:
         words.pop(0)
     if words[:2] == ["type", "of"]:
         words = words[2:]
-        if words[:1] in (["the"], ["my"], ["a"], ["an"]):
+        if len(words) > 1 and words[0] in {"the", "my", "a", "an"}:
             words.pop(0)
     elif len(words) > 1 and words[-1] == "type":
         words.pop()
