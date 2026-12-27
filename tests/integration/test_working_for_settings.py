@@ -37,7 +37,9 @@ async def _rows(w: World) -> None:
     for key in ("rota", "leave"):
         await w.ok(ada, "memory.set", {**note(w, key), "value": f"The {key} moves to Monday."})
     x = w.mint(org=w.org, namespaces=[w.w], roles=["writer"], subject=f"sa:{w.x}")
-    await w.ok(x, "memory.set", {**note(w, "draft"), "value": "A draft of the rota."})
+    # The bot has read nothing: its draft is content from outside Loom.
+    draft = {**note(w, "draft"), "value": "A draft of the rota.", "labels": []}
+    await w.ok(x, "memory.set", draft)
 
 
 async def _consent(w: World, person: str) -> None:
