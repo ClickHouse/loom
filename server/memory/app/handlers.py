@@ -1378,11 +1378,12 @@ async def handle_memory_delete(
 
     With `reach_own_kept` (the memory.delete op), a caller that reads as a person also
     deletes its own row of the key that a write kept for that person under the same agent
-    and session, filed under the person's user (`_own_kept_row`), beside the user's row or
-    alone when that user holds none, whether or not the client made the call on its own
-    (`X-Loom-Read: automatic`). That row is a kept version, so it goes alone, as above.
-    Alone, it takes the versions of the user's key the caller is not served with it, as a
-    delete of a missing key does. A delete made in process (the forget step of
+    and session, filed under the person's user (`_own_kept_row`), with the user's row or
+    instead of it when that user holds none, whether or not the client made the call on its
+    own (`X-Loom-Read: automatic`). That row is a kept version, so it goes alone, as above.
+    When the user holds no row, the delete first takes the versions of the user's key the
+    caller is not served, as a delete of a missing key does, so the kept row's removal
+    judges the key by what stays. A delete made in process (the forget step of
     memory.set_from_messages, a session's superseded procedures, memory.apply) reaches no
     kept row.
 
@@ -1434,13 +1435,13 @@ async def handle_memory_delete(
             existing = None
         unserved, asked = _distinct_heads([*unserved, *ours]), wide
     # The caller's own row of the key a write kept for its person, filed under the person's
-    # user: deleted with the user's row, or alone when that user holds none.
+    # user: deleted with the user's row, or instead of it when that user holds none.
     own_kept = caller_own_kept(current_auth(), own) if reach_own_kept else None
     kept_row = None
     if own_kept is not None:
         kept_row = await _own_kept_row(identity, input.memory_key, own_kept, strong=True)
-    kept_alone = existing is None and kept_row is not None
-    if kept_alone:
+    user_holds_none = existing is None and kept_row is not None
+    if user_holds_none:
         existing, kept_row, served_kept = kept_row, None, True
     held_by = None if existing is None else _identity_of(existing)
     if served_kept:
@@ -1467,16 +1468,17 @@ async def handle_memory_delete(
     removals = [(existing, pair, served_kept, await _removable(existing, pair, kept=served_kept))]
     if kept_row is not None:
         removals.append((kept_row, _ALONE, True, await _removable(kept_row, _ALONE, kept=True)))
+    if user_holds_none and unserved:
+        # The user named holds only versions the caller is not served: they go first, as a
+        # delete of a missing key removes them, so whether the key stays live for the kept
+        # row's removal (`_key_still_live`) depends only on what stays.
+        await _delete_unserved(unserved, asked)
     done = [
         await _tombstone_key(
             row, others, row_pair, only_its_chunks=expected_version is not None, kept=kept
         )
         for row, row_pair, kept, others in removals
     ]
-    if kept_alone and unserved:
-        # The user named holds only versions the caller is not served: they go as a delete
-        # of a missing key removes them.
-        await _delete_unserved(unserved, asked)
     return MemoryDeleteOutput(
         tombstoned=True,
         version=done[0][0],

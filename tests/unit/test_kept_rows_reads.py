@@ -14,10 +14,10 @@ agent; a lookup of the kept row alone that the named user's row hides; a delete 
 reaches a row that is not the caller's own kept row, leaves the kept row of a key it
 deleted, takes the person's shared version of the key with the kept row, or what follows
 the key while that version lives, tombstones a row before every refusal, or, deleting the
-kept row alone, leaves the user's versions the caller is not served; an in-process delete,
-such as the forget step's under every agent and session, that reaches a kept row; a score
-list that hands its page's rows on under the target's name, or marks its answer for a row
-the authority no longer serves.
+kept row alone, leaves the user's versions the caller is not served or removes them after
+it; an in-process delete, such as the forget step's under every agent and session, that
+reaches a kept row; a score list that hands its page's rows on under the target's name, or
+marks its answer for a row the authority no longer serves.
 """
 
 from __future__ import annotations
@@ -36,7 +36,8 @@ from server.core.per_item_scope import Items, OwnKept, Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.app import handlers, run_reads
-from server.memory.store import pg_memory
+from server.memory.store import lifecycle, pg_memory
+from server.memory.store.rows import identity_key
 from server.memory.store.sql import own_kept_read, user_sql
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -611,13 +612,15 @@ async def test_a_delete_of_the_kept_row_alone_takes_the_users_unserved_versions(
     deleting: SimpleNamespace,
 ) -> None:
     """The user named holds only versions the caller is not served: a delete of a missing
-    key would remove them, and so does one that finds the kept row alone."""
+    key would remove them, and so does one that finds the kept row alone, after the kept
+    row's refusal checks and before its tombstone, so the kept row's removal judges the key
+    by what stays."""
     from server.memory.api.models_crud import MemoryDeleteInput
 
     deleting.hidden = (SimpleNamespace(namespace=NS, agent="a", user_id="-", session_id="-"),)
     body = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key="k")
     await handlers.handle_memory_delete_op(body)
-    assert deleting.steps == [("check", "Ana"), ("tombstone", "Ana"), ("unserved", ["-"], "*")]
+    assert deleting.steps == [("check", "Ana"), ("unserved", ["-"], "*"), ("tombstone", "Ana")]
     # Beside a row of the user it is served, they stay, as a delete of that row leaves them.
     deleting.steps.clear()
     deleting.user_row = SimpleNamespace(
@@ -676,33 +679,64 @@ async def test_a_delete_of_a_key_the_user_holds_too_leaves_the_get_nothing(
     assert await got() is None
 
 
-def _stored(namespace: str, user: str, *, entries: tuple[str, ...] = ()) -> dict[str, Any]:
-    """Ana's procedure at key k under `namespace` and `user`, as loom.memory stores it."""
+# A label set of the shadow the reader does not read: a version of it is hidden.
+HIDDEN = 8
+# What a tombstone writes over the row it deletes; it carries every other column.
+_TOMBSTONE_WRITES = frozenset(
+    {"version", "updated_at", "tombstoned_at", "expires_at", "source_trace"}
+)
+
+
+def _stored(namespace: str, user: str, **cols: Any) -> dict[str, Any]:
+    """Ana's procedure at key k under `namespace` and `user`, as loom.memory stores it, with
+    `cols` in place of the columns they name."""
+    key = cols.get("memory_key", "k")
     return {
         "org": ORG,
         "namespace": namespace,
         "agent": "a",
         "user_id": user,
         "session_id": "-",
-        "memory_key": "k",
-        "memory_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{user}/k")),
+        "memory_key": key,
+        "memory_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{user}/{key}")),
         "memory_type": "procedural",
         "value": '{"situation": "a deploy fails", "steps": ["check the logs"]}',
         "version": 1,
         "status": "active",
         "requires_review": 0,
         "actor": ANA.actor,
-        "input_namespaces": list(entries),
+        "input_namespaces": [],
         "label_set_id": SET if namespace == SHADOW else 0,
+        **cols,
     }
 
 
+def _stored_kept() -> dict[str, Any]:
+    """Ana's kept row of key k, filed under her user."""
+    return _stored(SHADOW, "ana", input_namespaces=["user:ana#kept"])
+
+
+def _heads(store: MemoryStore) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Every head of the in-process table by (namespace, user, key)."""
+    return {(r["namespace"], r["user_id"], r["memory_key"]): r for r in store.final().values()}
+
+
+def _assert_tombstone(head: dict[str, Any], stored: dict[str, Any]) -> None:
+    """`head` is the tombstone of `stored`: drawn above it, with every column as stored but
+    those a tombstone writes."""
+    assert head["tombstoned_at"] is not None
+    assert head["version"] > stored["version"]
+    carried = {c: v for c, v in head.items() if c not in _TOMBSTONE_WRITES}
+    assert carried == {c: v for c, v in stored.items() if c not in _TOMBSTONE_WRITES}
+
+
 def _kept_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[tuple[str, str]]:
-    """The in-process table's key reads, with the kept term the store does not model:
-    `own_kept_only` reads the shadow's rows of the identity's agent and session that
-    Ana wrote and whose label holds her kept entry, under any user (`own_kept_sql`), where
-    the request reads such a row (`own_kept_read`). Returns the (agent, user) of each pair
-    read, the key's versions under both names."""
+    """The in-process table's key reads, with what the store does not model: the kept term
+    and the key's liveness. `own_kept_only` reads the shadow's rows of the identity's agent
+    and session that Ana wrote and whose label holds her kept entry, under any user
+    (`own_kept_sql`), where the request reads such a row (`own_kept_read`); a key is live
+    while a version of it is. Returns the (agent, user) of each pair read, the key's
+    versions under both names."""
     plain = store.get_by_key
     pairs: list[tuple[str, str]] = []
 
@@ -739,12 +773,14 @@ def _kept_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[tup
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
     monkeypatch.setattr(memory_repo, "live_source_keys", live_source_keys)
+    monkeypatch.setattr(lifecycle, "live_source_keys", live_source_keys)
     return pairs
 
 
-def _retired(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+def _retired(monkeypatch: pytest.MonkeyPatch, *, summaries: bool = True) -> list[tuple[str, str]]:
     """What a tombstone retires with it, as (what, namespace): its vectors, the key's
-    procedure run ledger and the summaries that cite the key."""
+    procedure run ledger and, with `summaries`, the judgement of the summaries that cite
+    the key, which is otherwise made over the in-process table."""
     retired: list[tuple[str, str]] = []
 
     def recorder(what: str, answer: Any = None) -> Any:
@@ -756,64 +792,135 @@ def _retired(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
     monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", recorder("vectors"))
     monkeypatch.setattr(memory_repo, "delete_procedure_runs_by_key", recorder("procedure_runs"))
-    monkeypatch.setattr(
-        memory_repo, "downgrade_consolidated_dependents", recorder("summaries", (0, 0))
-    )
+    if summaries:
+        monkeypatch.setattr(
+            memory_repo, "downgrade_consolidated_dependents", recorder("summaries", (0, 0))
+        )
     return retired
 
 
-@pytest.mark.parametrize("beside", [True, False])
-@pytest.mark.asyncio
-async def test_a_delete_takes_the_kept_row_alone_beside_the_persons_shared_version(
-    monkeypatch: pytest.MonkeyPatch, shadow_read: None, beside: bool
-) -> None:
-    """Fails when the delete of the named user's row, through the op, leaves Ana's kept
-    row of the key, or takes her shared version of it under the target with the kept row,
-    or retires what follows the key (its run ledger, the summaries that cite it) with the
-    kept row while that shared version lives: only the kept row's own vectors go, and no
-    version of the key is read to go with it. With no shared version, the ledger and the
-    summaries go with the kept row too, as for any delete. The rows live in the in-process
-    loom.memory (`tests.unit.memory_store`), read back after the delete."""
+async def _delete_as_ana(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, rows: list[dict[str, Any]]
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Store `rows`, then delete key k through the op under the named user '-', as Ana:
+    the heads as stored, before the delete."""
     from server.memory.api.models_crud import MemoryDeleteInput
 
-    store = MemoryStore()
-    wire_memory_store(monkeypatch, store)
-    pairs = _kept_reads(monkeypatch, store)
-    store.insert(
-        "loom.memory",
-        [
-            _stored(NS, "-"),
-            _stored(SHADOW, "ana", entries=("user:ana#kept",)),
-            *([_stored(NS, "ana")] if beside else []),
-        ],
-    )
-    before = {(r["namespace"], r["user_id"]): dict(r) for r in store.final().values()}
-    retired = _retired(monkeypatch)
+    store.insert("loom.memory", rows)
+    before = {k: dict(r) for k, r in _heads(store).items()}
     monkeypatch.setattr(handlers, "caller_own_kept", lambda auth, actor: ANA)
     monkeypatch.setattr(handlers, "writer_actor", lambda: ANA.actor)
     body = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key="k")
-    out = await handlers.handle_memory_delete_op(body)
-    assert out.tombstoned is True
-    heads = {(r["namespace"], r["user_id"]): r for r in store.final().values()}
-    for gone in ((NS, "-"), (SHADOW, "ana")):
-        assert heads[gone]["tombstoned_at"] is not None, gone
-        assert heads[gone]["memory_id"] == before[gone]["memory_id"]
-        assert heads[gone]["version"] > before[gone]["version"]
+    assert (await handlers.handle_memory_delete_op(body)).tombstoned is True
+    return before
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch, shadow_read: None) -> MemoryStore:
+    """The in-process loom.memory (`tests.unit.memory_store`) behind the delete."""
+    store = MemoryStore()
+    wire_memory_store(monkeypatch, store)
+    return store
+
+
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.asyncio
+async def test_a_delete_takes_the_users_row_and_the_kept_row_as_a_kept_version(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, shared: bool
+) -> None:
+    """Fails when the delete of the named user's row, through the op, leaves Ana's kept
+    row of the key, takes her shared version of it under the target with the kept row, or
+    retires what follows the key (its run ledger, the summaries that cite it) again with
+    the kept row while that shared version lives: the kept row takes only its own vectors,
+    and no version of the key is read to go with it. With no shared version, the ledger
+    and the summaries go with the kept row too, as for any delete."""
+    pairs = _kept_reads(monkeypatch, store)
+    retired = _retired(monkeypatch)
+    shared_rows = [_stored(NS, "ana")] if shared else []
+    rows = [_stored(NS, "-"), _stored_kept(), *shared_rows]
+    before = await _delete_as_ana(monkeypatch, store, rows)
+    heads = _heads(store)
+    for gone in ((NS, "-", "k"), (SHADOW, "ana", "k")):
+        _assert_tombstone(heads[gone], before[gone])
     # The named user's row is no kept version: what follows the key goes with it.
     user_row = [("vectors", NS), ("procedure_runs", NS), ("summaries", NS)]
-    if beside:
-        # Ana's shared version is live as it was stored.
-        assert heads[(NS, "ana")] == before[(NS, "ana")]
+    if shared:
+        assert heads[(NS, "ana", "k")] == before[(NS, "ana", "k")]
         assert retired == [*user_row, ("vectors", SHADOW)]
     else:
-        assert all(r["tombstoned_at"] is not None for r in heads.values())
-        assert retired == [
-            *user_row,
-            ("vectors", SHADOW),
-            ("procedure_runs", NS),
-            ("summaries", SHADOW),
-        ]
+        kept_row = [("vectors", SHADOW), ("procedure_runs", NS), ("summaries", SHADOW)]
+        assert retired == [*user_row, *kept_row]
     assert pairs == [("a", "-")]
+
+
+@pytest.mark.asyncio
+async def test_a_delete_where_the_user_holds_none_leaves_the_shared_version_and_the_keys_state(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore
+) -> None:
+    """Fails when the delete of Ana's kept row, where the named user holds no row, takes
+    her shared version of the key with it, or retires the key's run ledger or judges the
+    summaries that cite it while that version lives: only the kept row's own vectors go,
+    and only the user's key is read, under the agent named and then any agent."""
+    pairs = _kept_reads(monkeypatch, store)
+    retired = _retired(monkeypatch)
+    rows = [_stored_kept(), _stored(NS, "ana")]
+    before = await _delete_as_ana(monkeypatch, store, rows)
+    heads = _heads(store)
+    _assert_tombstone(heads[(SHADOW, "ana", "k")], before[(SHADOW, "ana", "k")])
+    assert heads[(NS, "ana", "k")] == before[(NS, "ana", "k")]
+    assert retired == [("vectors", SHADOW)]
+    assert pairs == [("a", "-"), ("*", "-")]
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.asyncio
+async def test_a_delete_where_the_user_holds_none_judges_the_key_by_what_stays(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, hidden: bool
+) -> None:
+    """Fails when the outcome of deleting Ana's kept row, where the named user holds only
+    a version she is not served, depends on that version. Removed after the kept row, it
+    keeps the key live for the kept row's removal, which leaves the key's run ledger and
+    the summary Ana reads that cites the key; its own removal leaves that summary, as a
+    delete of a missing key does. Removed first, it leaves no version of the key live: the
+    ledger goes and the summary, none of whose sources lives, is tombstoned, as with no
+    hidden version. The summary is judged over the in-process table."""
+    _kept_reads(monkeypatch, store)
+    retired = _retired(monkeypatch, summaries=False)
+
+    async def summaries_of(org: str, namespace: str, key: str, **_: Any) -> dict[Any, Any]:
+        return {
+            identity_key(r): r
+            for r in store.final().values()
+            if {"consolidated", f"src:{key}"} <= set(r["tags"]) and r["tombstoned_at"] is None
+        }
+
+    monkeypatch.setattr(lifecycle, "consolidated_dependents_of", summaries_of)
+    summary = _stored(
+        NS,
+        "-",
+        memory_key="summary",
+        memory_type="semantic",
+        value="deploys fail until the logs are checked",
+        tags=["consolidated", "src:k"],
+    )
+    # Another writer's version of the user's key, under a label set Ana does not read.
+    hidden_rows = [
+        _stored(SHADOW, "-", memory_type="semantic", actor="human:bo", label_set_id=HIDDEN)
+    ]
+    rows = [_stored_kept(), *(hidden_rows if hidden else []), summary]
+    before = await _delete_as_ana(monkeypatch, store, rows)
+    heads = _heads(store)
+    gone = [(SHADOW, "ana", "k"), *([(SHADOW, "-", "k")] if hidden else [])]
+    for key in gone:
+        _assert_tombstone(heads[key], before[key])
+    assert [k for k, r in heads.items() if k[2] == "k" and r["tombstoned_at"] is None] == []
+    assert heads[(NS, "-", "summary")]["tombstoned_at"] is not None
+    # The hidden version's vectors first, then the kept row's, and the key's run ledger.
+    assert retired == [
+        *([("vectors", SHADOW)] if hidden else []),
+        ("vectors", SHADOW),
+        ("procedure_runs", NS),
+    ]
 
 
 # ---------------------------------------------------------------- the handlers
