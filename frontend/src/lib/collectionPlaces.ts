@@ -18,7 +18,7 @@ import {
   rowTitle,
 } from "./collections";
 import { isCollectionName, isPersonalCollection, type LandingTarget } from "./namespace";
-import type { SuitesScope } from "./suitesPlace";
+import type { CollectionScope } from "./suitesPlace";
 import { offersCollection } from "./tokenScope";
 import { invalidateShared, shared } from "./sharedReads";
 
@@ -199,7 +199,7 @@ export function useSharedCollectionsRead(org: string | null | undefined): Collec
 /** The place `scope` reads, by name: a shared collection's title (its `col-…` name until
  *  `collection.list` names it, beside it when two titles look the same), else the
  *  namespace. */
-export function useScopeTitle(scope: SuitesScope): string {
+export function useScopeTitle(scope: CollectionScope): string {
   const rows = useSharedCollections(scope.collection ? scope.org : null);
   if (scope.collection === null) return scope.namespace;
   const row = rows?.find((c) => c.namespace === scope.collection);

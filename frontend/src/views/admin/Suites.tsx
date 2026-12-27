@@ -70,7 +70,7 @@ import {
   type SuiteChanges,
   unreadDocuments,
 } from "../../lib/suiteChanges";
-import { SUITES_OF, type SuitesScope, suitesQuery, useSuitesReason, useSuitesScope } from "../../lib/suitesPlace";
+import { SUITES_OF, type CollectionScope, suitesQuery, useSuitesReason, useSuitesScope } from "../../lib/suitesPlace";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { usePageTab } from "../../lib/usePageTab";
 import { useRowNav } from "../../lib/useRowNav";
@@ -149,7 +149,7 @@ function revisionAsked(value: string | null): number | null {
 
 /** The namespace the page reads, beside its title. On a shared collection the badge would
  *  name the picked namespace, which the page does not read: none is drawn. */
-function PlaceBadge({ scope }: { scope: SuitesScope }) {
+function PlaceBadge({ scope }: { scope: CollectionScope }) {
   if (scope.collection !== null) return null;
   return (
     <span className="hidden sm:contents">
@@ -161,7 +161,7 @@ function PlaceBadge({ scope }: { scope: SuitesScope }) {
 /** What the page says under its header when it reads a shared collection: the collection
  *  by the title `collection.list` serves, and by its address until that read names it. On
  *  a namespace it draws nothing and asks nothing. */
-function CollectionNotice({ scope }: { scope: SuitesScope }) {
+function CollectionNotice({ scope }: { scope: CollectionScope }) {
   const name = useScopeTitle(scope);
   if (scope.collection === null) return null;
   return <Alert role="status" state="info" className="mb-3" text={suitesOf(name)} />;
@@ -229,7 +229,7 @@ interface TabState extends Unsaved {
  *  once the role is read (`suitesReason`, null on a collection, where the server decides),
  *  else Suites. A tab with a reason is not opened by a pick, and a pick that would drop a
  *  label form's unsaved edits (`unsaved`) asks first. */
-function useSuitesTab(scope: SuitesScope, suitesReason: string | null): TabState {
+function useSuitesTab(scope: CollectionScope, suitesReason: string | null): TabState {
   const whoami = useStore((s) => s.whoami);
   const { loading } = useNamespaceRoleRead(scope.namespace);
   const labellingShut = useSuitesReason("knowledge.suites.decision_label", scope);
@@ -255,7 +255,7 @@ function useSuitesTab(scope: SuitesScope, suitesReason: string | null): TabState
 }
 
 /** The page's two tabs around the Suites tab's content. */
-function SuitesTabs({ tab, scope, children }: { tab: TabState; scope: SuitesScope; children: ReactNode }) {
+function SuitesTabs({ tab, scope, children }: { tab: TabState; scope: CollectionScope; children: ReactNode }) {
   return (
     <Tabs value={tab.open} onValueChange={tab.pick}>
       <Tabs.TriggersList className="mb-5" aria-label={PAGE}>

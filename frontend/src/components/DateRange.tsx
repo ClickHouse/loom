@@ -39,6 +39,7 @@ export function dayAt(time: string): string {
  *  description. */
 export function DateRange({
   label,
+  legend = false,
   value,
   onChange,
   hint,
@@ -47,6 +48,8 @@ export function DateRange({
 }: {
   /** The pair's name: a page may hold more than one range. */
   label: string;
+  /** The name shows above the fields, as in a form whose other groups show theirs. */
+  legend?: boolean;
   value: DayRange;
   onChange: (next: DayRange) => void;
   /** What the range takes, such as what an empty field stands for. */
@@ -70,7 +73,8 @@ export function DateRange({
     </label>
   );
   return (
-    <fieldset aria-label={label} disabled={disabled} className="m-0 min-w-0 border-0 p-0">
+    <fieldset aria-label={legend ? undefined : label} disabled={disabled} className="m-0 min-w-0 border-0 p-0">
+      {legend && <legend className="mb-2 p-0 text-sm font-semibold">{label}</legend>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {field("from", "From")}
         {field("to", "To")}

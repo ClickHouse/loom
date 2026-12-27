@@ -23,15 +23,16 @@ export function suitesQuery(collection: string | null, rest: Record<string, stri
   return collection === null ? rest : { [SUITES_OF]: collection, ...rest };
 }
 
-/** The scope every call of the page sends, and the collection when it is one. */
-export interface SuitesScope {
+/** The scope every call of a page that reads a shared collection or the picked namespace
+ *  sends, and the collection when it is one. */
+export interface CollectionScope {
   org: string;
   namespace: string;
   collection: string | null;
 }
 
 /** The page's scope: the shared collection its address names, else the picked namespace. */
-export function useSuitesScope(): SuitesScope {
+export function useSuitesScope(): CollectionScope {
   return useScopeOf(SUITES_OF);
 }
 
@@ -47,11 +48,11 @@ export function sampleQuery(collection: string | null, rest: Record<string, stri
 
 /** Sample mode's scope: the shared collection the address names, else the picked
  *  namespace. */
-export function useSampleScope(): SuitesScope {
+export function useSampleScope(): CollectionScope {
   return useScopeOf(SAMPLE_OF);
 }
 
-function useScopeOf(key: string): SuitesScope {
+function useScopeOf(key: string): CollectionScope {
   const identity = useIdentity();
   const collection = suitesCollection(useUrlParam(key));
   return { org: identity.org, namespace: collection ?? identity.namespace, collection };
@@ -66,7 +67,7 @@ export function useSuitesReason(
     | "knowledge.suites.get"
     | "knowledge.suites.decision_sample"
     | "knowledge.suites.decision_label",
-  scope: SuitesScope,
+  scope: CollectionScope,
 ): string | null {
   const reason = useOpReason(op, scope.namespace);
   return scope.collection === null ? reason : null;

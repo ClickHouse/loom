@@ -21,7 +21,7 @@ import { fieldError, ListTime, SectionHeading, Unavailable } from "../../compone
 import { useScopeTitle } from "../../lib/collectionPlaces";
 import { LABELLING_ABSENT, originName } from "../../lib/decisionStrataWords";
 import { useStore } from "../../lib/state";
-import { sampleQuery, type SuitesScope } from "../../lib/suitesPlace";
+import { sampleQuery, type CollectionScope } from "../../lib/suitesPlace";
 import {
   CloseTask,
   DrawButton,
@@ -93,7 +93,7 @@ function WriterLabelling({
   unsaved,
   onUnsaved,
 }: {
-  scope: SuitesScope;
+  scope: CollectionScope;
   labels: DecisionLabels;
   onChanged: () => void;
 } & Unsaved) {
@@ -226,7 +226,7 @@ function WriterLabelling({
 
 /** The Decision labelling tab on `scope`. `unsaved` and `onUnsaved` carry the open label
  *  form's draft state to the page, which asks before a tab switch drops it. */
-export function DecisionLabelling({ scope, unsaved, onUnsaved }: { scope: SuitesScope } & Unsaved) {
+export function DecisionLabelling({ scope, unsaved, onUnsaved }: { scope: CollectionScope } & Unsaved) {
   const title = useScopeTitle(scope);
   const navigate = useStore((s) => s.navigate);
   const [strata, reload] = useStrata(scope, "labelling");

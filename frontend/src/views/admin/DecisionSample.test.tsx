@@ -6,7 +6,6 @@ import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { decisionLabel, decisionSample, type LabelItem } from "../../api/decisionStrata";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
-import { dayBound } from "../../components/DateRange";
 import { ToastViewport } from "../../components/Toast";
 import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 import { SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
@@ -260,6 +259,9 @@ describe("Sample mode on the picked namespace", () => {
         .getAllByRole("checkbox")
         .filter((c) => c.getAttribute("aria-checked") === "true"),
     ).toHaveLength(5);
+    // The window shows its name on screen, as Origins does.
+    for (const name of ["Origins", "Window"])
+      expect(within(dialog).getByRole("group", { name })).toContainElement(within(dialog).getByText(name));
     // Each hint describes its field.
     expect(within(dialog).getByLabelText("From")).toHaveAccessibleDescription(
       "Empty: the last 90 days. At most 366 days.",
@@ -346,24 +348,29 @@ describe("Sample mode on the picked namespace", () => {
   // Fails if a picked day is bounded in UTC rather than as the person's own day, as the
   // Documents page bounds it: west of UTC, the evening of To would not be drawn.
   it("a picked window is sent from the start of From's day to the end of To's", async () => {
-    seed("admin");
-    vi.mocked(decisionSample).mockImplementation(async (_s, action) =>
-      action === "draw" ? sample() : NO_SAMPLE_DRAWN,
-    );
-    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
-    const user = userEvent.setup();
-    show();
-    await user.click(await screen.findByRole("button", { name: "Draw a sample" }));
-    const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
-    fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: "2026-12-01" } });
-    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2026-12-10" } });
-    await user.click(within(dialog).getByRole("button", { name: "Draw" }));
-    await waitFor(() =>
-      expect(vi.mocked(decisionSample).mock.calls.find((c) => c[1] === "draw")?.[2]?.rule).toMatchObject({
-        since: dayBound("2026-12-01"),
-        until: dayBound("2026-12-10", true),
-      }),
-    );
+    vi.stubEnv("TZ", "America/New_York");
+    try {
+      seed("admin");
+      vi.mocked(decisionSample).mockImplementation(async (_s, action) =>
+        action === "draw" ? sample() : NO_SAMPLE_DRAWN,
+      );
+      vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+      const user = userEvent.setup();
+      show();
+      await user.click(await screen.findByRole("button", { name: "Draw a sample" }));
+      const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
+      fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: "2026-12-01" } });
+      fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2026-12-10" } });
+      await user.click(within(dialog).getByRole("button", { name: "Draw" }));
+      await waitFor(() =>
+        expect(vi.mocked(decisionSample).mock.calls.find((c) => c[1] === "draw")?.[2]?.rule).toMatchObject({
+          since: "2026-12-01T05:00:00.000Z",
+          until: "2026-12-11T04:59:59.999Z",
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("an admin follows each origin's progress, and Close task asks before it closes", async () => {

@@ -22,7 +22,7 @@ import { actorName } from "../../lib/grantSubject";
 import { useAbortableEffect } from "../../lib/hooks";
 import { oneOf } from "../../lib/oneOf";
 import { setViewParam, useIdentity, useStore } from "../../lib/state";
-import { SAMPLE_OF, type SuitesScope, useSampleScope, useSuitesReason } from "../../lib/suitesPlace";
+import { SAMPLE_OF, type CollectionScope, useSampleScope, useSuitesReason } from "../../lib/suitesPlace";
 import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import type { LabelItem } from "../../api/decisionStrata";
@@ -622,7 +622,15 @@ const QUEUE_ORIGINS: readonly string[] = ["meeting", "chat"];
  *  waits) opens in the memory drawer, which offers the same review actions. A review made
  *  in the row calls `onReviewed`, which reads the sample again and the tab's counts; the
  *  mode reads the sample again after a drawer's write. */
-function SampledDecision({ item, scope, onReviewed }: { item: LabelItem; scope: SuitesScope; onReviewed: () => void }) {
+function SampledDecision({
+  item,
+  scope,
+  onReviewed,
+}: {
+  item: LabelItem;
+  scope: CollectionScope;
+  onReviewed: () => void;
+}) {
   const inspect = useStore((s) => s.inspect);
   const [read, setRead] = useState<{ row: QueueRow; degraded: string[] } | null>(null);
   const [busy, setBusy] = useState(false);

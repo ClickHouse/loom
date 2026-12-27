@@ -42,7 +42,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { needsRole } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useStore } from "../../lib/state";
-import { type SuitesScope, suitesQuery, useSampleScope, useSuitesReason } from "../../lib/suitesPlace";
+import { type CollectionScope, suitesQuery, useSampleScope, useSuitesReason } from "../../lib/suitesPlace";
 
 export const NO_SAMPLE = "No sample is open.";
 /** What a writer reads while no sample is open: who opens one. */
@@ -90,7 +90,7 @@ interface Read {
  *  unavailable for the admin role. `reload`, and each change of `again`, reads both again,
  *  and the answers held stay on screen until the new ones land, or when the read fails, so
  *  an open label form keeps its draft. */
-export function useStrata(scope: SuitesScope, kind: ItemKind, again = 0): [Strata, () => void] {
+export function useStrata(scope: CollectionScope, kind: ItemKind, again = 0): [Strata, () => void] {
   const whoami = useStore((s) => s.whoami);
   const title = useScopeTitle(scope);
   const adminReason = useSuitesReason("knowledge.suites.decision_sample", scope);
@@ -156,7 +156,7 @@ export function CloseTask({
   shut,
   onClosed,
 }: {
-  scope: SuitesScope;
+  scope: CollectionScope;
   taskId: string;
   shut: string | null;
   onClosed: () => void;
@@ -267,7 +267,7 @@ export function DrawSampleDialog({
   scope,
   onClose,
 }: {
-  scope: SuitesScope;
+  scope: CollectionScope;
   /** The dialog closed: `drawn` when a task was drawn, or another one found open. */
   onClose: (drawn: boolean) => void;
 }) {
@@ -403,6 +403,7 @@ export function DrawSampleDialog({
           </div>
           <DateRange
             label="Window"
+            legend
             value={days}
             onChange={setDays}
             hint={`Empty: the last ${WINDOW_DAYS_DEFAULT} days. At most ${WINDOW_DAYS_MAX} days.`}
@@ -487,7 +488,7 @@ function WriterSample({
   render,
   onChanged,
 }: {
-  scope: SuitesScope;
+  scope: CollectionScope;
   labels: DecisionLabels;
   render: (item: LabelItem, onReviewed: () => void) => ReactNode;
   onChanged: () => void;
@@ -567,7 +568,7 @@ function WriterSample({
 export function DecisionSampleMode({
   render,
 }: {
-  render: (item: LabelItem, scope: SuitesScope, onReviewed: () => void) => ReactNode;
+  render: (item: LabelItem, scope: CollectionScope, onReviewed: () => void) => ReactNode;
 }) {
   const scope = useSampleScope();
   const title = useScopeTitle(scope);

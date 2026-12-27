@@ -43,7 +43,7 @@ import { ApiError } from "../../lib/errors";
 import { truncate } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import type { SuitesScope } from "../../lib/suitesPlace";
+import type { CollectionScope } from "../../lib/suitesPlace";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 
 export const SELECT_FIRST = "Select text first.";
@@ -158,7 +158,7 @@ interface ItemText {
  *  hidden passages included (a person's read); or, without turns, the text a read serves,
  *  without the passages agents don't read. Each turn and paragraph carries the hidden
  *  passages within it, which the form marks as the document's text does. */
-async function readText(scope: SuitesScope, item: LabelItem, signal: AbortSignal): Promise<ItemText> {
+async function readText(scope: CollectionScope, item: LabelItem, signal: AbortSignal): Promise<ItemText> {
   const at = { org: scope.org, namespace: item.namespace };
   const read = { includeHidden: true, includeTurns: true, signal };
   const stored = await getKnowledge(at, item.source_uri, read);
@@ -450,7 +450,7 @@ export function DecisionLabelForm({
   onClose,
   onDirty,
 }: {
-  scope: SuitesScope;
+  scope: CollectionScope;
   taskId: string;
   item: LabelItem;
   set: LabelItem[];
