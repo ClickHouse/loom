@@ -293,7 +293,7 @@ async def _get_by_key(
         )
         # A key may hold a head under the namespace and one under a shadow it reads: one
         # is picked as the wildcard read picks it, and as the Postgres authority does.
-        shadowed = label_scope.reads_shadows(label, [identity.namespace])
+        shadowed = label_scope.reads_shadows(label, [identity.namespace], table="loom.memory")
         order_clause = f"ORDER BY {WILDCARD_KEY_ORDER}" if shadowed else ""
     identity_clause += scope_and(scope, params)
     # The sort key goes in PREWHERE, applied per
@@ -311,10 +311,10 @@ async def _get_by_key(
         ch,
         f"""{_MEMORY_FINAL_PROJECTION}
         PREWHERE org = {{org:String}}
-          AND {label_scope.key_sql(label, params)}
+          AND {label_scope.key_sql(label, params, table="loom.memory")}
           AND memory_key = {{key:String}}
           {identity_clause}
-        WHERE {label_scope.namespaces_sql(label, params)}{tomb_clause}
+        WHERE {label_scope.namespaces_sql(label, params, table="loom.memory")}{tomb_clause}
         {order_clause}
         LIMIT 1
         """,
@@ -577,7 +577,9 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
     scope reads them while it leaves out rows of some namespace, and each head is then
     judged by its own namespace's scope (`_readable`). With `own_actor`, a write's writer,
     the names are every target's shadow too, and each head carries its label columns and
-    its writer, which the own-writer clause tests (`label_scope.admits`).
+    its writer, which the own-writer clause tests (`label_scope.admits`); a scope with
+    sets read on the reader's own rows (`LabelScope.own_only`) has each head carry its
+    writer too, which that term tests.
 
     Judged per key: a namespace restored into itself under another agent holds an id
     under two keys, one deleted leaves the other live, and a restore over a key replaces
@@ -595,7 +597,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
         # A capped shadow's head is judged by its entries too (`label_scope.admits`).
         entries = "argMax(input_namespaces, version) AS input_namespaces"
         columns = f", {label_scope.NEWEST_LABEL}, {entries}"
-    if own_actor:
+    if own_actor or label.own_only:
         columns += ", argMax(actor, version) AS actor"
     return f"""
         SELECT namespace,
@@ -2104,7 +2106,8 @@ async def get_many_by_keys(
         pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
         fetch_params: dict[str, Any] = {"org": identity.org, "pairs": pairs}
         return await ch.query_all(
-            label_scope.fill(fetch_sql, label, fetch_params), params=fetch_params
+            label_scope.fill(fetch_sql, label, fetch_params, table="loom.memory"),
+            params=fetch_params,
         )
 
     async def relocate(keys: list[str]) -> list[dict[str, Any]]:
@@ -2239,7 +2242,7 @@ def _keys_locate(
     one_per_key = (
         f"ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
         if not (agent_clause and user_clause and session_clause)
-        or label_scope.reads_shadows(label, [identity.namespace])
+        or label_scope.reads_shadows(label, [identity.namespace], table="loom.memory")
         else ""
     )
     session_clause += scope_and(scope, params)
@@ -2257,7 +2260,7 @@ def _keys_locate(
         SELECT {columns}
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {label_scope.namespaces_sql(label, params)}
+          AND {label_scope.namespaces_sql(label, params, table="loom.memory")}
           AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
           {agent_clause}
@@ -2682,11 +2685,11 @@ def _content_where(
         # pinned index to every key range a kept granule overlaps), so by the names alone:
         # a key whose newest version is pinned has one, and FINAL over these keys keeps the
         # same rows.
+        names = label_scope.key_sql(label, params, table="loom.memory")
         where.append(
             "(agent, user_id, session_id, memory_key) IN ("
             " SELECT agent, user_id, session_id, memory_key FROM loom.memory"
-            f" WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}"
-            " AND pinned = 1)"
+            f" WHERE org = {{org:String}} AND {names} AND pinned = 1)"
         )
     if conflicted_only:
         where.append("status = 'conflicted'")
@@ -2799,7 +2802,7 @@ async def list_by_namespace(
     label = await label_scope.scope(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "status != 'rejected'",
     ]
     if not include_tombstoned:
@@ -2953,7 +2956,7 @@ async def _locate_then_preview(
         SELECT memory_id, version, value_preview
         FROM loom.memory
         WHERE org = {{org:String}}
-          AND {label_scope.key_sql(label, fetch_params)}
+          AND {label_scope.key_sql(label, fetch_params, table="loom.memory")}
           AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
         LIMIT 1 BY memory_id, version
         """,
@@ -3102,7 +3105,7 @@ async def live_keys(
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
         # list_by_namespace's predicates: an exporter reads a key outside its listing as
         # a row its pages skipped.
         "status != 'rejected'",
@@ -3180,7 +3183,7 @@ async def count_by_namespace(
     label = await label_scope.scope(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "status != 'rejected'",
     ]
     if not include_tombstoned:

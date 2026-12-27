@@ -5674,6 +5674,8 @@ type CollectionEntry struct {
 	AttributionOptOut          Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping        Optional[string]           `json:"facet_person_grouping,omitempty"`
 	LabelPersonWrites          Optional[bool]             `json:"label_person_writes,omitempty"`
+	RecallPerItem              Optional[string]           `json:"recall_per_item,omitempty"`
+	BulkPerItem                Optional[string]           `json:"bulk_per_item,omitempty"`
 	LabelSettings              Optional[LabelSettingsOut] `json:"label_settings,omitempty"`
 }
 
@@ -5738,6 +5740,8 @@ type CollectionSettingsSetInput struct {
 	WorkingFor                 Optional[[]string] `json:"working_for,omitempty"`
 	DeclassifyRole             Optional[string]   `json:"declassify_role,omitempty"`
 	LabelPersonWrites          Optional[bool]     `json:"label_person_writes,omitempty"`
+	RecallPerItem              Optional[string]   `json:"recall_per_item,omitempty"`
+	BulkPerItem                Optional[string]   `json:"bulk_per_item,omitempty"`
 	DeclassifyReview           Optional[bool]     `json:"declassify_review,omitempty"`
 }
 
@@ -5755,6 +5759,8 @@ type CollectionSettingsSetOutput struct {
 	DecisionCategories     *[]string                    `json:"decision_categories,omitempty"`
 	AttributionPreview     Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
 	LabelPersonWrites      Optional[bool]               `json:"label_person_writes,omitempty"`
+	RecallPerItem          Optional[string]             `json:"recall_per_item,omitempty"`
+	BulkPerItem            Optional[string]             `json:"bulk_per_item,omitempty"`
 	LabelPreview           Optional[LabelPreview]       `json:"label_preview,omitempty"`
 	LabelSettings          Optional[LabelSettingsOut]   `json:"label_settings,omitempty"`
 }
@@ -8629,6 +8635,19 @@ type DecisionTotals struct {
 	Definition   string                      `json:"definition"`
 	Refs         *[]string                   `json:"refs,omitempty"`
 	AllDocuments Optional[DocumentDecisions] `json:"all_documents,omitempty"`
+}
+
+// DecisionVersionOut is a model used by Loom operations.
+type DecisionVersionOut struct {
+	VersionID      string           `json:"version_id"`
+	SaidAt         Optional[string] `json:"said_at,omitempty"`
+	Current        *bool            `json:"current,omitempty"`
+	Superseded     *bool            `json:"superseded,omitempty"`
+	Statement      *string          `json:"statement,omitempty"`
+	ChangedBy      *string          `json:"changed_by,omitempty"`
+	Lineage        *[]LineageOut    `json:"lineage,omitempty"`
+	MemoryVersions *[]string        `json:"memory_versions,omitempty"`
+	SourceGone     *bool            `json:"source_gone,omitempty"`
 }
 
 // DecisionView is a model used by Loom operations.
@@ -17023,6 +17042,18 @@ type LineageCandidate struct {
 	SeededFromMsgID    *string `json:"seeded_from_msg_id,omitempty"`
 }
 
+// LineageOut is a model used by Loom operations.
+type LineageOut struct {
+	Origin      string           `json:"origin"`
+	SourceTitle *string          `json:"source_title,omitempty"`
+	Speaker     *string          `json:"speaker,omitempty"`
+	SaidAt      Optional[string] `json:"said_at,omitempty"`
+	Link        *string          `json:"link,omitempty"`
+	OffsetMs    Optional[int64]  `json:"offset_ms,omitempty"`
+	Address     *string          `json:"address,omitempty"`
+	Stance      *string          `json:"stance,omitempty"`
+}
+
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter struct {
 	Org       string `json:"org"`
@@ -19713,35 +19744,33 @@ type MemoryHealthTypeRow struct {
 
 // MemoryHistoryInput is the request to memory.history.
 type MemoryHistoryInput struct {
-	Audience        Optional[string] `json:"audience,omitempty"`
-	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
-	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
-	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
-	ReplySet        Optional[string] `json:"reply_set,omitempty"`
-	Org             string           `json:"org"`
-	Namespace       string           `json:"namespace"`
-	Agent           string           `json:"agent,omitempty"`
-	UserID          *string          `json:"user_id,omitempty"`
-	SessionID       *string          `json:"session_id,omitempty"`
-	RunID           *string          `json:"run_id,omitempty"`
-	MemoryKey       string           `json:"memory_key"`
-	Limit           *int64           `json:"limit,omitempty"`
-	Since           Optional[string] `json:"since,omitempty"`
-	Until           Optional[string] `json:"until,omitempty"`
-	Cursor          Optional[string] `json:"cursor,omitempty"`
-	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience       Optional[string] `json:"audience,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          string           `json:"agent,omitempty"`
+	UserID         *string          `json:"user_id,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	RunID          *string          `json:"run_id,omitempty"`
+	MemoryKey      string           `json:"memory_key"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Until          Optional[string] `json:"until,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryHistoryOutput is the response from memory.history.
 type MemoryHistoryOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Audience    Optional[string]   `json:"audience,omitempty"`
-	Rows        []MemoryHistoryRow `json:"rows"`
-	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
-	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
+	IgnoredArgs      *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                 `json:"mirrored,omitempty"`
+	Degraded         *[]string             `json:"degraded,omitempty"`
+	Audience         Optional[string]      `json:"audience,omitempty"`
+	Rows             []MemoryHistoryRow    `json:"rows"`
+	NextCursor       Optional[string]      `json:"next_cursor,omitempty"`
+	Coverage         Optional[Coverage]    `json:"coverage,omitempty"`
+	DecisionVersions *[]DecisionVersionOut `json:"decision_versions,omitempty"`
 }
 
 // MemoryHistoryRow is a model used by Loom operations.
@@ -22803,6 +22832,8 @@ type NamespaceGetOutput struct {
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping                 Optional[string]                       `json:"facet_person_grouping,omitempty"`
 	LabelPersonWrites                   Optional[bool]                         `json:"label_person_writes,omitempty"`
+	RecallPerItem                       Optional[string]                       `json:"recall_per_item,omitempty"`
+	BulkPerItem                         Optional[string]                       `json:"bulk_per_item,omitempty"`
 	LabelSettings                       Optional[LabelSettingsOut]             `json:"label_settings,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`

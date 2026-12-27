@@ -617,10 +617,37 @@ export const UI_CONSUMER = "loom-ui";
 // (`/v1/admin/...`, `/v1/me/...`) have their own bodies, and some refuse an unknown field.
 const OP_PATH = /^\/v1\/[^/]+$/;
 
+/** The bulk and recall reads, and the keyed and question reads an earlier client made on
+ *  its own: with no `include_per_item` they serve a person less than their access admits,
+ *  so the dashboard asks for all of it. No collection limit binds a dashboard session.
+ *  `namespace.snapshot` is left out: a download keeps no per-item content.
+ *  `tests/unit/test_per_item_scope.py` holds this equal to the server's census. */
+export const PER_ITEM_READS: ReadonlySet<string> = new Set([
+  "context.pack",
+  "conversation.get",
+  "conversation.threads",
+  "knowledge.get",
+  "knowledge.list",
+  "knowledge.search",
+  "memory.bulk_get",
+  "memory.export_evidence",
+  "memory.for_file",
+  "memory.get",
+  "memory.keys",
+  "memory.list",
+  "memory.proposals",
+  "memory.search",
+  "memory.user_corrections.list",
+  "session.brief_get",
+  "session.brief_list",
+]);
+
 function asDashboardCall(path: string, body: unknown): unknown {
   if (!OP_PATH.test(path) || body === null || typeof body !== "object" || Array.isArray(body)) return body;
-  // A body's own `consumer` is kept: some ops take it as an input (a cost summary's filter).
-  return { consumer: UI_CONSUMER, ...(body as Record<string, unknown>) };
+  // A body's own `consumer` and `include_per_item` are kept: some ops take `consumer` as an
+  // input (a cost summary's filter).
+  const perItem = PER_ITEM_READS.has(path.slice("/v1/".length)) ? { include_per_item: true } : {};
+  return { consumer: UI_CONSUMER, ...perItem, ...(body as Record<string, unknown>) };
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's

@@ -261,6 +261,7 @@ DECLARED = {
     "memory.search": ("items", ("results",), ("top_k", "bodies")),
     "knowledge.list": ("items", ("rows",), ("limit",)),
     "ops.capabilities": ("items", ("ops",), ()),
+    "memory.history": ("items", ("decision_versions", "rows"), ("limit",)),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
     "knowledge.source.live": ("ranges", ("document.text",), ()),

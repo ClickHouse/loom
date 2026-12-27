@@ -1,10 +1,11 @@
 """Slack private channels over HTTP against a server that requires sign-in. A person with
 a direct admin grant restricts the home namespace with `namespace.register`'s
-`classification: "restricted"`, after which a viewer whose token claims `*` reads nothing
-there. A member-access copy sits in the namespace's mirror under the list of the
-channel's members: the member finds the thread, and a viewer who is not a member and a
-bot do not. A namespace-access copy is the namespace's own document, which every reader
-of the namespace finds, a bot included. A caller of another org never reads the copy.
+`classification: "restricted"`, after which a viewer's token that claims `*` and is no
+sign-in reads nothing there. A member-access copy sits in the namespace's mirror under the
+list of the channel's members: the member finds the thread, and a viewer who is not a
+member and a bot do not. A namespace-access copy is the namespace's own document, which
+every reader of the namespace finds, a bot included. A caller of another org never reads
+the copy.
 
 The copies are installed as a private source's sync leaves them
 (`tests/integration/_mirrored_copy.py`). Skips on a server without sign-in and runs in
@@ -62,14 +63,18 @@ class _Home:
             ],
         )
 
-    def person(self, name: str, role: str = "viewer", *, claim: str = NS) -> str:
+    def person(
+        self, name: str, role: str = "viewer", *, claim: str = NS, sign_in: bool = True
+    ) -> str:
+        """`name`'s token claiming `claim`: one of a sign-in session, or with `sign_in`
+        false one minted outside any session."""
         return self.mint(
             org=self.org,
             namespaces=[claim],
             roles=[role],
             subject=name,
             is_service_account=False,
-            session_id=uuid.uuid4().hex,
+            session_id=uuid.uuid4().hex if sign_in else None,
             ttl_seconds=1800,
         )
 
@@ -117,13 +122,15 @@ def home(control_plane_url: str, mint_test_token: Any, ch_client: Any) -> _Home:
 
 
 def test_a_restricted_home_admits_only_a_token_that_names_it(home: _Home) -> None:
-    """Fails when a viewer whose token claims `*` still reads the namespace once every
-    process enforces the restriction, or when one whose token names it stops reading."""
+    """Fails when a viewer's token that claims `*` and is no sign-in still reads the
+    namespace once every process enforces the restriction, or when one whose token names it
+    stops reading. A sign-in that claims `*` reads at its person's grant
+    (`test_sign_in_reaches_restricted.py`)."""
     text = f"tidal survey {uuid.uuid4().hex[:8]}"
     _in_process.run(
         lambda: _mirrored_copy.document(home.org, NS, _thread("1700000000.000100"), text, title="t")
     )
-    wild = home.person(WILD, claim="*")
+    wild = home.person(WILD, claim="*", sign_in=False)
     # Polling for the first refusal can stop at the storing process while another still
     # admits calls.
     classification_adopted(home.restricted_at)

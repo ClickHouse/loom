@@ -307,6 +307,11 @@ registrant removes the source or the
 agent whose grant on its own namespace was revoked or lowered to viewer is the exception:
 the transport refuses its commit, and the source keeps the sync state it had.
 
+A claim passes over a source whose writer check could not be verified because a read it
+needed failed. A claim that names no source notes `identity: claim_writer_unverified` in
+`degraded`, since the sources are the ones Loom finds assigned to it; a claim that names
+its source (`name` and `namespace`) counts as the server's failure instead.
+
 The trust of a host connection: anything that holds the host identity's token can upload
 a copy under a source assigned to that identity. Four things bound it. A claim answers
 only the sources an administrator assigned to the caller: an agent's in its own

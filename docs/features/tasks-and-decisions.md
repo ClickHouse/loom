@@ -820,6 +820,51 @@ An agent's `context.pack` decision line names where a mined decision's outcome w
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
 
+### A decision's history
+
+`memory.history` of a decision key lists the key's memory versions in `rows`, newest first, as it does for any key. Its
+first page (no `cursor`) with no `since` or `until` also answers `decision_versions`: every version of the decision,
+oldest said first, ingest time breaking a tie. A version said before the current one but mined after it (a meeting
+mined after the chat that changed its decision) takes its place by said time and holds no memory version, since it was
+never the decision's text.
+
+| Field             | What it holds                                                                                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version_id`      | The version's record id                                                                                                                                                             |
+| `said_at`         | When it was said; null for a record that stores no said time                                                                                                                        |
+| `current`         | The version the decision serves now                                                                                                                                                 |
+| `superseded`      | A later version replaced it                                                                                                                                                         |
+| `statement`       | The version as its memory row states it, a recorded outcome and a proposed stage included; empty where its text is not returned (an expiry anonymized it, or it matches a deletion) |
+| `changed_by`      | Who wrote it: the writer of its first memory version; empty for a version mined after a later one, whose record names no writer                                                     |
+| `lineage`         | The documents that said it, by said time                                                                                                                                            |
+| `memory_versions` | The `rows` versions that hold its text, each as the row's `version_text`, so a caller joins the two lists                                                                           |
+| `source_gone`     | A person stood behind the version and its only source was removed                                                                                                                   |
+
+Each `lineage` entry names the document's `origin`, `source_title`, `speaker`, `said_at`, `link` (the chat message, the
+recording or the transcript), `offset_ms` (how far into the recording the quoted turn starts) and `address`, and its
+`stance`: `states` (it stated the decision's first version), `changes` (it changed the decision into this version) or
+`restates` (it said this version again). A source folded past the lineage limit is left out and counted in the
+decision's `lineage_folded`. The title, address and link are served only to a caller who reads the document's
+namespace; the speaker, said time and offset are the decision's own copy, served to anyone who reads the decision. A
+version a person erasure scrubbed names no speaker.
+
+The versions come under the checks the page's rows passed: they are served only when the page lists the decision's
+newest row, so a key whose history lists no version (gone, past its retention window, reached by an unfinished erasure)
+or whose writer the caller's history does not read answers none. A decision deleted and recorded again lists only the
+versions written since, whatever its earlier life left. A later page answers none, and so does a page of a period
+(`since` or `until`): the versions are ordered by said time, which a period of record time does not bound. A server a
+release behind answers without `decision_versions`. A decision with a `high` version is audited as its rows are: each
+served statement is a `memory.sensitive_read`, on the page's rows or not. `limit` bounds the `rows`, not the versions.
+Past a reply budget the oldest `rows` are cut first, then the newest versions, and a first version too long alone is
+clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
+cut kept none.
+
+When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
+history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the
+namespaces the caller reads cannot be read, no source serves a title, address or link, and the history names
+`decision_history: source_reach_unread`. When the versions themselves cannot be read, the page serves its `rows` with
+no `decision_versions` and names `decision_history: versions_unread`.
+
 ### Check flags
 
 Speech recognition mishears names and numbers more often than other words. When the extractor mines a decision from a

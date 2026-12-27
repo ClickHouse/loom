@@ -218,8 +218,9 @@ class WaitingOnHold(BaseModel):
 
 
 class HeldDerived(BaseModel):
-    # A document built from the person's items that the erasure erases whole once the
-    # legal hold that keeps it is released.
+    # A document built from the person's items that the erasure erases once the legal hold
+    # that keeps it is released: whole while its head is the revision judged, else only
+    # the revisions up to that one.
     namespace: str
     source_uri: str
 

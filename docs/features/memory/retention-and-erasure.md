@@ -549,6 +549,12 @@ that names a namespace an org-wide read hides from it, a restricted namespace wi
 grant and claim or a repository its reach does not cover, answers 404
 `NAMESPACE_NOT_FOUND` and starts nothing, as `namespace.adopt` answers an unknown name
 ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
+When no named namespace is hidden for sure but the check of one could not be verified
+because a read it needed failed, a repository's check included, the erasure answers 403
+`AUTH_INSUFFICIENT` with `retryable: true`, starts nothing and counts as the server's
+failure. A repository registry or a repository's cached grant map that could not be read
+answers 503 `BACKEND_UNAVAILABLE` instead, once no name is refused for sure or left
+unverified.
 
 Over MCP `erasure.request` serves the `session` scope only. A call there with `scope_type`
 `user_id`, `namespace`, `namespace_list` or `speaker` answers `OP_NOT_ON_MCP` after the op's

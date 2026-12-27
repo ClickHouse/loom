@@ -25,12 +25,13 @@ from server.core import pg
 from server.memory.app import decision_purge
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain.decision_verdicts import Kept
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import record_rewrites
 from server.memory.store.decision_purge import HeldRecord
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.ch_fake import RecordingCH
 
-KEY = ("eng", sd.EXTRACTOR_AGENT, "-", "-", "decision.launch")
+KEY = ("eng", EXTRACTOR_AGENT, "-", "-", "decision.launch")
 KEYS = ("pk-ana",)
 R1 = "00000000-0000-0000-0000-0000000000a1"
 R2 = "00000000-0000-0000-0000-0000000000a2"
