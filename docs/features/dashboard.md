@@ -3649,9 +3649,10 @@ projection failures, for an org admin), **Decision mining spend** (for an org ad
 **Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
 decisions from each source cost today and over the last 7 days, in UTC, and its
 **Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
-try's included, whatever model calls it made), with an **All sources** row first and
-"Removed source" for a source the registry no longer names
-([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
+try's included, whatever model calls it made), with an **All sources** row first, a
+namespace's uploads as `Uploaded files in <namespace>`
+([mining uploads](knowledge.md#mining-uploads)) and "Removed source" for a source the
+registry no longer names ([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
 **Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are

@@ -21,6 +21,7 @@ import pytest
 from server.core import leases
 from server.core.ch import sequential_reads_active
 from server.core.errors import ModelCallRefused
+from server.core.hashing import sha256_document_text
 from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining
 from server.knowledge.domain import source_controls as controls_domain
@@ -293,15 +294,19 @@ class _World:
             **kw,
         }
 
-    def upload(self, uri: str, *, tags: tuple[str, ...] = (), **kw: Any) -> None:
-        """A person's upload of a meeting transcript at `uri`: no `source:` tag and no
-        source revision; a new write of it takes the next revision."""
+    def upload(
+        self, uri: str, *, tags: tuple[str, ...] = (), text: str = "standup", **kw: Any
+    ) -> None:
+        """A person's upload of a meeting transcript at `uri` with `text`: no `source:` tag
+        and no source revision; a new write of it, its text the same or not, takes the next
+        revision."""
         self.clock = max(self.clock + 1, time.time_ns())
         before = self.docs.get((NS, uri))
         self.docs[(NS, uri)] = {
             "source_uri": uri,
             "version": self.clock,
             "revision": (before["revision"] + 1) if before else 1,
+            "content_sha256": sha256_document_text(f"{uri}\n{text}"),
             "tags": list(tags),
             "actor": "human:ana@acme.com",
             "author_kind": kw.pop("author_kind", ""),
@@ -1741,12 +1746,12 @@ def test_a_namespace_s_uploads_mine_as_one_source_of_their_own(world: _World) ->
     assert (uri, actor) == ("standup.vtt", SYNC_WORKER_ACTOR)
     assert (attribution.org, attribution.namespace) == (ORG, NS)
     row = world.table.of("standup.vtt", UPLOADS)
-    # Ripe at once: a meeting is no thread. Mined at the upload's stored revision.
+    # Ripe at once: a meeting is no thread. Mined at the upload's stored text.
     assert (row.namespace, row.origin, row.state, row.mined_revision) == (
         NS,
         "meeting",
         "mined",
-        "1",
+        world.docs[(NS, "standup.vtt")]["content_sha256"],
     )
     assert [k[1] for k in world.table.rows] == [UPLOADS]
     assert {(ns, sid) for _o, ns, sid, *_rest in world.spend} == {(NS, UPLOADS)}
@@ -1758,7 +1763,8 @@ def test_a_namespace_s_uploads_mine_as_one_source_of_their_own(world: _World) ->
 
 def test_an_upload_written_again_with_new_text_is_mined_again(world: _World) -> None:
     """Fails when an upload, which records no source revision, is never mined again after a
-    new text, or is mined again by a rewrite that keeps its revision."""
+    new text, or is mined again by a rewrite of its tags alone or by its same text stored at
+    a new revision (a rechunk, a reindex or the file sent again)."""
     world.sources = []
     world.uploads = {ORG: [NS]}
     _known(world)
@@ -1768,11 +1774,15 @@ def test_an_upload_written_again_with_new_text_is_mined_again(world: _World) -> 
     world.clock = max(world.clock + 1, time.time_ns())
     world.docs[(NS, "standup.vtt")] = {**d, "version": world.clock, "tags": ["reviewed"]}
     world.run()
-    assert world.uris_mined() == ["standup.vtt"]
     world.upload("standup.vtt")
     world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    world.upload("standup.vtt", text="standup, corrected")
+    world.run()
     assert world.uris_mined() == ["standup.vtt", "standup.vtt"]
-    assert world.table.of("standup.vtt", UPLOADS).mined_revision == "2"
+    assert world.table.of("standup.vtt", UPLOADS).mined_revision == sha256_document_text(
+        "standup.vtt\nstandup, corrected"
+    )
 
 
 def test_uploads_mine_beside_a_source_of_the_same_namespace(world: _World) -> None:
@@ -1787,7 +1797,7 @@ def test_uploads_mine_beside_a_source_of_the_same_namespace(world: _World) -> No
     assert world.table.of("u1").state == "mined"
     assert world.table.of("standup.vtt", UPLOADS).state == "mined"
     world.busy.add(dm.lease_name(ORG, UPLOADS))
-    world.upload("standup.vtt")
+    world.upload("standup.vtt", text="standup, corrected")
     world.write("u1", revision="r2")
     world.run()
     assert world.uris_mined()[2:] == ["u1"]

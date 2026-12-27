@@ -1,7 +1,7 @@
-"""The knowledge, code, tracker, password-link, namespace.get and cost-cap reads of the
-namespace registry: under the Postgres authority each reads the registry's Postgres head and
-sends no ClickHouse statement on its mirror; under ClickHouse-only each sends main's
-ClickHouse statement and opens no Postgres connection. The SQL itself runs in
+"""The knowledge, code, tracker, password-link, namespace.get, cost-cap and upload-mining
+reads of the namespace registry: under the Postgres authority each reads the registry's
+Postgres head and sends no ClickHouse statement on its mirror; under ClickHouse-only each
+sends main's ClickHouse statement and opens no Postgres connection. The SQL itself runs in
 tests/integration/test_registry_plane_reads_pg.py, and the cost caps' two arms on
 clickhouse-local in test_the_cost_caps_read_the_same_in_both_modes."""
 
@@ -20,6 +20,7 @@ from server.code.domain.index import repos as configured
 from server.core import ch, pg, pg_registry
 from server.core.event_source import ALL_EVENTS
 from server.identity.app import namespace, password_link
+from server.identity.store import namespaces
 from server.knowledge.store import conversations, legal_holds, sources
 from server.observability import budget
 from server.settings import settings
@@ -57,6 +58,7 @@ def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
         "password_link.sso_accounts": lambda: password_link.sso_accounts("a@example.com", ORG),
         "namespace._registry_row": lambda: namespace._registry_row(ORG, "ns"),
         "budget._read": lambda: budget._read([(ORG, "ns")], users="capped"),
+        "namespaces.mining_uploads": namespaces.mining_uploads,
     }
 
 
@@ -198,6 +200,10 @@ _MAIN = {
         )
         GROUP BY org, namespace, scope, operation, user_id
     """,
+    "namespaces.mining_uploads": (
+        "SELECT org, namespace FROM loom.namespaces FINAL "
+        "WHERE mine_uploads AND active ORDER BY org, namespace"
+    ),
 }
 
 

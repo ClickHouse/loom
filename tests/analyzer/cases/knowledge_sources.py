@@ -17,6 +17,7 @@ from server.core import pg
 from server.core.label_scope import LabelScope
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
+from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import ReadPlan
@@ -290,6 +291,11 @@ async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
     await decision_mining.ripe_batch(ORG, [_SOURCE], _DATED, 20, ch=ch)
     await decision_mining.counts(ORG, [_SOURCE], ch=ch)
     await decision_mining.held_counts([(ORG, _SOURCE)], ch=ch)
+    # A namespace's uploads as a source: the namespaces that mine them, a page of their
+    # backfill, and the namespaces of the uploads ids a spend summary names.
+    await namespaces_repo.mining_uploads(ch=ch)
+    await sources.upload_addresses(ORG, NS, _PUBLIC_URI, 1000, ch=ch)
+    await decision_mining.namespaces_of(ORG, [_SOURCE], ch=ch)
 
 
 async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:

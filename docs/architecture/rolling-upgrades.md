@@ -24285,11 +24285,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      again from their first address and reads the heads of what it pages again: until
      N-1 stops serving, a namespace with more uploads than one pass backfills
      (`BACKFILL_PAGES` pages of `BACKFILL_PAGE` addresses) may mine none of them. No
-     mining row is wrong, and the uploads are mined once N-1 is gone. A **rollback** keeps
-     the column and the uploads' mining rows: N-1 mines no upload and the rows wait, and
-     an N-1 `namespace.register` during the rollback resets the switch; turn it on again
-     after rolling forward, which backfills the uploads and mines only the revisions not
-     mined before. `tests/unit/test_upload_mining_switch.py` checks the switch's writes
+     mining row is wrong, and the uploads are mined once N-1 is gone. N-1's
+     `cost.summary` names no source for the uploads' id (`source_name` ''), so while both
+     serve, Health's **Decision mining spend** shows the uploads as "Removed source"
+     whenever N-1 answers, until N-1 is gone. A **rollback** keeps the column and the
+     uploads' mining rows: N-1 mines no upload and the rows wait, and an N-1
+     `namespace.register` during the rollback resets the switch; turn it on again after
+     rolling forward, which backfills the uploads and mines only the texts not mined
+     before. `tests/unit/test_upload_mining_switch.py` checks the switch's writes
      and `tests/unit/test_decision_mining_pass.py` the worker, both on N's side; the
      mixed-version gate does not check this rule.
 

@@ -82,7 +82,6 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_sql,
 )
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
-from server.knowledge.domain.mining import SOURCE_ACTORS
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
@@ -114,6 +113,7 @@ from server.knowledge.domain.sources import (
     READS_AS,
     RECHECK_AFTER_S,
     REMOVAL_MARK,
+    SOURCE_ACTORS,
     SOURCE_TAG_PREFIX,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,

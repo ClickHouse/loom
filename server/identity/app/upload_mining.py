@@ -26,7 +26,7 @@ def patch_of(request: BaseModel) -> dict[str, Any]:
     """The registry column `request` sets: its switch when sent; null keeps the stored one,
     so it is no change."""
     sent = getattr(request, FIELD, None)
-    return {} if sent is None else {FIELD: bool(sent)}
+    return {} if sent is None else {FIELD: sent}
 
 
 async def admit(patch: Mapping[str, Any], ch: Any) -> None:

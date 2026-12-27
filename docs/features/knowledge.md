@@ -5078,8 +5078,9 @@ namespace matches each upload to it, turning the switch on backfills the namespa
 uploads, and they are mined under their own lease with the deployment's quiet period
 (`knowledge_mining_quiet_period_seconds`) and daily budget
 (`knowledge_source_mining_daily_budget_usd`). An upload that records no source revision
-is mined at its stored revision, so a new text of it is mined again and a change of its
-tags alone is not. A machine-authored upload, such as an agent's, is never mined. The
+is mined at the hash of its title and text, which the model reads: a new text or title of
+it is mined again, and a change of its tags, a rechunk, a reindex or the same file
+ingested again is not. A machine-authored upload, such as an agent's, is never mined. The
 decisions are written to the namespace as a source's are, and a meeting transcript's
 cite the turn of each quote and its offset into the recording, as a synced meeting's do.
 The uploads' calls book in `cost.summary` grouped by `source` to an id the server derives

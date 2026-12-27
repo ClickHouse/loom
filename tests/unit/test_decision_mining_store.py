@@ -12,8 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from server.knowledge.domain.mining import SOURCE_ACTORS
-from server.knowledge.domain.sources import LIVE_CARDS_ACTOR, REPO_DOCUMENTS_ACTOR
+from server.knowledge.domain.sources import LIVE_CARDS_ACTOR, REPO_DOCUMENTS_ACTOR, SOURCE_ACTORS
 from server.knowledge.store import decision_mining as store
 from server.knowledge.store import discussion_turns, documents
 from server.knowledge.store.decision_mining import MiningRow
@@ -188,9 +187,9 @@ def _doc(ns: str, uri: str, version: int, *, author: str = "", gone: bool = Fals
     meta = json.dumps({"source_revision": f"r{version}", "text_sha256": "ab"})
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, metadata,"
-        f" version, revision, actor, author_kind, superseded_at) VALUES ('{ORG}', '{ns}',"
-        f" '{uri}', 'x', ['source:drive'], '{meta}', {version}, {version}, 'worker:a',"
-        f" '{author}', {'now()' if gone else 'NULL'})"
+        f" version, revision, actor, author_kind, content_sha256, superseded_at) VALUES"
+        f" ('{ORG}', '{ns}', '{uri}', 'x', ['source:drive'], '{meta}', {version}, {version},"
+        f" 'worker:a', '{author}', 'h{version}', {'now()' if gone else 'NULL'})"
     )
 
 
@@ -230,6 +229,7 @@ def test_the_scan_and_the_heads_read_what_mining_needs() -> None:
     one = by_uri["u1"]
     assert (one["author_kind"], one["source_revision"], one["text_sha256"]) == ("bot", "r1", "ab")
     assert (one["revision"], one["tags"], one["actor"]) == (1, ["source:drive"], "worker:a")
+    assert one["content_sha256"] == "h1"
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

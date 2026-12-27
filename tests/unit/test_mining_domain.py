@@ -177,12 +177,17 @@ def test_a_document_is_mined_at_its_revision_and_text() -> None:
     assert mining.mined_revision({"tags": ["source:decks"], "revision": 3}) == ""
 
 
-def test_an_upload_is_mined_at_its_stored_revision_unless_it_records_its_own() -> None:
+def test_an_upload_is_mined_at_its_stored_text_unless_it_records_its_own_revision() -> None:
     """Fails when an upload, which records no source revision, reads one revision for
-    every text it is written with."""
-    assert mining.mined_revision({"tags": ["meeting"], "revision": 3}) == "3"
-    assert mining.mined_revision({"tags": [], "revision": 3, "source_revision": "v9"}) == "v9"
-    assert mining.mined_revision({"actor": domain.REPO_DOCUMENTS_ACTOR, "revision": 3}) == ""
+    every text it is written with, or a new revision for the same text; a row stored
+    without the hash of its text is mined at its revision."""
+    head = {"tags": ["meeting"], "revision": 3, "content_sha256": "ab"}
+    assert mining.mined_revision(head) == "ab"
+    assert mining.mined_revision({**head, "revision": 4}) == "ab"
+    assert mining.mined_revision({**head, "content_sha256": "cd"}) == "cd"
+    assert mining.mined_revision({**head, "content_sha256": ""}) == "3"
+    assert mining.mined_revision({**head, "source_revision": "v9"}) == "v9"
+    assert mining.mined_revision({**head, "actor": domain.REPO_DOCUMENTS_ACTOR}) == ""
 
 
 PERSON = "human:ana@acme.com"

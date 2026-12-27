@@ -20,7 +20,7 @@ mines the sources its last scan left ready.
 Uploads. A namespace whose `mine_uploads` is on mines its uploads, the documents no
 source wrote, as one more source of the org (`mining.uploads_source`): the scan matches
 a document of that namespace with no `source:` tag to it, unless a writer of its own
-documents wrote it (`mining.SOURCE_ACTORS`), its backfill pages the namespace's live
+documents wrote it (`sources.SOURCE_ACTORS`), its backfill pages the namespace's live
 uploads, and it mines with the deployment's quiet period and daily budget under its own
 lease, its spend and ledger rows booked to its id. Turning the switch off stops it before
 its next document, as a source's does.

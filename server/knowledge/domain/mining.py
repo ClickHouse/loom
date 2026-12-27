@@ -44,7 +44,7 @@ from server.knowledge.domain.source_controls import MiningOptions, mining_switch
 from server.knowledge.domain.sources import (
     CHAT_KIND,
     NAMESPACE_ACCESS,
-    SOURCE_METADATA_OWNERS,
+    SOURCE_ACTORS,
     KnowledgeSource,
     is_assigned,
     served,
@@ -72,9 +72,6 @@ UPLOADS_KIND: Final = "uploads"
 UPLOADS_NAME: Final = "(uploads)"
 # The UUID namespace of each namespace's uploads id (`uploads_source_id`).
 _UPLOADS_IDS: Final = uuid.UUID("20804667-b385-4559-a31c-235a3a2a5825")
-# The writers whose documents are a source's, a repository's Markdown files or a live
-# source's schema cards, never uploads, though only a source's carry a `source:` tag.
-SOURCE_ACTORS: Final = tuple(SOURCE_METADATA_OWNERS)
 # The origins whose documents are threads that wait the quiet period.
 THREAD_ORIGINS: Final = frozenset({"chat", "email", "issue"})
 # The `ingested_format` of a document the store wrote from another one: a meeting's
@@ -228,12 +225,13 @@ def mined_revision(head: Mapping[str, Any]) -> str:
     """The revision a document is mined at: its source revision, with the hash of its text
     when its metadata records one (`text_sha256`: a page store's page and a folder's
     native document), since such a copy can be written again at the same revision with
-    other text. An upload that records neither is mined at its stored revision, which
-    each write of new text numbers anew."""
+    other text. An upload that records neither is mined at the hash of its title and text
+    (`content_sha256`), since a rechunk, a reindex or the same text sent again stores it at
+    a new revision; a row stored without that hash, at its revision."""
     text = str(head.get("text_sha256") or "")
     revision = str(head.get("source_revision") or "")
     if not (text or revision) and is_upload(head.get("tags") or (), str(head.get("actor") or "")):
-        return str(int(head.get("revision") or 0))
+        return str(head.get("content_sha256") or int(head.get("revision") or 0))
     return f"{revision}@{text}" if text else revision
 
 
