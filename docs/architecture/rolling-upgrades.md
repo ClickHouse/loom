@@ -21329,9 +21329,10 @@ in ClickHouse as before.
      `DELETE FROM loom.instance_transfers WHERE kind = 'absorb'`, and under the Postgres
      authority, where a transfer is a job (rule 304),
      `DELETE FROM loom.jobs WHERE kind = 'instance_transfer' AND payload->>'kind' = 'absorb'`.
-     `tests/unit/test_instance_absorb_op.py` checks the op's refusal and
-     `tests/unit/test_absorb_tables.py` the command's; the mixed-version gate does not
-     check this rule.
+     `tests/unit/test_instance_absorb_op.py` checks the op's refusal,
+     `tests/unit/test_absorb_tables.py` the command's and
+     `frontend/src/views/admin/Deployment.test.tsx` the page's line; the mixed-version
+     gate does not check this rule.
 
 875. **Mail sources and the personal-mailbox guard** (`437_person_address_history.sql`: the
      table `loom.person_address_history`, the column `mail` of
