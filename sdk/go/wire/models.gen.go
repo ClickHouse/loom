@@ -20181,7 +20181,6 @@ type MemoryKeysOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Keys        []MemoryKeyRef     `json:"keys"`
 	Truncated   *bool              `json:"truncated,omitempty"`
-	Applied     *[]Applied         `json:"applied,omitempty"`
 }
 
 // MemoryLineageInput is the request to memory.lineage.

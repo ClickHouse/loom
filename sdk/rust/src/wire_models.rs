@@ -113935,8 +113935,6 @@ pub struct MemoryKeysOutput {
     pub keys: Vec<MemoryKeyRef>,
     #[serde(default = "default_memory_keys_output_truncated")]
     pub truncated: bool,
-    #[serde(default = "default_memory_keys_output_applied")]
-    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189333,9 +189331,6 @@ fn default_instructions_sync_output_unwritable_namespaces() -> Vec<String> {
 }
 fn default_memory_keys_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_memory_keys_output_applied() -> Vec<Applied> {
-    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_lineage_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

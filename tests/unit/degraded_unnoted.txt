@@ -825,7 +825,6 @@ server/memory/app/projection_errors.py::record_input_projection_failure::1      
 server/memory/app/promote.py::handle_memory_promote::1                                 write
 server/memory/app/proposals.py::_surface_conflicts::1                                  write
 server/memory/app/proposals.py::policy_for::1                                          settings
-server/memory/app/query.py::_count_per_item_left_out::1                                answer  # the documents of the rows memory.keys left out, unread: its include_per_item entry names no count (note_uncounted), and its keys are whole
 server/memory/app/query.py::_record_read_exposure::1                                   telemetry
 server/memory/app/read_batch.py::Table.send::1                                         telemetry
 server/memory/app/read_receipts.py::_never_fails.safe::1                               telemetry

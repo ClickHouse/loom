@@ -36,6 +36,13 @@ PARAGRAPHS = {
             "They send `include_per_item: false` on every bulk read they make",
         ),
     ),
+    "security: earlier releases": (
+        "architecture/security.md",
+        (
+            "A publication command of an earlier release sends no `include_per_item`",
+            "can carry the per-item rows its own principal wrote after an admitted read",
+        ),
+    ),
     "document sources: attribution": ("architecture/document-sources.md", (ATTRIBUTION, AUDIT)),
     "knowledge: attribution": ("features/knowledge.md", (ATTRIBUTION, AUDIT)),
     "frameworks: split credentials": (
@@ -49,6 +56,13 @@ PARAGRAPHS = {
     "export: rows left out": (
         "operations/okf-sync.md",
         ("every read `loom export` makes sends `include_per_item: false`",),
+    ),
+    "export: earlier releases": (
+        "operations/okf-sync.md",
+        (
+            "The `loom export` of an earlier release sends no `include_per_item`",
+            "the rows the export's own token or login wrote after a read the items' lists admitted",
+        ),
     ),
     "export: restricted count": (
         "operations/okf-sync.md",

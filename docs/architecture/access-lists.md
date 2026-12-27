@@ -325,8 +325,9 @@ of theirs. A list of a namespace whose label scope under that scope reads no set
 carries items counts nothing and answers no entry, and a count that fails names no
 number while the list still answers. Under `false`, `memory.list`, `memory.bulk_get`,
 `memory.keys` and `memory.export_evidence` serve no row that carries items, the caller's
-own included. A person's export (`erasure.export` of a `user_id` scope) reads such rows
-only when its `rows` are `admitted`.
+own included. A person's export (`erasure.export`) reads no shadow for a `user_id` scope,
+and for a `speaker` scope serves the per-item rows of `derived_rows`, `decisions` and
+`added_rows` only when its `rows` are `admitted`.
 
 A request that serves the caller's own rows of the items its check admits, the keyed read
 of an earlier release's client, leaves out the other writers' rows of those sets, and
@@ -341,8 +342,7 @@ item there, so no bound or failure of the check marks its count incomplete. A ca
 `"own"`, or a bulk read that does not send the field, checks the sets that hold its
 caller's rows and reads them on those rows alone, and its label scope counts none of the
 other writers' rows of them. A profile render, a snapshot and `memory.list` check the
-items of the rows they read apart, and `memory.keys` the items of the namespace's
-sets (above and below).
+items of the rows they read apart (above and below).
 Under `admitted` items, a set the loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX` in
 its shadow, past the request's `LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow whose
 sets one read could not load whole), a failed check and a failed read of a set's items
@@ -354,13 +354,6 @@ of the call that counts, such as a search's document count, which then holds the
 its memory legs left out. The first two answer the entry with `left_out: null` when the
 scope's load left rows out unchecked, even where it counted none. A read that counts
 nothing, such as `knowledge.get`, answers no entry for what its label scope leaves out.
-Under `none` items `memory.keys` counts apart (`_count_per_item_left_out` in
-`server/memory/app/query.py`): it loads the namespace's scope under
-`per_item_scope.checking_rows`, which records no read of an item, and counts each document
-of the label sets whose every item's list admits the caller, so `loom export` can say how
-many items the rows it left out drew on. The entry reads the same whether or not a row
-matched, 0 for a caller no list admits, and names no count when the check or the read of
-the sets' items fails.
 
 A content op that serves a mirrored copy makes a per-item read of it, whatever the call
 sent and whichever client made it: the request's record takes the copy as an item read,

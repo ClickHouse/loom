@@ -315,15 +315,19 @@ complete, so the next `loom import --prune` withdraws the copy of a key whose cu
 version came to carry an item since an earlier run, as it withdraws the copy of a deleted
 row.
 
-The summary line counts what that left out without naming an item: how many items the
-rows left out drew on, of those whose access list admits the export's caller, as
-`memory.keys` counts them. A caller no list admits sees no count, and so does an export
-with `--limit` or `--include-tombstoned`, which does not read `memory.keys`. No file of the
-bundle holds the count.
+The summary line counts what that left out without naming an item: the rows left out that
+the caller's own per-item check admits, as `memory.list` counts them over its whole
+listing. A caller no list admits sees no count. No file of the bundle holds the count.
 
 ```text
-wrote 40 concepts, 12 raw chunks, 3 session digests, 9 typed edges read to bundle/NS (0 new files, 2 changed, 38 unchanged, 0 removed), rows that drew on 2 item(s) only some readers may open left out as restricted
+wrote 40 concepts, 12 raw chunks, 3 session digests, 9 typed edges read to bundle/NS (0 new files, 2 changed, 38 unchanged, 0 removed), 3 rows that drew on items only some readers may open left out as restricted
 ```
+
+The `loom export` of an earlier release sends no `include_per_item`, and a bulk read that
+sends none serves the per-item rows its caller wrote: such a bundle holds the rows the
+export's own token or login wrote after a read the items' lists admitted, and no other
+writer's. A principal that writes nothing into the namespace, such as the scheduled copy's
+`viewer` token, has no such row to carry.
 
 ## Network
 

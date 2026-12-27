@@ -34,14 +34,14 @@ alternatives not taken; [labels](labels.md) holds the mechanism.
   for a read by key, address or question, no item and the caller's own rows for a bulk
   read, neither for a recall read, and neither for a rendered block whatever it asks
   ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
-  `memory.list`, `memory.keys`, `memory.bulk_get` and `memory.export_evidence` let in a
-  row carrying items only when the call serves items and every item's list admits the
-  caller, whatever its rows, so a call that does not ask, or sends `"own"`, serves no such
-  row, its writer's included; `memory.keys` then counts the items those rows drew on that
-  the caller may open. The profile render and a namespace snapshot check items under a
-  scope of their own and serve such rows as the call's rows say. `erasure.export` of a
-  `user_id` scope reads no shadow, and of a `speaker` scope serves such rows only when its
-  rows are `admitted`.
+  A call at `false` serves no row carrying items, its writer's included. A call at
+  `"own"`, and a bulk read that does not send the field, checks the sets that hold the
+  caller's rows and serves the caller's own rows of those its check admits, and no other
+  writer's; `memory.list` counts the rows it leaves out that the caller's check admits.
+  The profile render and a namespace snapshot check items under a scope of their own and
+  serve such rows as the call's rows say. `erasure.export` of a `user_id` scope reads no
+  shadow, and of a `speaker` scope serves the per-item rows of `derived_rows`,
+  `decisions` and `added_rows` only when its rows are `admitted`.
 - **Surfaces with no reader to check.** A surface whose output reaches readers Loom cannot
   check one by one serves no row carrying items: the SQL views and memory webhooks by the
   row's shadow namespace, the pull request block and the instructions plan by their
@@ -62,8 +62,10 @@ alternatives not taken; [labels](labels.md) holds the mechanism.
 The guarantee holds for what Loom can attribute. Content carried where it cannot, such as
 what a person retypes, a write through another credential or a write from another run or
 session after the window, is outside it by design, and the read audit records who read
-which item. A holder of the store credentials reads beneath every check. The [security
-page](security.md#what-per-item-protection-covers) states each case.
+which item. A holder of the store credentials reads beneath every check, and an earlier
+release's `loom export`, which sends no `include_per_item`, carries the per-item rows its
+own principal wrote. The [security page](security.md#what-per-item-protection-covers)
+states each case.
 
 ## Rejected alternatives
 

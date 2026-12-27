@@ -8,15 +8,16 @@ Under any flag the bundle holds none of the labelled notes, x's row kept because
 `P` and x's labelled revision of a key, though x's own login wrote the last two, and is
 still marked complete: no concept, no raw chunk of the two long rows x wrote and no typed
 link to or from any of them, while the readable rows travel with their chunks and their
-link. Its summary line counts `P`, the one item those rows drew on, as restricted, and its
-output names no item. A reader the list leaves out exports the same bundle and is told of
-no restricted item, and an export whose reads send no `include_per_item`, as an earlier
-release's do, writes the same bundle. `loom import --prune` of the bundle into another
-namespace writes none of those rows and withdraws the copy of a key an earlier export
-carried before its current version was labelled. Once x discloses bot w's labelled
-`pricing` from the dashboard, the next export carries it with its links and none of the
-other rows. That each read of the export sends `include_per_item: false` is checked as
-sent by `tests/unit/test_publication_commands.py`.
+link. Its summary line counts the four rows as restricted, and its output names no item. A
+reader the list leaves out exports the same bundle and is told of no restricted row. An
+export whose reads send no `include_per_item`, as an earlier release's do, reads as a bulk
+read that sends no field: it carries the two rows x's own login wrote, as x's `memory.list`
+without the field lists them, and none of bot w's. `loom import --prune` of the bundle
+into another namespace writes none of those rows and withdraws the copy of a key an
+earlier export carried before its current version was labelled. Once x discloses bot w's
+labelled `pricing` from the dashboard, the next export carries it with its links and none
+of the other rows. That each read of the export sends `include_per_item: false` is checked
+as sent by `tests/unit/test_publication_commands.py`.
 
 The CLI runs in a thread on its own event loop, and each request it sends is answered by
 the server on the test's loop (`_cli_in_process.send_here`).
@@ -58,8 +59,12 @@ from tests.integration.per_item_writes import labelled_reads  # noqa: F401 — f
 pytestmark = pytest.mark.asyncio
 
 COPY = "eng-copy"
-# What x's summary line ends with: every row left out drew on `P` alone.
-RESTRICTED = ", rows that drew on 1 item(s) only some readers may open left out as restricted"
+
+
+def _restricted(rows: int) -> str:
+    """What x's summary line ends with when the export left out `rows` rows that drew on
+    `P`."""
+    return f", {rows} rows that drew on items only some readers may open left out as restricted"
 
 
 def _long(text: str) -> str:
@@ -215,24 +220,33 @@ async def test_the_export_carries_no_row_that_drew_on_an_item_until_it_is_disclo
         assert not any(key in text for key in drawn for text in evidence), flags
         assert not any(t in text for t in left for text in files.values()), flags
         assert _links(files) == {"office": {"parking"}, "parking": set()}, flags
-        assert printed.splitlines()[0].endswith(RESTRICTED), flags
+        assert printed.splitlines()[0].endswith(_restricted(len(drawn))), flags
         assert w.item_p.source_uri not in printed and w.item_p.mirror not in printed
-    # The reads the export makes serve none of them, though x's own login wrote two, and
-    # neither does a bulk read that sends no field.
+    # The reads the export makes serve none of them, though x's own login wrote two; a bulk
+    # read that sends no field serves those two.
     assert not drawn & await _live_keys(world, "xw", ENG, include_per_item=False)
-    assert not drawn & await _live_keys(world, "xw", ENG)
+    assert drawn & await _live_keys(world, "xw", ENG) == {"budget", "launch"}
 
-    # r reads `eng` and `P`'s list leaves r out, and x's export through an earlier
-    # release's reads sends no field: the same bundle.
-    for who, answer in (("r", None), ("xw", _earlier(served_by(w.http)))):
-        files, printed = await _export(
-            world, monkeypatch, who, tmp_path / f"as-{who}", answer=answer
-        )
-        assert ("restricted" in printed) is (who == "xw"), who
-        assert _keys(files) == set(PLAIN), who
-        assert okf_lint.generation_pointer(files)["complete"] is True, who
-        assert not any(t in text for t in left for text in files.values()), who
-        assert _links(files) == {"office": {"parking"}, "parking": set()}, who
+    # r reads `eng` and `P`'s list leaves r out: the same bundle, and no count.
+    files, printed = await _export(world, monkeypatch, "r", tmp_path / "as-r")
+    assert "restricted" not in printed
+    assert _keys(files) == set(PLAIN)
+    assert okf_lint.generation_pointer(files)["complete"] is True
+    assert not any(t in text for t in left for text in files.values())
+    assert _links(files) == {"office": {"parking"}, "parking": set()}
+
+    # x's export through an earlier release's reads, which send no field, carries the two
+    # rows x's own login wrote and none of bot w's.
+    earlier = _earlier(served_by(w.http))
+    files, printed = await _export(world, monkeypatch, "xw", tmp_path / "earlier", answer=earlier)
+    assert "restricted" in printed
+    assert _keys(files) == {"budget", "launch", *PLAIN}
+    assert okf_lint.generation_pointer(files)["complete"] is True
+    text = "".join(files.values())
+    assert REVISED in text and KEPT in text
+    assert not any(t in text for t in ROWS.values())
+    links = _links(files)
+    assert not set(LABELLED) & {*links, *(k for keys in links.values() for k in keys)}
 
     # The import of x's bundle writes none of them and withdraws the copy of `budget`.
     rc, printed = await _loom(
@@ -248,7 +262,7 @@ async def test_the_export_carries_no_row_that_drew_on_an_item_until_it_is_disclo
     body = {"namespace": ENG, "agent": AGENT, "memory_key": "pricing"}
     await disclosing.disclose(str((await w.ok("xw", "memory.get", body))["memory_id"]))
     files, printed = await _export(world, monkeypatch, "xw", tmp_path / "disclosed")
-    assert printed.splitlines()[0].endswith(RESTRICTED)
+    assert printed.splitlines()[0].endswith(_restricted(len(drawn) - 1))
     assert _keys(files) == {"pricing", *PLAIN}
     assert okf_lint.generation_pointer(files)["complete"] is True
     text = "".join(files.values())

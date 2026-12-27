@@ -4349,6 +4349,15 @@ holds no per-item row whatever the call sends
 read `decision.pr_block`, and the plugins' `loom-instructions` reads
 `memory.instructions_plan`. A unit test pins each command and the reads it posts.
 
+A publication command of an earlier release sends no `include_per_item`, and a bulk read
+that sends none serves the per-item rows its caller wrote, those of every set its check
+admits ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
+So an earlier release's `loom export` can carry the per-item rows its own principal wrote
+after an admitted read, labelled or kept for its person, and no other writer's. The
+rendered reads of the other commands serve none whatever the release. A principal that
+writes nothing into the namespace, such as a `viewer` token, has no such row to carry
+([rows that drew on per-item items](../operations/okf-sync.md#rows-that-drew-on-per-item-items)).
+
 ## Prompt safety
 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:

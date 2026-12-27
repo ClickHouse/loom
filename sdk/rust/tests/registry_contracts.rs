@@ -741,11 +741,6 @@ fn memory_keys() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.keys:truncated"
     );
-    assert_eq!(
-        encoded["applied"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "memory.keys:applied"
-    );
 }
 #[test]
 fn memory_list() {

@@ -92,14 +92,12 @@ class _FakeClient:
 @pytest.mark.asyncio
 async def test_export_keeps_superseded_rows_and_pages_edges() -> None:
     client = _FakeClient()
-    rows, unreadable, why, *_ = await cli_okf._fetch_namespace(
-        client, "o", "ns", include_tombstoned=False
-    )  # type: ignore[arg-type]
-    assert unreadable == [] and why == ""
+    got = await cli_okf._fetch_namespace(client, "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert got.unreadable == [] and got.why == ""
     list_call = next(b for op, b in client.calls if op == "memory.list")
     assert list_call["include_superseded"] is True
-    assert sorted(r["memory_key"] for r in rows) == ["new", "old"]
-    old = next(r for r in rows if r["memory_key"] == "old")
+    assert sorted(r["memory_key"] for r in got.rows) == ["new", "old"]
+    old = next(r for r in got.rows if r["memory_key"] == "old")
     assert old["superseded_by"] == "m-new" and old["source_class"] == "extracted"
 
     edges, links_why = await cli_okf._fetch_edges(client, "o", "ns")  # type: ignore[arg-type]
@@ -112,7 +110,7 @@ async def test_export_keeps_superseded_rows_and_pages_edges() -> None:
     from server.memory.domain import okf_bundle as okf
 
     files, orphans, skipped = cli_okf._plan_export(
-        rows,
+        got.rows,
         edges,
         [],
         [],
@@ -165,18 +163,18 @@ class _ShiftingClient:
 @pytest.mark.asyncio
 async def test_a_listing_that_skipped_a_row_is_read_again() -> None:
     client = _ShiftingClient(shifts=1)
-    rows, _, why, *_ = await cli_okf._fetch_namespace(client, "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
-    assert why == "" and client.listings == 2
-    assert [r["memory_key"] for r in rows] == ["a", "b", "c"]
+    got = await cli_okf._fetch_namespace(client, "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert got.why == "" and client.listings == 2
+    assert [r["memory_key"] for r in got.rows] == ["a", "b", "c"]
 
 
 @pytest.mark.asyncio
 async def test_a_namespace_that_keeps_shifting_is_not_called_complete() -> None:
     # The bundle then carries no completeness marker: it is written, and not pruned.
     client = _ShiftingClient(shifts=99)
-    rows, _, why, *_ = await cli_okf._fetch_namespace(client, "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
-    assert why == cli_okf._SHIFTED and client.listings == cli_okf._LIST_ATTEMPTS
-    assert [r["memory_key"] for r in rows] == ["a", "c"]
+    got = await cli_okf._fetch_namespace(client, "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert got.why == cli_okf._SHIFTED and client.listings == cli_okf._LIST_ATTEMPTS
+    assert [r["memory_key"] for r in got.rows] == ["a", "c"]
 
 
 class _LateCommitClient:
@@ -203,9 +201,9 @@ class _LateCommitClient:
 @pytest.mark.asyncio
 async def test_a_row_that_commits_late_below_the_newest_version_is_caught() -> None:
     client = _LateCommitClient()
-    rows, _, why, *_ = await cli_okf._fetch_namespace(client, "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
-    assert why == "" and client.listings == 2
-    assert sorted(r["memory_key"] for r in rows) == ["a", "b", "c", "n"]
+    got = await cli_okf._fetch_namespace(client, "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert got.why == "" and client.listings == 2
+    assert sorted(r["memory_key"] for r in got.rows) == ["a", "b", "c", "n"]
 
 
 @pytest.mark.asyncio
@@ -219,11 +217,9 @@ async def test_a_source_without_memory_keys_is_listed_once_and_not_called_comple
                 raise RuntimeError("memory.keys → HTTP 404 Not Found")
             return await super().post(op, body)
 
-    rows, _, why, *_ = await cli_okf._fetch_namespace(
-        _Older(0), "o", "ns", include_tombstoned=False
-    )  # type: ignore[arg-type]
-    assert "did not answer memory.keys" in why and calls.count("memory.keys") == 1
-    assert [r["memory_key"] for r in rows] == ["a", "b", "c"]
+    got = await cli_okf._fetch_namespace(_Older(0), "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert "did not answer memory.keys" in got.why and calls.count("memory.keys") == 1
+    assert [r["memory_key"] for r in got.rows] == ["a", "b", "c"]
 
 
 @pytest.mark.asyncio
@@ -234,10 +230,8 @@ async def test_a_namespace_larger_than_one_keys_answer_is_not_called_complete() 
                 return {**_keys(["a", "b", "c"]), "truncated": True}
             return await super().post(op, body)
 
-    _rows, _, why, *_ = await cli_okf._fetch_namespace(
-        _Large(0), "o", "ns", include_tombstoned=False
-    )  # type: ignore[arg-type]
-    assert "more live rows than one memory.keys answer" in why
+    got = await cli_okf._fetch_namespace(_Large(0), "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert "more live rows than one memory.keys answer" in got.why
 
 
 class _DeletedBeforeTheFullRead:
@@ -262,41 +256,42 @@ class _DeletedBeforeTheFullRead:
 @pytest.mark.asyncio
 async def test_a_row_deleted_before_its_full_read_is_left_out_and_the_bundle_not_complete() -> None:
     # Its list preview is a cut value, and its absence says nothing about the rows around it.
-    rows, unreadable, why, *_ = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
+    got = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
         _DeletedBeforeTheFullRead(), "o", "ns", include_tombstoned=False
     )
-    assert [r["memory_key"] for r in rows] == ["kept"] and unreadable == ["gone"]
-    assert why == "a listed row was deleted before its full read"
+    assert [r["memory_key"] for r in got.rows] == ["kept"] and got.unreadable == ["gone"]
+    assert got.why == "a listed row was deleted before its full read"
 
 
 @pytest.mark.asyncio
 async def test_include_tombstoned_keeps_a_deleted_row_but_not_one_deleted_mid_export() -> None:
-    rows, unreadable, _, *_ = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
+    got = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
         _DeletedBeforeTheFullRead(), "o", "ns", include_tombstoned=True
     )
-    assert sorted(r["memory_key"] for r in rows) == ["kept", "old"] and unreadable == ["gone"]
+    assert sorted(r["memory_key"] for r in got.rows) == ["kept", "old"]
+    assert got.unreadable == ["gone"]
 
 
 @pytest.mark.asyncio
 async def test_a_limit_the_namespace_never_reached_is_listed_again_like_a_whole_export() -> None:
     # --limit 100 on a three-row namespace read every row: a shifted listing is retried.
     client = _ShiftingClient(shifts=1)
-    rows, _, why, capped, _ = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
+    got = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
         client, "o", "ns", include_tombstoned=False, limit=100
     )
-    assert why == "" and not capped and client.listings == 2
-    assert [r["memory_key"] for r in rows] == ["a", "b", "c"]
+    assert got.why == "" and not got.capped and client.listings == 2
+    assert [r["memory_key"] for r in got.rows] == ["a", "b", "c"]
 
 
 @pytest.mark.asyncio
 async def test_a_repeated_row_never_counts_toward_the_limit() -> None:
     # Three rows under --limit 4, paged two at a time: the late row "n" makes the second
     # page serve "b" again, and the repeat must not make the listing look cut.
-    rows, _, why, capped, _ = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
+    got = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
         _LateCommitClient(), "o", "ns", include_tombstoned=False, limit=4
     )
-    assert not capped and why == ""
-    assert sorted(r["memory_key"] for r in rows) == ["a", "b", "c", "n"]
+    assert not got.capped and got.why == ""
+    assert sorted(r["memory_key"] for r in got.rows) == ["a", "b", "c", "n"]
 
 
 @pytest.mark.asyncio
@@ -310,10 +305,8 @@ async def test_an_empty_namespace_is_read_whole() -> None:
                 return _keys([])
             return {"entries": [], "truncated": False}
 
-    rows, unreadable, why, capped, _ = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
-        _Empty(), "o", "ns", include_tombstoned=False
-    )
-    assert (rows, unreadable, why, capped) == ([], [], "", False)
+    got = await cli_okf._fetch_namespace(_Empty(), "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert got == cli_okf._Fetched([], [], "", False, None)
     assert calls == ["memory.list", "memory.keys"]
 
 
@@ -372,15 +365,15 @@ class _MixedClient:
 
 @pytest.mark.asyncio
 async def test_export_keeps_high_and_unreadable_rows_home() -> None:
-    rows, unreadable, _, *_ = await cli_okf._fetch_namespace(
+    got = await cli_okf._fetch_namespace(
         _MixedClient(),  # type: ignore[arg-type]
         "o",
         "ns",
         include_tombstoned=True,
     )
-    assert unreadable == ["gone-long"]
+    assert got.unreadable == ["gone-long"]
     files, _orphans, skipped = cli_okf._plan_export(
-        rows,
+        got.rows,
         [],
         [],
         [],
@@ -460,42 +453,42 @@ async def test_export_never_reads_the_value_of_a_row_the_list_calls_high() -> No
                 asked.extend(body["memory_keys"])
             return await super().post(op, body)
 
-    rows, *_ = await cli_okf._fetch_namespace(
+    got = await cli_okf._fetch_namespace(
         _Client(),  # type: ignore[arg-type]
         "o",
         "ns",
         include_tombstoned=True,
     )
     assert "secret" not in asked and "split" not in asked and "plain" in asked
-    assert {r["memory_key"] for r in rows} >= {"secret", "split"}  # listed, kept home
+    assert {r["memory_key"] for r in got.rows} >= {"secret", "split"}  # listed, kept home
 
 
 @pytest.mark.asyncio
 async def test_include_high_cannot_export_a_tombstoned_high_row() -> None:
     # bulk_get does not answer a tombstoned row and the list sends no high value, so even
     # --include-high has nothing to write for it: it is named, not exported empty.
-    _rows, unreadable, _, *_ = await cli_okf._fetch_namespace(
+    got = await cli_okf._fetch_namespace(
         _MixedClient(),  # type: ignore[arg-type]
         "o",
         "ns",
         include_tombstoned=True,
         include_high=True,
     )
-    assert "gone-high" in unreadable
+    assert "gone-high" in got.unreadable
 
 
 @pytest.mark.asyncio
 async def test_a_tombstoned_high_row_is_counted_as_high_not_named_without_include_high() -> None:
-    rows, unreadable, _, *_ = await cli_okf._fetch_namespace(
+    got = await cli_okf._fetch_namespace(
         _MixedClient(),  # type: ignore[arg-type]
         "o",
         "ns",
         include_tombstoned=True,
     )
-    assert "gone-high" not in unreadable
+    assert "gone-high" not in got.unreadable
     from server.memory.domain import okf_bundle
 
-    held = [r["memory_key"] for r in rows if not okf_bundle.is_exportable(r)]
+    held = [r["memory_key"] for r in got.rows if not okf_bundle.is_exportable(r)]
     assert "gone-high" in held
 
 
@@ -525,10 +518,8 @@ class _AliasClient:
 
 @pytest.mark.asyncio
 async def test_export_never_writes_a_parents_value_under_a_chunk_shaped_key() -> None:
-    rows, unreadable, _, *_ = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
-        _AliasClient(), "o", "ns", include_tombstoned=False
-    )
-    assert rows == [] and unreadable == ["chunk:memory.set:x:0"]
+    got = await cli_okf._fetch_namespace(_AliasClient(), "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert got.rows == [] and got.unreadable == ["chunk:memory.set:x:0"]
 
 
 def test_a_chunk_shaped_rows_own_answer_is_told_apart_from_its_parents() -> None:
@@ -586,21 +577,19 @@ class _HeldHighClient:
 
 @pytest.mark.asyncio
 async def test_a_high_row_kept_home_leaves_the_export_complete() -> None:
-    rows, unreadable, why, *_ = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
-        _HeldHighClient(), "o", "ns", include_tombstoned=False
-    )
-    assert why == "" and unreadable == []
-    assert {r["memory_key"] for r in rows} == {"plain", "secret"}  # listed, kept home
+    got = await cli_okf._fetch_namespace(_HeldHighClient(), "o", "ns", include_tombstoned=False)  # type: ignore[arg-type]
+    assert got.why == "" and got.unreadable == []
+    assert {r["memory_key"] for r in got.rows} == {"plain", "secret"}  # listed, kept home
 
 
 @pytest.mark.asyncio
 async def test_a_high_row_past_its_retention_leaves_an_include_high_export_complete() -> None:
     # bulk_get will never serve it again: it has left the source, which the bundle says.
-    rows, unreadable, why, *_ = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
+    got = await cli_okf._fetch_namespace(  # type: ignore[arg-type]
         _HeldHighClient(), "o", "ns", include_tombstoned=False, include_high=True
     )
-    assert why == "" and unreadable == []
-    assert [r["memory_key"] for r in rows] == ["plain"]
+    assert got.why == "" and got.unreadable == []
+    assert [r["memory_key"] for r in got.rows] == ["plain"]
 
 
 def _export_command(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
