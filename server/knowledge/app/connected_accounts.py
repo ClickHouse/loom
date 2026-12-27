@@ -176,7 +176,7 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
     identity = await resolve_reader(org, subject)
     if identity is None or identity.subject != subject:
         raise OwnerUnavailable()
-    spellings = await aliases.verified_spellings(org, subject)
+    spellings = await aliases.account_spellings(org, subject, fresh=True)
     # The owner's accounts under any spelling; its grants under those that hold an
     # account's. An owner with no spelling but `public` holds no grant, and no token
     # carries its name: it is not in standing, whatever namespaces it owns.
@@ -790,11 +790,11 @@ async def owner_writes(org: str, namespace: str, subject: str) -> bool:
     """Whether `subject`, a source's owner, holds a writer grant in the namespace, read
     uncached as an account's (`authz.account_grant_role`). The alias cache is invalidated
     for every spelling an uncached verified tie read finds, so the grant contract reads
-    this person's current spellings rather than a departed alias."""
-    spellings = await aliases.verified_spellings(org, subject)
-    aliases.invalidate(org, spellings)
+    this person's current spellings rather than a departed alias, under whichever of them
+    the gate is asked about."""
+    aliases.invalidate(org, await aliases.verified_spellings(org, subject))
     with own_write_reads():
-        role = await authz.account_grant_role(org, namespace, subject, direct=True, tied=spellings)
+        role = await authz.account_grant_role(org, namespace, subject, direct=True)
     return role is not None and role >= Role.WRITER
 
 

@@ -22,9 +22,9 @@ async def direct_roles(org: str, namespace: str, subjects: Iterable[str]) -> dic
     subjects are asked about. A subject that holds less than writer under its own
     spelling is looked up in the same rows under the account's other spellings, so a
     grant under either counts. Each is an account, so the spellings that hold its grants
-    are those but `public` (`aliases.account_grant_spellings`), for the account stored
+    are its own but `public` (`aliases.account_grant_spellings`), for the account stored
     under that handle too. A failed alias read leaves the subject's own spelling
-    (`aliases.subject_aliases`): toward a refusal, never toward access."""
+    (`aliases.account_spellings`): toward a refusal, never toward access."""
     wanted = list(dict.fromkeys(s.lower() for s in subjects if s))
     if not wanted:
         return {}
@@ -43,7 +43,7 @@ async def direct_roles(org: str, namespace: str, subjects: Iterable[str]) -> dic
     for subject in wanted:
         role = best([subject])
         if role is None or role < Role.WRITER:
-            role = best(await aliases.subject_aliases(org, subject))
+            role = best(await aliases.account_spellings(org, subject))
         held[subject] = role
     return held
 

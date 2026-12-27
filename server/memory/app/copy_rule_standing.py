@@ -80,7 +80,7 @@ async def _decided(
         is_service_account=False,
         issued_at=issued_at,
     )
-    spellings = await aliases.verified_spellings(org, owner)
+    spellings = await aliases.account_spellings(org, owner, fresh=True)
     if await revocation.subjects_revoked(spellings, issued_at=issued_at, org=org):
         return "owner_revoked"
     try:

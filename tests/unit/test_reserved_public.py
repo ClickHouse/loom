@@ -6,6 +6,7 @@ principal's, never the grant of an older account whose handle is `public`."""
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from server.auth import (
     aliases,
     authz,
     delegation,
+    fail_closed,
     field_access,
     personal_namespace,
     reach,
@@ -73,6 +75,10 @@ from tests.unit.join_fake import JoinCH, directory_row, wire_join
 # verified contact is this address.
 _ADDRESS = "x@example.com"
 _ACCOUNT = {"owner_email": "public", "contact_email": _ADDRESS, "alias": 0}
+# A second verified contact of that account, and another account, which keeps `public` as
+# its contact.
+_SECOND = "y@example.com"
+_OTHER = {"owner_email": "lee", "contact_email": "public", "alias": 0}
 
 
 class _Past(Exception):
@@ -280,13 +286,23 @@ async def test_an_account_it_owns_already_keeps_its_settings(register: dict[str,
 
 
 @pytest.fixture
-def directory(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The directory holds one active account whose handle is `public` and whose verified
-    contact is `_ADDRESS`; the grant rows inserted are collected."""
+def accounts() -> list[dict[str, Any]]:
+    """The directory's active accounts, each with a verified contact: the one whose handle
+    is `public` and whose contact is `_ADDRESS`. A test adds the others its state holds."""
+    return [dict(_ACCOUNT)]
+
+
+@pytest.fixture
+def directory(
+    accounts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> list[dict[str, Any]]:
+    """The directory holds `accounts`, tied to a subject as the statement ties them, by
+    handle or by contact; the grant rows inserted are collected."""
     inserted: list[dict[str, Any]] = []
 
     async def rows(org: str, subject: str, ch: Any, **_: Any) -> list[dict[str, Any]]:
-        return [dict(_ACCOUNT)] if subject.lower() in ("public", _ADDRESS) else []
+        named = subject.lower()
+        return [dict(a) for a in accounts if named in (a["owner_email"], a["contact_email"])]
 
     async def insert(batch: list[dict[str, Any]], **_: Any) -> None:
         inserted.extend(batch)
@@ -980,14 +996,57 @@ async def test_an_account_named_by_its_handle_is_read_under_its_other_spellings(
     assert await aliases.account_grant_subjects("acme", "public") == [_ADDRESS]
     assert await aliases.account_grant_subjects("acme", "public", tied=["public"]) == []
 
-    async def unread(org: str, subject: str, **_: Any) -> list[str]:
+    async def unread(*_: Any, **__: Any) -> list[Any]:
         pytest.fail("the directory was read for an account the gate ties itself")
 
     monkeypatch.setattr(aliases, "subject_aliases", unread)
+    monkeypatch.setattr(aliases, "_rows", unread)
     for account in ("ann", _ADDRESS, "sa:helper"):
         assert await aliases.account_grant_subjects("acme", account) == [account]
     tied = ["public", _ADDRESS, "x-alias@example.com"]
     assert await aliases.account_grant_subjects("acme", "public", tied=tied) == tied[1:]
+
+
+async def test_the_account_under_the_handle_is_read_by_the_addresses_of_its_own_rows(
+    accounts: list[dict[str, Any]], directory: list[dict[str, Any]]
+) -> None:
+    """Fails when the spellings of the account stored under the handle `public` hold the
+    handle of another account, one that keeps `public` as its stored address: the
+    directory ties the name to both, and the account's spellings are the handle and the
+    addresses of its own rows. Fails also when any other handle is read otherwise than
+    the directory ties it."""
+    accounts.append(dict(_OTHER))
+    for fresh in (False, True):
+        tied = await aliases.account_spellings("acme", "public", fresh=fresh)
+        assert tied == ["public", _ADDRESS]
+        assert await aliases.account_spellings("acme", "lee", fresh=fresh) == ["lee", "public"]
+        assert await aliases.account_spellings("acme", _ADDRESS, fresh=fresh) == [
+            _ADDRESS,
+            "public",
+        ]
+    assert await aliases.account_grant_subjects("acme", "public") == [_ADDRESS]
+    accounts.append({"owner_email": "public", "contact_email": _SECOND, "alias": 0})
+    assert await aliases.account_spellings("acme", "public") == ["public", _ADDRESS, _SECOND]
+    assert await aliases.account_grant_subjects("acme", "public") == [_ADDRESS, _SECOND]
+
+
+async def test_an_unread_directory_leaves_the_account_under_the_handle_no_address(
+    directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed read of the rows of the account stored under the handle
+    `public` is taken for an account with an address, goes unnoted, or, for a reader that
+    asks past the cache, does not raise."""
+
+    async def down(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        raise OSError("the directory is down")
+
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", down)
+    fail_closed.reset()
+    assert await aliases.account_spellings("acme", "public") == ["public"]
+    assert fail_closed.unreadable()
+    assert await aliases.account_grant_subjects("acme", "public") == []
+    with pytest.raises(OSError):
+        await aliases.account_spellings("acme", "public", fresh=True)
 
 
 # The grant rows of the `granted` world, (namespace, stored subject) to (role, field
@@ -1179,3 +1238,217 @@ async def test_a_person_audience_reads_the_persons_own_classes_and_no_row_under_
     assert await field_access._audience("acme", "notes", audience) == Held(False)
     assert await field_access._audience("acme", "docs", audience) == EVERY
     assert await field_access._audience("acme", "wiki", audience) == Held(False, frozenset({"pay"}))
+
+
+async def test_a_sources_owner_writes_past_a_tie_cached_for_its_verified_email(
+    granted: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the uncached check of a source's owner stored under the handle `public`
+    reads its verified email's grants through a tie this process cached while another
+    address was the account's: the writer grant under that address is not the owner's."""
+    departed = "departed@example.com"
+    monkeypatch.setitem(_ROWS, ("lab", departed), ("writer", ()))
+    aliases._CACHE.put(("acme", _ADDRESS), (_ADDRESS, departed), started=time.monotonic())
+    assert await aliases.subject_aliases("acme", _ADDRESS) == [_ADDRESS, departed]
+    assert await connections.owner_writes("acme", "lab", "public") is False
+
+
+@pytest.fixture
+def standing_readers(granted: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `granted` world where nothing but its grants decides a reader of the account
+    stored under the handle `public`: the account is active, is no org admin, and no
+    revocation, provisioning state or cell refuses it."""
+
+    async def yes(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def no(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def no_cutoffs(subjects: list[str], **_: Any) -> dict[str, int | None]:
+        return {}
+
+    async def quiet(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(invites, "creator_account_active", yes)
+    monkeypatch.setattr(connections, "_worker_owner_active", yes)
+    monkeypatch.setattr(access_explain, "_org_admin", no)
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    monkeypatch.setattr(revocation, "cutoffs", no_cutoffs)
+    monkeypatch.setattr(scim, "refuses_auth", no)
+    monkeypatch.setattr("server.auth.tenancy.ensure_held", quiet)
+
+
+@pytest.fixture
+def two_addresses(
+    accounts: list[dict[str, Any]], standing_readers: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account stored under the handle `public` holds a second verified address,
+    `_SECOND`: its one grant on `lab` is under that address, and on `wiki` each address
+    holds a viewer grant that lists a class of its own."""
+    accounts.append({"owner_email": "public", "contact_email": _SECOND, "alias": 0})
+    monkeypatch.setitem(_ROWS, ("lab", _SECOND), ("admin", ()))
+    monkeypatch.setitem(_ROWS, ("wiki", _SECOND), ("viewer", ("health",)))
+
+
+async def test_a_role_of_the_account_under_the_handle_is_the_highest_under_its_addresses(
+    two_addresses: None,
+) -> None:
+    """Fails when the role of the account stored under the handle `public` is read under
+    its first verified address alone: the grant is under its second."""
+    assert await authz.account_grant_role("acme", "lab", "public") == Role.ADMIN
+    assert await authz.account_grant_role("acme", "lab", "public", direct=True) == Role.ADMIN
+    assert await authz.account_grant_role("acme", "wiki", "public") == Role.VIEWER
+    assert await authz.account_grant_role("acme", "team", "public") is None
+
+
+async def test_a_copy_rule_stands_on_the_grants_under_each_address_of_its_owner(
+    two_addresses: None,
+) -> None:
+    """Fails when the standing of a copy rule whose owner is stored under the handle
+    `public` judges the owner's first verified address alone: the second reads the source
+    and writes the destination."""
+    at = datetime(2031, 5, 7, 12)
+    assert await copy_rule_standing.standing("acme", "public", "lab", "lab", at) == "ok"
+    # The source under one address, the destination under the other.
+    assert await copy_rule_standing.standing("acme", "public", "docs", "lab", at) == "ok"
+    assert await copy_rule_standing.standing("acme", "public", "lab", "team", at) == (
+        "owner_lost_access"
+    )
+
+
+async def test_a_person_audience_reads_the_classes_under_each_address_of_the_person(
+    two_addresses: None,
+) -> None:
+    """Fails when a read narrowed to a person audience whose account is stored under the
+    handle `public` shows the classes of the person's first verified address alone: every
+    class where the second holds admin, else the classes either lists."""
+    audience = reach.Audience("user", "public")
+    assert await field_access._audience("acme", "lab", audience) == EVERY
+    assert await field_access._audience("acme", "wiki", audience) == Held(
+        False, frozenset({"pay", "health"})
+    )
+
+
+async def test_a_person_audience_reaches_the_grants_under_each_address_of_the_person(
+    two_addresses: None,
+) -> None:
+    """Fails when the reach of a person audience whose account is stored under the handle
+    `public` holds the namespaces granted to the person's first verified address alone."""
+    assert await reach._person_reach("acme", "public") == {"docs", "wiki", "safe", "lab"}
+
+
+async def test_no_reader_of_the_account_under_the_handle_counts_another_accounts_grant(
+    accounts: list[dict[str, Any]], standing_readers: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader keyed by the account stored under the handle `public` counts
+    the grant of another account, one that keeps `public` as its stored address: that
+    account's handle is no spelling of this one."""
+    accounts.append(dict(_OTHER))
+    monkeypatch.setitem(_ROWS, ("lab", "lee"), ("admin", ("pay",)))
+    src = SimpleNamespace(org="acme", namespace="lab", owner_subject="public")
+    audience = reach.Audience("user", "public")
+    at = datetime(2031, 5, 7, 12)
+    assert await invites._maker_admin("acme", "lab", "public") is False
+    assert await connections.owner_writes("acme", "lab", "public") is False
+    assert await connections.team_owner_standing(cast(Any, src)) is False
+    assert await copy_rule_standing.standing("acme", "public", "lab", "lab", at) == (
+        "owner_lost_access"
+    )
+    assert await access_explain._admitted("acme", "lab", _PERSON, every_source=False) is None
+    assert await reach._person_reach("acme", "public") == {"docs", "wiki", "safe"}
+    assert await field_access._audience("acme", "lab", audience) == Held(False)
+    # The other account's own grant is read under its own handle.
+    assert await authz.account_grant_role("acme", "lab", "lee") == Role.ADMIN
+
+
+class _Counted:
+    """A ClickHouse client that keeps the lists each standing statement matches an owner
+    and a grant's subject against, and counts one live account with no grant."""
+
+    def __init__(self) -> None:
+        self.matched: list[tuple[list[str], list[str]]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any], **_: Any) -> dict[str, int]:
+        owners = _matched(sql, "owner_email", params)
+        self.matched.append((owners, _matched(sql, "subject", params)))
+        return {"owned": 1, "owned_live": 1, "granted": 0, "granted_live": 0, "best_rank": 0}
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        return []
+
+
+async def test_the_standing_of_the_account_under_the_handle_counts_its_own_rows_alone(
+    accounts: list[dict[str, Any]], reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the standing of a creator or of a connected account's owner stored
+    under the handle `public` matches an account's owner, a grant's subject or a
+    revocation against the handle of another account, one that keeps `public` as its
+    stored address."""
+    accounts.append(dict(_OTHER))
+    ch = _Counted()
+    asked: list[list[str]] = []
+
+    async def resolved(org: str, subject: str) -> ReaderIdentity:
+        return ReaderIdentity(subject, frozenset({_ADDRESS}), frozenset())
+
+    async def admitted(subject: str, **_: Any) -> bool:
+        return False
+
+    async def no_cutoffs(spellings: list[str], **_: Any) -> dict[str, int | None]:
+        asked.append(list(spellings))
+        return {}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(connections, "resolve_reader", resolved)
+    monkeypatch.setattr(connections.scim, "refuses_subject", admitted)
+    monkeypatch.setattr(connections.revocation, "cutoffs", no_cutoffs)
+    delegation._account_active.clear()
+    await delegation._creator_account("acme", "public")
+    await connections._standing("acme", "public", 0)
+    assert ch.matched == [(["public", _ADDRESS], [_ADDRESS])] * 2
+    assert asked == [["public", _ADDRESS]]
+
+
+async def test_a_direct_role_of_the_account_under_the_handle_is_no_other_accounts_grant(
+    accounts: list[dict[str, Any]], directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the direct role of the account stored under the handle `public` is the
+    grant of another account, one that keeps `public` as its stored address."""
+    accounts.append(dict(_OTHER))
+
+    async def active_on(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        return [{"subject": "lee", "role": "admin"}, {"subject": _ADDRESS, "role": "viewer"}]
+
+    monkeypatch.setattr(grants_repo, "active_on", active_on)
+    held = await direct_roles("acme", "team", ["public", "lee"])
+    assert held == {"public": Role.VIEWER, "lee": Role.ADMIN}
+
+
+async def test_another_accounts_grant_keeps_no_grant_of_the_tokens_made_under_the_handle(
+    accounts: list[dict[str, Any]], reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the revoke of an address no verified account holds keeps the grants of
+    the tokens made under the handle `public`, as for an account that still holds an
+    active grant of its own there, because another account, one that keeps `public` as its
+    stored address, holds one."""
+    revoked = "old@example.com"
+    creators: list[list[str]] = []
+
+    async def reached(org: str, subject: str, **_: Any) -> list[str]:
+        return [revoked, "public"]
+
+    async def stored(org: str, namespace: str, spellings: list[str], **_: Any) -> list[str]:
+        return [s for s in spellings if s == "lee"]
+
+    async def tokens_of(org: str, made_by: list[str], **_: Any) -> list[str]:
+        creators.append(made_by)
+        return []
+
+    accounts.append(dict(_OTHER))
+    monkeypatch.setattr(aliases, "spellings", reached)
+    monkeypatch.setattr(grants_repo, "stored_spellings", stored)
+    monkeypatch.setattr(token_grants, "_unrevoked_tokens_of", tokens_of)
+    await token_grants.cascade_revoke_to_created_tokens("acme", "team", revoked, unheld=True)
+    assert creators == [[revoked, "public"]]

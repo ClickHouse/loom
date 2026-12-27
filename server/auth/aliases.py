@@ -26,7 +26,9 @@ them through `grant_spellings`, which leaves the reserved subject `public` to
 the public principal, or through `account_grant_spellings` where its key is
 always an account. A reader that asks the gate about an account's grants names it
 by `account_grant_subjects`, since the gate reads the name `public` as the public
-principal.
+principal. A reader keyed by an account reads the account's own spellings
+(`account_spellings`): the directory ties the name `public` to an account that
+keeps it as its address too, which is another account.
 
 A person's verified aliases (`server.auth.alias_rows`: an address an org admin entered
 and the person proved by signing in with it) name the person as a verified email does,
@@ -109,16 +111,16 @@ def grant_spellings(subject: str, tied: Iterable[str]) -> list[str]:
 
 
 def account_grant_spellings(tied: Iterable[str]) -> list[str]:
-    """Of `tied`, the spellings the directory ties to an account, those whose grant rows
-    are the account's, in order: every one but `public`, whatever the key. For a reader
-    keyed by an account and never by the public principal: a connected account's or a
-    source's owner, a delegated token's creator, a consent's person, an invitation link's
-    maker, a copy rule's owner, a steward, the creator a service account inherits from, an
-    account naming a revoked address, the person an audience or an access explanation
-    names. Such a key is `public` itself for an account stored under that handle, and the
-    rows under it are still the public principal's: the account's grants are the rows
-    under its other spellings, and with no other spelling the list is empty and it holds
-    none."""
+    """Of `tied`, the spellings of an account (`account_spellings`), those whose grant
+    rows are the account's, in order: every one but `public`, whatever the key. For a
+    reader keyed by an account and never by the public principal: a connected account's or
+    a source's owner, a delegated token's creator, a consent's person, an invitation
+    link's maker, a copy rule's owner, a steward, the creator a service account inherits
+    from, an account naming a revoked address, the person an audience or an access
+    explanation names. Such a key is `public` itself for an account stored under that
+    handle, and the rows under it are still the public principal's: the account's grants
+    are the rows under its other spellings, and with no other spelling the list is empty
+    and it holds none."""
     return [s for s in tied if not is_public(s)]
 
 
@@ -132,15 +134,52 @@ async def account_grant_subjects(
     or an access explanation names by their login handle. The gate reads the name `public`
     as the public principal, so a key of that name is not passed to it. Any other account
     is asked about as itself, with no read here: the gate ties its spellings as it ties a
-    caller's. The account stored under the handle `public` is asked about under each of
-    its other spellings (`account_grant_spellings`), which the gate reads as that person,
-    the rows under `public` left out; with no other spelling the list is empty and the
+    caller's. The account stored under the handle `public` is asked about under each
+    address of its own rows (`account_grant_spellings`), which the gate reads as that
+    person, the rows under `public` left out; with no address the list is empty and the
     account holds no grant. `tied` is the account's spellings where the reader read them
-    itself; else `subject_aliases` reads them, the handle alone after a failed read, which
-    it notes."""
+    itself (`account_spellings`); else they are read here, the handle alone after a
+    failed read, which is noted."""
     if not is_public(account):
         return [account]
-    return account_grant_spellings(await subject_aliases(org, account) if tied is None else tied)
+    return account_grant_spellings(await account_spellings(org, account) if tied is None else tied)
+
+
+async def account_spellings(
+    org: str, account: str, *, fresh: bool = False, ch: object | None = None
+) -> list[str]:
+    """`account` first, then the other spellings of the account stored under that login
+    handle, for a reader keyed by an account: `subject_aliases`, or with `fresh`
+    `verified_spellings`, for every handle but `public`. The directory ties the name
+    `public` to the accounts stored under that handle and to an account that keeps
+    `public` as its address, which is another account: the spellings of the account
+    under the handle are the handle and the addresses of its own rows, read past another
+    process's write. With `fresh` a failed read raises; without, it is noted and leaves
+    the handle alone."""
+    if not is_public(account):
+        read = verified_spellings if fresh else subject_aliases
+        return await (read(org, account) if ch is None else read(org, account, ch=ch))
+    if fresh:
+        return await _own_spellings(org, account, ch)
+    try:
+        return await _own_spellings(org, account, ch)
+    except Exception:
+        log.warning(
+            "aliases: lookup failed for %s in %s; subject stands alone",
+            log_value(repr(account)),
+            log_value(repr(org)),
+            exc_info=True,
+        )
+        note_unreadable()
+        return [account]
+
+
+async def _own_spellings(org: str, account: str, ch: object | None) -> list[str]:
+    """`account`, the handle `public`, then the addresses of the active accounts stored
+    under it, of the rows the directory ties to the name. Raises when the directory
+    cannot be read."""
+    rows, _ = await _verified_rows(org, account, ch, with_aliases=False)
+    return _tied(account, [r for r in rows if is_public(str(r.get("owner_email") or ""))])
 
 
 async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -> list[str]:
@@ -894,6 +933,7 @@ __all__ = [
     "account_grant_spellings",
     "account_grant_subjects",
     "account_handle",
+    "account_spellings",
     "alias_holder",
     "aliases_of",
     "canonical_subject",

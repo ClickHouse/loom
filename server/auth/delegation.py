@@ -593,12 +593,12 @@ async def creator_best_grant(org: str, creator: str) -> Role | None:
 
 async def _creator_account(org: str, creator: str) -> _Account:
     """Cached for the revocation refresh interval; a failed read is not cached. The
-    creator's accounts are those any spelling the directory ties to it owns, and its
-    grants the rows under the spellings that hold an account's
+    creator's accounts are those any of its spellings owns (`aliases.account_spellings`),
+    and its grants the rows under the spellings that hold an account's
     (`aliases.account_grant_spellings`). A creator with no spelling but `public` holds no
     grant, and no token carries its name: it is not active, whatever namespaces it owns,
     and no statement is sent."""
-    from server.auth.aliases import account_grant_spellings, lowered, subject_aliases
+    from server.auth.aliases import account_grant_spellings, account_spellings, lowered
 
     key = (org, creator)
     hit = _account_active.get(key)
@@ -606,7 +606,7 @@ async def _creator_account(org: str, creator: str) -> _Account:
         return hit
     started = time.monotonic()
     try:
-        subjects = await subject_aliases(org, creator)
+        subjects = await account_spellings(org, creator)
         owners, holders = lowered(subjects), lowered(account_grant_spellings(subjects))
         if not holders:
             return _Account(active=False, best_grant=None)

@@ -668,15 +668,16 @@ async def _person_reach(org: str, handle: str) -> set[str]:
     collections they, their groups (none past `knowledge_identity_max_groups_per_reader`),
     everyone and the public principal read, and the repositories whose audience grants
     name one of their groups or the public principal: a person reads what each audience
-    they belong to reads. `handle` is an account, whose direct grants are read under the
-    subjects the gate reads an account's by (`aliases.account_grant_subjects`): a row
-    under `public` is the public principal's, whatever the handle."""
+    they belong to reads. `handle` is an account, read under its own spellings
+    (`aliases.account_spellings`), whose direct grants are read under the subjects the
+    gate reads an account's by (`aliases.account_grant_subjects`): a row under `public`
+    is the public principal's, whatever the handle."""
     from server.auth import aliases, sharing
     from server.auth.directory import directory
     from server.core import grant_cache
     from server.settings import settings
 
-    spellings = await aliases.verified_spellings(org, handle)
+    spellings = await aliases.account_spellings(org, handle, fresh=True)
     groups = sorted({g for s in spellings for g in await sharing.groups_of(org, s)})
     if len(groups) > settings.knowledge_identity_max_groups_per_reader:
         _tick("groups_capped")

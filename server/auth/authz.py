@@ -2105,26 +2105,21 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
 
 
 async def account_grant_role(
-    org: str,
-    namespace: str,
-    account: str,
-    *,
-    direct: bool = False,
-    tied: Iterable[str] | None = None,
+    org: str, namespace: str, account: str, *, direct: bool = False
 ) -> Role | None:
     """The role the grants of `account` give it on (org, namespace) with no token, for a
     key that is always an account and never the public principal: an invitation link's
     maker, a source's owner, the person an access explanation names. `subject_grant_role`
     answers it, or with `direct` `grant_role_for`, the namespace's own rows under the
     account's spellings alone, for each subject the account's grants are read by
-    (`aliases.account_grant_subjects`, which takes `tied`); the highest counts. Any
-    account but the one stored under the handle `public` is read as itself. That one
-    takes no role from a row under `public`, which is the public principal's, and takes
-    the role of the rows under its other spellings."""
+    (`aliases.account_grant_subjects`); the highest counts. Any account but the one stored
+    under the handle `public` is read as itself. That one takes no role from a row under
+    `public`, which is the public principal's, and takes the role of the rows under the
+    addresses of its own rows."""
     from server.auth.aliases import account_grant_subjects
 
     read = grant_role_for if direct else subject_grant_role
-    subjects = await account_grant_subjects(org, account, tied=tied)
+    subjects = await account_grant_subjects(org, account)
     roles = [await read(org, namespace, subject) for subject in subjects]
     return max((role for role in roles if role is not None), default=None)
 
