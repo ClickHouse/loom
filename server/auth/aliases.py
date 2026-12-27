@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from contextlib import nullcontext
 from typing import Any
 
@@ -115,12 +115,12 @@ def account_grant_spellings(tied: Iterable[str]) -> list[str]:
     rows are the account's, in order: every one but `public`, whatever the key. For a
     reader keyed by an account and never by the public principal: a connected account's or
     a source's owner, a delegated token's creator, a consent's person, an invitation
-    link's maker, a copy rule's owner, a steward, the creator a service account inherits
-    from, an account naming a revoked address, the person an audience or an access
-    explanation names. Such a key is `public` itself for an account stored under that
-    handle, and the rows under it are still the public principal's: the account's grants
-    are the rows under its other spellings, and with no other spelling the list is empty
-    and it holds none."""
+    link's maker, a copy rule's owner, a subject of `direct_roles`, the creator a service
+    account inherits from, an account naming a revoked address, the person an audience or
+    an access explanation names. Such a key is `public` itself for an account stored under
+    that handle, and the rows under it are still the public principal's: the account's
+    grants are the rows under its other spellings, and with no other spelling the list is
+    empty and it holds none."""
     return [s for s in tied if not is_public(s)]
 
 
@@ -161,17 +161,7 @@ async def account_spellings(
         return await (read(org, account) if ch is None else read(org, account, ch=ch))
     if fresh:
         return await _own_spellings(org, account, ch)
-    try:
-        return await _own_spellings(org, account, ch)
-    except Exception:
-        log.warning(
-            "aliases: lookup failed for %s in %s; subject stands alone",
-            log_value(repr(account)),
-            log_value(repr(org)),
-            exc_info=True,
-        )
-        note_unreadable()
-        return [account]
+    return await _or_alone(org, account, lambda: _own_spellings(org, account, ch))
 
 
 async def _own_spellings(org: str, account: str, ch: object | None) -> list[str]:
@@ -185,8 +175,13 @@ async def _own_spellings(org: str, account: str, ch: object | None) -> list[str]
 async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -> list[str]:
     """`subject` first, then the other spelling(s) the directory ties to it;
     the subject alone when the read fails or nothing is tied to it."""
+    return await _or_alone(org, subject, lambda: aliases_of(org, subject, ch=ch))
+
+
+async def _or_alone(org: str, subject: str, read: Callable[[], Awaitable[list[str]]]) -> list[str]:
+    """What `read` answers; `subject` alone, logged and noted, when the read fails."""
     try:
-        return await aliases_of(org, subject, ch=ch)
+        return await read()
     except Exception:
         log.warning(
             "aliases: lookup failed for %s in %s; subject stands alone",

@@ -350,9 +350,8 @@ async def link_plan(
     # be the public principal's. The cap the old address's rows put on that account's
     # tokens ends with the tie.
     owner = str(row["owner_email"])
-    revoked = [g for g in grants if elsewhere or not unended(g)] if was else []
-    if is_public(owner):
-        revoked = []
+    carried = [g for g in grants if elsewhere or not unended(g)]
+    revoked = carried if was and not is_public(owner) else []
     if revoked:
         mine = await _namespaces_granted(org, owner)
         # Where the subject has a row of its own it caps its tokens already.

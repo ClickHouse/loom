@@ -1289,9 +1289,9 @@ that names it, read its grants under its verified email. An instance import and 
 snapshot restore leave out a grant they would write under `public` and count it as
 `grants_public_reserved`, and `loom sso link` carries no revoked grant to the handle and
 reads no row under an address `public` as an account's. With none carried, a grant once
-revoked under the old address of such an account stops capping its tokens: a token
-minted for its new address that names the namespace keeps its claim.
-No migration is involved.
+revoked under the old address of the account under the handle stops capping its tokens: a
+token minted for its new address that names the namespace keeps its claim. No migration is
+involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an
 account under another handle with the grants the rows hold:
