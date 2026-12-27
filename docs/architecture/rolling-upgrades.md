@@ -24386,6 +24386,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      rolling forward, which backfills the uploads and mines only the texts not mined
      before. `tests/unit/test_upload_mining_switch.py` checks the switch's writes
      and `tests/unit/test_decision_mining_pass.py` the worker, both on N's side; the
+986. **`loom.citation_credits` refuses every reserved name**
+     (`492_citation_credits_reserved_names.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.citation_credits` with one that refuses every
+     reserved name of `naming.not_reserved_sql`, a derived shadow's and the org layer's
+     `_org` as well as a mirror's and a code store's, so an insert that carries one is
+     refused (code 469) with every row it holds. The table's one writer
+     (`citation_credits.record`) drops an item under any reserved name before it queues
+     the credit, on N and on N-1 alike, so no insert of either build meets the check, and
+     no gate holds the rollout. ClickHouse checks a constraint on an insert only, so the
+     rows already stored, merges, and the erasure and retention deletes of both builds run
+     as before. A rollback keeps the constraint. `tests/unit/test_citation_credits.py`
+     checks the writer and `tests/unit/test_mirror_names_refused.py` the constraint; the
      mixed-version gate does not check this rule.
 
 ## What checks them

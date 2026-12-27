@@ -607,6 +607,7 @@ def test_the_journal_files() -> None:
         "489_capture_inbox.sql",
         "490_decision_mining_spend.sql",
         "491_namespace_mine_uploads.sql",
+        "492_citation_credits_reserved_names.sql",
     ]
 
 

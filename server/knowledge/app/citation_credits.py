@@ -9,12 +9,12 @@ actor from the token, and a user that counts as a distinct citer only when the c
 vouches for it.
 
 A credit never fails the call that cites. A call made under private work or for a
-mirrored session writes none, nor does an item under a reserved name: the table refuses a
-mirror's or a code store's name with every row of its insert, and `record` drops a derived
-shadow's name, which the gate admits no token to, too. Nothing is written until every
-live replica runs the table's migration, since an older one's erasure has no step for it.
-The rows join the process's read batch (`read_batch`), so a slow store loses credits,
-never a call. Each outcome is counted in `loom.citation.credits`.
+mirrored session writes none, nor does an item under a reserved name (a mirror's, a code
+store's, a derived shadow's or the org layer's): the table refuses such a row with every
+row of its insert, so `record` drops the item first. Nothing is written until every live
+replica runs the table's migration, since an older one's erasure has no step for it. The
+rows join the process's read batch (`read_batch`), so a slow store loses credits, never a
+call. Each outcome is counted in `loom.citation.credits`.
 """
 
 from __future__ import annotations
@@ -75,9 +75,8 @@ def record(
             return 0
         mirrors = [i for i in kept if is_reserved_name(i.namespace)]
         if mirrors:
-            # Dropped before the queue: the table refuses a mirror's or a code store's
-            # name, and one refused row fails the whole batch insert. A derived shadow's
-            # name, which the table accepts but no token is admitted to, is dropped too.
+            # Dropped before the queue: the table refuses every reserved name, and one
+            # refused row fails the whole batch insert.
             _count(basis, mirrors, "mirror")
             kept = [i for i in kept if not is_reserved_name(i.namespace)]
             if not kept:
