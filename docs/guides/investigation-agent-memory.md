@@ -21,7 +21,8 @@ call unlisted operations by name through `loom_op`.
    A separate plugin entry or startup hook can still add its own context.
 3. For the same case, call `loom_memory_get` once with the key and namespace.
    A miss ends the exact lookup. For a different ticket, search by symptom,
-   component and version with `loom_search`. Use a component tag shared across
+   component and version with `loom_search` on a connection whose default
+   namespace holds the team's findings. Use a component tag shared across
    incidents. An exact case tag would exclude other tickets.
 4. Compare the finding with current evidence. Reuse a completed check only if
    its scope, inputs and evidence still match. Always verify mutable state and
@@ -31,6 +32,12 @@ call unlisted operations by name through `loom_op`.
 For example, a handoff can say “Replica recovery stopped on a full disk.
 The recovery log in case 42 records the failed allocation. Check free space
 and the latest allocation error before investigating network latency.”
+
+If the host already knows the case key, it can call `loom_memory_get` with the
+reader's permissions before starting the agent. Include a short, clearly marked
+lead only on a hit. Keep the original prompt on a miss and record errors
+separately. This saves a model turn when the agent would otherwise call the
+tool first. Count the host's lookup time in the investigation.
 
 When evaluating a handoff, score applicable findings, misleading leads and
 misses separately. Compare repeated checks, model requests, elapsed time and

@@ -872,8 +872,11 @@ async def _screened(req: dict[str, Any], auth: Any, toolset: str | None) -> dict
     if auth is None or req.get("method") != "tools/call":
         return None
     # An assistant connection's refusals are its own, as its calls are.
-    consumer = ASSISTANT_CONSUMER if assistant_connection(toolset) else ""
-    screened = await _screen_tool_call(req, auth, consumer=consumer)
+    on_assistant = assistant_connection(toolset)
+    consumer = ASSISTANT_CONSUMER if on_assistant else ""
+    screened = await _screen_tool_call(
+        req, auth, consumer=consumer, no_router=on_assistant or recall_connection(toolset)
+    )
     if screened is None:
         return None
     return classify_tool_errors(_with_op_detail(screened, op_of(req)[0]))

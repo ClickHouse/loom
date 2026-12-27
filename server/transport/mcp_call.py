@@ -727,7 +727,12 @@ async def _handled_within_budget(
         _with_argument_clamps(result)
         elapsed_ms = request_work.ms_since(began)
         hinted = private_notes.team_part(result)  # its code is in the ledger row
-        mentor_hint = _mentor_hint(op.name, arguments, hinted, call.mcp_session_id, namer)
+        # A case lookup ends on a miss. The mentor can suggest tools outside this roster.
+        mentor_hint = (
+            None
+            if recall_connection(call.toolset)
+            else _mentor_hint(op.name, arguments, hinted, call.mcp_session_id, namer)
+        )
         try:
             response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
         except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:

@@ -170,9 +170,16 @@ async def test_recall_reads_another_agents_case_without_startup_context(
         assert found["found"] and found["agent"] == "first" and found["value"] == value
         denied = await _rpc(c, outside, "tools/call", params, "recall")
         assert denied["isError"] and value not in json.dumps(denied)
+        assert "loom_op" not in json.dumps(denied)
         missing = {**key, "memory_key": "case/missing/finding"}
         miss = await _rpc(c, viewer, "tools/call", {**params, "arguments": missing}, "recall")
         assert not miss["isError"] and miss["structuredContent"]["found"] is False
         assert value not in json.dumps(miss)
+        assert "hint" not in miss["structuredContent"]
+        assert "memory.list" not in json.dumps(miss)
+        lookup = {"name": "loom_search", "arguments": {"query": "recovery", "namespace": ns}}
+        matches = await _rpc(c, viewer, "tools/call", lookup, "recall")
+        assert not matches["isError"], matches
+        assert "namespace" in matches["structuredContent"]["ignored_args"]
         refused = await _op(c, writer, "memory.set", body, toolset="recall")
         assert refused["isError"] and refused["structuredContent"]["code"] == "UNKNOWN_OP"

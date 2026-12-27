@@ -723,7 +723,7 @@ RECALL_FIELDS = {
             "follow",
         }
     ),
-    "search.query": frozenset({"query", "namespace", "top_k", "tags", "page", "bodies"}),
+    "search.query": frozenset({"query", "top_k", "tags", "page", "bodies"}),
 }
 
 
@@ -773,7 +773,7 @@ def _curated_description(toolset: str, op_name: str) -> str | None:
             "memory.get": "Read a known memory_key once. A miss ends an exact lookup.",
             "search.query": (
                 "Find related findings by symptom when the key is unknown. "
-                "Searches memory in this namespace by default."
+                "Defaults to memory in the connection's namespace."
             ),
         }[op_name]
     if is_assistant(toolset):

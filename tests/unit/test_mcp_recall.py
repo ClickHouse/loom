@@ -40,7 +40,7 @@ def test_reader_lists_two_reads_even_with_code_tools(monkeypatch, profile):
     search = by_name["loom_search"]["inputSchema"]
     assert search["required"] == ["query"]
     assert search["properties"]["top_k"]["default"] == 3
-    assert "namespace" in search["properties"]
+    assert "namespace" not in search["properties"]
     get = by_name["loom_memory_get"]["inputSchema"]
     assert get["required"] == ["memory_key"]
     assert {"fields", "namespace", "agent", "user_id", "session_id"} <= get["properties"].keys()

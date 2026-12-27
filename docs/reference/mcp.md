@@ -132,7 +132,8 @@ lessons together. Supply multiple literal clues from the same definition to
 resolve it when individual clues also appear in other definitions. A method
 with no direct tests or lessons can receive
 examples or notes labeled with its verified owning type. Clients can discover
-the other listed tools as needed. Every other toolset, a union such as
+the other listed tools as needed. The `recall` toolset loads only `memory.get`
+up front. Every other toolset, a union such as
 `coding+tracker` included, loads `code.search`, `code.symbol`, `code.grep`,
 `search.query` and `loom_op` up front where listed.
 An explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS` list controls loading on every profile.
@@ -209,7 +210,7 @@ argument, the instructions name the available namespaces. Authored profiles
 remain in the instructions, except on a plugin connection in code mode. Usage
 hints are available in tool results and through `mentor.brief`.
 
-On a toolset without `coding`, other than `assistant`, the `initialize` instructions carry
+On a toolset without `coding`, other than `assistant` and `recall`, the `initialize` instructions carry
 a short form of the Loom-first rules: the routing paragraph, when to call
 `loom_context_pack` and `loom_search`, where each kind of write goes or the read-only
 line, and what to do with a listed skill. A client writes the instructions into the prompt
@@ -938,7 +939,7 @@ on every toolset except `assistant` and `recall` (`readonly` included). Its writ
 `code.scip_ingest`, `code.scip_status`, `code.paths_ingest` and `code.paths_status` off the
 hidden ops, for a deployment whose uploader of compiler-tier indexes, or of an index another
 Loom instance builds, reaches Loom through MCP only. The four are then callable on every
-toolset but `assistant`, by tool name and through `loom_op`, except that `loom_op` routes
+toolset but `assistant` and `recall`, by tool name and through `loom_op`, except that `loom_op` routes
 only the two status ops on `readonly`, and `context` serves only those two either way.
 `all` lists the compiler-tier pair by its own rules, so only with
 `LOOM_MCP_CODE_TOOLS=true`, and `readonly` then lists `code.scip_status`; no curated roster
@@ -1017,9 +1018,10 @@ The server advertises tools alone. Startup instructions contain no profile, hint
 memories. With automatic loading, only `loom_memory_get` asks to load up front.
 
 - `loom_memory_get` reads an exact key. The caller can request specific `fields`.
-- `loom_search` defaults to three memory excerpts in the addressed namespace
+- `loom_search` defaults to three memory excerpts in the connection's namespace
   (`top_k=3`, `bodies="excerpt"`, `sections=["memory"]`, `namespace_scope="this"`).
-  Explicit options on these reads still apply, including options outside the listing.
+  A `namespace` argument on a search appears in `ignored_args`. Connect with the
+  team's namespace as the default. Other search options can override the defaults.
 
 Other tools, including `loom_op` and `loom_activate`, return `UNKNOWN_OP`.
 The selector applies to this connection. Give the reader a viewer token for the
@@ -1306,7 +1308,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
-| `recall`, `standard` | 2 | 1,356 | 1.4 | 339 |
+| `recall`, `standard` | 2 | 1,330 | 1.3 | 332 |
 | `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
