@@ -28,7 +28,8 @@ _INPUT = re.compile(
 _OUTPUT = re.compile(
     r" (?:in|to|into) (?:(?:an?|the|my) )?"
     r"(?:(?:result|output)(?: (?:map|mapping|dict|dictionary))?|"
-    r"(?:returned|resulting|loaded) (?:object|data|map|mapping|dict|dictionary|result|output))$"
+    r"(?:returned|resulting|(?P<loaded>loaded)) "
+    r"(?:object|data|map|mapping|dict|dictionary|result|output))$"
 )
 _UNCHANGED = re.compile(r" (?:unchanged|verbatim|intact|as[- ]is)$")
 _OBSERVATION = re.compile(
@@ -75,6 +76,7 @@ def _transfer(text: str, request: re.Match[str] | None) -> _Transfer | None:
         text = text[request.end() :]
     core = _UNCHANGED.sub("", text)
     target = _OUTPUT.search(core)
+    incoming = bool(target and target["loaded"])
     if target:
         core = core[: target.start()]
         if request:
@@ -85,16 +87,18 @@ def _transfer(text: str, request: re.Match[str] | None) -> _Transfer | None:
     action = _UNCHANGED.sub("", core)
     if request:
         if passive := _PASSIVE.search(action):
-            return _Transfer(action[: passive.start()], bool(target))
+            return _Transfer(action[: passive.start()], bool(target), incoming)
         if active := _ACTIVE.match(action):
             source = action[active.end() :]
             particle = " through" if active["forward"] else " over" if active["carry"] else ""
             if source.endswith(particle):
-                return _Transfer(source.removesuffix(particle), bool(target), bool(active["read"]))
+                return _Transfer(
+                    source.removesuffix(particle), bool(target), incoming or bool(active["read"])
+                )
     elif negative := re.search(r" (?:isn't|aren't|is not|are not) changed$", action):
-        return _Transfer(action[: negative.start()], bool(target))
+        return _Transfer(action[: negative.start()], bool(target), incoming)
     elif (action != core or _UNCHANGED.search(text)) and (report := _OBSERVATION.search(action)):
-        return _Transfer(action[: report.start()], bool(target))
+        return _Transfer(action[: report.start()], bool(target), incoming)
     return None
 
 

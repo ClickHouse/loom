@@ -438,3 +438,27 @@ def test_an_operation_named_at_the_assignment_cannot_match_export(verb, case):
     for impl in ("export", "save", "dump", "serialize", "encode", "unknown"):
         exporter, _ = _catalog(_IMPL.replace("convert", impl), fn=impl)
         assert not exporter.shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        "With policy=KEEP, an unexpected field appears unchanged in the loaded object. Where is it copied?",
+        "Where are undeclared fields copied into the loaded data when policy=KEEP?",
+        "With policy=KEEP, where does it copy extra items unchanged into a loaded mapping?",
+        "With policy=KEEP, my extra key is not changed in the loaded result. Where is it copied?",
+    ],
+)
+def test_loaded_results_also_name_the_direction(ask):
+    for fn, expected in [
+        ("load_record", ("src/transform.py",)),
+        ("export_records", ()),
+        ("parse_and_dump", ()),
+    ]:
+        local, texts = _catalog(_IMPL.replace("convert", fn), fn=fn)
+        deferred = local.catalog.defer_sources(
+            lambda *_, source=texts: source, expected_commit=_REV
+        )
+        assert deferred
+        for select in (local, deferred):
+            assert select.shortlist(ask, expected_commit=_REV) == expected
