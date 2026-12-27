@@ -254,7 +254,7 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
         "until": "2099-01-01T00:00:00+00:00",
     },
     # org.register_ontology: its `entity` is an entity type's spec, left unset so its model
-    # accepts the body; the walk's token is no org admin, so the role check refuses it first.
+    # accepts the body; the walk calls it as an org admin, so the read scope step answers it.
     OrgRegisterOntologyInput: {"entity": None},
     # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
     # characters and one of its two types, so its model accepts the body and the gate answers.
