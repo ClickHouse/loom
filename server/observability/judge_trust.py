@@ -239,9 +239,10 @@ def parse_snapshot(text: str) -> TrustSnapshot:
     obj = _json_object(text, "trust snapshot")
     if "version" not in obj:
         raise ValueError("trust snapshot lacks version")
-    if obj["version"] != SNAPSHOT_VERSION:
+    # JSON's true and 1.0 equal 1 in Python; neither is the integer the writer stores.
+    if type(obj["version"]) is not int or obj["version"] != SNAPSHOT_VERSION:
         raise ValueError(
-            f"trust snapshot version {obj['version']}; this build reads {SNAPSHOT_VERSION}"
+            f"trust snapshot version {obj['version']!r}; this build reads {SNAPSHOT_VERSION}"
         )
     for key in _SNAPSHOT_KINDS:
         if key not in obj:

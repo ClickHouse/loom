@@ -280,14 +280,14 @@ def _moved(
 async def _insert(call: _Call, rows: Sequence[dict[str, Any]]) -> None:
     """Insert `rows` unless an erasure that may have taken a row they name is unfinished,
     or has finished since the call began: one of the task's namespace or of an item's
-    namespace, whose address every row copies, or of the admin who drew the items, whose
-    `actor` and `user_id` a copied item row carries. A row written after such an
-    erasure's step ran would bring an erased row back."""
+    namespace, whose address every row copies, or of a person a row names: the labeller
+    of a claim, label or adjudication and the writer it was written by, or the admin who
+    drew the items, whose `actor` and `user_id` a copied item row carries. A row written
+    after such an erasure's step ran would bring an erased row back, or outlive it."""
     people = {
         who
         for r in rows
-        if r["row_kind"] == "item"
-        for who in (str(r["user_id"]), subject_of(str(r["actor"])))
+        for who in (str(r["labeller"]), str(r["user_id"]), subject_of(str(r["actor"])))
     }
     namespaces = {call.namespace} | {str(r["item_namespace"]) for r in rows}
     await asyncio.gather(
@@ -455,8 +455,8 @@ def _item(
     call: _Call, s: ds.SetRows, row: Mapping[str, Any], standing: _Standing, *, detail: bool
 ) -> LabelItemOut:
     """Item `row` as the caller sees it; with `detail`, their label (or, for the set's
-    seated third, the item's adjudication) and, to that third while the item needs
-    adjudication, both labels."""
+    seated third, the item's adjudication) and, to that third for an item whose two labels
+    disagree, both labels, also once it is adjudicated: the third may replace it."""
     item_id = str(row["item_id"])
     tm = standing.turn_map(row)
     out = LabelItemOut(
@@ -497,14 +497,15 @@ def _items(
     standing: _Standing,
     heads: Mapping[ds.Address, RevisionHead],
     *,
-    detail: str = "",
+    only: str = "",
 ) -> list[LabelItemOut]:
-    """Every live item of `sets`, set by set; `detail` names the item answered whole."""
+    """Every live item of `sets`, set by set; with `only`, that one item alone, answered
+    whole."""
     return [
-        _item(call, s, row, standing, detail=row["item_id"] == detail)
+        _item(call, s, row, standing, detail=bool(only))
         for s in sets
         for row in s.ordered()
-        if ds.item_address(row) in heads and (not detail or row["item_id"] == detail)
+        if ds.item_address(row) in heads and (not only or row["item_id"] == only)
     ]
 
 
@@ -711,7 +712,7 @@ async def get(call: _Call) -> DecisionLabelOutput:
     """One claimed item by reference, with the caller's label. It reads no decision."""
     s, _, heads = await _one(call)
     standing = await _standing(call, {s.set_id: s})
-    return call.answer(_items(call, [s], standing, heads, detail=call.input.item_id))
+    return call.answer(_items(call, [s], standing, heads, only=call.input.item_id))
 
 
 async def release(call: _Call) -> DecisionLabelOutput:
@@ -883,7 +884,7 @@ async def _write(call: _Call, row_kind: str) -> DecisionLabelOutput:
         marks[call.labeller] = label
     if row_kind == "label":
         await standing.judge(call.org, s, item_id)
-    return call.answer(_items(call, [s], standing, heads, detail=item_id))
+    return call.answer(_items(call, [s], standing, heads, only=item_id))
 
 
 async def label(call: _Call) -> DecisionLabelOutput:

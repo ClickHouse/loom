@@ -54,7 +54,6 @@ from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     ERASURE_CAUSE,
-    EXTRACTOR_AGENT,
     LineageEdge,
     MemoryKey,
 )
@@ -497,7 +496,7 @@ _FIRST_RECORD: Final = "00000000-0000-0000-0000-000000000000"
 def purgeable(key: MemoryKey) -> bool:
     """Whether a decision is the extractor's, the one writer whose decisions an erasure
     purges with every version and copy; another writer's is kept and changed."""
-    return key[1:4] == (EXTRACTOR_AGENT, "-", "-")
+    return key[1:4] == purge_store.EXTRACTOR
 
 
 async def holding_pages(

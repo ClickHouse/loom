@@ -189,15 +189,17 @@ TURNS = (_turn(1, "Ana", 0, 15), _turn(2, "Bo", 15, 35), _turn(3, "Ana", 35, 80)
 
 
 def test_a_quotes_offsets_count_in_the_turn_that_holds_its_start() -> None:
+    meeting = _turn_map(*TURNS)
     # Both cues of turn 3 in one quote: one span of the turn, as a label marks it.
-    assert ds.revision_span(TURNS, 41, 75) == ds.Span(3, 6, 40)
-    assert ds.revision_span(TURNS, 15, 20) == ds.Span(2, 0, 5)
-    assert ds.revision_span(TURNS, 70, 120) == ds.Span(3, 35, 45), "clipped at its turn's end"
+    assert ds.revision_span(meeting, 41, 75) == ds.Span(3, 6, 40)
+    assert ds.revision_span(meeting, 15, 20) == ds.Span(2, 0, 5)
+    assert ds.revision_span(meeting, 70, 120) == ds.Span(3, 35, 45), "clipped at its turn's end"
     assert ds.revision_span(None, 12, 30) == ds.Span(0, 12, 30), "a document's whole text"
-    gapped = (_turn(1, "Ana", 0, 10), _turn(2, "Bo", 20, 30))
+    assert ds.revision_span(_turn_map(), 12, 30) == ds.Span(0, 12, 30), "a map with no turn"
+    gapped = _turn_map(_turn(1, "Ana", 0, 10), _turn(2, "Bo", 20, 30))
     assert ds.revision_span(gapped, 12, 18) is None, "no turn holds its start"
-    assert ds.revision_span(TURNS, 90, 95) is None
-    assert ds.revision_span(TURNS, 5, 5) is None
+    assert ds.revision_span(meeting, 90, 95) is None
+    assert ds.revision_span(meeting, 5, 5) is None
     assert ds.revision_span(None, -1, 4) is None
 
 
@@ -1095,8 +1097,8 @@ async def test_a_reports_names_are_read_from_the_text_a_read_serves(
 
     monkeypatch.setattr(app.copy_freshness, "kept_at", kept_at)
     monkeypatch.setattr(app.documents, "get_many_by_uris", get_many_by_uris)
-    names = app._Names(ORG, {i: _row("item", i) for i in ("f1", "c1", "w1")})
-    names.maps = {"c1": _turn_map(_turn(1, "Ana", 0, 28), _turn(2, "Bo", 29, 45))}
+    maps = {"c1": _turn_map(_turn(1, "Ana", 0, 28), _turn(2, "Bo", 29, 45))}
+    names = app._Names(ORG, {i: _row("item", i) for i in ("f1", "c1", "w1")}, maps)
     at = len("Ana ships.\n\n")  # the second "Ana" of the served text, "Cy," stored
     asked = [
         ("f1", ds.Span(0, at, at + 3)),
@@ -1107,6 +1109,30 @@ async def test_a_reports_names_are_read_from_the_text_a_read_serves(
     await names.read(asked)
     assert sorted(read) == ["doc://c1", "doc://f1"], "a withheld copy is not read"
     assert [names(i, span) for i, span in asked] == ["Ana", " " * 14, "Ana", ""]
+
+
+async def test_a_report_holds_a_bounded_number_of_texts_while_it_cuts_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the texts of every item a report compares names in are read and held at
+    once: at a rule's limits one report would hold thousands of documents."""
+    held: list[list[str]] = []
+
+    async def item_texts(org: str, rows: Iterable[Mapping[str, Any]]) -> dict:
+        part = [str(r["item_id"]) for r in rows]
+        held.append(part)
+        return {(NS, f"doc://{i}"): ds.ItemText(f"{i} owns it.", "") for i in part}
+
+    monkeypatch.setattr(app, "NAME_TEXTS_HELD", 2)
+    monkeypatch.setattr(app, "item_texts", item_texts)
+    ids = ("d1", "d2", "d3", "d4", "d5")
+    names = app._Names(ORG, {i: _row("item", i) for i in ids}, {})
+    asked = [(i, ds.Span(0, 0, 2)) for i in ids] + [("d1", ds.Span(0, 3, 7))]
+    await names.read(asked)
+    assert held == [["d1", "d2"], ["d3", "d4"], ["d5"]], "each text is read once"
+    assert [names(i, span) for i, span in asked] == [*ids, "owns"]
+    await names.read(asked)
+    assert len(held) == 3, "a name cut once is not read again"
 
 
 async def test_a_report_waits_for_the_fleet_before_reading_or_writing_the_tasks_rows(

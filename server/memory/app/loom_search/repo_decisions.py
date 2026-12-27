@@ -102,10 +102,8 @@ async def search_repo_decisions(
     # The parent serves these hits: this pass writes no trace, exposure,
     # recall credit or page of its own (`credit_merged_hits` runs after the merge).
     decision_input._merged_into_parent = True
-    # Its decisions join the parent's hits, and serve their quotes and people where the
-    # parent's do.
+    # Its decisions join the parent's hits, and serve their quotes where the parent's do.
     decision_input._serve_quotes = mem_input._serve_quotes
-    decision_input._hit_people = mem_input._hit_people
     # What they replaced is served as the parent's facts serve it, in as many places.
     decision_input._follow_replaced = mem_input._follow_replaced
     decision_input._kept_hits = mem_input.top_k

@@ -23,8 +23,9 @@ measuring. Only rules whose effective mode is enforce block or fail closed.
 
 Failure posture: a rule that could not be evaluated is an
 error, not a verdict. In `enforce`, an error on a WRITE-shaped operation
-(required role WRITER or above) denies — authorizing a write against
-history we could not read would be failing open. An
+(required role WRITER or above), or on an ask a handler makes for a write it makes on
+the call's behalf (`gate_namespace` with `as_write`, whatever the op's role), denies —
+authorizing a write against history we could not read would be failing open. An
 ordinary backend error on a read allows and is reported. Protected history
 is a separate UNKNOWN: it refuses every affected enforcing operation,
 including reads, without exposing protected outcomes. A shadow rule records

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.label_scope import LABELLED_BLOCKS_MIGRATION, WRITE_LABELS_MIGRATION
+from server.core.per_item_scope import LIMITS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
 from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
@@ -574,6 +575,8 @@ def test_the_journal_files() -> None:
         "463_per_item_write_gate.sql",
         "464_decision_removals_gate.sql",
         "465_parser_declarations.sql",
+        "466_task_per_item.sql",
+        "467_collection_per_item_limits.sql",
     ]
 
 
@@ -606,6 +609,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
+    assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

@@ -73,11 +73,15 @@ class PeopleAddresses(NamedTuple):
 
 
 def unlinked(people: People) -> list[str]:
-    """The person fields of `people` stored as a name alone: no person keys and no group."""
+    """The person fields of `people` stored as a name alone: no person keys and no group.
+    A `self` decision maker is the writer, which no sent address links, so it is none."""
     return [
         name
-        for name, ref in (("decision_maker", people.decision_maker), ("owner", people.owner))
-        if ref is not None and not ref.keys and not ref.group
+        for name, ref, basis in (
+            ("decision_maker", people.decision_maker, people.decision_maker_basis),
+            ("owner", people.owner, people.owner_basis),
+        )
+        if ref is not None and not ref.keys and not ref.group and basis != "self"
     ]
 
 

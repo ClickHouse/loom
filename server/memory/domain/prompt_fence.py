@@ -293,6 +293,13 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "citations": frozenset({"title", "snippet", "topic", "tags", "origin", "quote"}),
     "use_guidance": frozenset({"decision_maker", "owner"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
+    # a decision version's statement on `memory.history` (`DecisionVersionOut`), read from
+    # the decision's records, whose class the version keeps no trace of, and any of which
+    # may be copied; and the title and speaker its source document gives (`LineageOut`),
+    # which that document's upstream wrote, as a quote's are (no other answer holds them
+    # under these keys: `ANY_CLASS_UNDER_HELD_BY`)
+    "decision_versions": frozenset({"statement"}),
+    "lineage": frozenset({"source_title", "speaker"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
     "hubs": frozenset({"entity"}),

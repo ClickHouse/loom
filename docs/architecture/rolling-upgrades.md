@@ -16033,14 +16033,15 @@ in ClickHouse as before.
      build required: `loom compliance verify-chain --journal` matches checkpoints and
      restore records, so a restore N-1 reconciled, which leaves no restore record, shows
      the windows sealed again after it as `journal_rewrite`; `loom reconcile` joins each
-     erasure it replays with its receipt, so an erasure N-1 completed is left to the
-     recovery worker, which runs its saga again whole. N's erasure request record and its
-     receipt carry the requester, and the request record the urgency; N-1's request
-     record carries neither, so an erasure N-1 requested that N's reconcile leaves to the
-     recovery worker resumes under the reconcile's actor and normal urgency. N's drainer
-     seals `requester` at any depth of a record, a source rule's governed-write record
-     included; the drainer seals by its own build's fields. N is
-     the first release after 1.4, whose upgrade is a full stop, and the journal store
+     erasure it replays with its receipt, so an erasure N-1 completed is read as one that
+     did not complete: left to the recovery worker, which runs its saga again whole, or
+     listed for re-issue once it was requested before the days the worker resumes. N's
+     erasure request record and its receipt carry the requester, and the request record
+     the urgency; N-1's request record carries neither, so an erasure N-1 requested that
+     N's reconcile leaves to the recovery worker resumes under the reconcile's actor and
+     normal urgency. N's drainer seals `requester` at any depth of a record, a source
+     rule's governed-write record included; the drainer seals by its own build's fields. N
+     is the first release after 1.4, whose upgrade is a full stop, and the journal store
      first ships in it, so no drainer of a build that leaves `requester` plain appends
      beside N, and a rollback is the full stop's restore, after which no build reads a
      sealed requester as text. With a journal store, N signs a note only with a key the
@@ -18206,16 +18207,17 @@ in ClickHouse as before.
      fleet cannot be read N derives no `github` item under either answer, and its record
      reads `pending`. Once the gate opens, the class digests of each `github` source
      move, so its stored items derive again, as after a profile change.
-     `knowledge.source.update` and `knowledge.source.add` store a profile with
-     `backports` only then too (503 `OVERLOADED`, `retry_after_s` 30; a dry run is
-     answered while the fleet can be read): N-1 keeps the profile row's `backports` key
-     as a key it does not know but derives no backport link. The field `backports` of
-     the wire profile is additive: N-1 refuses it as an unknown field (422), and the
-     dashboard names it a key the server does not serve. A profile without backport
-     rules digests alike on both builds, since the key is left out while empty. Rolled
-     back to N-1: its derive retracts the default rules' links and the backport links at
-     each item's next derive, keeps the stored metadata, and N writes them again once
-     the fleet runs N. `tests/unit/test_backport_rules.py` and
+     `knowledge.source.update` stores changed `backports`, and `knowledge.source.add` a
+     profile with them, only then too (503 `OVERLOADED`, `retry_after_s` 30; an update's
+     dry run that changes them is refused alike, since N would preview no backport link,
+     and any other dry run is answered while the fleet can be read): N-1 keeps the
+     profile row's `backports` key as a key it does not know but derives no backport
+     link. The field `backports` of the wire profile is additive: N-1 refuses it as an
+     unknown field (422), and the dashboard names it a key the server does not serve. A
+     profile without backport rules digests alike on both builds, since the key is left
+     out while empty. Rolled back to N-1: its derive retracts the default rules' links
+     and the backport links at each item's next derive, keeps the stored metadata, and N
+     writes them again once the fleet runs N. `tests/unit/test_backport_rules.py` and
      `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
      check this rule.
 
@@ -22784,7 +22786,75 @@ in ClickHouse as before.
      `tests/unit/test_label_settings_audit.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-934. **An audit row whose subject leaves a name out answers no row hash** (no migration,
+934. **A task outcome or run line carries an item only once every live build serves its
+     line** (migration 466; `label_scope.LINE_PER_ITEM_MIGRATION`). Migration 466 adds
+     `item_set_id` and `kept_person` to `loom.tasks`, `loom.task_events`,
+     `loom.run_state`, `loom.agent_runs`, `loom.run_intents` and `loom.run_checks`, and
+     Postgres migration 179 to its `loom.tasks`, whose labelled lines Postgres migration
+     180 indexes concurrently (`tasks_per_item`), so no task write waits on the build. N-1
+     reads those rows without the columns, so it would serve a kept line's text to every
+     reader and write the next version of a row without its line. N stores a line that
+     carries an item only once `machines.fleet_at` says every live process runs migration
+     466, as well as rule 928's three; before that the write is refused 503 `OVERLOADED`,
+     reason `rollout_incomplete`, and nothing is stored, so no such line exists while N-1
+     serves. Until every live process runs migration 435, a line of a bot, or of a person
+     into a namespace that labels people's writes, whose run read an access mirror is
+     refused the same way, as such a memory write is. A rollback below migration 466 is
+     refused by `loom doctor --rollback-to` while a task, task event, run, run intent, run
+     board row or run check carries a line with items, or an unsent outbox event does
+     (`rollback_task_lines`). N-1 ignores `per_item_outcome` on `task.complete`,
+     `task.fail`, `task.wont_do`, `task.progress`, `run.progress`, `run.complete` and
+     `run.intent` and names it in `ignored_args`; an event's line rides the Postgres
+     outbox's JSON row, so no outbox column is needed. `tests/unit/test_task_lines.py` and
+     `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+935. **`/mcp` serves the stateless `2026-07-28` revision, and `mcp_toolset` and
+     `mcp_protocol_versions` are live** (no migration; no stored form changes). N serves
+     a `2026-07-28` request on the same tools as the session revisions; N-1 answers it
+     400 with error `-32022` naming its session revisions, and a client that then sends
+     `initialize` is served by either build. N files every MCP request's ledger rows with
+     `mcp_revision` in their `args` map, and a stateless request's with
+     `mcp_client_version` too, which N-1 never writes.
+     N-1 does not know `mcp_protocol_versions` and serves its own revisions whatever an
+     override holds, and it reads `mcp_toolset` at startup alone, so during the rollout
+     an override of either applies on N alone: change them once every replica runs N
+     ([upgrades](../operations/upgrades.md#mcp-protocol-revisions)). A rollback needs no
+     step: N-1 ignores both overrides, which can then be cleared.
+     `tests/unit/test_mcp_modern_revision.py` and `tests/unit/test_mcp_protocol_version.py`
+     check N's side, and the mixed-version gate checks that N-1 refuses a stateless
+     `tools/list` naming its revisions and serves the same client's session.
+
+936. **A collection can limit the per-item content a clamped read serves**
+     (`467_collection_per_item_limits.sql`, and the namespace registry's
+     `181_collection_per_item_limits.sql` under the Postgres authority;
+     `per_item_scope.LIMITS_MIGRATION`): a collection gains `recall_per_item` and
+     `bulk_per_item`, '' by default, which reads the deployment's
+     `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`. N-1 reads
+     neither and serves per-item content to a clamped call as `any` would, so N changes a
+     collection's limit only once `machines.fleet_at` says every live replica runs the
+     migration: until then `collection.settings_set` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing, and a
+     platform admin's save of a default narrower than `any` is refused with 409
+     `fleet_not_ready` (`setting_gates.FLEET_GATED`); `any` and a clear do not wait. N-1
+     ignores the fields and names them in `ignored_args`; `APPLIED_FIELDS` names them,
+     each told by N's echo, so the SDKs raise their not-applied error and the dashboard
+     reports the row as not applied. A call that sends only the limits sends no setting
+     N-1 knows, so N-1 refuses it with a 422 (`supply at least one collection setting`)
+     and stores nothing. N-1's `namespace.get` and `collection.list` do not serve the
+     fields, so the dashboard shows the rows read-only. N reads a collection N-1
+     created as '', and an N-1 write of an existing collection's row keeps the stored
+     values under either authority: in ClickHouse each of its collection writers
+     rewrites the whole row it read (`SELECT *`, and the insert names the row's
+     columns), and under the Postgres authority its upsert names only the columns it
+     knows. A rollback leaves the columns, which N-1 neither serves nor enforces: after
+     it, N-1 serves per-item content past a collection's limit while its writes keep the
+     stored limits, which bind again once N serves, with no step for an administrator.
+     `tests/unit/test_collection_settings_set.py` and `tests/unit/test_setting_gates.py`
+     check the gates and `tests/unit/test_source_access_plan.py` the clamp; the
+     mixed-version gate does not check this rule.
+
+937. **An audit row whose subject leaves a name out answers no row hash** (no migration,
      no stored form): N's `audit.list` answers `row_hash` as `''` for a row whose answered
      subject leaves a name, a count or an error's text out: a `namespace.label_settings`
      row of rule 933, a copy's row answered without its source's name or counts, a
@@ -22802,7 +22872,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_row_hash_served.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-935. **A settings call's ledger row leaves out its lists of namespaces and people, and its
+938. **A settings call's ledger row leaves out its lists of namespaces and people, and its
      audit row counts the namespaces** (no migration, no statement; the stored forms are
      the `args` map of a `namespace.register` or `collection.settings_set` row of
      `loom.agent_events`, its `_sha256`, and the `subject` of the op's row of

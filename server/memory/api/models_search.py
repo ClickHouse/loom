@@ -590,10 +590,6 @@ class MemorySearchFields(BaseModel):
     # (decision.precedents) keeps, applied by every leg the search's filters reach; its
     # said-time window rides as `since` and `until`. Never on the wire. None = no filter.
     _decision_filter: DecisionFilter | None = None
-    # Internal: False leaves the people fields out of the decision hits' trust read
-    # (`guidance._hit_trust`): decision.precedents reads its decisions' records itself, and
-    # search.query's `fields` may keep none of them.
-    _hit_people: bool = True
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.

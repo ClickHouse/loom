@@ -51,7 +51,7 @@ from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
-from server.memory.domain import record_constraints
+from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_record
 from server.memory.domain.labels import Pair, column, labelled, row_label
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
@@ -1350,7 +1350,10 @@ async def restamp_records(
     over a write that landed before that statement. ClickHouse holds no lock of the key,
     so a writer that takes none, such as `decision.record`, can still land inside the
     statement, as it can between two writes of its own; a caller that sets a status
-    serialises its writes of the key."""
+    serialises its writes of the key. `conflict_keys` matches the decision schema's ref
+    fields, so a call of another schema with it is refused (ValueError)."""
+    if conflict_keys is not None and schema != decision_schema.SCHEMA_NAME:
+        raise ValueError(f"conflict_keys rewrites decision records, not {schema!r} ones")
     if not changes:
         return 0
     _schema_id, field_defs, field_map, _link = await _active_schema(org, namespace, schema)

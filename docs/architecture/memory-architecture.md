@@ -4282,12 +4282,15 @@ both tables (`server/memory/app/webhook_boot.py`).
   are not atomic.
 - Loom deletes only what its writer asked to delete
   ([retention](../concepts/memory.md#retention)), the memory retention window being a
-  removal the operator or a namespace's administrator asks for, with two exceptions: the
+  removal the operator or a namespace's administrator asks for, with three exceptions: the
   copies of a source assigned to a worker subject are retired once nobody has verified
   its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
-  and a provider's terms (`TERMS_CAUSES`) purge, one hop, the rows any writer derived
-  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)).
+  a provider's terms (`TERMS_CAUSES`) purge, one hop, the rows any writer derived
+  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)), and a
+  person erasure erases, or scrubs the earlier versions of, the documents, memories and
+  shadow rows any writer derived from the person's items that quote the person's words
+  from those items ([derived rows](speaker-erasure.md#derived-rows)).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's

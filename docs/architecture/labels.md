@@ -1890,19 +1890,25 @@ search and listing show such a copy only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by every reader who may fetch the
 copy, the reader who derived it among them. A read narrowed to an audience, or one whose
 per-item scope serves no item (`server/core/per_item_scope.py`), gets a plan that admits no
-item. A set is readable when every item is admitted: it joins the shadow's
-readable sets, and `LabelScope.per_item` names it. An answer that could not be verified, a
-check that fails and a process with no check installed admit nothing, and an unverified
-answer marks the reply the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX`
-(20,000) item rows, and checks only the items it loaded: in order, a set it has not loaded
-counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
-that does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets;
-no reply says so. The tasks of one request share that bound and the memo, which is bound
-with the principal (`context.set_current_auth`): one loads and checks at a time, so two
-scopes built at once load and check each item once, and a principal bound another way, as
-a probe binds its viewer, gets a new memo on each call that is kept nowhere. The check
-itself reads under a `none` ceiling, so it never loads items again. The check runs before
-any statement, so no page, count or cut sees a refused row.
+item. A set is readable when every item is admitted: it joins the shadow's readable sets,
+and `LabelScope.per_item` names it. A set whose items are all admitted, but some only past a
+collection limit that refuses the caller (`item_check.check` answers those apart,
+[collection limits](access-lists.md#collection-limits)), is read on the reader's own rows
+alone: `LabelScope.own_only` names it, and it renders through the own term, bound to the
+request's writer (`LabelScope.own_actor`), on a read that names the memory table
+(`table="loom.memory"`); every other read leaves its rows out. An answer that could not be
+verified, a check that fails and a process with no check installed admit nothing, and an
+unverified answer marks the reply the server's. A request loads at most
+`LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows, and checks only the items it loaded: in
+order, a set it has not loaded counts its `item_count` once its load succeeds and one it
+loaded counts nothing, and a set that does not fit is refused and
+`loom.labels.per_item_check_capped` counts its label sets; no reply says so. The tasks of
+one request share that bound and the memo, which is bound with the principal
+(`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
+load and check each item once, and a principal bound another way, as a probe binds its
+viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
+`none` ceiling, so it never loads items again. The check runs before any statement, so no
+page, count or cut sees a refused row.
 
 A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader
@@ -2201,6 +2207,163 @@ set is stored, before the checks that follow it (a precondition, a quota, a conf
 a write they refuse is counted too, and each refusal past `kept_label_max_items` as it is
 refused, unless the write is a dry run (`loom.write.derived_from_mirror`).
 
+## Tasks and the run board
+
+A task outcome and a run's texts are not memory rows, and the task plane does not read
+through the label condition, so a write that stores one keeps its outcome on the row
+itself: the ops that store a line (`stores_lines`: `task.complete`, `task.fail`,
+`task.wont_do`, `task.progress`, `run.progress`, `run.complete` and `run.intent`) take
+`per_item_outcome` and answer `withheld`, `withheld_from_readers` and `applied` as an op
+that stores content does. `labels.line_label` settles the write over the item reads that
+attribute it, as a memory write is settled, and the line is stored as two columns:
+`item_set_id`, the line's item set (0 for none), and `kept_person`, the one identity that
+reads its text: the person for a kept line, the writer identity for a withheld one, '' for
+a labelled one.
+
+A task's line covers its reason and outcome: `task.complete` and `task.fail` replace both
+and store their own line, and `task.wont_do`, which replaces the reason and keeps the
+outcome, joins the stored outcome's line. A task event carries the line of the note,
+reason and patch it records (`task.progress` sets the event's line and leaves the row's,
+and a `task.complete` that sends a note and no outcome sets the event's line and stores
+none on the row, whose texts it leaves empty). A run board row's line covers `doing` and
+`last_action`: a report that leaves one of them in place joins that text's line, and a
+report that writes neither keeps the row's; a begin carries the stored line with the texts
+it keeps. A run row's line covers its `final_response` and `summary` (`run.complete`,
+which joins the line of a text it leaves in place; a begin keeps it with the summary; a
+`session.brief_save` that adds its done items and dead ends to the summary joins the row's
+line, as a close that leaves both texts in place would, and one whose line cannot be
+settled leaves the summary as it was), and a run intent's line its declared `summary`,
+which overlaps serve to other runs' callers. A run check's line covers its `command` and
+`summary`: a check replaces its id's row whole, so it carries the write's own line, which
+`run.progress` and `run.complete` settle once for the write's checks, and a check with
+neither text carries none. A commit carries no line: its subject is the one the run's
+repository holds for its own readers, masked as the run's other texts are, and a subject a
+client sends there is not held to this rule.
+
+A write that drew on no item keeps the stored line, and its answer says how the line
+stores the text: `withheld` with the labelled message for a labelled line, with `kept_in`
+for a line kept for the writer, and with a message that names no holder for a line kept
+for another identity, which alone reads the text the write joined. A joined line carries
+both item sets and is settled again over them as a memory write that revises a row
+carrying the stored line's items is (`labels.with_revised_items`), for the writer's
+person: a kept side stays kept for its holder unless the holder asks for `labelled`, and a
+write never joins text its writer does not read (409 `PRECONDITION_FAILED`,
+`reason: "kept_for_another"`): a line kept for another holder, or a labelled line with an
+item whose list does not admit the writer, which a join kept for the writer would let it
+read. On `task.wont_do`, which keeps the outcome, only the author who kept it, or a writer
+that read no restricted item, can write the reason. A join past `write_label_max_items` is
+kept for its writer or withheld, and a join whose items leave out a reader of the
+namespace is kept for the writer's person, though each line alone would be labelled; the
+answer says how the joined line was stored. A line keeps no count of its items, so a set
+is whole while its items still give its id at the generation it was stored under
+(`labels.whole_item_sets`): a set that an erasure of a mirror emptied or cut short, or
+that holds the retired row a whole purge adds, lost items, and no set holds them beside
+the write's, so the write is refused 409 `reason: "items_gone"`; a stored set that cannot
+be read refuses it 503. A question's rows carry no line: a write that would store one on a
+question is refused 422, and a reassign posts its replacement with no line.
+
+The other task texts are stored with no line of their own: the title and brief of
+`task.create` and `task.update`, the constraints of `task.accept`, the notes of
+`task.accept`, `task.unblock`, `task.resume` and `task.update`, and the reasons of
+`task.cancel`, `task.defer`, `task.block`, `task.reopen` and `task.reassign`. Those ops
+take no `per_item_outcome`, and their events carry no line; a reason one of them stores on
+a row that has a line is read under the row's line.
+
+A `run.complete` that sends a reflection stores it as a memory row, labelled as a
+`memory.set` over the same reads is, with the close's `per_item_outcome`. It cites the run
+it reflects on (`derived_from_run`) when the run's record is the writer's own and the
+run's reads label the writer's writes: a bot's, or a person's into a namespace that labels
+people's writes (`label_person_writes`). A lesson drawn from restricted items is then kept
+or labelled, and a bot's run that read nothing declares no Loom source rather than refuse
+the lesson. A lesson whose label is refused is not written, while the close stands.
+
+The brief a `session.brief_save` stores carries no line and no label: the op is not one
+that stores content (`stores_content`), so it settles no outcome for the brief row and
+takes no `per_item_outcome`, and `session.brief_get` and `session.brief_list` serve a
+brief with no item check to every reader of its key, which for a token not narrowed to a
+user is every brief of its namespace. The done items and dead ends a save adds to a run's
+summary are stored kept or labelled on the run row, and the same text stays readable in
+the brief: the summary fill does not cover the brief.
+
+- kept or withheld: the line's text is served to its holder alone; every other reader sees
+  the row's state, times and owner, and `kept private by its author` in place of each text
+  field that holds text (`label_scope.KEPT_PRIVATE_TEXT`), and the row is counted.
+- labelled: a request whose check refuses an item of the line
+  (`namespace_labels.items_admitted`, over the whole item sets `labels.whole_item_sets`
+  reads) is not served the task or event and does not count it; a run's texts read as ''
+  on `run.get`, `run.list`, `run.active`, a linked run and an overlap, and a check's
+  command and summary on `run.get`. A set that lost an item, and one whose items cannot be
+  read, refuses.
+
+The reads take the rule in `server/tasks/app/per_item.py`, which passes the store the sets
+to leave out (`rows.per_item_candidates`): a list or a pull reads its candidates with
+`item_set_id` and `kept_person`, checks the distinct sets of the labelled lines, and reads
+again with the refused sets left out until a read holds none, so a page is never short;
+past three reads or `LINE_SETS_MAX` (1,000) sets it leaves out every labelled line. A pull
+under the Postgres memory authority claims in one statement, so it checks the inbox's
+labelled todo lines first and claims only the labelled lines whose sets the check
+admitted: a line that reaches todo after the check (a reopen, the resume sweep) is left
+out, not claimed unchecked. `task.counts` keeps its statement and subtracts, per group,
+the labelled lines the caller's check refuses, read after the count by one statement of
+at most `LINE_SETS_MAX` + 1 (group, item set) pairs; past the bound a second statement,
+which reads every group as the count does, subtracts every labelled line of each group. A
+labelled line stored between the two reads lowers the count rather than show in it, but
+one whose status moved between them is counted, for that one answer, in the group it
+left. `task.updates`, `task.watch` and `task.history` drop the events whose labelled line
+the reader's check refuses. The cursor reads of `task.updates` and `task.watch` span many
+tasks, so they also drop every event of a task whose row's labelled line the check
+refuses, a task the reads answer as missing, whatever line the event carries: a page's
+labelled task lines are read by the tasks' keys (`repo.task_line_sets`). A webhook notice,
+whose receiver is checked against no list, drops every labelled event and every event of a
+task whose line is labelled. The cursors of `task.updates`, `task.watch` and the webhook
+delivery move past the events they dropped (`rows.EventPage`), so a long poll or a
+delivery pass never reads them again, and a `task.watch` stream sends an `id` frame with
+no data past them, so a reconnect's `Last-Event-ID` resumes there. A cursor read whose
+item sets cannot be read fails instead (`task.updates` answers 503
+`label_state_unavailable`, and a `task.watch` stream ends), since the events it would drop
+for that reason could be served a moment later: `next_seq` and the stream's last `id` stay
+where they were. One cursor read takes at most `repo.EVENT_PAGES_MAX` (5) pages past such
+events: a long poll or a stream whose read moved past only such events reads on at once
+rather than wait for a wake, and the next delivery pass goes on from where the last
+stopped. Each read of a long poll (`task.updates`, `task.pull`) or a stream checks the
+items' lists anew (`namespace_labels.renew_items_memo`), so a reader taken off a list is
+not served the line's events on what an earlier read of the request found. A create retry
+answers the poster its own task whose labelled line its check refuses with its reason and
+outcome blank. The session judge reads no final response whose run carries a line with
+items. Each statement that reads `loom.tasks` or `loom.task_events` takes the filter or
+has an exemption with its reason (`tests/unit/test_task_per_item_reads.py`).
+
+A request served the text of a line that carries items, a labelled line its check admits
+or a kept line it holds, notes the line's item set (`request_work.note_served_item_set`),
+and the run's record stores its items as item reads, as it stores a served memory row's
+(`run_reads.record_reply`): a later write of the reader that copies the text is labelled
+or kept by those items. A line read as the placeholder or as '' notes nothing, nor does a
+text the reply leaves out: one a `run.list` call's `fields` do not name, a summary of an
+overlap `run.intent` shows as presence or hidden or past its cut, a linked run's summary
+when the call asks for none. The `task.watch` stream is no registered operation and
+records no read of any kind, so it frames an event whose line carries items, a labelled
+line the reader's check admits or a kept line the reader holds, with the line's reason,
+note and patch empty (`per_item.events_streamed`): the event still wakes the reader, and
+`task.updates` serves the texts and records them.
+
+A user erasure takes the rows each table's user predicate names
+(`server/erasure/store/census.py`), and a namespace erasure the rest of the namespace's
+task and run board text. A line kept for the user is text only they read, so it goes with
+them, as a memory kept for them does: the step that owns each line table in the user scope
+(`tasks.person_delete`, `tasks.delete`, `agent_runs.delete`, `run_ledger.delete`, and
+`pg_tasks.delete` under the Postgres memory authority) blanks the texts of each line whose
+holder is one of the user's spellings and clears the line (`predicates.KEPT_LINE`,
+`steps_ledgers.scrub_kept_lines`). The row stays, with its state and every other text, so
+a task another principal posted keeps its title, brief and history, and every reader then
+reads the line's fields empty. The user census of each line table counts those lines
+stored up to the second the erasure was recorded in (a task's by its last update, an
+event's by its time, a run's by its close or, while it is open, its start), since a
+person who keeps working stores new ones behind the step; under the Postgres memory
+authority `pg:loom.tasks` also counts the events kept for the user that the outbox has
+not sent, for which `pg_tasks.delete` waits the insert bound, so that `tasks.delete`
+blanks them in `loom.task_events`. A line withheld for a bot's or a token's writer
+identity names no person, and goes with its namespace.
+
 ## One current version per key
 
 A memory key, a record key and a memory id are each one logical row across a target and
@@ -2428,12 +2591,13 @@ head they are built from, so no selection finds a labelled row there
 alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
-title of each row the caller's own label scope admits (at most 50), the other rows grouped
-by how many of their label namespaces the caller does not read, the namespaces dropped,
-and `preview_sha256`. The hash covers the target, the selector, the entries dropped and
-each selected row's table, key and version, never counts or titles. A confirm sends the
-hash back; a selection that changed since is refused 409 `PRECONDITION_FAILED`, reason
-`preview_changed`. A selection past `declassify_rows_max` rows (100 by default) is
+title of each row the caller's own label scope admits (at most 50), a document's as a read
+of the document answers it ([field classes](sharing.md#field-classes)), the other rows
+grouped by how many of their label namespaces the caller does not read, the namespaces
+dropped, and `preview_sha256`. The hash covers the target, the selector, the entries
+dropped and each selected row's table, key and version, never counts or titles. A confirm
+sends the hash back; a selection that changed since is refused 409 `PRECONDITION_FAILED`,
+reason `preview_changed`. A selection past `declassify_rows_max` rows (100 by default) is
 refused 422 `SCOPE_TOO_LARGE`. Under the Postgres memory authority the selection reads
 memory heads, working-memory blocks and document heads from Postgres: the versions a
 rewrite holds each row to. A row's written time, which the time range and the lists read,
@@ -2516,22 +2680,25 @@ rather than a review that settles nothing.
 
 A title is served only for a row the caller's own label scope admits, and a row's id never
 names its content; a label namespace or a cited item is named only when the caller reads
-it, and the rest are counted. A document whose address a read leaves out (a copy of an
-assigned source whose connection nobody verified within the bound, or a native source's
-document while its withhold applies: `copy_freshness`) is listed, in a dry run too, as a
-row the caller does not read, and a cited one is counted. A Declared complete row names
-the namespaces of its label whose declassify role the caller holds, which its Declassify
-drops. Removal lapsed lists a row for an entry that lapsed in the row's own target: one
-entry can lapse in one target, where the default label was narrowed, and still hold in
-another. The audit log is read by namespace, from at most 90 days back: one target, a
-page's targets, or the review targets the `namespaces` view lists. The `namespaces` view
-runs a fixed number of statements whatever it lists. Its `pending` counts what each role
-reviews: a label namespace's runs of labelled rows, a target's runs of Declared complete
-writes. A row's cited items are those its last `memory.set` or `knowledge.upsert` sent.
-They are read from the page's oldest version, then, for the rows whose write that read did
-not find, from when what they hold was first written (a memory's key, a document's
-revision), so a later version of the row, such as a declassify, keeps them; a row last
-written by either op more than 90 days ago shows none.
+it, and the rest are counted. A document's title, a listed row's, a cited item's or a
+declared write's, is answered as a read of the document answers it, so each value it holds
+under a [field class](sharing.md#field-classes) hidden from the request reads `masked`. A
+document whose address a read leaves out (a copy of an assigned source whose connection
+nobody verified within the bound, or a native source's document while its withhold
+applies: `copy_freshness`) is listed, in a dry run too, as a row the caller does not read,
+and a cited one is counted. A Declared complete row names the namespaces of its label
+whose declassify role the caller holds, which its Declassify drops. Removal lapsed lists a
+row for an entry that lapsed in the row's own target: one entry can lapse in one target,
+where the default label was narrowed, and still hold in another. The audit log is read by
+namespace, from at most 90 days back: one target, a page's targets, or the review targets
+the `namespaces` view lists. The `namespaces` view runs a fixed number of statements
+whatever it lists. Its `pending` counts what each role reviews: a label namespace's runs
+of labelled rows, a target's runs of Declared complete writes. A row's cited items are
+those its last `memory.set` or `knowledge.upsert` sent. They are read from the page's
+oldest version, then, for the rows whose write that read did not find, from when what they
+hold was first written (a memory's key, a document's revision), so a later version of the
+row, such as a declassify, keeps them; a row last written by either op more than 90 days
+ago shows none.
 
 A row kept or withheld from per-item reads is listed as any labelled row is where its
 label names a namespace: in that namespace's `rows` view, untitled to a caller its kept
@@ -2796,6 +2963,18 @@ marks of separate migrations (`labels.per_item_ready`): until all three hold, it
 refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A build
 before this one names `per_item_outcome` in `ignored_args`, on the bulk ops too, where it
 is a top-level field.
+
+A build before `label_scope.LINE_PER_ITEM_MIGRATION` (migration 466) reads a task row, a
+task event, a run, a run intent, a run board row and a run check without their line, so it
+would serve a kept line's text and copy a row forward without its line: a task write, a
+run board write, a `run.complete` or a `run.intent` whose line carries an item is refused
+503 `OVERLOADED`, reason `rollout_incomplete`, until every live process runs it, and
+nothing is stored. While some live process records no item entries
+(`run_reads.items_recorded`), a line of a bot, or of a person into a namespace that labels
+people's writes, whose run read an access mirror is refused the same way, as such a memory
+write is. `loom doctor --rollback-to` refuses a rollback below it while a task, task
+event, run, run intent, run board row or run check carries a line with items
+(`rollback_task_lines`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

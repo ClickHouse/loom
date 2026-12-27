@@ -259,29 +259,40 @@ and full checkout commit first. Supply unmodified UTF-8 text with the
 original line endings. Byte and line counts can detect a truncated file
 but cannot prove that its contents match the commit.
 
-A caller can defer these reads until a question needs them.
-`source_paths_for` returns the entire eligible list or an empty tuple.
-It reads no files and makes no requests. It can skip a read when the
-declarations already answer or neither the local scorer nor the live
-pair check can use source. An empty tuple applies only to that question.
+To defer the read, give the catalog a synchronous `read_at_commit`
+function. It takes the full commit hash and a tuple of paths. It checks
+access and returns a mapping from every requested path to its unmodified
+text. The reader must also work in a worker thread during a live lookup.
 
 ```python
-def source_for(catalog, question, checkout_sha, read_at_commit):
-    if catalog is None:
-        return None
-    paths = catalog.source_paths_for(question, expected_commit=checkout_sha)
+local = catalog.defer_sources(read_at_commit, expected_commit=checkout_sha) if catalog else None
+for question in questions:
+    index = local or catalog
+    paths = index.shortlist(question, expected_commit=checkout_sha) if index else ()
     if not paths:
-        return None
-    texts = read_at_commit(checkout_sha, paths)
-    return catalog.with_sources(texts, expected_commit=checkout_sha)
+        choice = await bot.code.file_selection(question, namespace="code-repo", sources=local)
+        paths = choice.shortlist
+    print(paths)
 ```
 
-Here `read_at_commit` is the caller's authorized reader. It returns a
-mapping from each requested path to its unmodified text. Call `source_for` while
-you have no source catalog. Use `local or catalog` for the local lookup,
-where `local` is the result of `source_for`. Keep a successful result for
-the same reader, grants, repository, index and checkout only. To load
-the checkout before the first question, use `catalog.source_paths` directly.
+The catalog checks declarations first. When only a pair of files could
+answer, the client waits for the live preview before it reads the checkout.
+It skips the read if the preview already answers or rules out a pair.
+The first successful read builds the full source index. Reuse it only for
+the same reader, grants, repository, index and checkout.
+
+An eligible `shortlist` call reads synchronously. During `file_selection`,
+the client runs the reader in a worker thread and waits asynchronously.
+Overlapping lookups on the same deferred reader share that read. Cancelling
+one lookup leaves the read running for the others. In both APIs a reader
+error reaches each waiting caller. An incomplete mapping yields no source
+suggestion. A later lookup can retry either failure.
+
+To manage reads yourself, `source_paths_for(question, expected_commit=checkout_sha)`
+returns the entire eligible list or an empty tuple without making requests.
+It plans for a possible pair before the preview arrives. An empty tuple
+applies only to that question. To load the checkout before the first
+question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
@@ -312,7 +323,8 @@ or a limit violation. The catalog covers up to 500 files. Source limits
 are 256 KiB and 65,536 indexed terms per file, 4 MiB and 524,288 terms
 in total, and 65,536 distinct term and identifier hashes.
 
-The helper reads no files and sends nothing. It keeps hashes and word
+`with_sources` uses the text supplied by the caller. `defer_sources` calls
+the supplied reader when needed. The source index keeps hashes and word
 positions in memory and discards the text and questions. Treat the index
 as sensitive and discard it with the catalog when access or contents change.
 

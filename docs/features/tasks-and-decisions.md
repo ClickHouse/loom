@@ -696,23 +696,24 @@ extractor recorded names no decision maker unless a quote of its conversation sa
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
   keys, and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
   linked, so typing a name never links a decision to a person. `people.unlinked` in the answer names the people fields
-  stored as a name alone. A decision row, `memory.get` and `memory.get_by_id` also serve `decision_maker_address` and
-  `owner_address`: the linked person's address as your own access resolves it, left out when the field is a name, no
-  record you can read holds the person, or the lookup failed. A read of many rows of any type, `memory.list` and
-  `memory.search` among them, serves no address, and the `owner` and `decision_maker` filters take one. When a lookup
-  fails, `degraded` holds `decision_people: person_unread`.
+  stored as a name alone, a `self` decision maker excepted. A decision row, `memory.get` and `memory.get_by_id` also
+  serve `decision_maker_address` and `owner_address`: the linked person's address as your own access resolves it, left
+  out when the field is a name, no record you can read holds the person, or the lookup failed. A read of many rows of
+  any type, `memory.list` and `memory.search` among them, serves no address, and the `owner` and `decision_maker`
+  filters take one. When a lookup fails, `degraded` holds `decision_people: person_unread`.
 - **Evidence**: each `evidence` entry names a stored meeting or chat document by `source_uri`, in the call's namespace
   or another readable `namespace` (`@me` for your personal collection), and one `turn` (from 1) or one `offset_ms` in
   its recording. The server reads the turn and its neighbours, or the turns within 30 seconds of the offset, at most
   6,000 characters of them, the turn named or said at the offset first. It asks the model which words state each sent
   field; a field is `stated` only when those words are found in the turns, run to 12 characters or more with a word
-  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. Each
-  document is read as `knowledge.get` serves it: the namespace's own document only where your labels let you read it,
-  else, for a document the namespace holds only in a mirror of one of its sources, only a copy your access list admits
-  now. An entry in a namespace the caller cannot read, one that names a mirror, a derived copy or a code store itself, a
-  document your labels or your list do not let you read, or a document that is gone or holds no turns states nothing and
-  is not named back. Each document whose turns were read is recorded among the run's reads. The decision's fields pass
-  the blacklist before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
+  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. No turn
+  says a person address, so a field sent as one is not asked about and stays `asserted`. Each document is read as
+  `knowledge.get` serves it: the namespace's own document only where your labels let you read it, else, for a document
+  the namespace holds only in a mirror of one of its sources, only a copy your access list admits now. An entry in a
+  namespace the caller cannot read, one that names a mirror, a derived copy or a code store itself, a document your
+  labels or your list do not let you read, or a document that is gone or holds no turns states nothing and is not named
+  back. Each document whose turns were read is recorded among the run's reads. The decision's fields pass the blacklist
+  before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
 - **Evidence that cannot be checked**: when the turns cannot be read, whether you may read a namespace or a mirrored
   copy cannot be checked, or the model fails, times out or answers nothing readable, the fields are stored `asserted`,
   the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When the org's
@@ -765,12 +766,13 @@ decision of a run `code.why` and `code.review_brief` list, answers `quote`, and 
 `content_sha256` and `version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not
 read).
 
-- **`quote`**: the decision's latest outcome quote, the first quote of its newest-said source (a live source before a
-  kept one, and a source that holds a quote before one that holds none, such as a folded one or one whose quotes an
-  erasure emptied), with the turn it was said in:
-  `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
-  `time_precision` (`turn`; `marker` when the transcript gives a turn's start alone; `section` when the quote was not
-  found in a turn). A recorded decision, or a mined one whose edge holds no quote, has none.
+- **`quote`**: the decision's outcome quote, the first quote of the source that speaks for it, with the turn it was said
+  in. That source is never one that supports a proposal waiting for review; a source that supports the decision's
+  current version comes first, so the quote states the text served; then a live source before a kept one, a source that
+  holds a quote before one that holds none (such as a folded one or one whose quotes an erasure emptied), and the newest
+  said. The quote block holds `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a
+  Slack message, and `time_precision` (`turn`; `marker` when the transcript gives a turn's start alone; `section` when
+  the quote was not found in a turn). A recorded decision, or a mined one whose edge holds no quote, has none.
 - **Said by**: `offset_text` is how far into the recording the turn starts, written for people:
   `12:34 into the recording`, `12:34 into the meeting` at `marker` precision, and empty for a chat quote or one with
   no turn. A meeting that was stopped and started has one recording file per part, and each plays from 0:00, so an
@@ -818,6 +820,51 @@ An agent's `context.pack` decision line names where a mined decision's outcome w
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
 
+### A decision's history
+
+`memory.history` of a decision key lists the key's memory versions in `rows`, newest first, as it does for any key. Its
+first page (no `cursor`) with no `since` or `until` also answers `decision_versions`: every version of the decision,
+oldest said first, ingest time breaking a tie. A version said before the current one but mined after it (a meeting
+mined after the chat that changed its decision) takes its place by said time and holds no memory version, since it was
+never the decision's text.
+
+| Field             | What it holds                                                                                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version_id`      | The version's record id                                                                                                                                                             |
+| `said_at`         | When it was said; null for a record that stores no said time                                                                                                                        |
+| `current`         | The version the decision serves now                                                                                                                                                 |
+| `superseded`      | A later version replaced it                                                                                                                                                         |
+| `statement`       | The version as its memory row states it, a recorded outcome and a proposed stage included; empty where its text is not returned (an expiry anonymized it, or it matches a deletion) |
+| `changed_by`      | Who wrote it: the writer of its first memory version; empty for a version mined after a later one, whose record names no writer                                                     |
+| `lineage`         | The documents that said it, by said time                                                                                                                                            |
+| `memory_versions` | The `rows` versions that hold its text, each as the row's `version_text`, so a caller joins the two lists                                                                           |
+| `source_gone`     | A person stood behind the version and its only source was removed                                                                                                                   |
+
+Each `lineage` entry names the document's `origin`, `source_title`, `speaker`, `said_at`, `link` (the chat message, the
+recording or the transcript), `offset_ms` (how far into the recording the quoted turn starts) and `address`, and its
+`stance`: `states` (it stated the decision's first version), `changes` (it changed the decision into this version) or
+`restates` (it said this version again). A source folded past the lineage limit is left out and counted in the
+decision's `lineage_folded`. The title, address and link are served only to a caller who reads the document's
+namespace; the speaker, said time and offset are the decision's own copy, served to anyone who reads the decision. A
+version a person erasure scrubbed names no speaker.
+
+The versions come under the checks the page's rows passed: they are served only when the page lists the decision's
+newest row, so a key whose history lists no version (gone, past its retention window, reached by an unfinished erasure)
+or whose writer the caller's history does not read answers none. A decision deleted and recorded again lists only the
+versions written since, whatever its earlier life left. A later page answers none, and so does a page of a period
+(`since` or `until`): the versions are ordered by said time, which a period of record time does not bound. A server a
+release behind answers without `decision_versions`. A decision with a `high` version is audited as its rows are: each
+served statement is a `memory.sensitive_read`, on the page's rows or not. `limit` bounds the `rows`, not the versions.
+Past a reply budget the oldest `rows` are cut first, then the newest versions, and a first version too long alone is
+clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
+cut kept none.
+
+When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
+history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the
+namespaces the caller reads cannot be read, no source serves a title, address or link, and the history names
+`decision_history: source_reach_unread`. When the versions themselves cannot be read, the page serves its `rows` with
+no `decision_versions` and names `decision_history: versions_unread`.
+
 ### Check flags
 
 Speech recognition mishears names and numbers more often than other words. When the extractor mines a decision from a
@@ -843,13 +890,12 @@ A confirm or an edit of the decision at its current content reviews every flag: 
 `decision.review` answer counts them in `check_flags_reviewed`, and `use_guidance` no longer names `check_flags_open`. A
 new version of the decision opens them again. A Slack decision has none, since its words were typed, and neither does a
 document or a recorded decision. A decision serves the flags on its text of the source that stated that text, else
-of the one that speaks for it, and the flags on its quote of the source that speaks for it, whose quote it serves,
-each a meeting's alone: a meeting decision restated later in a chat keeps the flags on its outcome, and a chat
-decision restated later in a meeting serves that meeting's flags on its quote alone. A meeting decision an older build
-mined
-gets its flags the next time its transcript is mined. When the glossary or the entity graph cannot be read, the run
-names `decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge
-holds; a new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A
+of the one that speaks for it, and the flags on its quote of the source that speaks for it, whose quote it serves, each
+a meeting's alone: a meeting decision restated later in a chat keeps the flags on its outcome, and a chat decision
+restated later in a meeting serves that meeting's flags on its quote alone. A meeting decision an older build mined gets
+its flags the next time its transcript is mined. When the glossary or the entity graph cannot be read, the run names
+`decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge holds; a
+new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A
 decision the run leaves as it is, such as a pinned one, is flagged in the words it keeps.
 
 Agent text prints one line for each flagged text that no person reviewed, under the decision's line: the decisions
