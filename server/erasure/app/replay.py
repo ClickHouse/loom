@@ -78,8 +78,8 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   open erasure of an org whose legal hold its journal replay did not make again: unless
   it is a session erasure, it writes the restored row, where that row would still run,
   as `failed` with REPLAY_PENDING_REASON (`ledger.leave_to_reconcile`), and it writes
-  nothing to Postgres, where the ledger row stays open; the run after the hold is
-  placed again requeues the erasure.
+  nothing to Postgres, where the ledger row is left as it is; the run after the hold
+  is placed again requeues the erasure.
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's

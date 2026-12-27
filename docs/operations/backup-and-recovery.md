@@ -1987,20 +1987,24 @@ The run lists for the operator (`re-issue`):
   `loom erasure-re-verify --resume` runs; a session erasure's row is left as it is, since
   its steps delete no document. The run writes nothing to Postgres for an erasure it holds
   back. While the erasure waits, the memory intake it may reach is refused, of its org for
-  a user erasure and of its namespace for a namespace erasure: with no Postgres authority
-  the policy read of a memory write lists the waiting row as an unfinished erasure, and
-  under the Postgres authority the open Postgres ledger row. The refusal ends when the
-  erasure completes, once the run after the hold is placed again has replayed or requeued
-  it. While one that completed waits, the run publishes no knowledge document it held for
-  publication, and says so. Place the hold again, then run `loom reconcile` again before
-  the deployment starts: once the hold's record reads `held`, the run runs each completed
-  one again, publishes the held documents, and leaves each open one to the recovery
-  worker. The record reads `held` when its namespace holds a hold of its number, so place
-  a namespace's holds again in the order the run lists them, before any other hold of that
-  namespace. An erasure a later run still lists is requested again (`erasure.request` with
-  the same scope) once the deployment runs, and the row of the first request stays
-  `failed`, and keeps that refusal, until the ledger drops it. A hold covers documents
-  alone, so a redaction or a clear runs;
+  a user erasure and of its namespace for a namespace erasure, where the policy read of a
+  memory write lists a ledger row of it with no terminal state: with no Postgres authority
+  its ClickHouse row, which a waiting row is, and under the Postgres authority its
+  Postgres row. An erasure with no such row refuses none: under the Postgres authority one
+  the Postgres ledger records as completed or abandoned, and with no Postgres authority
+  one the restored ledger holds no such row of, as one requested after the backup. Such a
+  refusal ends when the erasure completes, once the run after the hold is placed again has
+  replayed or requeued it. While one that completed waits, a session erasure apart, the
+  run publishes no knowledge document it held for publication, and says so. Place the hold
+  again, then run `loom reconcile` again before the deployment starts: once the hold's
+  record reads `held`, the run runs each completed one again, publishes the held
+  documents, and leaves each open one to the recovery worker. The record reads `held` when
+  its namespace holds a hold of its number, so place a namespace's holds again in the
+  order the run lists them, before any other hold of that namespace. An erasure a later
+  run still lists is requested again (`erasure.request` with the same scope) once the
+  deployment runs, and the row of the first request stays `failed`, and such a refusal
+  lasts, until the ledger drops it. A hold covers documents alone, so a redaction or a
+  clear runs;
 - an erasure with no receipt whose request record was committed 88 days or more before the
   run started, five for a session erasure: a day after the run the recovery worker resumes
   no request that old. Request the erasure again, with the same scope;

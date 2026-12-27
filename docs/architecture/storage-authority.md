@@ -2698,9 +2698,12 @@ journal's replay did not make again, which it holds back and lists `re-issue`: i
 the restored ClickHouse row, a session erasure's apart, as waiting for a reconcile where
 that row would still run. While the erasure waits, the policy read of a memory write
 refuses the intake it may reach, of its org for a user erasure and of its namespace for a
-namespace erasure: that read lists the open ledger row, or under the ClickHouse authority
-the waiting row. The refusal ends when the erasure completes, once the run after the hold
-is placed again has replayed or requeued it
+namespace erasure, where it lists a row of the erasure with no terminal state: the ledger
+row, or under the ClickHouse authority the row of `loom.erasure_requests`, which a waiting
+row is. An erasure with no such row refuses none: one whose ledger row reads completed or
+abandoned, or under the ClickHouse authority one the restored ledger holds no such row of,
+as one requested after the backup. Such a refusal ends when the erasure completes, once the
+run after the hold is placed again has replayed or requeued it
 ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
