@@ -638,8 +638,8 @@ def _go_receiver_rows(
     """Keep signatures by ID and only unambiguous receiver declarations by name."""
     from server.code.domain.extract.go_implementors import (
         declaration_signature,
+        receiver_dependencies,
         receiver_owners,
-        unverified_imports,
     )
 
     # The compiler keeps its own ID, but the parser signature names types
@@ -652,25 +652,19 @@ def _go_receiver_rows(
         else r
         for r in rows
     ]
-    scoped = {
-        r["name"]
-        for r in rows
-        if r["kind"] in ("type", "struct") and " [go:build " in str(r.get("signature") or "")
-    }
-    # Interfaces contribute candidates without a keyed signature lookup.
-    for name in {r["name"] for r in rows if r["kind"] in ("type", "struct")}:
-        if any(kind == "interface" for _, _, kind in name_table.get(name, ())):
-            scoped.add(name)
-    keep = receiver_owners(pf, name_table, packages, own, scoped) if scoped else set()
-    caller_tagged = any(" [go:build " in s.signature for s in pf.symbols)
-    blocked = (
-        unverified_imports(rows)
-        if caller_tagged
-        or any(
-            r["kind"] != "function" and " [go:build " in str(r.get("signature") or "") for r in rows
-        )
-        else set()
+    tagged = any(" [go:build " in s.signature for s in pf.symbols) or any(
+        r["kind"] != "function" and " [go:build " in str(r.get("signature") or "") for r in rows
     )
+    # A tagged declaration can reach an untagged type through any number
+    # of aliases or embeds. Scope all candidate types on this path.
+    names = {r["name"] for r in rows if r["kind"] in ("type", "struct")}
+    scoped = {
+        name
+        for name in names
+        if tagged or any(kind == "interface" for _, _, kind in name_table.get(name, ()))
+    }
+    keep = receiver_owners(pf, name_table, packages, own, scoped) if scoped else set()
+    needed = receiver_dependencies(pf, rows) if tagged else {}
     by_id = {}
     named = {}
     for row in rows:
@@ -679,11 +673,12 @@ def _go_receiver_rows(
         signature = str(row.get("signature") or "")
         declaration = declaration_signature(signature)
         by_id[symbol_id] = declaration
-        if kind in ("struct", "type") and row["name"] in scoped and qn not in keep:
-            continue
-        if (
-            kind != "function" and qn in blocked and (declaration != signature or caller_tagged)
-        ) or (
+        if kind in ("struct", "type") and row["name"] in scoped:
+            required = needed.get(row["name"])
+            if qn not in keep or (required and required != {qn}):
+                continue
+        # A different file can import another package under the same alias.
+        if (tagged and kind != "function" and "." in declaration) or (
             declaration != signature
             and kind not in ("function", "type", "struct")
             and qn.partition("::")[0] != own

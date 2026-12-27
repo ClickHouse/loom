@@ -654,11 +654,18 @@ class GoReceiverTyper:
                 out.add((parts[0], parts[i]))
         return out
 
-    def _lookup(self, line: int, name: str, hops: int = 0) -> str:
+    def _binding(self, line: int, name: str) -> str:
         for scope in self._scopes:  # innermost first
             if scope.start <= line <= scope.end and name in scope.bindings:
-                return self._resolve(scope.bindings[name], line, hops)
-        return self._resolve(self._module.bindings.get(name, ""), line, hops)
+                return scope.bindings[name]
+        return self._module.bindings.get(name, "")
+
+    def _lookup(self, line: int, name: str, hops: int = 0) -> str:
+        return self._resolve(self._binding(line, name), line, hops)
+
+    def package_receiver(self, line: int, name: str) -> bool:
+        """A local value can shadow an import even before its type is resolved."""
+        return name in self._import_aliases and not self._binding(line, name)
 
     def _resolve(self, binding: str, line: int = 0, hops: int = 0) -> str:
         if binding.startswith(_REF_PREFIX):
@@ -758,7 +765,9 @@ def receiver_types(pf: ParsedFile, typer: GoReceiverTyper) -> set[str]:
             value = fn.child_by_field_name("operand")
             if value is not None:
                 written = go_value_spelling(value, pf.source)
-                out.add(typer.type_of(call.start_point[0] + 1, written))
+                line = call.start_point[0] + 1
+                if not typer.package_receiver(line, written):
+                    out.add(typer.type_of(line, written))
     return out
 
 

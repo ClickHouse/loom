@@ -654,3 +654,102 @@ func NewClock() Clock {return Clock{}}
         assert ticks in ([], ["other.other::Timer::Tick"])
     else:
         assert ticks == ["other.other::Timer::Tick"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("link", [b"= Middle", b"struct{Middle}"])
+async def test_a_sibling_alias_cannot_inherit_an_import_through_the_caller(
+    monkeypatch, reverse, link
+):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": b"//go:build linux\n\npackage proto\ntype Clock = Mid\n",
+        "proto/other.go": b'package proto\nimport lib "example.com/m/real"\ntype Middle = lib.Detail\n',
+        "proto/use_test.go": b"""package proto
+import lib "example.com/m/wrong"
+type Mid %s
+func read(c Clock,x Middle) { lib.Touch(); c.Tick() }
+"""
+        % link,
+        "real/data.go": b"package real\ntype Detail struct{}\nfunc (Detail) Tick(){}",
+        "wrong/data.go": b"package wrong\ntype Detail struct{}\nfunc (Detail) Tick(){}\nfunc Touch(){}",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [e.to_qualified_name for e in edges if e.edge_kind == "calls"] == ["wrong.wrong::Touch"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("link", [b"= Middle", b"struct{Middle}"])
+@pytest.mark.parametrize("other", [False, True])
+async def test_a_tagged_receiver_keeps_the_package_of_its_untagged_dependency(
+    monkeypatch, reverse, link, other
+):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"//go:build linux\n\npackage proto\ntype Clock " + link + b"\n",
+        "proto/middle.go": b"package proto\ntype Middle struct{Wall}\n",
+        "other/types.go": b"package other\ntype Middle struct{Timer}\ntype Timer struct{}\nfunc (Timer) Tick(){}\n",
+    }
+    caller = _CLOCKS["proto/use_test.go"]
+    if other:
+        caller = caller.replace(b"package proto", b'package proto\nimport "example.com/m/other"')
+        caller += b"func imported(v other.Middle) {v.Tick()}\n"
+    else:
+        caller = caller.replace(b"c Clock", b"c Clock, x Middle")
+    files["proto/use_test.go"] = caller
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    actual = {(e.from_qualified_name, e.to_qualified_name) for e in edges if e.edge_kind == "calls"}
+    expected = {("proto.proto::read", "proto.proto::Wall::Tick")}
+    if other:
+        assert actual <= expected | {("proto.proto::imported", "other.other::Timer::Tick")}
+    else:
+        assert actual == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("imported", [False, True])
+async def test_a_package_call_keeps_the_receiver_package_known(monkeypatch, reverse, imported):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"//go:build linux\n\n" + _CLOCKS["proto/clock.go"],
+        "proto/use_test.go": b"""package proto
+import lib "example.com/m/other"
+type Wall struct{}
+func (Wall) Tick() {}
+type Timer struct{}
+func (Timer) Tick() {}
+func read(c %s) { lib.Touch(); c.Tick() }
+"""
+        % (b"lib.Clock" if imported else b"Clock"),
+        "other/other.go": b"""package other
+type Clock struct{Timer}
+type Timer struct{}
+func (Timer) Tick(){}
+type Wall struct{}
+func (Wall) Tick(){}
+func Touch(){}
+""",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [e.to_qualified_name for e in edges if e.edge_kind == "calls"] == [
+        "other.other::Touch",
+        "other.other::Timer::Tick" if imported else "proto.proto::Wall::Tick",
+    ]
+
+
+@pytest.mark.parametrize("binding,owner", [(b"makeOne()", ""), (b"Clock{}", "Clock")])
+def test_a_shadowed_import_stays_a_value_receiver(binding, owner):
+    from server.code.domain.extract.go_receivers import receiver_types
+
+    pf = parse_file(
+        "proto/use.go",
+        b"""package proto
+import lib "example.com/m/other"
+func read() { lib.Touch(); lib := %s; lib.Tick() }
+"""
+        % binding,
+    )
+    assert receiver_types(pf, GoReceiverTyper(pf)) == {owner}

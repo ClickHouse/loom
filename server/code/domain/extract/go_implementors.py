@@ -517,38 +517,33 @@ def receiver_owners(
     return keep
 
 
-def unverified_imports(rows: list[dict[str, Any]]) -> set[str]:
-    """A tagged declaration can reach an import through a sibling alias.
-    A row only gives the spelling of the alias in its own source file."""
-    blocked = set()
-    dependents: dict[str, set[str]] = {}
-    for row in rows:
-        kind, qn = row["kind"], row["qualified_name"]
-        if kind == "function":
-            continue
-        declaration = declaration_signature(str(row.get("signature") or ""))
-        if "." in declaration:
-            blocked.add(qn)
-            continue
+def receiver_dependencies(pf: ParsedFile, rows: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Packages needed by indirect receivers, including links in the caller.
+    Import qualifiers in a sibling belong to that file. The caller's own
+    qualified links need a separate package check before using a bare name."""
+    from itertools import chain
+
+    needed: dict[str, set[str]] = {}
+    local = ((s.kind, s.qualified_name, s.signature) for s in pf.symbols)
+    other = ((r["kind"], r["qualified_name"], str(r.get("signature") or "")) for r in rows)
+    for kind, qn, signature in chain(local, other):
+        declaration = declaration_signature(signature)
         if kind == "struct":
             targets = struct_embeds(declaration)
         elif kind == "type":
             targets = [type_alias_target(declaration) or type_element(declaration)]
         elif kind == "field":
             targets = [declaration.lstrip("*")]
-        else:
+        elif kind in ("var", "const"):
             targets = [value_type(declaration)]
+        else:
+            continue
         scope = qn.partition("::")[0]
         for target in targets:
-            if target:
-                dependents.setdefault(f"{scope}::{target}", set()).add(qn)
-    pending = list(blocked)
-    while pending:
-        for dependent in dependents.get(pending.pop(), ()):
-            if dependent not in blocked:
-                blocked.add(dependent)
-                pending.append(dependent)
-    return blocked
+            alias, _, bare = target.rpartition(".")
+            if bare:
+                needed.setdefault(bare, set()).add("" if alias else f"{scope}::{bare}")
+    return needed
 
 
 def implementor_edges(
