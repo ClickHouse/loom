@@ -555,6 +555,46 @@ def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     return paths
 
 
+_TS_CONTRACT = re.compile(
+    r"\d+\t[ \t]*(?:export[ \t]+(?:default[ \t]+)?)?(?:declare[ \t]+)?"
+    r"(?:interface|type)[ \t]+[$A-Za-z_]"
+)
+
+
+def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
+    """A filename and a type signature cannot confirm runtime behavior."""
+    if (
+        not row["path"].endswith((".ts", ".tsx", ".mts", ".cts"))
+        or row.get("kind") != "class_skeleton"
+        or not _TS_CONTRACT.match(row["body"])
+    ):
+        return False
+    name, implementation = definition_reference(query)
+    if name != query:
+        return implementation
+    # A clause about the implementation can qualify the requested declaration.
+    if re.search(r"\b(?:defin(?:e[ds]?|ition)|declar(?:e[ds]?|ation))\b", query, re.I):
+        return False
+    if re.match(r"(?:which|what) (?:file |class |function )?implements\b", query, re.I):
+        return True
+    # In "the interface I implemented", the object of the request is still the interface.
+    if re.fullmatch(r"where (?:is|are) .*\b(?:interface|type|alias) implemented[.?]?", query, re.I):
+        return True
+    # An interface can itself be named Implementation.
+    leaf = row["symbol"].rsplit("::", 1)[-1]
+    if leaf.isidentifier() and re.search(rf"\b{re.escape(leaf)} (?i:implementation)[.?]?$", query):
+        return True
+    parts = sentences(query)
+    return (
+        not named
+        and bool(parts)
+        and not any(part.asked for part in parts[:-1])
+        and bool(re.match(r"(?:where|how|why) (?:do|does|did)\b", parts[-1].action, re.I))
+        and not re.search(r"\b(?:interface|type|alias)\b", query, re.I)
+        and not (leaf.isidentifier() and re.search(rf"\b{re.escape(leaf)}\b", query))
+    )
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
@@ -578,6 +618,12 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         )
         if _competing_declaration(query, stem, names, rivals):
             # Falling through to prose matching could promote either side of the conflict.
+            return None
+    if len(chosen) == 1:
+        row = next(r for r in rows if r["path"] == chosen[0])
+        if _contract_only(query, row, named=bool(anchors)):
+            # A different function may just repeat the nouns in the question.
+            # Leave the full preview for the caller to inspect.
             return None
     return _locations(query, chosen)
 

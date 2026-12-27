@@ -710,7 +710,7 @@ server/memory/app/graph_write_marks.py::_end::1                                 
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
 server/memory/app/graph_write_marks.py::track._begin::1                                write
-server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the delete answers as for a missing key
+server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the answer must not reveal a hidden version
 server/memory/app/handlers.py::_key_still_live::1                                      write  # a kept delete's key state: an unread liveness keeps the ledger, record and summaries, as a live shared version does; the tombstone stands
 server/memory/app/handlers.py::_restore_newer_chunks::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::2                                write

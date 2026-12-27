@@ -16,9 +16,10 @@ deleted, takes the person's shared version of the key with the kept row, or what
 the key while that version lives, tombstones a row before every refusal, or, where the
 named user holds no row the caller is served, leaves that user's versions the caller is not
 served, removes them after the kept row or when a refusal answers, or judges a summary the
-caller is not served twice; an in-process delete, such as the forget step's under every
-agent and session, that reaches a kept row; a score list that hands its page's rows on
-under the target's name, or marks its answer for a row the authority no longer serves.
+caller is not served twice, or not at all when the kept row's removal fails; an in-process
+delete, such as the forget step's under every agent and session, that reaches a kept row;
+a score list that hands its page's rows on under the target's name, or marks its answer
+for a row the authority no longer serves.
 """
 
 from __future__ import annotations
@@ -971,10 +972,46 @@ async def test_a_delete_where_the_user_serves_none_judges_an_unserved_summary_on
         assert unseen["tags"] == ["consolidated", "src:k", "stale-source:k"]
     else:
         assert judged == [False]
-        assert seen["tombstoned_at"] is not None
         assert len(store.history(served["memory_id"])) == 2
-        assert unseen["tombstoned_at"] is not None
+        # Each tombstone carries its summary's stored status and tags: none was downgraded.
+        for head, stored in ((seen, served), (unseen, unserved)):
+            assert head["tombstoned_at"] is not None
+            assert (head["status"], head["tags"]) == (stored["status"], stored["tags"])
     # As stored, then written once.
+    assert len(store.history(unserved["memory_id"])) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_removal_of_the_kept_row_still_judges_an_unserved_summary(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore
+) -> None:
+    """Fails when the kept row's tombstone fails after the version Ana is not served went
+    and the summary she is not served that cites the key is left unjudged: a retry finds
+    no such version, so nothing judges that summary while a version of the key lives. The
+    delete raises, the summary is downgraded as that version's own removal downgrades it,
+    and the summary she reads stays as stored."""
+    _kept_reads(monkeypatch, store)
+    _retired(monkeypatch, summaries=False)
+    write = handlers._write_tombstone_row
+
+    async def failing(existing: Any, **kw: Any) -> None:
+        if existing.user_id == "ana":
+            raise RuntimeError("tombstone insert failed")
+        await write(existing, **kw)
+
+    monkeypatch.setattr(handlers, "_write_tombstone_row", failing)
+    served, unserved = _summary(NS), _summary(SHADOW, label_set_id=HIDDEN)
+    with pytest.raises(RuntimeError):
+        await _delete_as_ana(
+            monkeypatch, store, [_stored_kept(), _stored_hidden(), served, unserved]
+        )
+    heads = _heads(store)
+    assert heads[(SHADOW, "-", "k")]["tombstoned_at"] is not None
+    assert heads[(SHADOW, "ana", "k")]["tombstoned_at"] is None
+    unseen = heads[(SHADOW, "-", "summary")]
+    assert (unseen["status"], unseen["tombstoned_at"]) == ("conflicted", None)
+    assert unseen["tags"] == ["consolidated", "src:k", "stale-source:k"]
+    assert len(store.history(served["memory_id"])) == 1
     assert len(store.history(unserved["memory_id"])) == 2
 
 
