@@ -41,11 +41,12 @@ from server.code.app.common import (
 )
 from server.code.app.index.symbol_forms import natural_name
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
-from server.code.app.symbol import (
-    _FILE_LINE,
-    _normalize_claim_name,
+from server.code.app.symbol.verify import (
     _resolve_claim_symbol,
     bfs_callees,
+    call_target,
+    is_call_path_prefix,
+    reach_seeds,
 )
 from server.code.domain.extract.call_guards import callee_tag, guard_names, site_guards_of
 from server.code.store.index import CodeRepo
@@ -297,12 +298,10 @@ async def _path_guards(
 ) -> CodePathGuardsOutput:
     with code_span("path_guards.resolve") as sp:
         seeds = await _resolve(repo, org, ns, input.from_symbol, "from")
-        want_is_path = "/" in input.to_symbol
-        want = input.to_symbol if want_is_path else _normalize_claim_name(input.to_symbol)
-        if not want_is_path:
-            objects = await _resolve(repo, org, ns, input.to_symbol, "to")
-            if _FILE_LINE.match(input.to_symbol.strip()):
-                want = str(objects[0]["qualified_name"])
+        seed_ids, seed_path = reach_seeds(input.from_symbol, seeds)
+        want_is_path = is_call_path_prefix(input.to_symbol)
+        objects = [] if want_is_path else await _resolve(repo, org, ns, input.to_symbol, "to")
+        want, want_ids = call_target(input.to_symbol, objects)
         span_attrs(sp, results=len(seeds))
 
     with code_span("path_guards.walk", depth=input.depth) as sp:
@@ -310,9 +309,11 @@ async def _path_guards(
             repo,
             org,
             ns,
-            [str(r["symbol_id"]) for r in seeds],
+            seed_ids,
+            seed_path=seed_path,
             want=want,
             want_is_path=want_is_path,
+            want_ids=want_ids,
             depth=input.depth,
         )
         span_attrs(sp, results=visited, edges=len(chain or []))

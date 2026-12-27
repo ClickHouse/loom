@@ -28,6 +28,8 @@ from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 from server.code.app.symbol.resolve import (
     _FILE_LINE,
     _file_row,
+    _parse_file_symbol,
+    _parse_location,
     _resolve_symbols,
     _seed_ids_of,
     near_misses,
@@ -47,11 +49,57 @@ def _normalize_claim_name(name: str) -> str:
     """`Foo<T>::bar<int>(x)` → `Foo::bar`: reviewers write template arguments
     and call parentheses; the symbol table stores neither."""
     n = name.strip()
+    if _parse_location(n):
+        return n
+    # Parentheses can belong to a directory, as in pages/(admin)/index.ts:load().
+    prefix = ""
+    if _parse_file_symbol(n):
+        path, _, n = n.partition(":")
+        prefix = path + ":"
     for _ in range(3):
         n = _TEMPLATE_ARGS.sub("", n)
     if "(" in n:
         n = n.split("(", 1)[0]
-    return n.strip().rstrip(":")
+    return prefix + n.strip().rstrip(":")
+
+
+def is_call_path_prefix(name: str) -> bool:
+    """A slash can also belong to a qualified name (/.main::Run) or a file constraint."""
+    return (
+        "/" in name
+        and "::" not in name
+        and not _parse_location(name)
+        and not _parse_file_symbol(name)
+    )
+
+
+def reach_seeds(name: str, rows: list[dict[str, Any]]) -> tuple[list[str], str]:
+    """Walk both ids of each definition, excluding ids lent by other overloads."""
+    location = _parse_location(name)
+    if location:
+        rows = rows[:1]
+    path = str(rows[0]["path"]) if location or _parse_file_symbol(name) else ""
+    ids = (str(sid) for row in rows for sid in row.get("tier_ids") or [row["symbol_id"]])
+    return list(dict.fromkeys(ids)), path
+
+
+def call_target(name: str, rows: list[dict[str, Any]]) -> tuple[str, set[tuple[str, str]] | None]:
+    """A path prefix has no rows. Only explicit file targets constrain destination ids."""
+    if not rows:
+        return name, None
+    if _parse_location(name):
+        rows = rows[:1]  # The enclosing function can also contain the line.
+    elif not _parse_file_symbol(name):
+        return _normalize_claim_name(name), None
+
+    # The edge path is the caller's. Bind the callee by its own ids, never the
+    # compiler ids borrowed from other overloads for walks starting at this row.
+    ids = {(str(r["tier"]), str(r["symbol_id"])) for r in rows}
+    for row in rows:
+        if joined := row.get("tier_ids"):
+            # A joined row lists the compiler id first, once if both tiers share it.
+            ids.update(("treesitter", str(sid)) for sid in joined[1:] or joined)
+    return str(rows[0]["qualified_name"]), ids
 
 
 async def _resolve_claim_symbol(
@@ -187,6 +235,8 @@ async def bfs_callees(
     want: str,
     want_is_path: bool,
     depth: int,
+    want_ids: set[tuple[str, str]] | None = None,
+    seed_path: str = "",
     boundary_frontier: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]] | None, int, bool]:
     """Bounded forward BFS over `calls` edges, compiler tier preferred per pair. Returns
@@ -202,6 +252,7 @@ async def bfs_callees(
     # holds them, so a chain row can list the pair's other sites for free
     sites: dict[tuple[str, str], list[dict[str, Any]]] = {}
     visited: set[str] = set(seed_ids)
+    targets = {sid for _, sid in want_ids or ()}
     frontier = list(seed_ids)
     read_capped = False
     for _hop in range(depth):
@@ -218,6 +269,17 @@ async def bfs_callees(
         # a hop read cut at its limit may have left callees unseen
         read_capped = read_capped or len(raw) >= _BFS_READ_LIMIT
         rows = _prefer_scip_edges(raw)
+        if _hop == 0 and seed_path:
+            rows = [r for r in rows if r["path"] == seed_path]
+        # An id can belong to another file in the other tier. It must neither
+        # supply a guard site nor mark the requested destination visited.
+        if want_ids is not None:
+            rows = [
+                r
+                for r in rows
+                if (sid := str(r["to_symbol_id"])) not in targets
+                or (str(r["tier"]), sid) in want_ids
+            ]
         frontier = []
         # first pass: every site of every pair in the batch, BEFORE the walk
         # can return on a hit halfway through it
@@ -236,12 +298,13 @@ async def bfs_callees(
                 continue
             visited.add(dst)
             parents[dst] = (str(r["from_symbol_id"]), r)
-            name = str(r["to_qualified_name"])
-            hit = (
-                str(r["path"]).startswith(want.rstrip("/"))
-                if want_is_path
-                else (name == want or name.endswith("::" + want))
-            )
+            if want_ids is not None:
+                hit = dst in targets
+            elif want_is_path:
+                hit = str(r["path"]).startswith(want.rstrip("/"))
+            else:
+                name = str(r["to_qualified_name"])
+                hit = name == want or name.endswith("::" + want)
             if hit:
                 chain: list[dict[str, Any]] = []
                 cur = dst
@@ -449,8 +512,17 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
     frontier: dict[str, str] = {}
 
     async def _bfs_callees(
-        seed_ids: list[str], *, want: str, want_is_path: bool
+        seeds: list[dict[str, Any]],
+        *,
+        want: str,
+        want_is_path: bool,
+        want_ids: set[tuple[str, str]] | None,
     ) -> tuple[list[dict[str, Any]] | None, int, bool]:
+        seed_ids, seed_path = (
+            reach_seeds(input.subject, seeds)
+            if input.kind == "reaches"
+            else (_seed_ids_of(seeds), "")
+        )
         chain, visited, exhausted = await bfs_callees(
             repo,
             org,
@@ -458,6 +530,8 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
             seed_ids,
             want=want,
             want_is_path=want_is_path,
+            want_ids=want_ids,
+            seed_path=seed_path,
             depth=input.depth,
             boundary_frontier=frontier,
         )
@@ -475,19 +549,17 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
         if not input.object:
             raise NotFoundError(f"{input.kind} needs an object")
         seeds = await _need_symbol(input.subject, "subject")
-        want_is_path = input.kind == "reaches" and "/" in input.object
+        want_is_path = input.kind == "reaches" and is_call_path_prefix(input.object)
         objects: list[dict[str, Any]] = []
         if not want_is_path:
             objects = await _need_symbol(input.object, "object")  # refuse on typos
-        want = input.object if want_is_path else _normalize_claim_name(input.object)
-        # `path:line` objects: match by the resolved name, not the literal
-        if not want_is_path and objects and _FILE_LINE.match(input.object.strip()):
-            want = str(objects[0]["qualified_name"])
+        want, want_ids = call_target(input.object, objects)
         with code_span("verify.edge_lookup", kind=input.kind, depth=input.depth) as sp:
             chain, visited, exhausted = await _bfs_callees(
-                _seed_ids_of(seeds),
+                seeds,
                 want=want,
                 want_is_path=want_is_path,
+                want_ids=want_ids,
             )
             span_attrs(sp, results=visited, edges=len(chain or []))
         if chain is not None:
