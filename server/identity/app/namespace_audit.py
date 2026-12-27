@@ -384,7 +384,7 @@ _CONTRACT: dict[str, RuleContract] = {
             "A row whose embedding row was written but not yet merged can read as pending for "
             "a moment, and a row with a vector from another embedder counts as reached. Age "
             "is from the row's last version, so a lock or status change on a stalled row "
-            "restarts it (namespace.validate ages from creation)."
+            "restarts it."
         ),
     ),
     "hand_rolled_index_rows": RuleContract(

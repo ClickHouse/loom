@@ -179,11 +179,11 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         f"""
         SELECT count() OVER () AS total, a.memory_key AS memory_key,
                toString(a.memory_id) AS memory_id,
-               dateDiff('second', a.created_at, now()) AS age_seconds
-        FROM (SELECT {_IDENT}, memory_id, created_at {_LIVE}
+               dateDiff('second', a.updated_at, now()) AS age_seconds
+        FROM (SELECT {_IDENT}, memory_id, updated_at {_LIVE}
               -- a high row is never embedded, by design
               AND sensitivity != 'high'
-              AND created_at < now() - INTERVAL {{grace:UInt32}} SECOND) AS a
+              AND updated_at < now() - INTERVAL {{grace:UInt32}} SECOND) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} FROM loom.memory_embeddings FINAL
                         WHERE org = {{org:String}} AND /*label*/
                           AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS b
@@ -356,13 +356,16 @@ _CONTRACT: dict[str, RuleContract] = {
     "orphan_vectors": RuleContract("contract_violation", 1),
     "unembedded": RuleContract(
         "contract_violation",
-        1,
+        2,
         exceptions=(
-            "High-sensitivity rows are never embedded and are not checked; a row younger than "
-            "embed_grace_seconds is the worker's normal lag and is not counted."
+            "High-sensitivity rows are never embedded and are not checked; a row whose last "
+            "version is younger than embed_grace_seconds is the worker's normal lag and is not "
+            "counted."
         ),
         uncertainty=(
-            "With the embedding worker stopped or backlogged, every new row ages into this check."
+            "With the embedding worker stopped or backlogged, every new row ages into this "
+            "check. Age is from the row's last version, so a lock or status change on a "
+            "stalled row restarts it."
         ),
     ),
     "conflicted_aging": RuleContract(

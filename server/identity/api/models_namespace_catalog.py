@@ -751,8 +751,8 @@ class NamespaceValidateInput(ReplyResume, PerItemInput, AudienceInput):
     # Rows below this confidence with no source pointer are the agent's own
     # unqualified inferences — reported as info, not error.
     confidence_floor: float = Field(default=0.5, ge=0.0, le=1.0)
-    # A memory without a vector younger than this is the embedding worker's
-    # normal lag, not a finding.
+    # A memory without a vector whose last version is younger than this is the embedding
+    # worker's normal lag, not a finding.
     embed_grace_seconds: int = Field(default=600, ge=0, le=86400)
     # True makes `healthy` require zero warnings as well as zero errors.
     strict: bool = False
