@@ -493,6 +493,8 @@ def test_taking_a_namespace_out_of_the_label_counts_the_rows_it_withholds(
     done = w.set(w.boss, {"default_label": [], "preview_sha256": preview["preview_sha256"]}, rid)
     assert done.status_code == 200, done.text[:500]
     assert done.json()["label_preview"]["rows_withheld"] == 1
+    # Another web process serves the settings it holds until its next watermark poll.
+    acl_change_adopted()
     assert w.settings() is None, "the label is cleared"
     audited = {"org": w.org, "ns": w.t}
     wait_until(
