@@ -670,6 +670,8 @@ class SourceCatalog:
             not match
             or match[1] != anchor
             or _DEFINITION.search(question)
+            # The term index drops numbers and relative event order.
+            or re.search(r"\d|\b(?:before|after|prior|subsequent|earlier|later)\b", question, re.I)
             or any(best.passage <= _LEAD * other.passage for other in rivals)
         ):
             return False

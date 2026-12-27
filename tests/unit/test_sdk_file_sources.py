@@ -1433,3 +1433,22 @@ def test_a_name_can_also_occur_in_the_report_without_providing_independent_evide
     assert not local.shortlist(
         "Where does readFrame throw the stream read error?", expected_commit=_COMMIT
     )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does readFrame throw error 404 for the stream buffer?",
+        "The stream buffer throws error 404. Where does readFrame enforce this check?",
+        "Where does readFrame throw the stream buffer error before draining?",
+        "Where does readFrame throw the stream buffer error after draining?",
+        "The stream buffer throws before draining. Where does readFrame enforce this check?",
+        "The stream buffer throws after draining. Where does readFrame enforce this check?",
+    ],
+)
+def test_a_guard_must_not_ignore_an_error_code_or_event_order(question):
+    local = _guarded_reader(
+        action='throw new Error("Cannot read stream buffer 403 while draining")',
+        extra="const status = 404\n",
+    )
+    assert not local.shortlist(question, expected_commit=_COMMIT)
