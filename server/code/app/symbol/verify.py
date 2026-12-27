@@ -98,7 +98,8 @@ async def _subject_bodies(
 
 
 def _name_in_body(body: str, bare: str) -> bool:
-    return bool(bare) and re.search(r"\b" + re.escape(bare) + r"\b", body) is not None
+    # A name can start or end with a non-word character, as in Job.$run().
+    return bool(bare) and re.search(rf"(?<!\w){re.escape(bare)}(?!\w)", body) is not None
 
 
 async def handle_code_verify(input: CodeVerifyInput) -> CodeVerifyOutput:

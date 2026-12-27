@@ -49,6 +49,10 @@ async def test_defines_checks_the_stored_qualifier(written: str, verdict: str) -
     [
         ("lib.Job::Job.run", "job.run();", "no_edge_name_mentioned"),
         ("Job.run", "run();", "no_edge_name_mentioned"),
+        ("lib.Job::Job.$run", "Job.$run();", "no_edge_name_mentioned"),
+        ("Job.$run", "$run();", "no_edge_name_mentioned"),
+        ("lib.Job::Job.run$", "worker.run$();", "no_edge_name_mentioned"),
+        ("lib.Job::Job.$run", "Job.$runner();", "no_edge_no_mention"),
         ("lib.Job::Job.run", "runner();", "no_edge_no_mention"),
     ],
 )
@@ -57,7 +61,8 @@ async def test_call_mention_needs_only_the_method_name(
 ) -> None:
     repo = AsyncMock(spec=CodeRepo)
     source = dict(qualified_name="Main::start", symbol_id="s", tier="scip", path="Main.java")
-    obj = dict(qualified_name="lib.Job::Job.run", symbol_id="t", name="run", tier="treesitter")
+    leaf = target.rsplit(".", 1)[-1]
+    obj = dict(qualified_name=f"lib.Job::Job.{leaf}", symbol_id="t", name=leaf, tier="treesitter")
     repo.symbols_by_name.side_effect = [[source], [obj]]
     repo.edges_for_symbols.return_value = []
     monkeypatch.setattr(verify, "dispatch_boundaries", AsyncMock(return_value={}))
@@ -66,4 +71,4 @@ async def test_call_mention_needs_only_the_method_name(
     out = await verify._verify(claim, repo, "o", "n")
     assert out.reason == reason
     assert out.verdict == ("refuted" if reason == "no_edge_no_mention" else "not_established")
-    assert "`run`" in out.explanation
+    assert f"`{leaf}`" in out.explanation
