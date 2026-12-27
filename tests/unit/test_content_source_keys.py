@@ -287,20 +287,19 @@ class _PageConn:
         self.pages = pages
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
         self.table = ""
-        self.ended = False  # whether the last statement measured was a page's end
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.sent.append((sql, args))
         if sql.startswith(key_retirement._EXPLAIN):
             self.table = next(t for t in self.pages if f" {t} " in sql)
-            self.ended = "loom.retire_end" in sql
             return '[{"Plan": {"WAL Bytes": 10, "Shared Read Blocks": 0}}]'
-        rows, held = self.pages[self.table]
-        if sql == key_retirement._COUNT:
-            return str(rows if self.ended else held)
-        if sql == key_retirement._END:
-            return json.dumps(LAST)
-        raise AssertionError(sql)
+        assert sql == key_retirement._LEFT
+        return str(self.pages[self.table][1])
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, str]:
+        self.sent.append((sql, args))
+        assert sql == key_retirement._PAGE_END
+        return {"rows": str(self.pages[self.table][0]), "last": json.dumps(LAST)}
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.sent.append((sql, args))

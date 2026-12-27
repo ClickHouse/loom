@@ -236,8 +236,8 @@ async def _step(
 async def _table_pass(
     r: Retirement, outcome: Counter[str], skipped: set[str], stop_at: float = math.inf
 ) -> None:
-    """A page of the table pass, its held rows waited for as a key page's, and once the
-    pass has passed every table, the end of the retirement."""
+    """A page of the table pass, its held rows waited for together in one statement, and
+    once the pass has passed every table, the end of the retirement."""
     if _stopped(stop_at):
         return
     started = await _paced()

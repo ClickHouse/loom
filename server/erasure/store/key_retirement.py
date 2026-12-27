@@ -29,11 +29,12 @@ cannot be unwrapped.
    and its held rows waited for as a heap page's.
 4. The table pass, after the walk or the key pass: every other table of keys Postgres
    wraps under the org's wrap key (`content_keys.RETIRED_KEY_TABLES`), one after another,
-   in pages of `KEY_PAGE_ROWS` of the org's rows in primary key order, each page's rows
-   under `g` re-wrapped and its held rows waited for as a key page's. The cursor, the table
-   and the last row of the page it moved past, is a range start on the primary key, so a
-   page reads no row an earlier page passed; none under `g` joins the rows behind it after
-   the claim.
+   in pages of `KEY_PAGE_ROWS` of the org's rows in primary key order. A page's rows under
+   `g` that no other transaction holds are re-wrapped in one statement; its held rows are
+   then waited for together, in one statement of a transaction of its own, which keeps the
+   row locks it has taken while it waits for the rest. The cursor, the table and the last
+   row of the page it moved past, is a range start on the primary key, so a page reads no
+   row an earlier page passed; none under `g` joins the rows behind it after the claim.
 At the end wrap `g` is deleted, and the wraps table owes a rewrite.
 
 Every statement on a table of keys runs under `EXPLAIN (ANALYZE, WAL, BUFFERS)`, which
@@ -342,8 +343,8 @@ def _past(t: RetiredKeyTable, after: list[Any] | None, first: int) -> str:
 
 def _table_page_end(t: RetiredKeyTable, after: list[Any] | None) -> str:
     """How many rows of org $1 the next page of `t` past `after` holds, and the primary key
-    past `org` of its last row as a JSON list, handed back as `loom.retire_count` (`_COUNT`)
-    and `loom.retire_end` (`_END`)."""
+    past `org` of its last row as a JSON list, handed back as `loom.retire_count` and
+    `loom.retire_end` (`_PAGE_END`)."""
     key = _key_of(t)
     last_first = ", ".join(f"{c} DESC" for c in ("org", *t.ids))
     return (
@@ -377,15 +378,18 @@ def _table_rewrap(t: RetiredKeyTable, after: list[Any] | None, lock: str) -> str
 
 def _table_left(t: RetiredKeyTable, after: list[Any] | None) -> str:
     """How many of the page's rows are still under the generation, which another
-    transaction holds, handed back as `loom.retire_count` (`_COUNT`)."""
+    transaction holds, handed back as `loom.retire_left` (`_LEFT`)."""
     return (
-        "SELECT set_config('loom.retire_count', count(*)::text, true) "
+        "SELECT set_config('loom.retire_left', count(*)::text, true) "
         f"FROM {t.table} WHERE {_in_table_page(t, after)}"
     )
 
 
-_COUNT = "SELECT current_setting('loom.retire_count')"
-_END = "SELECT current_setting('loom.retire_end')"
+_PAGE_END = (
+    "SELECT current_setting('loom.retire_count') AS rows, "
+    "current_setting('loom.retire_end') AS last"
+)
+_LEFT = "SELECT current_setting('loom.retire_left')"
 _SKIP_HELD = "FOR UPDATE SKIP LOCKED"
 _WAIT_HELD = "FOR UPDATE"
 _TABLE_CURSOR = (
@@ -425,13 +429,14 @@ async def table_page(r: Retirement) -> TablePage:
         after = r.after if t.table == r.table else None
         async with election_fence.transaction() as conn:
             cost.add(await measured(conn, _table_page_end(t, after), r.org, *(after or [])))
-            if not int(await conn.fetchval(_COUNT)):
+            end = await conn.fetchrow(_PAGE_END)
+            if not int(end["rows"]):
                 continue  # no row past the cursor: the next table
-            last = json.loads(await conn.fetchval(_END))
+            last = json.loads(end["last"])
             page = (r.org, r.retiring, *last, *(after or []))
             cost.add(await measured(conn, _table_rewrap(t, after, _SKIP_HELD), *page))
             cost.add(await measured(conn, _table_left(t, after), *page))
-            held = int(await conn.fetchval(_COUNT))
+            held = int(await conn.fetchval(_LEFT))
             if held:
                 await conn.execute(_STEPPED, r.org, r.retiring)
             else:
