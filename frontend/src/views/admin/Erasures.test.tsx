@@ -1273,9 +1273,22 @@ describe("ErasuresPanel", () => {
       expect(
         within(dialog).getByText("Derived documents under a legal hold are cleared when the hold is released."),
       ).toBeInTheDocument();
+
       expect(
         within(dialog).getByText("A derived record is judged against the person's words in its sources."),
       ).toBeInTheDocument();
+    });
+
+    it("names the first held derived documents and counts the rest", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+        held_derived: [{ namespace: "wiki", source_uri: "wiki://acme/notes" }],
+        held_derived_total: 1201,
+      });
+      expect(within(dialog).getByText("wiki/wiki://acme/notes, and 1,200 more")).toBeInTheDocument();
     });
 
     // Fails when a platform admin's receipt hides the rows behind its mirrors, or a receipt

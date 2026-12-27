@@ -159,7 +159,7 @@ for (const width of [1400, 375]) {
       expect(request.postDataJSON()).toEqual({
         stream: true,
         messages: [{ role: "user", content: `${ON_MEMORIES}How does billing run?` }],
-        loom: { namespaces: [] },
+        loom: { citation_retry: true, clarify: true, namespaces: [] },
       });
 
       await expect(chat.locator("strong", { hasText: "Billing" })).toBeVisible();
@@ -239,7 +239,7 @@ test("each turn sends the whole conversation", async ({ page }) => {
       { role: "assistant", content: "Answer 1.", speaker: "assistant" },
       { role: "user", content: `${ON_MEMORIES}Since when?` },
     ],
-    loom: { namespaces: [] },
+    loom: { citation_retry: true, clarify: true, namespaces: [] },
   });
 });
 

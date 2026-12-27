@@ -21,6 +21,24 @@ export interface LabelView {
   lapsed: LapsedEntry[];
 }
 
+/** Where a kept or withheld write is stored (`KeptIn`). */
+export interface KeptIn {
+  namespace: string;
+  user_id: string;
+}
+
+/** Why a write drawn from per-item reads is not stored for every reader of its target
+ *  (`Withheld`): `kept_in` set for one kept in its writer's own scope, null for a labelled
+ *  one whose outside readers could not be counted; `items` only for a caller every item's
+ *  list admits. */
+export interface Withheld {
+  reason: string;
+  message: string;
+  kept_in: KeptIn | null;
+  ways_forward: { route: string; change: string | null; link: string | null }[];
+  items: string[] | null;
+}
+
 export type ItemKind = "memory" | "working_memory" | "document";
 
 export interface DeclassifyItem {

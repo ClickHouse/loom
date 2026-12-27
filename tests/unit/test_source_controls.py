@@ -24,6 +24,7 @@ from server.knowledge.domain.source_controls import (
     StateDelta,
     StoredControls,
 )
+from server.knowledge.domain.sources import WORKER_KIND
 
 SID = "11111111-2222-4333-8444-555555555555"
 NOW = datetime(2026, 12, 13, 13, 2, tzinfo=UTC)
@@ -193,7 +194,7 @@ class TestBackfillWindow:
 
     def test_an_assigned_source_takes_retention(self) -> None:
         """Fails when retention on an assigned source reads as unreadable, which blocks it."""
-        assert sc.ASSIGNED_KIND in sc.RETENTION_KINDS
+        assert WORKER_KIND in sc.RETENTION_KINDS
         got = sc.decode_controls(_row(retention_days=90), kind="mcp", source_id=SID).controls
         assert got.retention_days == 90
 

@@ -22854,6 +22854,24 @@ in ClickHouse as before.
      check the gates and `tests/unit/test_source_access_plan.py` the clamp; the
      mixed-version gate does not check this rule.
 
+937. **A question or its answer carries an item only once every live build reads a
+     question's line and readers** (migration 468;
+     `label_scope.QUESTION_READERS_MIGRATION`). Migration 468 adds `readers` to
+     `loom.tasks` and `loom.task_events`, and Postgres migration 182 to its `loom.tasks`.
+     N-1 reads a question with no check of its line, ignores `readers`, and writes the
+     next version of a question without them. N stores a question or an answer whose line
+     carries an item only once `machines.fleet_at` says every live process runs migration
+     468; before that the write is refused 503 `OVERLOADED`, reason `rollout_incomplete`,
+     and nothing is stored. A rollback below migration 468 is refused by
+     `loom doctor --rollback-to` while a question or its event carries a line with items or
+     readers, or a question holds an answer whose line its row does not carry (an
+     `answer_set` in its outcome; `rollback_question_lines`). N-1 ignores
+     `per_item_outcome` on `question.ask` and `question.answer` and names it in
+     `ignored_args`, and refuses `question.answer`'s `dry_run` (`arg_check.DRY_RUN_KEYS`),
+     recording nothing. An event's readers ride the Postgres outbox's JSON row.
+     `tests/unit/test_question_lines.py` and `tests/unit/test_doctor_rollback.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 937. **Citation credits** (`loom.citation_credits`, migration `468_citation_credits.sql`):
      N-1's erasure saga has no step for the table, and neither its census nor its
      `loom erasure-re-verify` counts it. So while any live replica's schema version is

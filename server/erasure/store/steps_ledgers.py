@@ -44,6 +44,7 @@ from server.erasure.store.predicates import (
     CREDIT_CITER_UP_TO,
     CREDIT_SUBJECT,
     DECISION_REVOKER,
+    ERASED_ANSWER,
     ERASED_SAVED_EMBEDDINGS,
     FEEDBACK_NS_EQ,
     FEEDBACK_PERSON,
@@ -56,6 +57,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    QUESTION_KEPT_FOR,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
@@ -71,6 +73,7 @@ from server.erasure.store.predicates import (
     STRATA_NS_EQ,
     STRATA_PERSON,
     SUPPORTED_LEARNINGS,
+    TASK_EVENT_PEOPLE,
     UID,
     label_actors,
     session_pred,
@@ -1908,11 +1911,17 @@ async def scrub_kept_lines(
 async def delete_task_events_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """The task events filed under the user id, and the lines kept for the user under any
-    of their spellings, which are blanked (`scrub_kept_lines`)."""
+    """The events the user's calls logged, and every event of a question kept for them
+    under any of their spellings (`TASK_EVENT_PEOPLE`): such an event names them in its
+    `readers`, whoever logged it; then the lines kept for the user on the other events are
+    blanked (`scrub_kept_lines`)."""
     async with _tasks_writer_lease(org, ch):
         n = await delete_scoped(
-            "loom.task_events", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+            "loom.task_events",
+            org=org,
+            scope_where=TASK_EVENT_PEOPLE,
+            params={"uid": user_id, "spellings": sorted(set(spellings))},
+            ch=ch,
         )
         return n + await scrub_kept_lines(("loom.task_events",), org, spellings, ch)
 
@@ -1929,26 +1938,43 @@ async def delete_tasks_by_namespace(
 async def delete_person_tasks_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every row version of every task that names the user under any of their spellings
-    (`PERSON_TASKS`), in every namespace of the org: a reminder whose brief names them, a
-    question addressed to them or posted by their token. One mutation by predicate, under
-    the lease `delete_tasks_by_namespace` holds, then the lines kept for the user on the
-    other tasks are blanked (`scrub_kept_lines`). The tasks' events stay: they hold no
-    brief and no question text."""
+    """Every row version of every task that names the user under any of their spellings,
+    in every namespace of the org, under the lease `delete_tasks_by_namespace` holds: a
+    reminder whose brief names them, and a question addressed to them, posted by their
+    token or kept for them (`PERSON_TASKS`), in one mutation by predicate. Then the
+    answers kept for the user on the other questions (`blank_kept_answers`) and the lines
+    kept for them on the other tasks (`scrub_kept_lines`) are blanked. The tasks' events
+    hold no brief and no question text; those of a question kept for the user name them in
+    `readers`, and `delete_task_events_by_user` deletes them."""
+    # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+    named = sorted(set(spellings))
     async with _tasks_writer_lease(org, ch):
         n = await delete_scoped(
             "loom.tasks",
             org=org,
             scope_where=PERSON_TASKS,
-            # Sorted, as the label scrub's: a rerun's tag then matches its own pending
-            # mutation.
-            params={
-                "spellings": sorted(set(spellings)),
-                "label_actors": label_actors(spellings),
-            },
+            params={"spellings": named, "label_actors": label_actors(spellings)},
             ch=ch,
         )
+        n += await blank_kept_answers(org, named, ch)
         return n + await scrub_kept_lines(("loom.tasks",), org, spellings, ch)
+
+
+async def blank_kept_answers(org: str, spellings: Sequence[str], ch: _CHClient | None) -> int:
+    """Blank each answer kept for the user under any of their sorted `spellings` on a
+    question of another's (`QUESTION_KEPT_FOR`), in place: the answered version's outcome
+    becomes `ERASED_ANSWER`, so the question stays answered, and its asker and every
+    other reader keep it, as `scrub_kept_lines` keeps a task whose line it blanks."""
+    where = f"org = {{org:String}} AND {QUESTION_KEPT_FOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.tasks",
+        count_where=where,
+        mutation="UPDATE outcome = {erased_answer:String}",
+        mutation_where=where,
+        params={"org": org, "spellings": spellings, "erased_answer": ERASED_ANSWER},
+        final=False,
+        ch=ch,
+    )
 
 
 _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")

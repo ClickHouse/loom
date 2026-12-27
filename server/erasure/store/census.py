@@ -80,6 +80,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     OUTSIDE_ROW_USER,
     PAYLOAD_UID,
+    PERSON_EVENT_ROWS,
     PERSON_TASK_ROWS,
     PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
@@ -96,7 +97,6 @@ from server.erasure.store.predicates import (
     SUGGESTION_ERASED,
     SUGGESTION_PERSON,
     UID,
-    UID_OR_KEPT_EVENT_LINE,
     UID_OR_KEPT_RUN_LINE,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -979,11 +979,14 @@ _CENSUS: tuple[Substrate, ...] = (
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace. Its user axis is the
     # reminder task, whose brief names the accounts that should act, and the question,
-    # addressed to a person or posted by their token. In the user scope each task and run
-    # table also counts the rows that hold a line kept for the user (`KEPT_LINE`), which
-    # its step blanks, up to the second the erasure was recorded in.
+    # addressed to a person, posted by their token or kept for them; and the events the
+    # user's calls logged, with every event of a question kept for them. In the user
+    # scope each task and run table also counts the rows that hold a line kept for the
+    # user (`KEPT_LINE`), and `loom.tasks` those holding an answer kept for them
+    # (`QUESTION_KEPT_FOR`), which its step blanks, up to the second the erasure was
+    # recorded in.
     Substrate("loom.tasks", PERSON_TASK_ROWS, "tasks.delete", "tasks.person_delete"),
-    Substrate("loom.task_events", UID_OR_KEPT_EVENT_LINE, "tasks.delete", "tasks.delete"),
+    Substrate("loom.task_events", PERSON_EVENT_ROWS, "tasks.delete", "tasks.delete"),
     Substrate("loom.agent_runs", UID_OR_KEPT_RUN_LINE, "agent_runs.delete", "agent_runs.delete"),
     # A run's live state: in the user scope the rows of the user's runs, by user id or by
     # the run's person, up to the second the erasure was recorded in.

@@ -392,13 +392,29 @@ async def test_the_receipt_counts_a_released_document_only_where_readable(
         # Revised during its hold: the release kept it.
         _wait(WIKI, "f", "speaker_derived", "done", keys=("revision:1", speaker_derived.KEPT_KEY)),
     ]
-    fields = await speaker_derived.status_fields(
-        sw.ORG, {sw.ERASURE_ID: {"derived_erased_document": 2}, other: {}}
-    )
+    counts = {sw.ERASURE_ID: {"derived_erased_document": 2}, other: {}}
+    fields = await speaker_derived.status_fields(sw.ORG, counts, named=True)
     assert fields[sw.ERASURE_ID].erased["document"] == 3
     assert fields[sw.ERASURE_ID].held == [(WIKI, "b")]
-    # Each erasure of a list is answered its own wait rows, read in one statement.
+    assert fields[sw.ERASURE_ID].held_total == 1
+    # Each erasure of a list is answered its own wait rows, counted in one statement.
     assert fields[other].erased["document"] == 1 and fields[other].held == []
+    # A list counts the held documents and names none.
+    counted = await speaker_derived.status_fields(sw.ORG, counts)
+    assert counted[sw.ERASURE_ID].held == [] and counted[sw.ERASURE_ID].held_total == 1
+    assert counted[sw.ERASURE_ID].erased == fields[sw.ERASURE_ID].erased
+
+
+async def test_the_receipt_names_the_first_held_documents_and_counts_every_one(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the receipt names every held document of a hold over many, or names
+    some without counting the rest."""
+    monkeypatch.setattr(speaker_derived, "LISTED_MAX", 2)
+    d.wait_rows = [_wait(WIKI, uri, "speaker_derived", "waiting") for uri in ("c", "a", "b")]
+    fields = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: {}}, named=True)
+    assert fields[sw.ERASURE_ID].held == [(WIKI, "a"), (WIKI, "b")]
+    assert fields[sw.ERASURE_ID].held_total == 3
 
 
 async def test_a_held_document_the_reader_cannot_read_answers_the_same_across_its_release(
@@ -407,9 +423,9 @@ async def test_a_held_document_the_reader_cannot_read_answers_the_same_across_it
     """A reader who does not administer the document's namespace gets the same receipt
     while it waits and once its release erased it: nothing that tells the two apart."""
     d.wait_rows = [_wait("restricted", "c", "speaker_derived", "waiting", keys=("revision:1",))]
-    before = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: {}})
+    before = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: {}}, named=True)
     d.wait_rows = [{**d.wait_rows[0], "state": "done"}]
-    after = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: {}})
+    after = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: {}}, named=True)
     assert before == after
     assert after[sw.ERASURE_ID].held == [] and after[sw.ERASURE_ID].erased["document"] == 0
 
@@ -624,7 +640,13 @@ async def test_a_withheld_mirror_receipt_answers_no_derived_field(
     with acting_as(principal("admin", org=sw.ORG, namespaces=(NS, WIKI))):
         out = await handlers.handle_erasure_status(status)
     assert out.found and out.documents_rewritten == 0
-    withheld = ("derived_erased", "derived_scrubbed", "derived_outside_scope", "held_derived")
+    withheld = (
+        "derived_erased",
+        "derived_scrubbed",
+        "derived_outside_scope",
+        "held_derived",
+        "held_derived_total",
+    )
     for name in (*withheld, "held_sentence", "derived_line"):
         assert getattr(out, name) is None, name
 
@@ -893,11 +915,12 @@ async def _held_per_item(d: DerivedWorld, line: str) -> tuple[Any, ...]:
     [wait] = d.waits
     keys = tuple(wait["decision_keys"][NOTES])
     d.wait_rows = [_wait(WIKI, NOTES, "speaker_derived", "waiting", keys=keys)]
-    waiting = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    counts = {sw.ERASURE_ID: run.counts}
+    waiting = await speaker_derived.status_fields(sw.ORG, counts, named=True)
     d.wait_rows = [{**d.wait_rows[0], "state": "done"}]
-    released = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    released = await speaker_derived.status_fields(sw.ORG, counts, named=True)
     d.wait_rows = [{**d.wait_rows[0], "decision_keys": [*keys, speaker_derived.KEPT_KEY]}]
-    kept = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    kept = await speaker_derived.status_fields(sw.ORG, counts, named=True)
     lines = speaker_derived.line_counts(run.counts)
     return lines, keys, *(f[sw.ERASURE_ID] for f in (waiting, released, kept))
 

@@ -1824,15 +1824,16 @@ once.
 `erasure.request` with `scope_type` `speaker` erases what a preview answered: the person's
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
-documents, deleted ones for good (they can no longer be restored), and the decisions whose
-current version quotes them, in a document's current text or in an older version. A
-decision it keeps (one only an earlier version or a pending proposal quotes, or one that
-only names the person) has those earlier versions' texts and quotes scrubbed and its
-pending proposals that quote or link the person deleted, with its names, status and
-said time kept. Its owner and decision maker name the person too, by their quoted name or
-by the person's keys, so a decision that names them only there is kept unless
-`include_naming_decisions` is set, and the person's keys leave its owner and decision
-maker, so no read resolves it to the person. A decision found only by its owner or
+documents, deleted ones for good (they can no longer be restored), and the decision
+extractor's decisions whose current version quotes them, in a document's current text or
+in an older version. A decision it keeps (one only an earlier version or a pending
+proposal quotes, one that only names the person, or one another writer recorded, marked
+`kept` in the preview, whose current version stays as written) has those earlier
+versions' texts and quotes scrubbed and its pending proposals that quote or link the
+person deleted, with its names, status and said time kept. Its owner and decision maker
+name the person too, by their quoted name or by the person's keys, so a decision that
+names them only there is kept unless `include_naming_decisions` is set, and the person's
+keys leave its owner and decision maker, so no read resolves it to the person. A decision found only by its owner or
 decision maker in a mirror the erasure includes or, for an org admin, in a namespace its
 preview did not search loses the person's keys and is kept whatever
 `include_naming_decisions` asks: the preview read no owner or decision maker there, so it
@@ -1906,7 +1907,8 @@ carries per-item entries, and a decision stored in an included mirror, is erased
 same way but counted only on its mirror line, whose `derived` figure a platform admin
 alone reads in `mirror_lines`. A held derived
 document is erased at its hold's release and counted then, in namespaces you
-administer, where `held_derived` lists those still waiting; one its writer revised
+administer, where `held_derived` lists the first 500 still waiting and
+`held_derived_total` counts every one; one its writer revised
 during the hold loses only the revisions up to the one judged, and is not counted. Its
 receipt adds the
 documents whose current text no longer held the person while an older version did

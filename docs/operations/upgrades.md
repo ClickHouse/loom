@@ -4318,6 +4318,14 @@ Follow its lines:
   admit, to every reader of the inbox or run. Under the Postgres memory authority it also
   reads the tasks Postgres holds and the task events its outbox has not sent yet. Erase
   those tasks and runs first, or roll forward instead.
+- `rollback_question_lines`, below the release that stores a question's line and readers
+  (migration 468), fails while a question or a question's event carries a line with items
+  or readers, or a question holds an answer its row's line does not carry, kept for
+  another identity than the question's or drawn from items the question does not carry:
+  the older build reads a question with no check of either, so it serves a question kept
+  for its person, or labelled for the readers its items admit, and such an answer, to
+  every reader of the inbox. Under the Postgres memory authority it also reads the
+  questions Postgres holds. Erase those questions first, or roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
