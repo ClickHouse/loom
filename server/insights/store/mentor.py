@@ -309,9 +309,11 @@ class ProfileReads:
 
     async def late_duplicates(self) -> int:
         """The agent's writes in the window answered `pending` whose rows their check then
-        marked a duplicate, matched by session and key. A key a write answered `duplicate`
-        on the request is left to the ledger's `duplicate_of` count. The rows take the
-        condition of the caller's label scope (`scope`)."""
+        marked a duplicate, matched by session and key. A row is in the window by its
+        `updated_at`, which a key's next value sets and the mark keeps, since a revision
+        keeps its key's `created_at`. A key a write answered `duplicate` on the request is
+        left to the ledger's `duplicate_of` count. The rows take the condition of the
+        caller's label scope (`scope`)."""
         # The rows take the whole condition after FINAL; the ledger beside them holds no
         # label column, so its calls take the names alone.
         scope = self._label()
@@ -324,7 +326,7 @@ class ProfileReads:
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND {names} AND agent = {{agent:String}}
               AND status = 'duplicate' AND tombstoned_at IS NULL
-              AND created_at >= now() - INTERVAL {{win:UInt32}} SECOND
+              AND updated_at >= now() - INTERVAL {{win:UInt32}} SECOND
               AND (session_id, memory_key) IN (SELECT session_id, memory_key {sets}
                                                AND args['out_conflict_verdict'] = 'pending')
               AND memory_key NOT IN (SELECT memory_key {sets} AND args['out_duplicate_of'] != '')

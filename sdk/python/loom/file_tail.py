@@ -1,0 +1,315 @@
+"""Follow a formatting decision into a loop that keeps a nonempty prefix."""
+
+from __future__ import annotations
+
+import ast
+import re
+from hashlib import sha256
+from typing import TYPE_CHECKING
+
+from loom.file_intent import sentences
+from loom.file_intervals import _plain_fields
+from loom.file_lookups import _body, _params
+from loom.file_string_parts import _writes
+from loom.file_validators import _bindings, _name
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog, _Declaration
+
+
+def _key(field: str) -> bytes:
+    return sha256(field.encode()).digest()
+
+
+_TRACE = re.compile(
+    r"(?:[Tt]race|[Ff]ollow|[Ww]alk me from) (?:the )?(?:decision|choice|option)"
+    r"(?: in ([A-Za-z_]\w*))? to (?:drop|remove|strip|trim) trailing (?:zeroe?s|0s) "
+    r"(?:through )?to the loop that (?:retains|preserves|keeps|leaves) "
+    r"(?:one|the (?:last|final)(?: remaining)?) ([a-z]+) (?:component|part|element)(?: in place)?"
+)
+_VALUE = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*"
+_TRANSFORM = re.compile(
+    rf"[Ww]hy does (?:(\w+) (?:turn|convert) )?({_VALUE}) (?:into|end up as|become) ({_VALUE})"
+)
+_RESULT = re.compile(rf"I get ({_VALUE}) from (\w+) when I give it ({_VALUE})")
+
+
+def tail_request(query: str) -> tuple[str, bytes] | None:
+    if len(query) > 256 or "trailing " not in query or "loop" not in query:
+        return None
+    parts = sentences(query)
+    if len(parts) not in (1, 2):
+        return None
+    for i, step in enumerate(parts):
+        if not (trace := _TRACE.fullmatch(step.action)):
+            continue
+        name = trace[1]
+        if len(parts) == 2:
+            report = parts[1 - i].text
+            if change := _TRANSFORM.fullmatch(report):
+                origin, before, after = change.groups()
+            elif example := _RESULT.fullmatch(report):
+                after, origin, before = example.groups()
+            else:
+                return None
+            if name and origin and name != origin:
+                return None
+            name = name or origin
+            values = before.split(".")
+            while len(values) > 1 and values[-1] == "0":
+                values.pop()
+            if before == after or ".".join(values) != after:
+                return None
+        if name:
+            return name, _key(trace[2])
+    return None
+
+
+def _conversion(stmt: ast.stmt, value: str) -> str:
+    """A string input must reach the receiver through a direct constructor."""
+    match stmt:
+        case ast.If(
+            ast.Call(ast.Name("isinstance"), [ast.Name(arg), ast.Name("str")], []),
+            [
+                ast.Try(
+                    [
+                        ast.Assign(
+                            [ast.Name(output)], ast.Call(ast.Name(owner), [ast.Name(operand)], [])
+                        )
+                    ],
+                    [
+                        ast.ExceptHandler(
+                            ast.Name(),
+                            None,
+                            [ast.Return(ast.Call(ast.Name("str"), [ast.Name(saved)], []))],
+                        )
+                    ],
+                    [],
+                    [],
+                )
+            ],
+            [],
+        ) if arg == value == output == operand == saved:
+            return owner
+    return ""
+
+
+def _conditional_call(fn: ast.FunctionDef) -> tuple[str, str] | None:
+    """Return the receiver type and the operation enabled by default."""
+    if fn.decorator_list or fn.args.posonlyargs or fn.args.vararg or fn.args.kwarg:
+        return None
+    match fn.args:
+        case ast.arguments(
+            args=[ast.arg(value)], kwonlyargs=[ast.arg(option)], kw_defaults=[ast.Constant(True)]
+        ):
+            pass
+        case _:
+            return None
+    body = _body(fn)
+    if len(body) != 2 or not (owner := _conversion(body[0], value)):
+        return None
+    match body[-1]:
+        case ast.Return(
+            ast.Call(
+                ast.Name("str"),
+                [
+                    ast.IfExp(
+                        ast.Name(test),
+                        ast.Call(ast.Attribute(ast.Name(receiver), method), [], []),
+                        ast.Name(kept),
+                    )
+                ],
+                [],
+            )
+        ) if option == test and value == receiver == kept:
+            if {value, option, owner}.isdisjoint({"str", "isinstance"}) and len(
+                {value, option, owner}
+            ) == 3:
+                return owner, method
+    return None
+
+
+def _trim_loop(step: ast.stmt, items: str, end: str) -> bool:
+    # A numeric pattern also matches a float or boolean with equal value.
+    if any(type(n.value) is not int for n in ast.walk(step) if isinstance(n, ast.Constant)):
+        return False
+    match step:
+        case ast.While(
+            ast.BoolOp(
+                ast.And(),
+                [
+                    ast.Compare(ast.Name(index), [ast.Gt()], [ast.Constant(1)]),
+                    ast.Compare(
+                        ast.Subscript(
+                            ast.Name(seq), ast.BinOp(ast.Name(last), ast.Sub(), ast.Constant(1))
+                        ),
+                        [ast.Eq()],
+                        [ast.Constant(0)],
+                    ),
+                ],
+            ),
+            [ast.AugAssign(ast.Name(updated), ast.Sub(), ast.Constant(1))],
+            [],
+        ):
+            return seq == items and index == end == last == updated
+    return False
+
+
+def _copy(steps: list[ast.stmt], owner: str, field: str, items: str, end: str) -> bool:
+    """The slice must be the final value of this same field on the returned copy."""
+    match steps:
+        case [
+            ast.If(
+                ast.Compare(
+                    ast.Name(count), [ast.Eq()], [ast.Call(ast.Name("len"), [ast.Name(seq)], [])]
+                ),
+                [ast.Return(ast.Name("self"))],
+                [],
+            ),
+            ast.Assign(
+                [ast.Name(dest)],
+                ast.Call(ast.Attribute(ast.Name(cls), "__new__"), [ast.Name(arg)], []),
+            ),
+            *writes,
+            ast.Return(ast.Name(result)),
+        ] if owner == cls == arg and dest == result and count == end and seq == items:
+            pass
+        case _:
+            return False
+    if dest in (items, end, "self", "len", owner):
+        return False
+    found = False
+    for step in writes:
+        match step:
+            case ast.Assign([ast.Attribute(ast.Name(to), attr)], val) if (
+                to == dest and not attr.startswith("__")
+            ):
+                if attr == field:
+                    if found or not isinstance(val, ast.Subscript) or _name(val.value) != items:
+                        return False
+                    cut = val.slice
+                    if (
+                        not isinstance(cut, ast.Slice)
+                        or cut.lower
+                        or cut.step
+                        or _name(cut.upper) != end
+                    ):
+                        return False
+                    found = True
+                elif (
+                    not isinstance(val, ast.Attribute)
+                    or _name(val.value) != "self"
+                    or val.attr != attr
+                ):
+                    return False
+            case _:
+                return False
+    return found
+
+
+def _retained_field(fn: ast.FunctionDef, cls: ast.ClassDef) -> str:
+    """Identify which collection the loop trims without keeping the source."""
+    if _params(fn) != ("self",):
+        return ""
+    owner = cls.name
+    match _body(fn):
+        case [
+            ast.Assign([ast.Name(items)], ast.Attribute(ast.Name("self"), field)),
+            ast.Assign([ast.Name(end)], ast.Call(ast.Name("len"), [ast.Name(seq)], [])),
+            ast.While() as loop,
+            *rest,
+        ] if items == seq and len({items, end, "self", "len", owner}) == 5:
+            if _trim_loop(loop, items, end) and _copy(rest, owner, field, items, end):
+                names = _bindings(cls)
+                if names[fn.name] == 1 and not any(
+                    names[h] for h in ("__getattribute__", "__setattr__", "__new__")
+                ):
+                    return field
+    return ""
+
+
+def _may_replace(tree: ast.Module, method: str) -> bool:
+    # Either module can replace the method on its class or on an instance.
+    return not _writes(tree).isdisjoint(
+        {
+            method,
+            "*",
+            "__dict__",
+            "__str__",
+            "__getattribute__",
+            "__setattr__",
+            "__new__",
+            "__bases__",
+        }
+    )
+
+
+class TailIndex:
+    """Record the two halves independently while the trees for existing call edges are live."""
+
+    def __init__(self, catalog: FileCatalog) -> None:
+        self._owners = catalog._owners
+        self._targets: dict[_Declaration, str] = {}
+        self._fields: dict[_Declaration, bytes] = {}
+
+    def record(
+        self, row: _Declaration, node: ast.FunctionDef, tree: ast.Module, cls: ast.ClassDef | None
+    ) -> None:
+        if (
+            row.tier != "treesitter"
+            or row.kind not in ("method", "function")
+            or len(self._owners.get(row.name, ())) != 1
+        ):
+            return
+        module = row.path[:-3].replace("/", ".")
+        if cls is None:
+            if row.qualified != f"{module}::{row.name}" or not (choice := _conditional_call(node)):
+                return
+            owner, method = choice
+            names = _bindings(tree)
+            if (
+                names[row.name] != 1
+                or names[owner] != 1
+                or any(names[k] for k in ("*", "isinstance", "str", method))
+                or _may_replace(tree, method)
+            ):
+                return
+            # Only a direct import identifies the type of the string conversion.
+            for statement in tree.body:
+                if (
+                    not isinstance(statement, ast.ImportFrom)
+                    or statement.level != 1
+                    or not statement.module
+                ):
+                    continue
+                if any(a.name == owner and not a.asname for a in statement.names):
+                    package = module.rpartition(".")[0]
+                    self._targets[row] = f"{package}.{statement.module}::{owner}::{method}"
+            return
+        if row.qualified != f"{module}::{cls.name}::{row.name}" or not (
+            field := _retained_field(node, cls)
+        ):
+            return
+        classes = self._owners.get(cls.name, ())
+        if (
+            len(classes) != 1
+            or classes[0].qualified != f"{module}::{cls.name}"
+            or classes[0].path != row.path
+        ):
+            return
+        if (classes[0].start, classes[0].end) != (cls.lineno, cls.end_lineno):
+            return
+        if _may_replace(tree, row.name):
+            return
+        names = _bindings(tree)
+        if (
+            names[cls.name] == 1
+            and not any(names[k] for k in ("*", "len", row.name))
+            and _plain_fields(tree, cls.name, {field}, names)
+        ):
+            self._fields[row] = _key(field.lstrip("_"))
+
+    def field(self, caller: _Declaration, target: _Declaration) -> bytes:
+        if self._targets.get(caller) != target.qualified:
+            return b""
+        return self._fields.get(target, b"")

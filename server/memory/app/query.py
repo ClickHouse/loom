@@ -9,7 +9,7 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, Literal, TypedDict
@@ -54,6 +54,7 @@ from server.memory.app import (
     labels,
     per_item_marks,
     private_notes,
+    rows_left_out,
     scope_ended,
     serve_line,
 )
@@ -534,7 +535,7 @@ async def _handle_memory_list(
     refs = await _instruction_refs(
         input, {str(r.memory_id): _trust.row_content_sha256(r) for r in rows}
     )
-    total, today = await _list_counts(
+    total, today = await _counts_noting_left_out(
         input, identity, tag_filter, _served, scope, namespace_version, ids, decision_filter
     )
     preview_chars = _preview_chars(input)
@@ -700,6 +701,42 @@ async def _listed(input: MemoryListInput) -> MemoryListOutput:
     else:
         await serve_line.mark_ended(input.org, input.namespace, today, op="memory.list")
     return out
+
+
+async def _counts_noting_left_out(
+    input: MemoryListInput,
+    identity: Any,
+    tag_filter: Any,
+    served: ServedFlags,
+    scope: ReadFilters,
+    namespace_version: str,
+    ids: MemoryIdFilter,
+    decision_filter: DecisionFilter | None,
+) -> tuple[int, int]:
+    """Today's list's total and today counts (`_list_counts`), counting what it leaves out
+    of the per-item rows its caller's check admits (`rows_left_out.note_total_left_out`):
+    its total counted again under a scope serving every such row, without the today
+    count."""
+    counts_of = partial(
+        _list_counts,
+        identity=identity,
+        tag_filter=tag_filter,
+        _served=served,
+        scope=scope,
+        namespace_version=namespace_version,
+        ids=ids,
+        decision_filter=decision_filter,
+    )
+    counts = await counts_of(input)
+
+    async def every_total() -> int:
+        every = input.model_copy()
+        every._count_today = False
+        counted, _today = await counts_of(every)
+        return counted
+
+    await rows_left_out.note_total_left_out(input.org, input.namespace, counts[0], every_total)
+    return counts
 
 
 async def _list_counts(
@@ -881,18 +918,22 @@ async def _list_by_score(
     # as the recency entries do, and the label columns whose per-item row it is.
     label = await label_scope.scope(input.org, [input.namespace])
     writer, statement, sessions, own_kept = _score_identity(input, params, label)
-    # `ns` stays bound for the usage fold's join, whose table holds no label column.
-    where = [
-        "org = {org:String}",
-        # The caller's own per-item rows, under own or of a set a collection limit refuses,
-        # are listed, as by recency.
-        label_scope.namespaces_sql(label, params, table="loom.memory"),
-        "tombstoned_at IS NULL",
-        "status != 'rejected'",
-        *statement,
-        *sessions,
-    ]
-    _score_filters(where, params, input, tag_filter, served, ids, decision_filter, label)
+    terms = ["tombstoned_at IS NULL", "status != 'rejected'", *statement, *sessions]
+
+    def where_under(label: label_scope.LabelScope, names: str, bound: dict[str, Any]) -> list[str]:
+        """The list's terms under `label`, whose namespace condition is `names`, their
+        values bound in `bound`: the count of what it leaves out reads them again under a
+        scope serving every per-item row (`_note_score_left_out`), the filters with them,
+        since a decision filter reads the names that scope reads."""
+        where = ["org = {org:String}", names, *terms]
+        _score_filters(where, bound, input, tag_filter, served, ids, decision_filter, label)
+        return where
+
+    # `ns` stays bound for the usage fold's join, whose table holds no label column. The
+    # caller's own per-item rows, under own or of a set a collection limit refuses, are
+    # listed, as by recency.
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    where = where_under(label, names, params)
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1
@@ -940,6 +981,7 @@ async def _list_by_score(
         params=params,
     )
     score_total = int(_total_row["n"]) if _total_row else 0
+    await _note_score_left_out(input, params, score_total, where_under)
     refs = await _instruction_refs(
         input, {str(r["memory_id"]): _trust.selected_row_sha256(r) for r in rows_dict}
     )
@@ -981,6 +1023,31 @@ def _score_identity(
         sessions.append("session_id = {sid:String}")
         params["sid"] = input.session_id
     return writer, statement, sessions, own_kept
+
+
+async def _note_score_left_out(
+    input: MemoryListInput,
+    params: Mapping[str, Any],
+    total: int,
+    where_under: Callable[[label_scope.LabelScope, str, dict[str, Any]], list[str]],
+) -> None:
+    """Count what today's list by score, whose total is `total`, leaves out of the
+    per-item rows its caller's check admits (`rows_left_out.note_total_left_out`): the
+    rows of the list's terms (`where_under`) under the namespace's label scope loaded
+    under a scope serving every such row, their values bound beside the list's `params`."""
+
+    async def every_total() -> int:
+        every = await label_scope.scope(input.org, [input.namespace])
+        bound = dict(params)
+        names = label_scope.namespaces_sql(every, bound, prefix="le", table="loom.memory")
+        where = where_under(every, names, bound)
+        row = await get_client().query_one(
+            f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)}",
+            params=bound,
+        )
+        return int(row["n"]) if row else 0
+
+    await rows_left_out.note_total_left_out(input.org, input.namespace, total, every_total)
 
 
 async def _score_entries(

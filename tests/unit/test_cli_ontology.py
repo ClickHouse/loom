@@ -1771,17 +1771,38 @@ def test_hide_unhide_and_follow_dry_run_then_apply_over_the_term_as_read(
         ("follow", "not_copied", "billing does not keep a copy of blocks; nothing to follow"),
     ],
 )
+@pytest.mark.parametrize("hidden", [False, True])
 def test_nothing_to_unhide_or_follow_exits_0(
     wired: Callable[..., Server],
     capsys: pytest.CaptureFixture[str],
     command: str,
     reason: str,
     said: str,
+    hidden: bool,
 ) -> None:
-    server = wired(BLOCKS)
+    """Fails when a refusal that leaves nothing to do exits 1, or when the follow of a hidden
+    term that keeps no copy names an unhide, after which the follow is refused again."""
+    server = wired(BLOCKS | {"status": "tombstoned", "hidden": True} if hidden else BLOCKS)
     server.refusal = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": reason}})
     code, out, err = _run(capsys, command, "blocks")
     assert (code, out, err) == (0, "", f"loom ontology {command}: {said}\n")
+
+
+def test_follow_of_a_hidden_copy_names_its_unhide_first(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the follow of a hidden copy, which the server refuses as `not_copied`,
+    exits 0 saying there is no copy, though the copy comes back on unhide."""
+    server = wired(HIDDEN_COPY)
+    server.refusal = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": "not_copied"}})
+    code, out, err = _run(capsys, "follow", "caused_by")
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom ontology follow: caused_by is a hidden copy in billing; show it with `loom "
+        "ontology unhide caused_by --kind relation_verb --org acme --namespace billing "
+        "--apply`, then follow with `loom ontology follow caused_by --kind relation_verb "
+        "--org acme --namespace billing --apply`\n"
+    )
 
 
 @pytest.mark.parametrize("flag", ["--memory-facts", "--no-memory-facts", "--inherit-memory-facts"])
