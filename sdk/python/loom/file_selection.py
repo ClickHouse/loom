@@ -577,7 +577,8 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
         return False
     if re.match(r"(?:which|what) (?:file |class |function )?implements\b", query, re.I):
         return True
-    if re.fullmatch(r"where (?:is|are) .+ implemented[.?]?", query, re.I):
+    # In "the interface I implemented", the object of the request is still the interface.
+    if re.fullmatch(r"where (?:is|are) .*\b(?:interface|type|alias) implemented[.?]?", query, re.I):
         return True
     # An interface can itself be named Implementation.
     leaf = row["symbol"].rsplit("::", 1)[-1]

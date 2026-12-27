@@ -254,6 +254,11 @@ async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(open
             "Show the definition of the rate limits interface used by this implementation.",
         ),
         ("export interface RateLimits {", "Show the rate limits interface I implemented."),
+        ("export interface RateLimits {", "Where is the rate limits interface I implemented?"),
+        (
+            "export interface RateLimits {",
+            "Where is the rate limits interface that the gateway implemented?",
+        ),
         ("export type RateLimits = {", "Where is the rate limits type defined?"),
         ("export interface RateLimits {", "rate limits"),
         ("export class RateLimits {", "Where does the token bucket enforce rate limits?"),
@@ -277,6 +282,11 @@ async def test_a_type_question_or_a_concrete_class_can_keep_the_filename(opening
         ("Which file implements the rate limits interface?", ()),
         ("Which class implements RateLimits?", ()),
         ("Where is the rate limits interface implemented?", ()),
+        ("Where is the rate limits interface I implemented?", ("src/limits.ts",)),
+        (
+            "Where is the rate limits interface that the gateway implemented?",
+            ("src/limits.ts",),
+        ),
         ("Show the declaration of the rate limits interface I implemented.", ("src/limits.ts",)),
         (
             "Show the definition of the rate limits interface used by this implementation.",
