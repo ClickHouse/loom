@@ -647,7 +647,8 @@ the session revisions.
   A call acting in no org, or in one the token may not act in (a plane's org, when the
   call names none), resolves nothing and suggests nothing: every name it gives is
   refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
-  `<repository or namespace>@<branch>`, which a code call resolves on both transports
+  `<repository or namespace>@<branch>`, which a code call, `knowledge.vector_search_set` and
+  `knowledge.vector_search_status` resolve on both transports
   (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
   A repository or a `<repository>@<branch>` spelled in `namespace` is at most 128
   characters, as every namespace a call names is; a call past that sends the namespace
@@ -1688,21 +1689,21 @@ arguments."` followed by each field error, every unknown key with the field
   `<op> did not run`. Its `error.data` carries the HTTP `detail`, `status` (503, or 504
   for a read past its deadline) and `op`, and no `tool` or `request_id`: no handler ran.
   For a tool that is no op, `<op>` is `tools/call` or `loom_activate`, or `loom_op` for a
-  `loom_op` call that names no operation. An unexpected fault carries `INTERNAL_ERROR` and
-  a `next` step to share the request ID with a Loom administrator. For an operation that
-  can change state, it also sets `outcome_unknown: true` and asks the caller to verify
-  what was saved before retrying.
-  The server logs the traceback under the request ID. A request's `id` is a string of
-  valid UTF-8 and at most 4,096 bytes as JSON with every non-ASCII character escaped, or
-  an integer of at most 128 bits written without a fraction or an exponent. The string
-  `loom-transport` is the transport's own id: a request must not use it. A request whose
-  `id` is outside this rule runs nothing and answers invalid request `-32600` under the
-  id `loom-transport`, the id a parse error also carries. A batch's answers keep the order
-  of the entries that get one: every entry but an object with no `id` and a
-  `notifications/initialized` or `notifications/cancelled` message that is not refused. A
-  refusal under that id is paired with its request by its position among them. An error
-  names a method, tool, op, org, prompt, resource or protocol version the caller sent only
-  when the name is not empty, is valid UTF-8 and is at most 2,046 bytes (the bound of
+  `loom_op` call that names no operation it routes. An unexpected fault carries
+  `INTERNAL_ERROR` and a `next` step to share the request ID with a Loom administrator.
+  For an operation that can change state, it also sets `outcome_unknown: true` and asks
+  the caller to verify what was saved before retrying. The server logs the traceback under
+  the request ID. A request's `id` is a string of valid UTF-8 and at most 4,096 bytes as
+  JSON with every non-ASCII character escaped, or an integer of at most 128 bits written
+  without a fraction or an exponent. The string `loom-transport` is the transport's own
+  id: a request must not use it. A request whose `id` is outside this rule runs nothing
+  and answers invalid request `-32600` under the id `loom-transport`, the id a parse error
+  also carries. A batch's answers keep the order of the entries that get one: every entry
+  but an object with no `id` and a `notifications/initialized` or
+  `notifications/cancelled` message that is not refused. A refusal under that id is paired
+  with its request by its position among them. An error names a method, tool, op, org,
+  prompt, resource or protocol version the caller sent only when the name is not empty, is
+  valid UTF-8 and is at most 2,046 bytes (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
   listed is given as `(name not shown)`, or its field is left out: an unknown tool's
   refusal then has no `tool` field and an unsupported protocol version's error no
@@ -1711,8 +1712,7 @@ arguments."` followed by each field error, every unknown key with the field
   nothing written as an escape, and gives a name whose quoted form is more than 2,046
   bytes as `(name not shown)`
   ([the error envelope](./errors.md#the-error-envelope-over-http)). Two messages hold
-  fixed words where the method stands:
-  `The request 'params' must be an object` and
+  fixed words where the method stands: `The request 'params' must be an object` and
   `missing bearer token (the request requires auth …)`.
 
 The two eras answer some errors apart:

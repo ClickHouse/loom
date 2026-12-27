@@ -456,9 +456,8 @@ of the taken-up or private-note reads beside it, less any namespace the caller n
 reads; a page call that sends another `entity_type` answers 422. A server that does not
 know the field answers hits of every type and names it in `ignored_args`: the Python and
 TypeScript SDKs raise `NotAppliedError`, and `loom memory-search --entity-type <type>`
-prints no hit and exits with status 1.
-`search.query` takes the field too and answers its memory section alone
-([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
+prints no hit and exits with status 1. `search.query` takes the field too and answers its
+memory section alone ([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 
 #### Memories kept for one session, branch or person
 
