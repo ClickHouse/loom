@@ -440,8 +440,9 @@ async def _idempotency_gate(
     """The replay decision (`gates.idempotency_check`) for the call's
     Idempotency-Key, rendered: a key reused with another body is a 409, one
     whose first request still runs a retryable 503; a stored answer replays
-    with its headers. A store that cannot answer refuses the call as raised, with its
-    `op.refused` line (`log_server_refusal`), as over MCP."""
+    with its headers. A refusal raised here (a store that cannot answer, a pool that sheds
+    the replay's reads) refuses the call as raised, a 5xx one with its `op.refused` line
+    (`log_server_refusal`), as over MCP."""
     request_id, raw_body = call.request_id, call.raw_body
     try:
         replay = await gates.idempotency_check(
@@ -453,9 +454,8 @@ async def _idempotency_gate(
             transport="http",
         )
     except LoomServerError as e:
-        if e.status_code >= 500:  # the store did not answer
-            waited_ms = request_work.ms_since(request_work.request_began())
-            log_server_refusal(log, op.name, call.identity["namespace"], request_id, e, waited_ms)
+        waited_ms = request_work.ms_since(request_work.request_began())
+        log_server_refusal(log, op.name, call.identity["namespace"], request_id, e, waited_ms)
         _emit_event(op, request_id, raw_body, 0, success=False, error_code=e.code, error=e)
         raise
     if replay.conflict:
@@ -954,9 +954,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
     except LoomServerError as le:
         le = await gates.handler_refusal(op, le, call.auth, transport="http")
         elapsed_ms = request_work.ms_since(began)
-        # A 4xx is the caller's to fix, and a line for each would flood the log.
-        if le.status_code >= 500:
-            log_server_refusal(log, op.name, identity["namespace"], request_id, le, elapsed_ms)
+        log_server_refusal(log, op.name, identity["namespace"], request_id, le, elapsed_ms)
         _emit_event(
             op,
             request_id,
@@ -1053,8 +1051,7 @@ async def _finish_success(
         await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
     except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as refused:
         refused_ms = elapsed_ms + read_receipts.held_commit_ms()
-        if refused.status_code >= 500:  # receipts that could not be committed
-            log_server_refusal(log, op.name, identity["namespace"], request_id, refused, refused_ms)
+        log_server_refusal(log, op.name, identity["namespace"], request_id, refused, refused_ms)
         _emit_event(
             op,
             request_id,

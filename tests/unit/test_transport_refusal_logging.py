@@ -2,8 +2,9 @@
 the idempotency store or the read receipts writes a WARNING line on the transport's own
 logger, naming the op, namespace, request id, code, status and time, and, for a refusal
 a busy lease caused, the lease and its holder. One op and code write at most one line
-per interval, counting the refusals since the last. The reply is unchanged and never
-carries the holder. A 4xx refusal is the caller's to fix and writes no line."""
+per interval, counting the refusals since the last, and a busy lease's refusals are
+counted apart. The reply is unchanged and never carries the holder. A 4xx refusal is the
+caller's to fix and writes no line."""
 
 from __future__ import annotations
 
@@ -216,11 +217,11 @@ def test_mcp_writes_no_line_for_a_4xx_refusal(
     assert _refusals(caplog) == []
 
 
-def _busy(name: str) -> OverloadedError:
+def _busy(name: str, holder: str | None = HOLDER) -> OverloadedError:
     """An OVERLOADED raised while handling the LeaseBusy of `name`."""
     try:
         try:
-            raise leases.LeaseBusy(name, HOLDER)
+            raise leases.LeaseBusy(name, holder)
         except leases.LeaseBusy:
             raise OverloadedError("the key is busy; retry") from None
     except OverloadedError as e:
@@ -299,3 +300,11 @@ def test_a_refusal_raised_from_none_still_names_the_busy_lease(
         "op.refused memory.set ns=- request_id=rid-2 code=OVERLOADED status=503 elapsed_ms=5 "
         f"since=1 lease=key-write:abc holder={HOLDER}: the key is busy; retry"
     )
+
+
+def test_a_lease_read_that_named_no_holder_logs_a_dash(caplog: pytest.LogCaptureFixture) -> None:
+    """The memory write fences' takes raise LeaseBusy without the holder."""
+    with caplog.at_level(logging.WARNING):
+        log_server_refusal(LOG, "memory.set", "team", "rid-3", _busy("key-write:abc", None), 5)
+    [record] = _refusals(caplog)
+    assert " lease=key-write:abc holder=-: " in record.getMessage()

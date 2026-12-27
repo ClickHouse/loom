@@ -169,11 +169,14 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   starts `op.refused <op> ns=<namespace> request_id=<id>` and names `code=`, `status=`,
   `elapsed_ms=` and `since=`, `reason=` when the refusal has one, and the message. One op
   and code write their first line at once, then at most one per 5 s, where `since=` counts
-  the refusals since the last line; refusals a busy lease caused are counted apart. Their
-  lines also name `lease=` and `holder=`, the process that held the lease (host, process id
-  and a random tag): a holder that names no running process died holding the lease, which
-  then frees at its TTL. A handler's own 5xx HTTPException writes no `op.refused` line; MCP
-  logs it as `mcp.failed`.
+  the op's refusals of that code in every namespace since the last line, while `ns=` names
+  only the namespace of the refusal that wrote it. Refusals a busy lease caused are counted
+  apart, across every lease, so one op and code can write two lines per 5 s. Their lines
+  also name `lease=` and `holder=`, the process that held the lease (host, process id and a
+  random tag), or `-` when the lease read did not name one, as for the memory write fences.
+  A holder that names no running process died holding the lease, which then frees at its
+  TTL. A handler's own 5xx HTTPException writes no `op.refused` line; MCP logs it as
+  `mcp.failed`.
 - **Fix:** the query or worker that dominates; for memory, that statement, or more
   memory for the ClickHouse service. A Loom far from its ClickHouse (a WAN)
   needs `LOOM_LATENCY_BUDGET_MULTIPLIER` near 20 so its latency budgets do not fire on

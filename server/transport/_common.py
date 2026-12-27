@@ -383,12 +383,8 @@ def http_exception_note(he: HTTPException) -> HTTPException:
     return note
 
 
-# Refusals come in bursts while the server sheds load or a store is down, and so do a busy
-# lease's (a zero-wait write is refused at once while its key is held), so each op and code
-# writes its first line at once, then at most one per 5 s with the count since its last, as
-# the ClickHouse gate's lines do (`server.core.ch._Refusals`). A busy lease's refusals are
-# counted apart, so a burst of the others cannot hide their holder. The keys are bounded:
-# the registered ops times the error codes, twice.
+# Busy-lease refusals are counted apart, so a burst of pool refusals cannot hide their
+# holder. The keys are bounded: the registered ops times the error codes, twice.
 _REFUSALS: defaultdict[tuple[str, str, bool], LogEvery] = defaultdict(lambda: LogEvery(5.0))
 
 
@@ -402,19 +398,22 @@ def log_server_refusal(
 ) -> None:
     """The WARNING line, on the transport's `logger`, of a 5xx refusal (OVERLOADED,
     BACKEND_UNAVAILABLE and the like) by an op's handler, the idempotency store before it
-    or the read receipts after it, which otherwise leaves only its ledger row. `since=`
-    counts the refusals of the op and code since the last line (`_REFUSALS`). A refusal a
-    busy lease raised also names the lease and the process that held it (host, pid and a
-    random tag), which the reply never carries."""
+    or the read receipts after it, which otherwise leaves only its ledger row. A 4xx is the
+    caller's to fix and writes none: a line for each would flood the log. `since=` counts
+    the refusals of the op and code since the last line (`_REFUSALS`). A refusal a busy
+    lease raised also names the lease and, when the raiser read one, the process that held
+    it (host, pid and a random tag), which the reply never carries."""
+    if error.status_code < 500:
+        return
     busy = _busy_lease(error)
     since = _REFUSALS[op_name, error.code, busy is not None].count()
     if since is None:
         return
-    named = f" since={since.total()}"
+    fields = f" since={since.total()}"
     if reason := error.extra.get("reason"):
-        named += f" reason={reason}"
+        fields += f" reason={reason}"
     if busy is not None:
-        named += f" lease={busy.name} holder={busy.holder or '-'}"
+        fields += f" lease={busy.name} holder={busy.holder or '-'}"
     logger.warning(
         "op.refused %s ns=%s request_id=%s code=%s status=%d elapsed_ms=%d%s: %s",
         op_name,
@@ -423,7 +422,7 @@ def log_server_refusal(
         error.code,
         error.status_code,
         elapsed_ms,
-        log_value(named),
+        log_value(fields),
         log_value(error.message),
     )
 
