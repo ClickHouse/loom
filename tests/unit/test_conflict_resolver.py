@@ -1911,6 +1911,16 @@ async def test_an_update_verdict_needs_a_comparable_compact_measurement(
             True,
         ),
         (
+            "The retry delay is 2 ms for MB records.",
+            "The retry delay changed from 1 s for MB records to 1 ms.",
+            True,
+        ),
+        (
+            "The retry delay is 2 ms for MB records.",
+            "The retry delay changed from 1 s for billing to 1 ms.",
+            False,
+        ),
+        (
             "The retry delay is 1 ms for MB records.",
             "The retry delay changed from 2 ms to 1 ms for Mb records.",
             True,
@@ -2207,6 +2217,27 @@ async def test_a_change_at_a_different_site_is_a_separate_reading(
         assert row_env.audits[0][0]["reason"] == "different_locations"
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "subject", ["The meeting was", "Our meetings were", "The meeting used to be"]
+)
+@pytest.mark.parametrize("when", ["10:00", "09:00"])
+async def test_an_earlier_meeting_time_does_not_name_a_second_site(
+    row_env: NS, reverse: bool, subject: str, when: str
+) -> None:
+    changed = f"{subject} at 10:00 instead of 09:00 on Tuesday."
+    note = f"{subject} at {when} on Tuesday."
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((note, changed) if reverse else (changed, note)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    if when == "10:00":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_values"
+
+
 @pytest.mark.parametrize(
     ("low", "high", "compatible"),
     [
@@ -2215,6 +2246,9 @@ async def test_a_change_at_a_different_site_is_a_separate_reading(
         ("14ms", "12 ms", False),
         ("12MB/s", "14MB/s", True),
         ("12MB", "14Mb", None),
+        ("12 Degrees", "14 degrees", True),
+        ("14 degrees", "12 Degrees", False),
+        ("12 ms per MB", "14 ms per Mb", None),
         ("12rpm", "14gpm", None),
     ],
 )
@@ -2231,10 +2265,11 @@ def test_compact_bounds_use_the_same_scale(low: str, high: str, compatible: bool
 @pytest.mark.parametrize("low", ["-5", "6"])
 @pytest.mark.parametrize("predicate", ["is", "is now", "changed from 2 to"])
 @pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
+@pytest.mark.parametrize("name", ["storage temperature", "Storage Temperature"])
 async def test_compatible_bounds_do_not_conflict_and_inverted_bounds_need_review(
-    row_env: NS, reverse: bool, low: str, verdict: str, predicate: str
+    row_env: NS, reverse: bool, low: str, verdict: str, predicate: str, name: str
 ) -> None:
-    minimum = f"The minimum storage temperature {predicate} {low} degrees."
+    minimum = f"The minimum {name} {predicate} {low} degrees."
     maximum = "The maximum storage temperature is 5 degrees."
     row_env.mem.conflict_with = ["m2"]
     _pair_values(row_env, *((minimum, maximum) if reverse else (maximum, minimum)))

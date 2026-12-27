@@ -359,8 +359,10 @@ _PRESENT_VALUE = re.compile(
     rf"\b(?:is|are)\s+(?:(?:now|currently)\s+)?(?P<current>{_OLD_VALUE})$", re.I
 )
 _TIME = re.compile(r":|(?<=\d)\s*(?:am|pm)$|^(?:[01]\d|2[0-3])[0-5]\dZ$", re.I)
+_CLOCK = r"\d{1,2}:\d\d(?:\s*(?:am|pm))?"
 _MEASURE_VERB = (
-    r"\b(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?"
+    r"\b(?:(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?"
+    rf"|(?:was|were|used\s+to\s+be)\s+at\s+(?={_CLOCK}\b))"
 )
 _MEASURE = re.compile(rf"{_MEASURE_VERB}(?P<value>{_RATE})$", re.I)
 _CHANGE_DATE = re.compile(
@@ -447,6 +449,8 @@ def _ambiguous_change(text: str, peer: str = "") -> bool:
         return True
     offset, stop = _change_span(text, peer)
     statement = text[offset:stop]
+    if _earlier_qualifier(statement):
+        return True
     text, peer = text[offset:], peer[offset:]
     head = _one_service(statement)
     claim, _ = _history_target(head)
@@ -764,6 +768,34 @@ def multiple_targets(text: str) -> bool:
     return len(targets) > 1
 
 
+def _place_and_service(amount: re.Match[str]) -> tuple[str, str]:
+    place, scope = amount["site"] or "", amount["scope"] or ""
+    if not place and (after := _TRAILING_SITE.search(scope)):
+        return after["site"], scope[: after.start()]
+    return place, scope
+
+
+def _earlier_qualifier(text: str) -> bool:
+    """A deadline can belong to the old amount alone. Only a known
+    deployment or numbered site can carry over to a new measurement."""
+    if not (_CHANGE_WORD.search(text) and _FOR_WORD.search(text) and _QUALIFIER.search(text)):
+        return False
+    amounts = _LOCATED_AMOUNT.finditer(text.rstrip(".!? "))
+    first, last = next(amounts, None), next(amounts, None)
+    if not first or not last or next(amounts, None):
+        return False
+    gap = text[first.end() : last.start()]
+    old, new = (first, last) if _NOW.fullmatch(gap) or _TO.fullmatch(gap) else (last, first)
+    place, _ = _place_and_service(old)
+    return bool(
+        place
+        and not _place_and_service(new)[0]
+        and _service_name(place) != _service_name(_reading_site(text[: first.end("value")]))
+        and not _DEPLOYMENT.fullmatch(place)
+        and not _PLACE_NUMBER.fullmatch(place.strip())
+    )
+
+
 def _shared_place(text: str) -> str:
     """Keep the site and service together on the current reading. They may
     qualify either amount, in either order. Two sites or services stay separate."""
@@ -779,9 +811,7 @@ def _shared_place(text: str) -> str:
     sites: dict[str, str] = {}
     services: dict[str, str] = {}
     for amount in (first, last):
-        place, scope = amount["site"] or "", amount["scope"] or ""
-        if not place and (after := _TRAILING_SITE.search(scope)):
-            place, scope = after["site"], scope[: after.start()]
+        place, scope = _place_and_service(amount)
         if place:
             sites[_service_name(place)] = place
         if scope:
@@ -938,6 +968,10 @@ def _change_span(text: str, peer: str = "") -> tuple[int, int]:
     offset = start = 0
     previous = ""
     for end in _SENTENCE_GAP.finditer(text):
+        if end.end() <= shared and _READING_GAP.match(text, end.start()):
+            offset = start = end.end()
+            previous = ""
+            continue
         sentence = text[start : end.start()]
         pair = previous + sentence
         # A service can separate “was” from “now”. Keep the original
@@ -1193,7 +1227,7 @@ def _comparable_claims(a: str, b: str, *, for_review: bool = False) -> tuple[str
 
 def compatible_bounds(a: str, b: str) -> bool | None:
     """Whether the minimum permits the maximum. Compare a single pair of
-    opposite bounds only when the property and unit match exactly."""
+    opposite bounds on the same property. Unit symbols retain their case."""
     if not (_BOUND_WORD.search(a) and _BOUND_WORD.search(b)):
         return None
     a, b = _comparable_claims(a, b, for_review=True)
@@ -1204,8 +1238,8 @@ def compatible_bounds(a: str, b: str) -> bool | None:
     if (
         not right
         or left["bound"].lower() == right["bound"].lower()
-        or left["property"] != right["property"]
-        or _THOUSANDS.sub("", left["unit"].lstrip()) != _THOUSANDS.sub("", right["unit"].lstrip())
+        or _symbol_case(left["property"], prose=True) != _symbol_case(right["property"], prose=True)
+        or _unit(left["unit"].lstrip()) != _unit(right["unit"].lstrip())
     ):
         return None
     low, high = (left, right) if left["bound"].lower() == "minimum" else (right, left)
@@ -1536,8 +1570,8 @@ def different_targets(a: str, b: str) -> bool:
     if old and new and old.casefold() != new.casefold():
         return True
     # When both say which service, keep any narrower inline context too.
-    x = "for " + old if old and not new else _value_context(left)
-    y = "for " + new if new and not old else _value_context(right)
+    x = "for " + old.casefold() if old and not new else _value_context(left)
+    y = "for " + new.casefold() if new and not old else _value_context(right)
     return x.startswith("for ") and y.startswith("for ") and x != y
 
 
@@ -1666,7 +1700,6 @@ def first_statement(text: str) -> str:
     return _SENTENCE_GAP.split(text, maxsplit=1)[0]
 
 
-_CLOCK = r"\d{1,2}:\d\d(?:\s*(?:am|pm))?"
 _SCHEDULE = re.compile(
     rf"\b(?:is|are)\s+(?:(?:on\s+)?{_CALENDAR_DAY}\s+at\s+(?P<time>{_CLOCK})"
     rf"|{_CLOCK}\s+on\s+(?P<day>{_CALENDAR_DAY}))$",

@@ -550,6 +550,10 @@ async def test_a_signed_value_at_the_same_location_can_still_conflict(env: NS, t
             "The maximum retry delay for the sync service is now 30 seconds.",
         ),
         (
+            "The minimum Storage Temperature is now 2 Degrees.",
+            "The maximum storage temperature is 5 degrees.",
+        ),
+        (
             "The minimum storage temperature is now 2 degrees.",
             "The maximum storage temperature is 5 degrees.",
         ),
@@ -1167,9 +1171,40 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
     assert not result.duplicate_of_id
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize("when", ["until Monday", "before launch", "on Monday", "at 10:00"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "was 2ms {when}, now 1ms for billing",
+        "changed from 2ms {when} to 1ms for billing",
+        "was 2ms {when} for billing, now 1ms",
+        "was 2ms for billing {when}, now 1ms",
+        "is 1ms for billing instead of 2ms {when}",
+    ],
+)
+async def test_a_deadline_on_the_old_delay_does_not_move_to_the_new_one(
+    env: NS, reverse: bool, threshold: float, when: str, change: str
+) -> None:
+    changed = "The retry delay " + change.format(when=when) + "."
+    note = f"The retry delay is 1ms for billing {when}."
+    old, new = (note, changed) if reverse else (changed, note)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.08)]
+    result = await _check(
+        json.dumps(new),
+        memory_key="records/next",
+        resolved_duplicate_threshold=threshold,
+        resolved_policy="manual_review",
+    )
+    assert result.verdict == "conflict" and result.review
+    assert not result.duplicate_of_id
+
+
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize(
-    "intro", ["", "Prepare invoices for the archive. Check the service settings. "]
+    "intro",
+    ["", "The timeout is 3ms. ", "Prepare invoices for the archive. Check the service settings. "],
 )
 @pytest.mark.parametrize("amount", [1, 2, 4])
 @pytest.mark.parametrize("threshold", [0.85, 0.97])
@@ -2384,6 +2419,16 @@ async def test_a_policy_with_the_opposite_state_is_never_a_duplicate(
         (
             "The gate is off but the temperature is 5 degrees at station 1.",
             "The gate is on but the temperature is 5 degrees at station 2.",
+            True,
+        ),
+        (
+            "The retry delay is 2 ms for MB records.",
+            "The retry delay changed from 1 s for MB records to 1 ms.",
+            True,
+        ),
+        (
+            "The retry delay is 2 ms for MB records.",
+            "The retry delay changed from 1 s for billing to 1 ms.",
             True,
         ),
         (
