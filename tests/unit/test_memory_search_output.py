@@ -1327,17 +1327,29 @@ async def test_a_skipped_decision_cannot_qualify_a_later_reply(
 
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("path", ["together", "ranked", "cut_again"])
-@pytest.mark.parametrize("state", ["live", "removed", "too_weak", "middle_gone"])
+@pytest.mark.parametrize(
+    ("state", "explain"),
+    [
+        ("live", False),
+        ("removed", False),
+        ("too_weak", False),
+        ("middle_gone", False),
+        ("timeout", False),
+        ("timeout", True),
+    ],
+)
 async def test_a_short_reply_can_warn_about_a_surviving_decision(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     decision_versions: dict[str, str],
     path: str,
     state: str,
+    explain: bool,
 ) -> None:
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search import parked
     from server.memory.app.loom_search.handler import handle_search
+    from server.memory.app.search import guidance
 
     monkeypatch.setattr(parked, "get_client", search_pages.get_client)
     _hold_decisions_for_paging(world, monkeypatch, decision_versions, "chain", 2)
@@ -1359,6 +1371,7 @@ async def test_a_short_reply_can_warn_about_a_surviving_decision(
         sections=["memory"],
         namespace_scope="this",
         include_superseded=True,
+        explain=explain,
     )
     full = await handle_search(ask)
     assert [h.memory_key for h in full._memory_hits] == ["first", "new", "old"][:size]
@@ -1366,10 +1379,20 @@ async def test_a_short_reply_can_warn_about_a_surviving_decision(
         op="search.query", auth=None, input=ask, result=full, kept=1, dropped=size - 1
     )
     assert cut
-    if state != "live":
+    if state not in ("live", "timeout"):
         world.heads["first"] = {"status": "deleted"}
     next_input = SearchInput.model_validate(cut.arguments)
-    page = await handle_search(next_input)
+    with monkeypatch.context() as patch:
+        if state == "timeout":
+            heads = guidance.guidance_heads
+
+            async def unresponsive(keys: Any) -> dict[Any, Any]:
+                if any(key[-1] == "first" for key in keys):
+                    raise TimeoutError
+                return await heads(keys)
+
+            patch.setattr(guidance, "guidance_heads", unresponsive)
+        page = await handle_search(next_input)
     warning = state != "live"
     expected = [] if state == "too_weak" else [("new", warning), ("old", warning)]
     section = page.model_dump()["memory"]

@@ -1486,7 +1486,10 @@ async def cut_memory(
         remaining = [hit for _, hit in served if id(hit) in visible]
         if remaining and all(hit.below_threshold for hit in remaining):
             strong = [hit for hit in qualified if not hit._kept_warning]
-            linked = {id(hit) for hit in replaced_facts(hits, strong)}
+            # If a lookup recovers, a decision that already answered
+            # with a warning can support its history but cannot clear its warnings.
+            unmarked = [hit for hit in hits if not hit._kept_warning]
+            linked = {id(hit) for hit in replaced_facts(unmarked, strong)}
             known = {id(hit) for hit in qualified}
             for hit in remaining:
                 if hit.superseded_by and id(hit) not in linked and id(hit) not in known:
