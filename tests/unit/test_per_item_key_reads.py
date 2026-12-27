@@ -1,0 +1,304 @@
+"""The rows a request serves (`per_item_scope.rows_served`) decide the keys
+`memory.bulk_get` answers and the rows the two key reads behind an evidence export and
+`memory.backlinks` judge (`reads.hidden_keys`, `reads.withheld_writer_keys`): `own` serves
+the caller's own rows that carry per-item entries, by the writer each row names, and `none`
+serves none. A bulk key whose row is left out answers as missing. `memory.bulk_get` and an
+export answer the count their label scopes take of the rows they leave out
+(`per_item_scope.counting_rows`); an export's chunk statement, on a table that names no
+writer, serves no chunk of a per-item set under `own`."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+import server.memory.store as memory_repo
+from server.core import label_scope, per_item_scope, request_work
+from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.memory.api.models_bulk import MemoryBulkGetInput
+from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
+from server.memory.app import chunk_links, evidence_transfer, query
+from server.memory.store import HiddenKeys, reads
+from server.memory.store.rows import MemoryRow, _hydrate
+from server.observability import audit
+from tests.unit.ch_fake import RecordingCH
+
+SHADOW = "team~derived"
+ME, OTHER = "sa:x", "sa:w"
+# The caller reads set 7 of the shadow, and set 9, whose items its per-item check admits.
+SCOPE = LabelScope(
+    targets=("team",),
+    shadows={SHADOW: (7, 9)},
+    per_item={SHADOW: frozenset({9})},
+    own_actor=ME,
+)
+# The address of set 9's document, which a scope taken under rows other than `admitted`
+# counts as left out (`namespace_labels._note_taken`).
+DOC = per_item_scope.copy_address("acl-" + "a" * 24, "https://docs.example.com/p")
+# A bulk read's default, one that sends `false`, and one that sends `true`.
+OWN = PerItemScope(Items.NONE, Rows.OWN, own_actor=ME, counts=True)
+NONE = PerItemScope(Items.NONE, Rows.NONE, own_actor=ME, counts=True)
+EVERY = PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_actor=ME, counts=True)
+
+
+@pytest.fixture(autouse=True)
+def scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's scope of `team` is `SCOPE`; taking it under rows that leave set 9's
+    other rows out counts its document, as the loader's scope does."""
+
+    async def scope_of(_org: str, targets: Any) -> LabelScope:
+        assert list(targets) == ["team"]
+        if label_scope.request_mode() is not Rows.ADMITTED:
+            per_item_scope.note_rows_left_out([DOC])
+        return SCOPE
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+
+
+def _left_out() -> int | None:
+    entry = per_item_scope.applied_entry()
+    assert entry is not None
+    return entry.left_out
+
+
+def _row(key: str, namespace: str = SHADOW, label_set_id: int = 9, **more: Any) -> dict[str, Any]:
+    """One answer row of a key read: a key's live rows of one label set and writer, or with
+    `deleted` the newest version of its deleted ones."""
+    deleted = more.pop("deleted", 0)
+    return {
+        "memory_key": key,
+        "namespace": namespace,
+        "label_set_id": label_set_id,
+        "reach_removed": [],
+        "input_namespaces": [],
+        "newest": deleted or 1,
+        "deleted_at": "2026-10-01 10:00:00" if deleted else None,
+        **more,
+    }
+
+
+_KEYS = [
+    _row("mine", actor=ME),
+    _row("theirs", actor=OTHER),
+    _row("shared", label_set_id=7, actor=OTHER),
+    _row("plain", "team", 0, actor=OTHER),
+    # Deleted: judged, and hidden, by its newest deleted row.
+    _row("gone", actor=OTHER, deleted=5),
+]
+_ASKED = ["mine", "theirs", "shared", "plain", "gone"]
+
+
+@pytest.mark.parametrize(
+    ("bound", "hidden"),
+    [(OWN, {"theirs", "gone"}), (NONE, {"mine", "theirs", "gone"}), (EVERY, set())],
+    ids=["own", "none", "admitted"],
+)
+async def test_a_key_read_judges_each_row_under_the_requests_rows(
+    bound: PerItemScope, hidden: set[str]
+) -> None:
+    """Fails when the key read judges a per-item row without its writer, so `own` hides the
+    caller's own rows and a link to one is never exported, or when `none` serves one."""
+    ch = RecordingCH().on("FROM loom.memory FINAL", _KEYS)
+    with per_item_scope.bound(bound):
+        found = await reads.hidden_keys("acme", "team", _ASKED, ch=ch)  # type: ignore[arg-type]
+    assert found == HiddenKeys(hidden, set(_ASKED) - {"gone"})
+    (read,) = ch.statements()
+    select, grouped = read.sql.split("GROUP BY")
+    assert "actor" in select and "actor" in grouped
+
+
+async def test_a_writers_key_is_judged_by_the_writer_its_rows_name() -> None:
+    """Fails when `own` withholds a chunk of the caller's own per-item row."""
+    ch = RecordingCH().on(
+        "FROM loom.memory FINAL",
+        [
+            _row("plan", agent="a", uid="u1", actor=ME),
+            _row("plan", "team", 0, agent="a", uid="u1", actor=ME),
+            _row("prefs", agent="a", uid="u2", actor=OTHER),
+        ],
+    )
+    asked = [reads.WriterKey("a", "u1", "plan"), reads.WriterKey("a", "u2", "prefs")]
+    with per_item_scope.bound(OWN):
+        withheld = await reads.withheld_writer_keys("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
+    assert withheld == {("a", "u2", "prefs")}
+    (read,) = ch.statements()
+    select, grouped = read.sql.split("GROUP BY")
+    assert "actor" in select and "actor" in grouped
+
+
+async def test_a_key_read_outside_a_request_hides_no_per_item_row() -> None:
+    """Outside a request every render reads as its own mode asks (`rows_served`)."""
+    ch = RecordingCH().on("FROM loom.memory FINAL", _KEYS)
+    found = await reads.hidden_keys("acme", "team", _ASKED, ch=ch)  # type: ignore[arg-type]
+    assert found.hidden == set()
+
+
+# --- memory.bulk_get ------------------------------------------------------------------
+
+
+def _memory(key: str, n: int, actor: str) -> MemoryRow:
+    return _hydrate(
+        {
+            "memory_id": f"00000000-0000-0000-0000-00000000000{n}",
+            "org": "acme",
+            "namespace": SHADOW,
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": '"v"',
+            "confidence": 1.0,
+            "version": 1,
+            "created_at": "2026-09-19 00:00:00",
+            "status": "active",
+            "pinned": False,
+            "updated_at": None,
+            "expires_at": None,
+            "run_id": "-",
+            "source_trace": "",
+            "tags": [],
+            "entities": [],
+            "actor": actor,
+            "label_set_id": 9,
+        }
+    )
+
+
+class _Store:
+    """A key read under the request's label scope: it serves `theirs`, another writer's
+    per-item row, only under every row the caller's check admits, and the caller's own
+    `mine` under any rows but `none`."""
+
+    def __init__(self) -> None:
+        self.reads: list[list[str]] = []
+
+    async def __call__(self, identity: Any, keys: list[str], **_: Any) -> list[MemoryRow]:
+        await label_scope.scope(identity.org, [identity.namespace])
+        self.reads.append(list(keys))
+        rows = per_item_scope.rows_served()
+        held = {"mine": _memory("mine", 1, ME), "theirs": _memory("theirs", 2, OTHER)}
+        served = {"mine"} if rows is Rows.OWN else set() if rows is Rows.NONE else set(held)
+        return [held[k] for k in keys if k in served]
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
+    read = _Store()
+
+    async def _same(rows: list[Any], **_: Any) -> list[Any]:
+        return rows
+
+    async def _none(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    async def _emit_many(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", read)
+    monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", _same)
+    monkeypatch.setattr(query, "_canonical_keys_for_rows", _none)
+    monkeypatch.setattr(query, "shown_successors", _none)
+    monkeypatch.setattr(audit, "emit_many", _emit_many)
+    yield read
+
+
+async def _bulk_get(*keys: str) -> Any:
+    with request_work.collect_served():
+        return await query.handle_memory_bulk_get(
+            MemoryBulkGetInput(org="acme", namespace="team", agent="a", memory_keys=list(keys))
+        )
+
+
+@pytest.mark.parametrize(
+    ("bound", "found"),
+    [(OWN, ["mine"]), (NONE, [])],
+    ids=["own", "none"],
+)
+async def test_a_bulk_key_whose_row_is_left_out_answers_missing_and_is_counted(
+    store: _Store, bound: PerItemScope, found: list[str]
+) -> None:
+    """Fails when a key whose row the request's rows leave out is answered, when its
+    answer differs from that of a key no row holds, or when the answer does not count what
+    the read's label scope left out; the key is read once."""
+    with per_item_scope.bound(bound):
+        out = await _bulk_get("mine", "theirs", "absent")
+        assert _left_out() == 1
+    assert sorted(out.results) == found
+    assert out.missing == [k for k in ("mine", "theirs", "absent") if k not in found]
+    assert store.reads == [["mine", "theirs", "absent"]]
+
+
+async def test_a_bulk_read_that_serves_every_row_answers_no_count(store: _Store) -> None:
+    with per_item_scope.bound(EVERY):
+        out = await _bulk_get("mine", "theirs")
+        assert per_item_scope.applied_entry() is None
+    assert sorted(out.results) == ["mine", "theirs"]
+
+
+# --- the export's chunks --------------------------------------------------------------
+
+
+def _chunk(index: int) -> dict[str, Any]:
+    return {
+        "session_id": "s",
+        "chunk_index": index,
+        "content": f"chunk {index}",
+        "agent": "a",
+        "user_id": "-",
+        "parent_memory_key": "",
+        "embedding_dim": 2,
+    }
+
+
+@pytest.mark.parametrize(
+    ("bound", "reads_nine", "left_out"),
+    [(OWN, False, 1), (NONE, False, 1), (EVERY, True, None)],
+    ids=["own", "none", "admitted"],
+)
+async def test_an_export_counts_what_its_label_scope_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+    no_blacklisted_values: None,
+    bound: PerItemScope,
+    reads_nine: bool,
+    left_out: int | None,
+) -> None:
+    """Fails when the chunk statement reads a per-item set's chunks under `own`, though the
+    chunk table names no writer, or when an export does not answer the count its label
+    scope took."""
+    read: list[dict[str, Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            assert "loom.memory_chunks" in sql
+            read.append(params)
+            return [_chunk(0)]
+
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
+        return {}
+
+    async def nothing_hidden(_org: str, _ns: str, keys: Any) -> HiddenKeys:
+        return HiddenKeys(set(), set(keys))
+
+    async def nothing_withheld(_org: str, _ns: str, _keys: Any) -> set[Any]:
+        return set()
+
+    async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
+        return memory_repo.EvidenceMarks(set(), set(keys))
+
+    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
+    monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
+    monkeypatch.setattr(memory_repo, "hidden_keys", nothing_hidden)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", nothing_withheld)
+    monkeypatch.setattr(memory_repo, "evidence_marks", marks)
+    with per_item_scope.bound(bound):
+        page = await evidence_transfer.handle_memory_export_evidence(
+            MemoryExportEvidenceInput(org="acme", namespace="team", kind="chunks", limit=5)
+        )
+        entry = per_item_scope.applied_entry()
+    assert [c.chunk_index for c in page.chunks] == [0]
+    assert (entry.left_out if entry else None) == left_out
+    assert any(isinstance(v, list) and 9 in v for v in read[0].values()) is reads_nine

@@ -18587,6 +18587,7 @@ type MemoryBulkGetOutput struct {
 	Results     *map[string]ModelMemoryGetOutput `json:"results,omitempty"`
 	Missing     *[]string                        `json:"missing,omitempty"`
 	Coverage    Optional[Coverage]               `json:"coverage,omitempty"`
+	Applied     *[]Applied                       `json:"applied,omitempty"`
 }
 
 // MemoryBulkSetInput is the request to memory.bulk_set.
@@ -19349,6 +19350,7 @@ type MemoryExportEvidenceOutput struct {
 	NextCursor  *string            `json:"next_cursor,omitempty"`
 	HeldHigh    *int64             `json:"held_high,omitempty"`
 	Own         *bool              `json:"own,omitempty"`
+	Applied     *[]Applied         `json:"applied,omitempty"`
 }
 
 // MemoryExposureSummaryInput is the request to memory.exposure_summary.

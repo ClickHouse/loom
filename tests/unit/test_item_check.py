@@ -40,6 +40,9 @@ class _Plan:
         # Copies search and listing would not show this reader: shared org-wide or by link.
         self.undiscoverable: set[ItemRef] = set()
         self.asked_discoverable: list[Any] = []
+        # The batches read as a count reads them, and the copies past their recheck age.
+        self.left_out_batches: list[Any] = []
+        self.aged: set[ItemRef] = set()
 
     def discoverable(self, item: Any) -> bool:
         self.asked_discoverable.append(item)
@@ -56,11 +59,24 @@ class _Plan:
             if ItemRef(c["namespace"], c["source_uri"]) in self.admitted
         ]
 
+    async def check_left_out(
+        self, candidates: list[dict[str, Any]], *, chunks: bool = False
+    ) -> list[Any]:
+        self.left_out_batches.append(candidates)
+        return await self.check(candidates, chunks=chunks)
+
+    def past_age(self, item: Any) -> bool:
+        return ItemRef(item.document["namespace"], item.document["source_uri"]) in self.aged
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     w = SimpleNamespace(
-        reach={"eng": True, "ops": False}, plan=_Plan({E1, E2, O1}), prepared=[], live=[]
+        reach={"eng": True, "ops": False},
+        plan=_Plan({E1, E2, O1}),
+        prepared=[],
+        live=[],
+        counts=[],
     )
 
     async def owners_of(keys: Any, *, live_only: bool = False) -> dict[tuple[str, str], str]:
@@ -73,8 +89,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         return w.reach[namespace]
 
-    async def prepare(org: str, namespaces: list[str], *, clamps: bool = True) -> _Plan:
+    async def prepare(
+        org: str, namespaces: list[str], *, clamps: bool = True, counts_left_out: bool = False
+    ) -> _Plan:
         w.prepared.append(namespaces)
+        w.counts.append(counts_left_out)
         assert clamps is False  # the check applies the limits itself
         return w.plan
 
@@ -276,3 +295,42 @@ async def test_a_wide_read_of_the_items_documents_is_cut_to_fit_a_field(
     assert sorted(p for part in sent for p in part) == sorted(
         (i.mirror, i.source_uri) for i in items
     )
+
+
+# A bulk read's default: no item, and the caller's own rows.
+_OWN = per_item_scope.PerItemScope(
+    per_item_scope.Items.NONE, per_item_scope.Rows.OWN, own_actor="sa:x", counts=True
+)
+
+
+async def test_a_label_sets_items_are_read_as_a_count_under_a_scope_serving_no_item(
+    world: Any,
+) -> None:
+    """Fails when the check of a label set's items admits none under a scope that serves no
+    item: a bulk read's default would then serve none of the caller's own rows that carry
+    one, and count none of the rows it leaves out. The lists are read as a count reads
+    them, serving and marking no copy, and a copy past its recheck age, which only a live
+    recheck admits, is not admitted."""
+    world.plan.aged = {E2}
+    with per_item_scope.bound(_OWN):
+        got = await item_check.check(ORG, [E1, E2], rows=True)
+    assert got == admitted(E1)
+    assert world.counts == [True]
+    assert len(world.plan.left_out_batches) == 1 and len(world.plan.batches) == 1
+
+
+async def test_another_check_under_a_scope_serving_no_item_reads_no_count(world: Any) -> None:
+    """Fails when a check of items that is not a label set's (a task line, a write drawn
+    from per-item reads) reads the lists as a count under a scope that serves no item:
+    the plan it prepares serves nothing there, so it admits none."""
+    world.plan.admitted = set()
+    with per_item_scope.bound(_OWN):
+        assert await item_check.check(ORG, [E1]) == admitted()
+    assert world.counts == [False] and world.plan.left_out_batches == []
+
+
+async def test_a_scope_serving_items_checks_a_label_sets_items_as_a_fetch(world: Any) -> None:
+    every = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED)
+    with per_item_scope.bound(every):
+        assert await item_check.check(ORG, [E1], rows=True) == admitted(E1)
+    assert world.counts == [False] and world.plan.left_out_batches == []

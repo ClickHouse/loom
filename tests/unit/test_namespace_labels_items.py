@@ -51,11 +51,16 @@ class _Check:
         self.clamps: set[ItemRef] = set()
         self.asked: list[list[ItemRef]] = []
         self.lets_in: list[bool] = []
+        # Whether each check was of a label set's items, whose rows a read serves.
+        self.rows: list[bool] = []
         self.fail = False
 
-    async def __call__(self, org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
+    async def __call__(
+        self, org: str, items: Sequence[ItemRef], *, rows: bool = False
+    ) -> ItemsChecked | None:
         self.asked.append(list(items))
         self.lets_in.append(label_scope.lets_in_per_item())
+        self.rows.append(rows)
         await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
         if self.fail:
             raise RuntimeError("source unreachable")
@@ -493,6 +498,29 @@ async def test_a_writes_check_of_its_items_counts_as_no_read(world: Any) -> None
     # A read later in the request takes the write's verified answer.
     assert await namespace_labels.items_admitted(ORG, [A, B]) == frozenset({A, B})
     assert world.check.asked == [[A], [A, B]]
+
+
+# A bulk read's default, which serves no item and the caller's own rows.
+OWN = PerItemScope(Items.NONE, Rows.OWN, own_actor="sa:x", counts=True)
+
+
+async def test_a_scope_serving_no_item_checks_its_label_sets_items_apart(world: Any) -> None:
+    """Fails when a request that serves no item checks no label set's items, so its default
+    serves none of the caller's own rows that carry one, or when that check answers the
+    request's other checks of items (a task line's), which under such a scope admit
+    none."""
+    with per_item_scope.bound(OWN):
+        scope = await _read()
+        assert scope.per_item == {SHADOW: frozenset({21, 22})}
+        # The other writers' rows of those sets are left out, and counted by their items.
+        assert scope.own_actor == "sa:x" and scope.withheld == {A, B, C}
+        await namespace_labels.items_admitted(ORG, [A])
+    # A scope that serves items checks a label set's items as any other check.
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
+        await _read()
+        await namespace_labels.items_admitted(ORG, [A])
+    assert world.check.asked == [[A, B, C], [A], [A, B, C]]
+    assert world.check.rows == [True, False, False]
 
 
 async def test_the_item_sets_load_once_per_request(world: Any) -> None:

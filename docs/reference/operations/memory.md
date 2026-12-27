@@ -499,6 +499,7 @@ Fetch many memory entries by key in one CH round-trip.
 | `results` | `dict[str, MemoryGetOutput]` | Named `results` (not `found`) to avoid colliding with the per-row `found: bool` inside MemoryGetOutput. |
 | `missing` | `list[str]` | Asked keys with no live row under this identity. |
 | `coverage` | `Coverage \| None` | What the answers for another time cover; only with a time field. |
+| `applied` | `list[Applied]` | The `include_per_item` entry of a read whose label scopes left out rows carrying per-item entries: a key whose row they left out is in `missing`, and `left_out` counts the documents of those rows the caller's per-item check admits. |
 
 ## `memory.bulk_set`
 
@@ -1249,6 +1250,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
 | `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |
 | `own` | `bool` | True when `edges` holds the caller's own rows alone, as `own` asked. |
+| `applied` | `list[Applied]` | The `include_per_item` entry of a page whose label scopes left out rows carrying per-item entries: `left_out` counts the documents of those rows the caller's per-item check admits. |
 
 ## `memory.exposure_summary`
 

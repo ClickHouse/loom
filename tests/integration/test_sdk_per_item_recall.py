@@ -13,13 +13,11 @@ stored for every reader of the namespace."""
 
 from __future__ import annotations
 
-import json
 import os
 import warnings
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -27,6 +25,7 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration.fixtures.access import previous_build
 
 
 @dataclass(frozen=True)
@@ -160,13 +159,6 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
         assert copy.secret not in found
 
 
-def _previous_build(client: str) -> str:
-    """The `X-Loom-SDK` value of `client`'s build in the release already out
-    (`tests/fixtures/previous_release.json`)."""
-    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "previous_release.json"
-    return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
-
-
 async def _earlier_search(
     client: httpx.AsyncClient, copy: _Copy, token: str
 ) -> tuple[list[str], dict[str, Any] | None]:
@@ -181,7 +173,7 @@ async def _earlier_search(
             "query": copy.secret,
             "namespace_scope": "this",
         },
-        headers={"Authorization": "Bearer " + token, "X-Loom-SDK": _previous_build("loom-py")},
+        headers={"Authorization": "Bearer " + token, "X-Loom-SDK": previous_build("loom-py")},
     )
     assert response.status_code == 200, response.text[:400]
     answer = response.json()

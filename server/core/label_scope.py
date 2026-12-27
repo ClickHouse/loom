@@ -45,7 +45,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal, NamedTuple, cast, get_args
+from typing import Any, Final, Literal, NamedTuple, Protocol, cast, get_args
 
 from pydantic import BaseModel
 
@@ -889,10 +889,18 @@ class ItemsChecked(NamedTuple):
     clamped: Mapping[ItemRef, str] = MappingProxyType({})
 
 
-# The check of a request's reader against each item's current list (`ItemsChecked`), or
-# None when it could not be verified, which admits none. The knowledge plane installs it
-# at boot (`install_item_check`); without one every per-item label set is refused.
-ItemCheck = Callable[[str, Sequence[ItemRef]], Awaitable[ItemsChecked | None]]
+class ItemCheck(Protocol):
+    """The check of a request's reader against each item's current list (`ItemsChecked`),
+    or None when it could not be verified, which admits none. `rows` for the check of a
+    label set's items, whose rows the request's rows mode then serves. The knowledge plane
+    installs it at boot (`install_item_check`); without one every per-item label set is
+    refused."""
+
+    def __call__(
+        self, org: str, items: Sequence[ItemRef], *, rows: bool = False
+    ) -> Awaitable[ItemsChecked | None]: ...
+
+
 _item_check: ItemCheck | None = None
 
 

@@ -1354,9 +1354,15 @@ def note_shared_served(operation: str, org: str, namespace: str, rows: Sequence[
         note_row(row)
 
 
-async def handle_memory_bulk_get(
-    input: MemoryBulkGetInput,
-) -> MemoryBulkGetOutput:
+async def handle_memory_bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
+    """The memory.bulk_get op: `_bulk_get`, whose answer counts the per-item rows its label
+    scopes leave out (`per_item_scope.counting_rows`). A key whose row they leave out is
+    answered as a key no row holds, in `missing`."""
+    with per_item_scope.counting_rows():
+        return await _bulk_get(input)
+
+
+async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
     """Fetch many memory rows by key, each answered as memory.get answers it, except that a
     row past `expires_at` is served until the expiry sweep, as memory.list serves it (a
     'high' one is not).

@@ -30,7 +30,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 import server.memory.store as memory_repo
-from server.core import label_scope
+from server.core import label_scope, per_item_scope
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
@@ -179,6 +179,13 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
 async def handle_memory_export_evidence(
     input: MemoryExportEvidenceInput,
 ) -> MemoryExportEvidenceOutput:
+    """The memory.export_evidence op: `_export_evidence`, whose answer counts the per-item
+    rows its label scopes leave out (`per_item_scope.counting_rows`)."""
+    with per_item_scope.counting_rows():
+        return await _export_evidence(input)
+
+
+async def _export_evidence(input: MemoryExportEvidenceInput) -> MemoryExportEvidenceOutput:
     if request_narrowed():
         # The transports refuse it first (`read_scope.honours_read_scope`): none of its reads
         # keeps its answer inside a scope bound below the namespace.

@@ -14,9 +14,11 @@ audience-narrowed request gets a plain plan, which admits no item. The plan take
 collection limit: of the items it admits, those whose collection sets a limit the
 request's clamp refuses are answered apart with the limit's name
 (`label_scope.ItemsChecked.clamped`), so the reader's own rows that carry them are still
-read and the answer counts them and names the limit. The check is installed by
-`server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item per
-request.
+read and the answer counts them and names the limit. The check of a label set's items
+(`rows`) decides only which rows a read may let in, which its rows mode then serves
+(`per_item_scope.Rows`): under a request that serves no item it reads each item's list as
+a count does, serving and marking no copy. The check is installed by `server.wiring` and
+run by `namespace_labels.items_admitted`, once per distinct item per request.
 
 A write drawn from per-item reads asks which of its target's readers every item's list
 admits (`check_for_readers`): the evidence that does not depend on the reader is read once
@@ -52,6 +54,7 @@ from server.core.error_summary import error_summary
 from server.core.label_scope import ItemRef, ItemsChecked
 from server.core.logging_config import log_value
 from server.knowledge.app import source_access
+from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain import group_cap
 from server.knowledge.domain.access_list import AccessList, allows, from_json
 from server.knowledge.domain.document_access import fresh, source_id
@@ -73,13 +76,15 @@ CHECK_BATCH: Final = 500
 REACH_CHECKS_AT_ONCE: Final = 16
 
 
-async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
+async def check(org: str, items: Sequence[ItemRef], *, rows: bool = False) -> ItemsChecked | None:
     """The items of `items` whose current list admits the current request, those of them
     whose collection, the namespace their mirror mirrors, sets a limit the request's
     clamp refuses answered as `clamped`, each with that limit's name
     (`source_access.refused_collections`); None when an answer could not be verified (a
     namespace's reach unverified, a plan unread or a failed read), which admits none. A
-    failed read of the limits raises, which admits none too."""
+    failed read of the limits raises, which admits none too. Under a request that serves
+    no item only the check of a label set's items (`rows`) reads the lists (`_listed`);
+    any other admits none."""
     by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
     for item in dict.fromkeys(items):
         by_mirror[item.mirror].append(item)
@@ -94,14 +99,15 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     wanted = [i for m, held in sorted(by_mirror.items()) if owners.get(m) in readable for i in held]
     if not wanted:
         return ItemsChecked(frozenset())
-    plan = await source_access.prepare(org, sorted(readable), clamps=False)
+    listed = rows and per_item_scope.current().items is per_item_scope.Items.NONE
+    plan = await source_access.prepare(org, sorted(readable), clamps=False, counts_left_out=listed)
     admitted: set[ItemRef] = set()
     for start in range(0, len(wanted), CHECK_BATCH):
-        batch = wanted[start : start + CHECK_BATCH]
-        found = await plan.check(
-            [{"namespace": i.mirror, "source_uri": i.source_uri, "revision": 0} for i in batch],
-            chunks=False,
-        )
+        batch = [
+            {"namespace": i.mirror, "source_uri": i.source_uri, "revision": 0}
+            for i in wanted[start : start + CHECK_BATCH]
+        ]
+        found = await (_listed(plan, batch) if listed else plan.check(batch, chunks=False))
         if plan.failed or plan.unread:
             return None
         admitted.update(ItemRef(a.document["namespace"], a.document["source_uri"]) for a in found)
@@ -110,6 +116,14 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     )
     clamped = {i: limit for i in admitted if (limit := refused.get(owners[i.mirror]))}
     return ItemsChecked(frozenset(admitted.difference(clamped)), clamped)
+
+
+async def _listed(plan: ReadPlan, batch: list[dict[str, Any]]) -> list[Admitted]:
+    """The copies of `batch` whose list admits the reader, read as a count reads them from
+    the sources a plan that serves no item binds (`ReadPlan.check_left_out`): no copy is
+    served and the request is not marked. One past its source's recheck age is left out,
+    since only a live recheck of a served read admits it."""
+    return [a for a in await plan.check_left_out(batch) if not plan.past_age(a)]
 
 
 async def collections_of(

@@ -19,7 +19,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -788,6 +788,11 @@ class MemoryBulkGetOutput(AudienceEcho):
     missing: list[str] = Field(default_factory=list)
     # What the answers for another time cover; only with a time field.
     coverage: Coverage | None = None
+    # The `include_per_item` entry of a read whose label scopes left out rows carrying
+    # per-item entries: a key whose row they left out is in `missing`, and `left_out`
+    # counts the documents of those rows the caller's per-item check admits. Left out when
+    # the read counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 # memory.import_curated — turn a curated doc (e.g. AGENTS.md / CLAUDE.md) into

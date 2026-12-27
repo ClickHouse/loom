@@ -345,7 +345,8 @@ sending `include_per_item: true` is served from the collection:
   `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
   document, so this limit binds the memories derived from the collection's documents
   ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
-  `true` serves none of those memories. A snapshot sent `true` holds another writer's
+  `true` serves only the caller's own of those memories, and one that sends `false`
+  none. A snapshot sent `true` holds another writer's
   memory that carries a document of the collection only when this limit admits the
   caller; the caller's own are held either way
   ([per-item memories in a snapshot](memory/history-and-provenance.md#per-item-memories-in-a-snapshot)).
@@ -374,9 +375,9 @@ above; a search serves none of them. The reads that count what they leave out, t
 document searches (`knowledge.search`, `search.query`) and the knowledge of
 `context.pack`, then answer the `include_per_item` entry of `applied` with
 `reason: "clamped"` and the limit's name in `setting` ([the read
-envelope](../reference/read-envelope.md)), and so do `memory.list`, the memories of
-`context.pack`, `profile.render` and `namespace.snapshot` when a label set they read
-carries a document the limit refuses. A search's entry counts the memories its memory
+envelope](../reference/read-envelope.md)), and so do `memory.list`, `memory.bulk_get`,
+`memory.export_evidence`, the memories of `context.pack`, `profile.render` and
+`namespace.snapshot` when a label set they read carries a document the limit refuses. A search's entry counts the memories its memory
 legs leave out with its documents. Any other read, such as `knowledge.get`,
 `knowledge.list` or `memory.get`, leaves the collection's content out and answers no
 entry. The entry names the limit whether or not any of the collection's documents or

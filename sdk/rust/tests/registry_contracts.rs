@@ -2384,6 +2384,11 @@ fn memory_bulk_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.bulk_get:coverage"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.bulk_get:applied"
+    );
 }
 #[test]
 fn memory_extraction_status() {
@@ -3696,6 +3701,11 @@ fn memory_export_evidence() {
         encoded["own"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.export_evidence:own"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.export_evidence:applied"
     );
 }
 #[test]

@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -60,6 +61,14 @@ class Principal:
 
 
 READER = Principal("ana")
+
+
+def previous_build(client: str) -> str:
+    """The `X-Loom-SDK` value of `client`'s build in the release already out
+    (`tests/fixtures/previous_release.json`): what that release's SDK, CLI and plugins
+    send, which read as an earlier client's."""
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "previous_release.json"
+    return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
 
 
 def release_build(client: str) -> str:

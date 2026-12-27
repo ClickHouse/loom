@@ -104214,6 +104214,8 @@ pub struct MemoryBulkGetOutput {
     pub missing: Vec<String>,
     #[serde(default = "default_memory_bulk_get_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_memory_bulk_get_output_applied")]
+    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109315,6 +109317,8 @@ pub struct MemoryExportEvidenceOutput {
     pub held_high: Integer,
     #[serde(default = "default_memory_export_evidence_output_own")]
     pub own: bool,
+    #[serde(default = "default_memory_export_evidence_output_applied")]
+    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187457,6 +187461,9 @@ fn default_memory_bulk_get_output_missing() -> Vec<String> {
 fn default_memory_bulk_get_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_bulk_get_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_chain_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -188178,6 +188185,9 @@ fn default_memory_export_evidence_output_held_high() -> Integer {
 }
 fn default_memory_export_evidence_output_own() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_export_evidence_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_extraction_retry_mine_output_requeued() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

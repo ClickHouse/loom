@@ -1,0 +1,284 @@
+"""What a read serves of per-item content when the call does not name `include_per_item`,
+for clients of this release and of the previous one.
+
+In this process over HTTP (`per_item_writes`, `per_item_questions`): x read the copy `P`,
+whose list names x and l, and wrote `kept-note`, kept in x's own scope; bot w's
+`pricing` and `roadmap` carry `P`'s item set; r reads `eng` and `P`'s list leaves r out.
+A bulk read (`memory.list`, `memory.keys`, `memory.bulk_get`, `memory.export_evidence`)
+serves x's kept row and not w's, from a client of any release, and the bulk reads that
+answer `applied` count `P` once; `false` serves none of them and `true` all. x's `memory.get`
+and `memory.search` from the previous release's SDK, or from a request that names no
+build, serve x's kept row and not w's; this release's SDKs are served both. r's read of
+w's row answers as one of a key that holds nothing. A pack serves neither the copy nor a
+per-item row unless asked. The previous release's plugin, polling the question its run
+asked and kept for x, gets the question and, once x answers, the answer.
+
+Against the server at `LOOM_BASE_URL`: a search hit's `next`, replayed as given by the
+previous release's SDK, reads the copy whole, and the reader the copy's list leaves out
+is answered as for a missing document.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration.fixtures.access import previous_build, release_build
+from tests.integration.per_item_questions import (  # noqa: F401 — fixture reuse
+    AGENT,
+    ENG,
+    INBOX,
+    Asking,
+    asking,
+    per_item,
+    served,
+    writes,
+)
+from tests.integration.per_item_world import ROWS, PerItemWorld
+from tests.integration.per_item_writes import Writes, labelled_reads  # noqa: F401
+from tests.integration.test_sdk_per_item_recall import _mirrored_copy
+
+pytestmark = pytest.mark.asyncio
+
+NOTE = "The list price rises four percent next quarter."
+# The rows the cases read, by key, with the user each is stored under.
+KEYS = {"pricing": "-", "roadmap": "-", "kept-note": "x"}
+# A line of `P`'s text, which a pack that serves `P` renders.
+PRICE = "The price list."
+QUESTION = "Do we hold the list price next quarter?"
+
+
+def _per_item(answer: dict[str, Any]) -> dict[str, Any] | None:
+    """The answer's `include_per_item` entry of `applied`; None when it has none."""
+    found = [e for e in answer.get("applied") or [] if e["field"] == "include_per_item"]
+    assert len(found) <= 1, found
+    return found[0] if found else None
+
+
+def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, Any]:
+    return {
+        "field": "include_per_item",
+        "requested": requested,
+        "served": {"items": items, "rows": rows},
+        "setting": None,
+        "reason": "left_out",
+        "left_out": left_out,
+    }
+
+
+class _Bulk:
+    """x's bulk reads of `eng`, each sending `include_per_item` as `asked` (None: left
+    out) with `headers`."""
+
+    def __init__(self, w: PerItemWorld, asked: Any, headers: dict[str, str]) -> None:
+        self.w, self.asked, self.headers = w, asked, headers
+
+    async def ok(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        sent = body if self.asked is None else {**body, "include_per_item": self.asked}
+        return dict(await self.w.ok("xw", op, {"namespace": ENG, **sent}, **self.headers))
+
+    async def listed(self) -> set[str]:
+        """The keys `memory.list` serves with every identity at `*`."""
+        body = {"agent": "*", "user_id": "*", "session_id": "*"}
+        entries = (await self.ok("memory.list", body))["entries"]
+        return {e["memory_key"] for e in entries} & set(KEYS)
+
+    async def keyed(self) -> set[str]:
+        return {k["memory_key"] for k in (await self.ok("memory.keys", {}))["keys"]} & set(KEYS)
+
+    async def bulk(self) -> tuple[set[str], set[str], list[Any]]:
+        """The keys `memory.bulk_get` serves and answers missing, one call for the keys of
+        each user they are stored under, and each answer's entry."""
+        found: set[str] = set()
+        missing: set[str] = set()
+        entries = []
+        for user in sorted(set(KEYS.values())):
+            keys = [k for k, u in KEYS.items() if u == user]
+            body = {"agent": AGENT, "user_id": user, "memory_keys": keys}
+            answer = await self.ok("memory.bulk_get", body)
+            found |= set(answer["results"])
+            missing |= set(answer["missing"])
+            entries.append(_per_item(answer))
+        return found, missing, entries
+
+    async def edges(self) -> tuple[set[tuple[str, str]], dict[str, Any] | None]:
+        answer = await self.ok("memory.export_evidence", {"kind": "edges"})
+        return {(e["from_key"], e["to_key"]) for e in answer["edges"]}, _per_item(answer)
+
+
+async def _linked(w: PerItemWorld) -> None:
+    """x's typed links from `kept-note` and from `pricing` to `anchor`, a key no row
+    holds: an exported link follows the rows at its ends."""
+    for key in ("kept-note", "pricing"):
+        body = {"namespace": ENG, "from_key": key, "to_key": "anchor", "relation": "related_to"}
+        await w.ok("xw", "memory.link", body)
+
+
+async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_release(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """Fails when a bulk read that does not ask serves w's rows, or not x's own, or does
+    not count `P` once where it answers `applied`, the same whether or not a row of it was
+    asked for; or when `false` serves x's own row, or `true` leaves w's out. The bulk
+    default holds for every client build."""
+    w = writes.w
+    await writes.read(w.item_p)
+    await writes.ok("kept-note", NOTE)
+    await _linked(w)
+    for headers in (
+        {},
+        {"X-Loom-SDK": previous_build("loom-py")},
+        {"X-Loom-SDK": release_build("loom-py")},
+    ):
+        read = _Bulk(w, None, headers)
+        assert await read.listed() == {"kept-note"}, headers
+        assert await read.keyed() == {"kept-note"}, headers
+        found, missing, entries = await read.bulk()
+        assert (found, missing) == ({"kept-note"}, {"pricing", "roadmap"}), headers
+        # One call per user, each counting the one document of the rows left out.
+        assert entries == [_entry(None, "none", "own", 1)] * 2, headers
+        edges, entry = await read.edges()
+        assert edges == {("kept-note", "anchor")} and entry == _entry(None, "none", "own", 1)
+
+    refused = _Bulk(w, False, {})
+    assert await refused.listed() == set() and await refused.keyed() == set()
+    found, missing, entries = await refused.bulk()
+    assert (found, missing) == (set(), set(KEYS))
+    assert entries == [_entry(False, "none", "none", 1)] * 2
+    edges, entry = await refused.edges()
+    assert edges == set() and entry == _entry(False, "none", "none", 1)
+
+    asked = _Bulk(w, True, {})
+    assert await asked.listed() == set(KEYS) and await asked.keyed() == set(KEYS)
+    found, missing, entries = await asked.bulk()
+    assert (found, missing) == (set(KEYS), set())
+    edges, entry = await asked.edges()
+    assert edges == {("kept-note", "anchor"), ("pricing", "anchor")}
+    # Nothing is left out, so no read counts.
+    assert entries == [None, None] and entry is None
+
+
+async def _got(w: PerItemWorld, who: str, key: str, **headers: str) -> dict[str, Any]:
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "user_id": KEYS.get(key, "-")}
+    return dict(await w.ok(who, "memory.get", body, **headers))
+
+
+async def _searched(w: PerItemWorld, who: str, query: str, **headers: str) -> set[str]:
+    body = {"namespace": ENG, "query": query, "read_scope": "namespace"}
+    answer = await w.ok(who, "memory.search", body, **headers)
+    return {hit["memory_key"] for hit in answer["results"]}
+
+
+async def test_an_earlier_clients_keyed_read_serves_its_own_row_alone(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """Fails when the previous release's SDK, or a request that names no build, is served
+    w's row by `memory.get` or `memory.search`, or not x's own; or when this release's
+    SDKs are not served w's row. r's read of w's row answers as one of a key that holds
+    nothing."""
+    w = writes.w
+    await writes.read(w.item_p)
+    await writes.ok("kept-note", NOTE)
+    for headers in ({}, {"X-Loom-SDK": previous_build("loom-py")}):
+        assert (await _got(w, "xw", "kept-note", **headers))["found"], headers
+        assert not (await _got(w, "xw", "pricing", **headers))["found"], headers
+        assert "pricing" not in await _searched(w, "xw", ROWS["pricing"], **headers)
+    for client in ("loom-py", "loom-ts"):
+        sent = {"X-Loom-SDK": release_build(client)}
+        assert (await _got(w, "xw", "pricing", **sent))["found"], client
+        assert "pricing" in await _searched(w, "xw", ROWS["pricing"], **sent), client
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "pricing", "include_per_item": True}
+    assert (await w.ok("xw", "memory.get", body))["found"]
+    labelled, nothing = (await _got(w, "r", key) for key in ("pricing", "absent"))
+    assert not labelled["found"] and not nothing["found"]
+    assert _per_item(labelled) == _per_item(nothing)
+
+
+async def test_a_pack_serves_per_item_content_only_when_asked(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """Fails when a pack that does not ask serves the copy `P` or x's kept row."""
+    w = writes.w
+    await writes.read(w.item_p)
+    await writes.ok("kept-note", NOTE)
+
+    async def pack(query: str, **more: Any) -> dict[str, Any]:
+        body = {
+            "namespace": ENG,
+            "agent": AGENT,
+            "user_id": "x",
+            "query": query,
+            "only_sections": ["memories", "knowledge"],
+            "include_knowledge": True,
+            **more,
+        }
+        return dict(await w.ok("xw", "context.pack", body))
+
+    for query in (w.p.content, NOTE):
+        unasked = await pack(query)
+        assert PRICE not in unasked["rendered"] and NOTE not in unasked["rendered"]
+        entry = _per_item(unasked)
+        assert entry is not None and entry["served"] == {"items": "none", "rows": "none"}
+    assert PRICE in (await pack(w.p.content, include_per_item=True))["rendered"]
+
+
+async def test_a_previous_release_poll_gets_its_kept_question_and_its_answer(
+    asking: Asking,  # noqa: F811
+) -> None:
+    """Fails when the previous release's plugin, which sends no `include_per_item`, polls
+    the question its run asked and kept for x and is not served it, or its answer."""
+    at = asking
+    await at.read("x", at.w.item_p)
+    asked = await at.ask(QUESTION)
+    qid = asked["question_id"]
+    assert asked["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, asked
+
+    async def poll() -> dict[str, Any]:
+        body = {"org": at.w.org, "namespace": ENG, "agent": AGENT, "question_id": qid}
+        sent = {
+            "Authorization": f"Bearer {at.w.tokens['xw']}",
+            "X-Loom-SDK": previous_build("loom-py"),
+        }
+        r = await at.w.http.post("/v1/question.ask", json={**body, "to": INBOX}, headers=sent)
+        assert r.status_code == 200, r.text[:400]
+        return dict(r.json())
+
+    assert (await poll())["status"] == "open"
+    out = await at.answer("x", qid, note="The quarter is booked.")
+    assert out.status_code == 200, out.text[:400]
+    polled = await poll()
+    assert polled["status"] == "answered" and polled["answer"]["note"] == "The quarter is booked."
+
+
+async def test_a_hits_next_reads_the_copy_whole_for_the_previous_release() -> None:
+    """Fails when the previous release's SDK, replaying a search hit's `next` as given,
+    which names no `include_per_item`, does not read the copy whole, or when the reader
+    the copy's list leaves out is answered otherwise than for a missing document."""
+    sent = {"X-Loom-SDK": previous_build("loom-py")}
+    async with _mirrored_copy("per-item-next") as copy:
+        async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
+
+            async def call(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+                headers = {"Authorization": f"Bearer {token}", **sent}
+                r = await client.post(f"/v1/{op}", json={"org": copy.org, **body}, headers=headers)
+                assert r.status_code == 200, r.text[:400]
+                return dict(r.json())
+
+            search = {"namespace": copy.namespace, "query": copy.secret, "namespace_scope": "this"}
+            found = await call(copy.owner, "knowledge.search", search)
+            (hit,) = [h for h in found["results"] if copy.secret in h["content"]]
+            replay = hit["next"]
+            assert replay["op"] == "knowledge.get", replay
+            assert "include_per_item" not in replay["arguments"]
+            whole = await call(copy.owner, replay["op"], replay["arguments"])
+            assert whole["found"] and whole["complete"] is True, whole
+            assert copy.secret in whole["content"]
+
+            refused = await call(copy.outsider, replay["op"], replay["arguments"])
+            missing = {**replay["arguments"], "source_uri": f"{hit['source_uri']}-gone"}
+            absent = await call(copy.outsider, replay["op"], missing)
+            assert not refused["found"] and not absent["found"]
+            assert set(refused) == set(absent)
+            assert _per_item(refused) == _per_item(absent)

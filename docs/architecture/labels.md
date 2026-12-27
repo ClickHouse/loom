@@ -754,8 +754,13 @@ its parent key's row at the chunk's writer `(agent, user_id)`, in a session the 
 not always name, so it is left out when the caller reads no row of that key, or does not
 read one of its writer's rows of it (`reads.withheld_writer_keys`). Both reads take every
 row of those keys in the namespace and its shadow under the plain filter, a deleted one
-included, and judge a key, or a writer's key, by its live rows, else by its newest deleted
-one (`label_scope.judged_rows`), each tested with `admits`. A tombstone carries the label
+included, one per label set and writer, and judge a key, or a writer's key, by its live
+rows, else by its newest deleted one (`label_scope.judged_rows`), each tested with
+`admits` on the memory table under the rows the request serves: `own` admits a row the
+caller wrote. The chunk table names no writer, so under `own` the chunk statement serves
+none of the caller's own chunks of a set that carries items. An export counts the
+documents of the rows its label scopes leave out in its `include_per_item` entry
+([access lists](access-lists.md#which-reads-serve-per-item-content)). A tombstone carries the label
 of the row it replaced, so a link or a chunk that names a deleted row stays hidden from a
 caller who could not read it, and a key no row holds hides nothing. A link with an end at
 a session's digest key (`summary:<session>`) that no live row holds is also left out
@@ -2038,10 +2043,16 @@ document still serves it, its source's listing is current, and its list admits t
 copy shared with the whole org or by link admits every reader its entry admits, though
 search and listing show such a copy only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by every reader who may fetch the
-copy, the reader who derived it among them. A read narrowed to an audience, or one whose
-per-item scope serves no item (`server/core/per_item_scope.py`), gets a plan that admits no
-item. A set is readable when every item is admitted: it joins the shadow's readable sets,
-and `LabelScope.per_item` names it. A set whose items are all admitted, but some only past a
+copy, the reader who derived it among them. A read narrowed to an audience gets a plan
+that admits no item. Under a per-item scope that serves no item
+(`server/core/per_item_scope.py`), the check of a label set's items reads each list as a
+count reads the copies it leaves out (`ReadPlan.check_left_out`), serving and marking no
+copy, and a copy past its source's recheck age, which only a live recheck admits, is not
+admitted: the rows the request reads then decide which of those rows it serves, and a
+read counts the ones it leaves out. Its answer is kept apart from the request's other
+checks of items (a task line's, a write's), which under such a scope admit none. A set is
+readable when every item is admitted: it joins the shadow's readable sets, and
+`LabelScope.per_item` names it. A set whose items are all admitted, but some only past a
 collection limit that refuses the caller (`item_check.check` answers those apart,
 [collection limits](access-lists.md#collection-limits)), is read on the reader's own rows
 alone: `LabelScope.own_only` names it, and it renders through the own term, bound to the

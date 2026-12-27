@@ -3,12 +3,13 @@ digests behind a namespace, as portable rows."""
 
 from __future__ import annotations
 
+import operator
 from typing import Annotated
 
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD
@@ -113,6 +114,10 @@ class MemoryExportEvidenceOutput(AudienceEcho):
     # True when `edges` holds the caller's own rows alone, as `own` asked. An answer
     # without it lists every author's links.
     own: bool = False
+    # The `include_per_item` entry of a page whose label scopes left out rows carrying
+    # per-item entries: `left_out` counts the documents of those rows the caller's
+    # per-item check admits. Left out when the page counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class MemoryImportEvidenceInput(BaseModel):

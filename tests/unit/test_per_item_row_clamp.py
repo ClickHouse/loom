@@ -106,7 +106,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     admits none, as the read plan it checks through binds no source there."""
     w = SimpleNamespace(admits={P, Q}, fail=False, unverified=0, principal=SimpleNamespace())
 
-    async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked:
+    async def check(org: str, items: Sequence[ItemRef], *, rows: bool = False) -> ItemsChecked:
         if w.fail:
             raise RuntimeError("directory unreachable")
         scope = per_item_scope.current()
