@@ -22,7 +22,7 @@ const sent = () =>
     .mocked(applyOntology)
     .mock.calls.map(([id, request]) => [
       id.namespace,
-      (JSON.parse(request.document) as { terms: { name: string }[] }).terms.map((t) => t.name),
+      (JSON.parse(request.document ?? "") as { terms: { name: string }[] }).terms.map((t) => t.name),
     ]);
 
 beforeEach(() => {
@@ -39,7 +39,7 @@ it("sends each namespace's held rejects as one keepalive apply that adds each dr
   ]);
   const [id, request, planned, opts] = vi.mocked(applyOntology).mock.calls[0];
   expect(id).toEqual({ org: "dev", namespace: "team" });
-  expect({ ...request, document: JSON.parse(request.document) }).toEqual({
+  expect({ ...request, document: JSON.parse(request.document ?? "") }).toEqual({
     document: {
       format: "loom-ontology/1",
       terms: [
