@@ -2,14 +2,14 @@
 (`label_upkeep.backlog_pass`): every org whose namespaces ask for review is counted and
 the oldest item's age published once the whole sweep of the orgs is counted; an org that
 takes no work is left out, a shut cell gate counts nothing and one that shuts during a
-sweep holds it; an org whose
-backlog read fails is read once more while the count has room, and one still not counted
-is a failed leg of the pass and ends its sweep unpublished, the next pass starting a new
-one, and so are the orgs to count, whose read is retried once; the count takes at most half of the pass's time, and a sweep it does not finish
-publishes nothing and goes on in the next pass after the last org counted; a sweep left
-for over an hour starts again;
-a stopped pass stops the count, and the count runs before the recount, whose outcome
-records the backlog of a whole sweep alone."""
+sweep holds it; an org whose backlog read fails is read once more while the count has
+room, and one still not counted is a failed leg of the pass and ends its sweep
+unpublished, the next pass starting a new one; the read of the orgs to count is retried
+once, and a second failure is a failed leg; the count takes at most half of the pass's
+time, and a sweep it does not finish publishes nothing and goes on in the next pass after
+the last org counted; a sweep left for over an hour starts again; a stopped pass stops
+the count, and the count runs before the recount, whose outcome records the backlog of a
+whole sweep alone."""
 
 from __future__ import annotations
 

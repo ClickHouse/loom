@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic.fields import FieldInfo
 
 from server.core.errors import ValidationError
 from server.identity.api import models_org_ontology as models
@@ -27,6 +28,7 @@ from server.identity.domain.ontology_layers import ORG_LAYER, Refused, Term
 from server.identity.domain.ontology_reach import Candidate
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.operations.reply_shape import ReplyResume
 
 ORG_OPS = (
     "org.apply_ontology",
@@ -67,7 +69,6 @@ def test_an_org_read_is_fitted_to_its_reply_budget_as_its_namespace_twin(name: s
     """Fails when an org admin's agent gets a whole org's list, export or plan over MCP as
     one reply past `mcp_reply_max_chars`: each takes the budget and is fitted by the shape
     of its namespace op, and a cut list or export reads on by replay."""
-    from server.operations.reply_shape import ReplyResume
     from server.transport.reply_budget import shape_of
 
     op = OPERATIONS_BY_NAME[name]
@@ -123,6 +124,66 @@ def test_every_namespace_op_of_the_vocabulary_is_checked_for_the_org_layer() -> 
         and "namespace" in op.input_model.model_fields
     }
     assert scoped == set(_NAMESPACE_OPS)
+
+
+# Each org op's input as `_org_input` builds it from its namespace twin's: the fields it
+# drops, the fields it adds or replaces, and whether the transport fits its reply (an input
+# whose reply is not fitted takes no reply field).
+_ORG_INPUTS: dict[str, tuple[frozenset[str], frozenset[str], bool]] = {
+    "org.register_ontology": (
+        frozenset({"if_match_inherited_sha256"}),
+        frozenset({"dry_run"}),
+        False,
+    ),
+    "org.list_ontology": (frozenset({"origin", "counts"}), frozenset({"with_reach"}), True),
+    "org.set_inherited_ontology": (
+        frozenset({"if_match_inherited_sha256"}),
+        frozenset({"action"}),
+        False,
+    ),
+    "org.export_ontology": (frozenset(), frozenset(), True),
+    "org.plan_ontology": (frozenset(), frozenset(), True),
+    "org.apply_ontology": (frozenset(), frozenset(), False),
+}
+
+
+def _field_shape(f: FieldInfo) -> tuple[Any, ...]:
+    """What a field accepts and how a client sees it."""
+    return (
+        f.annotation,
+        f.default,
+        f.default_factory,
+        f.metadata,
+        f.json_schema_extra,
+        f.alias,
+        f.validation_alias,
+        f.description,
+        f.examples,
+    )
+
+
+@pytest.mark.parametrize("name", ORG_OPS)
+def test_each_org_input_field_is_its_namespace_twins_field(name: str) -> None:
+    """Fails when an org input's field differs from the namespace input's it was built
+    from: a field the org input inherits from a kept base (`audience`, `include_per_item`,
+    a reply field) that the namespace input redeclares with other bounds, or a field
+    either gains that the other does not, beyond the org op's declared drops and extras."""
+    drop, extra, fitted = _ORG_INPUTS[name]
+    org = OPERATIONS_BY_NAME[name].input_model.model_fields
+    twin = OPERATIONS_BY_NAME[name.replace("org.", "namespace.")].input_model.model_fields
+    unsent = {"namespace", *drop, *(() if fitted else ReplyResume.model_fields)}
+    kept = {n: f for n, f in twin.items() if n not in unsent}
+    assert set(org) == set(kept) | extra
+    differ = [
+        n for n, f in kept.items() if n not in extra and _field_shape(org[n]) != _field_shape(f)
+    ]
+    assert differ == []
+
+
+def test_every_org_op_of_the_vocabulary_names_how_its_input_is_built() -> None:
+    """Fails when an org op of the vocabulary joins without the case above."""
+    org_ops = {n for n in OPERATIONS_BY_NAME if n.startswith("org.") and "ontology" in n}
+    assert set(_ORG_INPUTS) == set(ORG_OPS) == org_ops
 
 
 def test_an_org_input_takes_the_identity_every_client_sends() -> None:

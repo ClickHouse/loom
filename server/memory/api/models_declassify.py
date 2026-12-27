@@ -283,7 +283,7 @@ class LabelledRow(BaseModel):
         default=None,
         description=(
             "The row's title; null unless your label scope of its target admits the row, its "
-            "removals included, and a read serves a document's address."
+            "removals included, and, for a document, a read serves its address."
         ),
     )
     label_namespaces: list[str] = Field(

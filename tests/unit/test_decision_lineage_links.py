@@ -203,6 +203,7 @@ class _Lineage:
         self.decided: list[tuple[str, str]] = []  # (source, owning decision) of `decided_in`
         self.sent: list[tuple[ItemRef, list[LineageLink], Any, bool]] = []
         self.leases: list[str] = []
+        self.waits: list[float] = []  # how long each lease take waits for another holder
         self.lease_busy = False
         self.in_lease = False
         self.on_lease: Callable[[], None] | None = None  # runs once a lease is taken
@@ -263,6 +264,7 @@ class _Lineage:
 
         @contextlib.asynccontextmanager
         async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> Any:
+            world.waits.append(wait_s)
             if world.lease_busy:
                 raise OverloadedError("the decision is being reviewed", retry_after_s=1)
             world.leases.append(memory_id)
@@ -393,6 +395,21 @@ async def test_a_busy_lease_leaves_the_set_to_the_next_event(lineage: _Lineage) 
     lineage.lease_busy = True
     assert not await app.assert_set("acme", "team", KEY)
     assert lineage.sent == []
+
+
+async def test_a_rewrite_sends_its_set_without_waiting_for_another_holder(
+    lineage: _Lineage,
+) -> None:
+    """Fails when the set sent after decision.outcome or a reviewer's correction waits for
+    another holder of the review lease, which holds the answer back for a send that may
+    wait for the decision's next lineage event, or when a busy lease fails the answer."""
+    await app.after_rewrite("acme", "team", KEY, EXTRACTOR)
+    assert lineage.waits == [0] and len(lineage.sent) == 1
+    lineage.lease_busy = True
+    await app.after_rewrite("acme", "team", KEY, EXTRACTOR)
+    assert len(lineage.sent) == 1
+    await app.after_rewrite("acme", "team", KEY, ("agent-1", "-", "-"))
+    assert lineage.waits == [0, 0]
 
 
 async def test_a_decision_changed_under_the_lease_is_sent_as_it_now_stands(
@@ -680,8 +697,10 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
     sends its set again on every mining, or when one left unchanged or with its outcome
     known that no set holding this document's link was sent for does not; or when one it
     flags, one whose comparison with the link scopes was deferred, or one of this
-    document's decisions left standing by a run that could not read which are linked,
-    restated or given a version included, sends a set that would clear its mark."""
+    document's decisions left standing by a run that could not read which are linked
+    while it has link scopes or could not read them, restated or given a version
+    included, sends a set that would clear its mark. A run with no link scopes protects
+    no mark: it still sends the set of each decision whose lineage it changed."""
     report = _report(
         *((f"k-{a}", a) for a in ("written", "revised", "restated", "version", "history")),
         ("k-proposal", "proposal"),
@@ -707,8 +726,11 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
     state.undecided = {"k-unlinked", "k-revised"}
     assert not {"k-unlinked", "k-revised"} & de._linked_keys(report, state)
     state.undecided, state.unlinked = set(), None
+    assert de._linked_keys(report, state) == changed | dropped | {"k-new-edge"}
     own_standing = {"k-restated", "k-version"}
-    assert de._linked_keys(report, state) == (changed - own_standing) | dropped | {"k-new-edge"}
+    for scopes in (("payments",), None):
+        state.link_scopes = scopes
+        assert de._linked_keys(report, state) == (changed - own_standing) | dropped | {"k-new-edge"}
 
 
 class _Sends:

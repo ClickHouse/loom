@@ -899,9 +899,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. Raw conversation turns stored or queued as `external` stay out of synthesis too. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -922,6 +922,29 @@ to. A stored answer whose window holds a key one of whose rows probation holds i
 served again, nor one served before retrieval whose window holds a typed record that
 probation holds or that can no longer be classed. While the setting is on, an ask that
 shows source passages (`bodies: "source"`) neither serves a stored answer nor stores one.
+A stored answer is served only to an ask made under the setting it was stored under. An
+`external` turn is held out of synthesis as well, by the class its evidence row stores,
+since no attestation covers an evidence row, wherever an ask reads raw conversation turns
+beside its memories: among the source turns opened behind the selected facts for an
+answer of `depth` `raw`, the turns that state a value a count question names, the turns
+of a batch still waiting for extraction, by the class the batch declared, and the dated
+turns recalled for an ordering question's time window or for the second reading of an
+answer that says the memories do not record the fact. A source turn that stores no class
+Loom knows is held too when a hit it is shown under names `external`: its memory, or a
+typed record that cites it. Any other turn that stores no such class stays and is read as
+copied text; `loom reextract` stores a class on it ([provenance](../provenance.md)). A
+turn that joins the pool as a hit names the class its evidence row stores, or the one its
+waiting batch declared. Only the dated turns are recalled before the hold:
+`memory.recall` reads the `top_k` turns it is asked for, and a held turn is one of them.
+In every other read a held turn takes none of the turns, rows or characters the read is
+limited to: the source turns opened behind the selected facts, the turns that state a
+value a count question names, and the turns of waiting batches, whose read still scans
+the newest batches whatever class they declared. The answer's `deep_chars`,
+`pending_evidence` and `when_evidence_turns` count only the turns that stay. A kept turn
+copied from outside Loom is fenced in the synthesis prompt as a memory's text is, and the
+prompt names the role of a source turn or a dated turn as `user`, `assistant` or `tool`,
+and as `turn` for any other role its row stores, `system` included; a dated turn that
+stores no role is named `user`.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).

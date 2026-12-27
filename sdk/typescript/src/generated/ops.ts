@@ -8773,7 +8773,7 @@ export interface LabelledRow {
   id: string;
   /** The target the row belongs to. */
   target: string;
-  /** The row's title; null unless your label scope of its target admits the row, its removals included, and a read serves a document's address. */
+  /** The row's title; null unless your label scope of its target admits the row, its removals included, and, for a document, a read serves its address. */
   title?: string | null;
   /** The label namespaces you read. */
   label_namespaces?: string[];
@@ -20352,6 +20352,8 @@ export interface ChainNode {
   hop: number;
   direction: "seed" | "why" | "impact";
   rows: ChainRow[];
+  namespace?: string;
+  version_id?: string;
 }
 
 export interface ChainRow {
@@ -20384,6 +20386,10 @@ export interface ChainEdge {
   from_key: string;
   to_key: string;
   relation: string;
+  from_namespace?: string;
+  to_namespace?: string;
+  from_version?: string;
+  to_version?: string;
   author?: string;
   at: string; // date-time
   sentence: string;

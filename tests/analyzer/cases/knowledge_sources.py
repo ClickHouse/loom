@@ -233,6 +233,10 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a writer outside the derive reads its own owners' derivation records back, and counts them
     await item_links.derivations_by_prefix(ORG, NS, "code:closing/", ch=ch)
     await item_links.derivation_totals(ORG, NS, "code:closing/", ["closing=0f"], ch=ch)
+    # a document relabelled in place writes its record again under the new label
+    await item_links.relabel_record(
+        ORG, NS, _PUBLIC_URI, label_set_id=7, reach_removed=["ops#5:public"], now_ns=1, ch=ch
+    )
 
 
 async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:
