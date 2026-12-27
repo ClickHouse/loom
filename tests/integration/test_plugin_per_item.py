@@ -65,11 +65,11 @@ read included, and the kept row stays as it was. A read that names no `include_p
 as the previous release's clients send it, returns the kept row.
 
 The previous release's plugins (`tag` in `tests/fixtures/previous_release.json`, the tag's
-`integrations/` tree, fetched into a repository of its own where this checkout lacks the
-tag) play the same session: the server takes every read they make, their file read serves
-the row and the decision every reader gets, their recall reads serve none of those rows,
-their other reads none but the person's kept ones, and every hook write of theirs is
-answered and kept in the person's own scope.
+two plugin folders, fetched into a repository of its own where this checkout lacks the tag)
+play the same session: the server takes every read they make, their file read serves the
+row and the decision every reader gets, their recall reads and rendered blocks serve none
+of those rows, their other reads none but the person's kept ones, and every hook write of
+theirs is answered and kept in the person's own scope.
 
 No hook's own read asks for documents (their packs name no `include_knowledge`), so this
 server serves no automatic read a mirrored copy: the flag that a hook's own read sets is
@@ -953,11 +953,12 @@ def test_the_hooks_other_reads_follow_the_setting_and_serve_the_kept_row_at_most
     one; when one of those reads serves the copy or the labelled row, serves the kept row
     at `false` or, as a rendered block, at all; when the file read leaves out the row or
     the decision every reader gets, the brief switch the brief it switches to, or the PR
-    offer's block the decision of the run linked to the PR; when the packs at `true` do not
-    name the recall limit of `MANUAL`; or when a prompt says that Loom keeps nothing. The
-    correction offers have no candidate in `notes` (no correction counted across
-    sessions), so for them the case holds only the setting, the mark and the server taking
-    the read."""
+    offer's block the decision of the run linked to the PR; when capture review counts what
+    waits in `notes`, which is not the token's own namespace, with a `memory.proposals`;
+    when the packs at `true` do not name the recall limit of `MANUAL`; or when a prompt says
+    that Loom keeps nothing. The correction offers have no candidate in `notes` (no
+    correction counted across sessions), so for them the case holds only the setting, the
+    mark and the server taking the read."""
     from server.core.per_item_scope import CensusClass
     from server.operations.content import CENSUS
 
@@ -966,8 +967,8 @@ def test_the_hooks_other_reads_follow_the_setting_and_serve_the_kept_row_at_most
     session = _session(world, plugin, NOTES, tmp_path, peritem, surfaces=True, work=work, pr=pr)
     packs = _packs(session["requests"], peritem)
     reads = [r for r in session["requests"] if _op(r) in SURFACES]
-    # Capture review counts what waits only in the token's own namespace.
-    assert {_op(r) for r in reads} >= SURFACES - {"memory.proposals"}, [_op(r) for r in reads]
+    # Capture review counts what waits only in the token's own namespace, which `notes` is not.
+    assert {_op(r) for r in reads} == SURFACES - {"memory.proposals"}, [_op(r) for r in reads]
     kept = {"kept"} if peritem != "false" else set()
     decision = surfaces["decision"]
     for r in reads:
@@ -1105,10 +1106,11 @@ def test_past_the_window_a_flushers_row_and_its_revision_are_every_readers_besid
 
 @pytest.fixture(scope="module")
 def released(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The `integrations/` tree of the release `tests/fixtures/previous_release.json` names
-    by its tag. Where this checkout lacks the tag, its commit alone is fetched into a
-    repository of its own, so the checkout gains no ref, object or shallow boundary. A
-    fetch that fails fails the case in CI, which runs it, and skips it elsewhere."""
+    """An `integrations/` folder holding the two plugin folders of the release
+    `tests/fixtures/previous_release.json` names by its tag, and nothing else of its tree.
+    Where this checkout lacks the tag, its commit alone is fetched into a repository of its
+    own, so the checkout gains no ref, object or shallow boundary. A fetch that fails fails
+    the case in CI, which runs it, and skips it elsewhere."""
     tag = json.loads(PREVIOUS_RELEASE.read_text())["tag"]
     ref = f"refs/tags/{tag}"
 
@@ -1148,9 +1150,9 @@ def test_the_previous_releases_plugins_serve_no_labelled_row_and_their_writes_ar
     """Fails when, in the same session as this tree's plugins play, a content read of the
     previous release's plugins names `include_per_item` or the server refuses it; when
     their file read leaves out the row or the decision every reader gets; when one of their
-    recall reads serves a row kept in the person's own scope, a labelled row or the copy;
-    when another of their reads serves any of them but the kept rows; or when a hook write
-    of theirs is not answered 200 and kept in the person's scope."""
+    recall reads or rendered blocks serves a row kept in the person's own scope, a labelled
+    row or the copy; when another of their reads serves any of them but the kept rows; or
+    when a hook write of theirs is not answered 200 and kept in the person's scope."""
     from server.core.per_item_scope import CensusClass
     from server.operations.content import CENSUS
 
@@ -1170,9 +1172,11 @@ def test_the_previous_releases_plugins_serve_no_labelled_row_and_their_writes_ar
     others = (world["labelled"]["key"], surfaces["labelled"]["word"], surfaces["copy"])
     for r in answered:
         op, answer = _op(r), r.get("answer") or ""
-        recall = CENSUS[op] in {CensusClass.RECALL, CensusClass.RENDERED}
+        # A recall read that names no `include_per_item` serves none of these rows, and a
+        # rendered block none at all: this release sends no rendered block, a later tag can.
+        allowed = set() if CENSUS[op] in {CensusClass.RECALL, CensusClass.RENDERED} else set(kept)
         served = [word for word in (*kept, *others) if word in answer]
-        assert set(served) <= (set() if recall else set(kept)), f"{op}: {served} {answer[:600]}"
+        assert set(served) <= allowed, f"{op}: {served} {answer[:600]}"
         if op == "memory.for_file":
             every = (surfaces["shared"]["word"], surfaces["decision"]["word"])
             assert all(word in answer for word in every), answer[:600]
