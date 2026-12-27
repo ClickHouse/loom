@@ -1,6 +1,8 @@
 """One issue as one document, for every tracker: five head lines, the body, then each
-comment oldest first under its author and time, with Markdown hygiene outside code, and a
-turn map whose turns are the body and each comment. Pure: no I/O.
+comment oldest first under its author and time, with Markdown hygiene outside code, then
+under one `History` line each field change (a status, resolution or assignee changed)
+oldest first, and a turn map whose turns are the body, each comment and each change.
+Pure: no I/O.
 
 Hygiene removes what a reader of the rendered issue never sees: HTML comments (the
 prompts of an issue template), and images and `<img>` tags, each replaced by its alt text
@@ -11,13 +13,16 @@ whitespace is stripped and no Unicode normalization is applied.
 
 from __future__ import annotations
 
+import functools
 import re
 from bisect import bisect_left
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from types import MappingProxyType
+from typing import Any, Final, Literal
 
+from server.core.errors import BadConfigError
 from server.knowledge.domain.discussion import (
     DOCUMENT_MAX_BYTES,
     Participant,
@@ -26,9 +31,25 @@ from server.knowledge.domain.discussion import (
     block_spans,
     fit_blocks,
 )
+from server.knowledge.domain.kinds.base import OptionSpec
+from server.knowledge.domain.sources import ISSUE_EVENTS_MIGRATION
 
 # Why a comment is left out of the text, each counted in `ComposedIssue.dropped`.
 DROP_REASONS = ("ignored_author", "hidden", "empty")
+# The fields each tracker's history reports, which a source's `issue_event_fields` picks
+# from, and those picked when it names none, each where the kind reports it
+# (tests/fixtures/event_fields.json holds both, for the dashboard's copy).
+EVENT_FIELDS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "github": ("status", "resolution", "assignee", "labels", "title", "milestone"),
+        "linear": ("status", "assignee", "priority", "project", "cycle", "title", "labels"),
+    }
+)
+DEFAULT_EVENT_FIELDS: Final = ("status", "resolution", "assignee")
+EVENT_FIELDS_KEY: Final = "issue_event_fields"  # the kinds' option
+EVENTS_MAX: Final = 500  # the default of `knowledge_issue_events_max`
+EVENT_VALUE_MAX_CHARS: Final = 1000  # not a setting: a field value as an event shows it
+HISTORY_LINE: Final = "History"
 # Alt texts that name nothing, compared case-folded after stripping: an image or tag with
 # one of them is removed rather than replaced.
 _PLACEHOLDER_ALTS = frozenset({"", "image"})
@@ -43,6 +64,33 @@ class IssueComment:
     url: str  # the comment's own link; '' when the tracker gives none
     body: str
     hidden: bool  # hidden or minimized upstream: left out and counted
+
+
+@dataclass(frozen=True, slots=True)
+class IssueEvent:
+    field: str  # one of EVENT_FIELDS of the kind
+    from_value: str  # as shown upstream; '' for none
+    to_value: str
+    actor: str  # the display name or login; '' when the tracker names none
+    actor_id: str  # the tracker's user id; '' when none
+    actor_non_human: bool  # a bot, app or integration account
+    at: datetime  # UTC
+    url: str  # the event's own link; the issue's when the tracker has no event anchor
+    event_id: str = ""  # the upstream id, for a stable order
+
+
+@dataclass(frozen=True, slots=True)
+class IssueHistory:
+    """An issue's field changes as a turn read them: the first and the latest at least,
+    with how many the history holds (`total`, None: as many as `events`), a floor when
+    `more` is set (a history past its read bound)."""
+
+    events: tuple[IssueEvent, ...] = ()
+    total: int | None = None
+    more: bool = False
+
+
+NO_HISTORY: Final = IssueHistory()
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +109,10 @@ class IssueRecord:
     body: str
     comments: tuple[IssueComment, ...]  # any order; composed oldest first
     extra_head: tuple[tuple[str, str], ...] = ()  # more head lines, each `key: value`
+    events: tuple[IssueEvent, ...] = ()  # any order; composed oldest first
+    # The history's event count; None: as many as `events`.
+    events_total: int | None = None
+    events_more: bool = False  # the count is a floor: a history past its read bound
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,10 +125,13 @@ class IgnoreLists:
 @dataclass(frozen=True, slots=True)
 class ComposedIssue:
     text: str
-    turns: tuple[Turn, ...]  # the body, then each comment the text holds; sorted, disjoint
+    # The body, each comment, then each field change the text holds; sorted, disjoint.
+    turns: tuple[Turn, ...]
     participants: tuple[Participant, ...]
     dropped: Mapping[str, int]  # comments left out, by each of DROP_REASONS
     cut_comments: int  # the oldest comments the size bound left out
+    # The history's events the text leaves out: its total less those kept.
+    events_folded: int = 0
 
     def turn_map(self, *, topic: str, item_time: datetime) -> TurnMap:
         """The document's turn map; `item_time` is the issue's last update."""
@@ -95,8 +150,115 @@ class ComposedIssue:
         )
 
 
+def default_event_fields(kind: str) -> tuple[str, ...]:
+    """DEFAULT_EVENT_FIELDS that the kind's history reports."""
+    reported = EVENT_FIELDS.get(kind, ())
+    return tuple(f for f in DEFAULT_EVENT_FIELDS if f in reported)
+
+
+def event_fields_form(kind: str) -> str:
+    """What the kind's `issue_event_fields` takes, as its refusal names it."""
+    return f"a list of fields the {kind} history reports: {', '.join(EVENT_FIELDS[kind])}"
+
+
+def parse_event_fields(kind: str, raw: Any) -> tuple[str, ...]:
+    """A source's `issue_event_fields` as stored: fields of the kind's history, each once,
+    in the kind's order; [] reads no history. ValueError for a value that is no list of
+    strings, BadConfigError naming a field the kind's history does not report."""
+    reported = EVENT_FIELDS[kind]
+    if not isinstance(raw, list) or not all(isinstance(f, str) for f in raw):
+        raise ValueError(event_fields_form(kind))
+    for f in raw:
+        if f not in reported:
+            raise BadConfigError(
+                f"kind_options.issue_event_fields: {f[:64]} is not a field the {kind} history "
+                f"reports; fields: {', '.join(reported)}",
+                reason="kind_options",
+            )
+    return tuple(f for f in reported if f in raw)
+
+
+def event_fields_option(
+    kind: str, *, for_items: Callable[[Sequence[Mapping[str, Any]]], bool] | None = None
+) -> OptionSpec:
+    """The kind's `issue_event_fields`: the fields of its history a source's issues show as
+    History turns, the kind's default when unset, so a source's entry always answers the
+    list in effect; [] reads no history."""
+    return OptionSpec(
+        key=EVENT_FIELDS_KEY,
+        default=default_event_fields(kind),
+        parse=functools.partial(parse_event_fields, kind),
+        expects=event_fields_form(kind),
+        gate=ISSUE_EVENTS_MIGRATION,
+        answer=list,
+        for_items=for_items,
+    )
+
+
+def chosen_event_fields(kind: str, kind_options: Mapping[str, Any]) -> tuple[str, ...]:
+    """The fields of the kind's history a source with `kind_options` shows: as stored,
+    else the kind's default."""
+    stored = kind_options.get(EVENT_FIELDS_KEY)
+    if not isinstance(stored, (list, tuple)):
+        return default_event_fields(kind)
+    return tuple(f for f in EVENT_FIELDS[kind] if f in stored)
+
+
 def _omitted(count: int) -> str:
     return f"{count} earlier comment{' is' if count == 1 else 's are'} not included."
+
+
+def _folded(count: int, more: bool, first: datetime, after: datetime | None) -> str:
+    """The line after the first kept event that counts the events left out, dated by the
+    kept events on each side of the gap."""
+    if after is None:
+        span = f"after {first:%Y-%m-%d}"
+    else:
+        span = f"between {first:%Y-%m-%d} and {after:%Y-%m-%d}"
+    if more and not count:
+        return f"Changes {span} are not included."
+    noun = "change" if count == 1 and not more else "changes"
+    verb = "is" if count == 1 and not more else "are"
+    return f"{'More than ' if more else ''}{count} {noun} {span} {verb} not included."
+
+
+def _value(text: str) -> str:
+    if not text:
+        return "(none)"
+    if len(text) <= EVENT_VALUE_MAX_CHARS:
+        return text
+    return text[:EVENT_VALUE_MAX_CHARS] + "…"
+
+
+def _event_text(e: IssueEvent) -> str:
+    """An event's block, built from its field values: no Markdown hygiene runs over it."""
+    when = f"{e.at:%Y-%m-%dT%H:%M:%SZ}"
+    return (
+        f"{e.actor or 'unknown'} changed {e.field} at {when}: "
+        f"{_value(e.from_value)} → {_value(e.to_value)}"
+    )
+
+
+def _history(
+    record: IssueRecord, events_max: int
+) -> tuple[list[tuple[str, IssueEvent | None]], list[IssueEvent], int]:
+    """The `History` parts of the text, the events they keep and how many the history
+    holds past those: the first event and the latest `events_max - 1`, oldest first, with
+    one line after the first counting the ones between."""
+    events = sorted(record.events, key=lambda e: (e.at, e.event_id))
+    tail = max(events_max - 1, 0)
+    kept = events if len(events) <= events_max else [events[0], *events[len(events) - tail :]]
+    total = record.events_total if record.events_total is not None else len(events)
+    folded = max(total - len(kept), 0)
+    if not kept:
+        return [], kept, folded
+    parts: list[tuple[str, IssueEvent | None]] = [(HISTORY_LINE, None)]
+    parts.append((_event_text(kept[0]), kept[0]))
+    if folded or record.events_more:
+        after = kept[1].at if len(kept) > 1 else None
+        parts.append((_folded(folded, record.events_more, kept[0].at, after), None))
+    parts += [(_event_text(e), e) for e in kept[1:]]
+    return parts, kept, folded
 
 
 def _head(record: IssueRecord) -> str:
@@ -113,20 +275,50 @@ def _head(record: IssueRecord) -> str:
     )
 
 
+def _writer(by: IssueComment | IssueEvent) -> tuple[str, str, bool]:
+    """Who wrote a comment or made a change: name, the tracker's id, and whether a bot."""
+    if isinstance(by, IssueEvent):
+        return by.actor, by.actor_id, by.actor_non_human
+    return by.author, by.author_id, by.non_human
+
+
 def _participants(
-    said: Sequence[IssueComment], store_kind: str
+    said: Sequence[IssueComment | IssueEvent], store_kind: str
 ) -> tuple[tuple[Participant, ...], dict[str, int]]:
-    """One participant per distinct author of `said`, keyed by the tracker's id or else
-    the name, in the order they first write, with each key's index; each carries
+    """One participant per distinct author or actor of `said`, keyed by the tracker's id
+    or else the name, in the order they first write, with each key's index; each carries
     `store_kind`, the source kind its id is an upstream author id of."""
     index: dict[str, int] = {}
     people: list[Participant] = []
-    for c in said:
-        key = c.author_id or c.author
+    for by in said:
+        name, user_id, non_human = _writer(by)
+        key = user_id or name
         if key and key not in index:
             index[key] = len(people)
-            people.append(Participant(c.author, "", c.author_id, c.non_human, store_kind))
+            people.append(Participant(name, "", user_id, non_human, store_kind))
     return tuple(people), index
+
+
+def _turn(
+    n: int, start: int, end: int, by: IssueComment | IssueEvent, index: Mapping[str, int]
+) -> Turn:
+    """The turn of a comment's or a change's block at [start, end) of the text."""
+    name, user_id, non_human = _writer(by)
+    event = isinstance(by, IssueEvent)
+    return Turn(
+        n,
+        name,
+        index.get(user_id or name, -1),
+        None,
+        None,
+        by.at if isinstance(by, IssueEvent) else by.created_at,
+        start,
+        end,
+        by.url,
+        None,
+        author_kind="bot" if non_human else "person",
+        turn_kind="event" if event else "",
+    )
 
 
 def compose_issue(
@@ -135,6 +327,7 @@ def compose_issue(
     *,
     store_kind: str = "",
     max_bytes: int = DOCUMENT_MAX_BYTES,
+    events_max: int = EVENTS_MAX,
 ) -> ComposedIssue | None:
     """The issue's document, or None when its author or one of its labels is ignored.
     Each participant carries `store_kind`: the source kind whose upstream author ids the
@@ -142,9 +335,13 @@ def compose_issue(
 
     The text is the head lines, the cleaned body when it holds text, then, oldest first,
     each comment that is not hidden, not by an ignored author and not empty once cleaned,
-    as `<author> commented at <time>:` over its cleaned body. Past `max_bytes` the head
-    and the body stay, the oldest comments leave first and one line counts them. A label
-    or an author matches whole and in its stored case."""
+    as `<author> commented at <time>:` over its cleaned body, then under a `History` line
+    each field change, oldest first, as `<actor> changed <field> at <time>: <from> → <to>`,
+    one turn each; a change by an ignored commenter is kept, as it carries no words of
+    theirs. Past `events_max` changes the first and the latest stay and one line after the
+    first counts the others. Past `max_bytes` the head, the body and the changes stay, the
+    oldest comments leave first and one line counts them. A label or an author matches
+    whole and in its stored case."""
     if record.author in ignore.issue_authors or not ignore.labels.isdisjoint(record.labels):
         return None
     dropped = dict.fromkeys(DROP_REASONS, 0)
@@ -174,25 +371,16 @@ def compose_issue(
     fixed: list[tuple[str, IssueComment | None]] = [(head, None)]
     if body.strip():
         fixed.append((body, opener))
-    parts, cut = fit_blocks(fixed, said, _omitted, max_bytes)
-    people, index = _participants([opener, *(c for _, c in said[cut:])], store_kind)
-    turns = tuple(
-        Turn(
-            n,
-            by.author,
-            index.get(by.author_id or by.author, -1),
-            None,
-            None,
-            by.created_at,
-            start,
-            end,
-            by.url,
-            None,
-            author_kind="bot" if by.non_human else "person",
-        )
-        for n, (start, end, by) in enumerate(block_spans(parts), 1)
-    )
-    return ComposedIssue("\n\n".join(text for text, _ in parts), turns, people, dropped, cut)
+    history, kept, folded = _history(record, events_max)
+    # The changes are paid for before the comments: past the bound the comments leave.
+    room = max_bytes - (len("\n\n".join(t for t, _ in history).encode()) + 2 if history else 0)
+    fitted, cut = fit_blocks(fixed, said, _omitted, room)
+    parts: list[tuple[str, IssueComment | IssueEvent | None]] = [*fitted, *history]
+    people, index = _participants([opener, *(c for _, c in said[cut:]), *kept], store_kind)
+    spans: Iterator[tuple[int, int, IssueComment | IssueEvent]] = block_spans(parts)
+    turns = tuple(_turn(n, start, end, by, index) for n, (start, end, by) in enumerate(spans, 1))
+    text = "\n\n".join(t for t, _ in parts)
+    return ComposedIssue(text, turns, people, dropped, cut, folded)
 
 
 # A fence opens at a line whose stripped start is a run of three or more backticks or
@@ -352,11 +540,24 @@ def _shown(alt: str) -> str:
 
 
 __all__ = [
+    "DEFAULT_EVENT_FIELDS",
     "DROP_REASONS",
+    "EVENTS_MAX",
+    "EVENT_FIELDS",
+    "EVENT_FIELDS_KEY",
+    "HISTORY_LINE",
+    "NO_HISTORY",
     "ComposedIssue",
     "IgnoreLists",
     "IssueComment",
+    "IssueEvent",
+    "IssueHistory",
     "IssueRecord",
+    "chosen_event_fields",
     "clean_markdown",
     "compose_issue",
+    "default_event_fields",
+    "event_fields_option",
+    "event_fields_form",
+    "parse_event_fields",
 ]

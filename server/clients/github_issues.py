@@ -1,7 +1,8 @@
 """The issues and pull requests of a `github` knowledge source's repositories: an
 installation's token and repositories, a repository's issue pages (its pull requests
 among them), an issue's comments with the facts it states (its duplicate marks and the
-pull requests that close it), a pull request's detail with the issues it closes and its
+pull requests that close it), an issue's field changes (its first and its latest timeline
+events, with their count), a pull request's detail with the issues it closes and its
 commits, whether a batch of issues still exists and one issue's own lookup.
 
 A source reads through a GitHub App installation. Its token is minted for the whole
@@ -89,6 +90,7 @@ DUPLICATE_EVENTS = 20  # not a setting: an issue's latest duplicate marks and un
 CLOSED_BY_MAX = 25  # not a setting: the pull requests read that close one issue
 CLOSES_MAX = 50  # not a setting: the issues read that one pull request closes
 COMMIT_PAGE = 100  # not a setting: the API's page ceiling
+EVENT_PAGE = 100  # not a setting: the API's page ceiling
 _AUTHOR = "author { __typename login ... on User { databaseId } ... on Bot { databaseId } }"
 _COMMENT_NODES = f"nodes {{ databaseId body url createdAt isMinimized {_AUTHOR} }}"
 _REF = "number repository { nameWithOwner }"
@@ -104,11 +106,32 @@ _ELSEWHERE_ERRORS = frozenset({"FORBIDDEN", "NOT_FOUND"})
 # An issue or a pull request a duplicate mark names, typed.
 _ITEM_REF = f"__typename ... on Issue {{ {_REF} }} ... on PullRequest {{ {_REF} }}"
 _DUPLICATE_EVENT = f"createdAt duplicate {{ {_ITEM_REF} }} canonical {{ {_ITEM_REF} }}"
+# The fields of each timeline item type an issue's history read asks (`issue_events`).
+_ACTOR = "actor { __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+_EVENT_FIELDS = {
+    "ClosedEvent": "url stateReason",
+    "ReopenedEvent": "",
+    "AssignedEvent": "assignee { ... on Actor { login } }",
+    "UnassignedEvent": "assignee { ... on Actor { login } }",
+    "LabeledEvent": "label { name }",
+    "UnlabeledEvent": "label { name }",
+    "RenamedTitleEvent": "previousTitle currentTitle",
+    "MilestonedEvent": "milestoneTitle",
+    "DemilestonedEvent": "milestoneTitle",
+}
+_EVENT_NODES = (
+    "nodes { __typename "
+    + " ".join(f"... on {k} {{ id createdAt {_ACTOR} {v} }}" for k, v in _EVENT_FIELDS.items())
+    + " }"
+)
+_EVENT_PAGE_INFO = "totalCount pageInfo { hasPreviousPage startCursor }"
 # What an issue's first comment page asks of the issue beside its comments, each part
-# only when its flag is set: its latest duplicate marks and unmarks, and the pull requests
-# that close it, which only an installation that reads pull requests may ask, or the whole
-# query fails. That list holds closed pull requests too, merged or not, so each states
-# its state (`kinds.github.issue_facts` leaves out one closed unmerged).
+# only when its flag is set: its latest duplicate marks and unmarks, the first and the
+# newest EVENT_PAGE of its timeline items of `$types` with their count (its field changes,
+# `issue_events`), and the pull requests that close it, which only an installation that
+# reads pull requests may ask, or the whole query fails. That list holds closed pull
+# requests too, merged or not, so each states its state (`kinds.github.issue_facts` leaves
+# out one closed unmerged).
 _ISSUE_FACTS = f"""
       timelineItems(last: {DUPLICATE_EVENTS},
           itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT])
@@ -119,10 +142,29 @@ _ISSUE_FACTS = f"""
           ... on UnmarkedAsDuplicateEvent {{ {_DUPLICATE_EVENT} }}
         }}
       }}
+      eventsHead: timelineItems(first: 1, itemTypes: $types) @include(if: $events) {{
+        {_EVENT_NODES}
+      }}
+      eventsTail: timelineItems(last: {EVENT_PAGE}, itemTypes: $types) @include(if: $events) {{
+        {_EVENT_PAGE_INFO} {_EVENT_NODES}
+      }}
       closedByPullRequestsReferences(first: {CLOSED_BY_MAX}, includeClosedPrs: true)
           @include(if: $pulls) {{
         nodes {{ state {_REF} }}
       }}"""
+# The page of an issue's timeline items of `$types` before the cursor `$before`.
+_EVENTS_QUERY = f"""
+query IssueEvents($owner: String!, $name: String!, $number: Int!,
+                  $types: [IssueTimelineItemsItemType!], $last: Int!, $before: String) {{
+  repository(owner: $owner, name: $name) {{
+    issue(number: $number) {{
+      eventsTail: timelineItems(last: $last, before: $before, itemTypes: $types) {{
+        {_EVENT_PAGE_INFO} {_EVENT_NODES}
+      }}
+    }}
+  }}
+}}
+"""
 # A page of an issue's or a pull request's comments, newest first, by the parent's field;
 # an issue's with its facts when asked.
 _COMMENTS_QUERIES: Mapping[str, str] = MappingProxyType(
@@ -141,7 +183,12 @@ query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: Stri
 }}
 """
         for parent, flags, facts in (
-            ("issue", ", $duplicates: Boolean = false, $pulls: Boolean = false", _ISSUE_FACTS),
+            (
+                "issue",
+                ", $duplicates: Boolean = false, $pulls: Boolean = false"
+                ", $events: Boolean = false, $types: [IssueTimelineItemsItemType!] = []",
+                _ISSUE_FACTS,
+            ),
             ("pullRequest", "", ""),
         )
     }
@@ -609,7 +656,7 @@ async def _comment_page(
     number: int,
     parent: Literal["issue", "pullRequest"],
     before: str | None,
-    flags: Mapping[str, bool],
+    flags: Mapping[str, Any],
     size: int,
 ) -> dict[str, Any]:
     """`parent`'s node in one page of its comments: its `comments` object, the `size`
@@ -661,10 +708,13 @@ async def issue_thread(
     policy: page_step.StepPolicy = page_step.ONCE,
     duplicates: bool = False,
     pulls: bool = False,
+    events: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
     """The issue's comments, oldest first, how many it has, and the facts of the issue its
     first page asked: with `duplicates` its latest duplicate marks and unmarks
-    (`timelineItems`), with `pulls` the pull requests that close it
+    (`timelineItems`), with `events`, timeline item types, the first and the newest of
+    those items with their count (`eventsHead`, `eventsTail`, which `issue_events` reads
+    on from), with `pulls` the pull requests that close it
     (`closedByPullRequestsReferences`), which only an installation that reads pull
     requests may ask. The comments are read newest first, a page at a time, until the
     bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so the ones left out
@@ -674,7 +724,11 @@ async def issue_thread(
     still fails. The page after it is asked at the size before the failure again, and a
     page that answered only smaller is not counted against MAX_COMMENT_PAGES, so a
     failure never leaves out a comment a read without it reads."""
-    flags = {k: True for k, on in (("duplicates", duplicates), ("pulls", pulls)) if on}
+    flags: dict[str, Any] = {
+        k: True for k, on in (("duplicates", duplicates), ("pulls", pulls)) if on
+    }
+    if events:
+        flags |= {"events": True, "types": list(events)}
     pages, total, facts = await _comment_pages(
         inst,
         full_name,
@@ -691,6 +745,51 @@ async def issue_thread(
     return ordered, max(total, len(ordered)), facts
 
 
+async def issue_events(
+    inst: Installation,
+    full_name: str,
+    number: int,
+    facts: Mapping[str, Any],
+    *,
+    types: Sequence[str],
+    keep: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """The issue's timeline items of `types`, oldest first: its first and its latest
+    `keep`, never the pages between, and how many it has. `facts` is what its first
+    comment page answered asked with `events` (`issue_thread`): the first item and the
+    newest EVENT_PAGE with the count; each later query asks the EVENT_PAGE before the
+    earliest read, until `keep` are read or none is left, so `keep` items cost
+    ceil(keep / EVENT_PAGE) queries, the comment page's among them."""
+    what = "github issue events"
+    found = facts.get("eventsTail")
+    if not isinstance(found, dict):
+        raise VendorError(f"{what}: unexpected answer")
+    head = _nodes(facts.get("eventsHead") or {})
+    total = found["totalCount"] if isinstance(found.get("totalCount"), int) else 0
+    tail = _nodes(found)
+    before = _earlier(found)
+    owner, name = github_values.repository(full_name).split("/")
+    variables = {"owner": owner, "name": name, "number": number, "types": list(types)}
+    while before is not None and len(tail) < keep:
+        asked = {**variables, "last": min(EVENT_PAGE, keep - len(tail)), "before": before}
+        data, _ = await _send(
+            "POST",
+            GRAPHQL,
+            inst.token,
+            "graphql",
+            what,
+            body={"query": _EVENTS_QUERY, "variables": asked},
+        )
+        found = _graphql_field(data, what, "issue").get("eventsTail")
+        if not isinstance(found, dict):
+            raise VendorError(f"{what}: unexpected answer")
+        tail = _nodes(found) + tail
+        before = _earlier(found)
+    read = {n.get("id") for n in tail}
+    nodes = [n for n in head if n.get("id") not in read] + tail
+    return nodes, max(total, len(nodes))
+
+
 async def _comment_pages(
     inst: Installation,
     full_name: str,
@@ -703,7 +802,7 @@ async def _comment_pages(
     policy: page_step.StepPolicy,
     pages_left: int,
     size: int = PAGE_SIZES[0],
-    flags: Mapping[str, bool] | None = None,
+    flags: Mapping[str, Any] | None = None,
 ) -> tuple[list[list[dict[str, Any]]], int, dict[str, Any]]:
     """The pages of `parent`'s comments before the cursor `before`, newest page first, how
     many it has, and the parent's other fields the first page asked under `flags`, read
@@ -1315,6 +1414,7 @@ __all__ = [
     "COMMIT_PAGE",
     "DEFAULT_RETRY_AFTER_S",
     "DUPLICATE_EVENTS",
+    "EVENT_PAGE",
     "EXIST_BATCH",
     "GRAPHQL",
     "ITEM_VALUES",
@@ -1351,6 +1451,7 @@ __all__ = [
     "exist",
     "installation",
     "installed_repositories",
+    "issue_events",
     "issue_page",
     "issue_thread",
     "lookup",

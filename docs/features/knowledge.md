@@ -545,6 +545,15 @@ operation.
   requests are offered only on a restricted namespace; Edit items changes each team's
   data sets, and the source's details list its teams
   ([a tracker's teams](#syncing-a-trackers-teams)).
+- An issue's history: a `github` source and a tracker source of teams list each issue's
+  field changes after its comments under **History**, each with who made it and when,
+  for the fields `kind_options.issue_event_fields` names: status, resolution and
+  assignee where the kind reports them by default, and `[]` reads none.
+  `loom knowledge source update --namespace eng --name issues --kind-option 'issue_event_fields:=["status","labels"]'`
+  sets them; in the dashboard, the **History fields** checkboxes of Add a source and
+  Edit items. `loom knowledge source inspect` prints `History fields:`. A changed list
+  writes each github issue again, and each tracker issue at its next change
+  ([issue history](../architecture/discussion-contract.md#issue-history)).
 - A tracker source read with an app's client credentials:
   `loom knowledge source add --kind linear --credential-file <file>` or
   `loom knowledge source rotate --credential-file <file>`, the file holding

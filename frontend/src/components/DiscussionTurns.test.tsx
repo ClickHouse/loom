@@ -150,6 +150,56 @@ describe("DiscussionTurns", () => {
     expect(screen.queryByText(/into the recording/)).toBeNull();
   });
 
+  it("lists an issue's changes under History after its comments", async () => {
+    const said = "Ana: it crashes";
+    const comment = "ben commented at 2026-11-03T14:20:00Z:\nseen too";
+    const closed = "cy changed status at 2026-11-03T15:00:00Z: open → closed";
+    const reopened = "dee[bot] changed status at 2026-11-03T16:00:00Z: closed → open";
+    const content = [said, comment, "History", closed, reopened].join("\n\n");
+    const start = (part: string) => Array.from(content.slice(0, content.indexOf(part))).length;
+    const row = (n: number, speaker: string, part: string, more: Partial<DiscussionTurn> = {}) =>
+      turn({
+        turn_id: n,
+        speaker,
+        offset_start_ms: null,
+        offset_end_ms: null,
+        recording_file: 0,
+        char_start: start(part),
+        char_end: start(part) + Array.from(part).length,
+        permalink: `https://example.com/acme/widgets/issues/12#t${n}`,
+        ...more,
+      });
+    const d = discussion({ kind: "chat", recording_files: 0 });
+    const turns = [
+      row(1, "Ana", said),
+      row(2, "ben", comment),
+      row(3, "cy", closed, { turn_kind: "event", said_at: "2026-11-03T15:00:00Z" }),
+      row(4, "dee[bot]", reopened, { turn_kind: "event", author_kind: "bot", said_at: "2026-11-03T16:00:00Z" }),
+    ];
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...d, turns }, { content }));
+    const { container } = show(d);
+    const history = await screen.findByRole("list", { name: "History" });
+    const rows = Array.from(history.querySelectorAll("li"));
+    expect(rows.map((r) => r.querySelector("strong")?.textContent)).toEqual(["cy", "dee[bot]"]);
+    expect(rows[0]).toHaveTextContent("status: open → closed");
+    expect(rows[1]).toHaveTextContent("status: closed → open");
+    expect(rows[0]).toHaveTextContent("15:00 UTC");
+    expect(screen.getAllByRole("link", { name: /^Open change/ })).toHaveLength(2);
+    // The comments stay above the heading.
+    const heading = screen.getByRole("heading", { name: "History" });
+    const comments = screen.getByText(/seen too/);
+    expect(comments.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows no History heading for turns without a change", async () => {
+    const d = discussion({ kind: "chat", recording_files: 0 });
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...d, turns: [turn({ turn_kind: "message" })] }));
+    show(d);
+    expect(await screen.findByText("Ana: hello")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
+  });
+
   it("labels a bot's message and not a person's", async () => {
     const d = discussion({ kind: "chat", recording_files: 0 });
     const message = { offset_start_ms: null, offset_end_ms: null, recording_file: 0 };

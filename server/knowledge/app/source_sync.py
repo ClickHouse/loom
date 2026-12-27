@@ -232,6 +232,7 @@ from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_record
 from server.knowledge.domain.item_links import LinkTally
+from server.knowledge.domain.kinds.issues import chosen_event_fields
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
@@ -262,6 +263,7 @@ from server.knowledge.domain.sources import (
     FIRST_FULL_KEY,
     GDRIVE_MIME_TYPES,
     GDRIVE_ROLLING_MIGRATION,
+    ISSUE_EVENTS_MIGRATION,
     LAST_OK_AT,
     SEALING_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
@@ -2139,6 +2141,15 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
     if released:
         detail["checks_released"] = released
     return {**state, "detail": json.dumps(detail)}
+
+
+async def issue_history_fields(src: KnowledgeSource) -> tuple[str, ...]:
+    """The fields of each issue's history a tracker source's turn reads: its
+    `issue_event_fields`, and none before every live process writes event turns."""
+    fields = chosen_event_fields(src.kind, src.kind_options)
+    if fields and await instances.fleet_at_cached(ISSUE_EVENTS_MIGRATION):
+        return fields
+    return ()
 
 
 def full_due(detail: dict[str, Any]) -> bool:
@@ -5742,6 +5753,7 @@ async def _write_mined(
 
 
 __all__ = [
+    "issue_history_fields",
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
     "STAMP_SKEW_S",

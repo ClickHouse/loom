@@ -23641,6 +23641,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_context_pack_copied.py` check N's side; the mixed-version gate does
      not check this rule.
 
+921. **An issue's field changes are written as event turns only once every live build
+     reads `turn_kind`** (`466_discussion_turn_kind.sql`, additive: one array column of
+     `discussion_turns` with an empty default). N-1 does not name the column, so it
+     reads an event turn as one more comment of its issue thread and serves no
+     `turn_kind`. N reads no issue history, on a `github` or a `linear` team or workspace
+     source, until every live replica runs migration 466
+     (`instances.fleet_at_cached(ISSUE_EVENTS_MIGRATION)`); until then its issue documents
+     are what N-1 writes. A `knowledge.source.add` or `knowledge.source.update` that sends
+     `kind_options.issue_event_fields` answers 503 `OVERLOADED`, reason
+     `rollout_incomplete`, until then (`OptionSpec.gate`); N-1 refuses the key with 422,
+     as a field its wire model does not name. N's entry answers the list in effect, the kind's
+     default when none is stored. A github source's revision digest takes the fields only
+     when they differ from the default, so the upgrade rewrites no issue; an issue changed
+     after the gate is written with its history at its next turn. **Rollback**: N-1 keeps
+     the stored option, which it does not read, and serves a written issue's event turns
+     as comments until each issue changes again.
+     `tests/unit/test_discussion_turns_schema.py` and
+     `tests/unit/test_issue_event_fields_option.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

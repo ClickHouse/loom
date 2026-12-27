@@ -36,6 +36,7 @@ from server.knowledge.app.revalidation import RevalidateResult
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.issues import default_event_fields
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import INSTALLATION, READ_ONLY, FakeGitHub, at
@@ -55,6 +56,7 @@ from tests.unit.test_knowledge_source_sync_github import key as key  # the fixtu
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 PULL = "github://acme/api/pull/2"
+DEFAULT_FIELDS = default_event_fields("github")
 NAMED_PULL = "acme/pull"  # a repository named as a pull request's address segment
 READS_PULLS = {**READ_ONLY, "pull_requests": "read"}
 RATE_LIMITED = httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]})
@@ -681,7 +683,7 @@ def test_ignore_lists_an_earlier_build_took_up_apply_to_the_stored_pull_requests
     # the repository whole, passing over the pull requests and writing issue 1 again at
     # its new revision without its node id.
     _items(world, pulls=True, ignore_comment_authors=["ben"], ignore_labels=["wontfix"])
-    digest = github.ignore_digest(world.sources[0].items[0])
+    digest = github.revision_digest(world.sources[0].items[0], DEFAULT_FIELDS)
     _written_by_an_earlier_build(world, 1, updated=10, digest=digest)
     ended = utc_now().isoformat()
     _moved_by_an_earlier_build(
@@ -703,7 +705,7 @@ def test_issues_an_earlier_build_wrote_again_under_new_ignore_lists_get_their_id
     hub.issue(API, 3, updated=20, node_id="I_3")  # the stamp passes issue 1's change
     _sync()
     _items(world, ignore_labels=["wontfix"])
-    digest = github.ignore_digest(world.sources[0].items[0])
+    digest = github.revision_digest(world.sources[0].items[0], DEFAULT_FIELDS)
     _written_by_an_earlier_build(world, 1, updated=10, digest=digest)
     ended = utc_now().isoformat()
     _moved_by_an_earlier_build(

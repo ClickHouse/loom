@@ -6,7 +6,8 @@ turns `server.knowledge.app.source_sync_linear` and `source_sync_linear_teams`.
 An issue, a project, a project update and a customer request each live at
 `linear://<organization>/<kind>/<id>`, which a move between the source's teams keeps; a
 project document lives at its own link, as a project item's documents do. An issue is one
-discussion document whose turns are its body and its comments, each author keyed by the
+discussion document whose turns are its body, its comments and the field changes of its
+history (`issue_event_fields`: status and assignee unless set), each author keyed by the
 tracker's user id; the other data sets are plain documents that name people by display
 name alone. A team's privacy is read from its `visibility`, and anything but `public` is
 private: a private team's issues are left out and counted, unless the source was added to
@@ -18,9 +19,10 @@ archived issue is kept, marked archived, or retired (`archived`).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from server.core.datetimes import parse_iso_aware, utc_now
@@ -42,10 +44,16 @@ from server.knowledge.domain.kinds.base import (
     parse_private_access,
 )
 from server.knowledge.domain.kinds.issues import (
+    EVENT_FIELDS,
+    EVENTS_MAX,
+    NO_HISTORY,
     IgnoreLists,
     IssueComment,
+    IssueEvent,
+    IssueHistory,
     IssueRecord,
     compose_issue,
+    event_fields_option,
 )
 from server.knowledge.domain.linear_address import ADDRESS_PREFIX
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
@@ -190,9 +198,14 @@ def _state(node: Mapping[str, Any]) -> tuple[str, str]:
     return _name(state, "name"), _name(state, "type")
 
 
-def issue_record(node: Mapping[str, Any], comments: Sequence[Mapping[str, Any]]) -> IssueRecord:
-    """The issue as the composer reads it: each author named by display name, never an
-    email, and keyed by the tracker's user id; an archived comment is left out."""
+def issue_record(
+    node: Mapping[str, Any],
+    comments: Sequence[Mapping[str, Any]],
+    history: IssueHistory = NO_HISTORY,
+) -> IssueRecord:
+    """The issue as the composer reads it, with its field changes (`history_of`): each
+    author named by display name, never an email, and keyed by the tracker's user id; an
+    archived comment is left out."""
     creator = node.get("creator")
     state, state_type = _state(node)
     project = _name(node.get("project"), "name")
@@ -216,6 +229,9 @@ def issue_record(node: Mapping[str, Any], comments: Sequence[Mapping[str, Any]])
         body=str(node.get("description") or ""),
         comments=tuple(_comment(c) for c in comments if not c.get("archivedAt")),
         extra_head=tuple((k, v) for k, v in extra if v),
+        events=history.events,
+        events_total=history.total,
+        events_more=history.more,
     )
 
 
@@ -229,6 +245,123 @@ def _comment(node: Mapping[str, Any]) -> IssueComment:
         url=str(node.get("url") or ""),
         body=str(node.get("body") or ""),
         hidden=False,
+    )
+
+
+# The tracker's priority numbers as its issues name them.
+_PRIORITIES: Final[Mapping[int, str]] = MappingProxyType(
+    {
+        0: "No priority",
+        1: "Urgent",
+        2: "High",
+        3: "Medium",
+        4: "Low",
+    }
+)
+
+
+def _priority(value: Any) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return _PRIORITIES.get(int(value), str(value))
+
+
+def _cycle(cycle: Any) -> str | None:
+    if not isinstance(cycle, Mapping):
+        return None
+    return _name(cycle, "name") or f"Cycle {cycle.get('number')}"
+
+
+def _label_names(labels: Any) -> str:
+    names = (_name(n, "name") for n in labels or () if isinstance(n, Mapping))
+    return ", ".join(n for n in names if n)
+
+
+def _values(node: Mapping[str, Any], field_name: str) -> tuple[str | None, str | None]:
+    """A history node's (from, to) of one field, each None when the node does not set it."""
+    if field_name == "labels":
+        removed, added = (
+            _label_names(node.get("removedLabels")),
+            _label_names(node.get("addedLabels")),
+        )
+        return (removed, added) if removed or added else (None, None)
+    if field_name == "priority":
+        return _priority(node.get("fromPriority")), _priority(node.get("toPriority"))
+    if field_name == "title":
+        before, after = node.get("fromTitle"), node.get("toTitle")
+        return (
+            before if isinstance(before, str) else None,
+            after if isinstance(after, str) else None,
+        )
+    if field_name == "cycle":
+        return _cycle(node.get("fromCycle")), _cycle(node.get("toCycle"))
+    key, inner = {
+        "status": ("State", "name"),
+        "assignee": ("Assignee", "displayName"),
+        "project": ("Project", "name"),
+    }[field_name]
+    before, after = node.get(f"from{key}"), node.get(f"to{key}")
+    return (
+        _name(before, inner) if isinstance(before, Mapping) else None,
+        _name(after, inner) if isinstance(after, Mapping) else None,
+    )
+
+
+def field_changes(
+    nodes: Sequence[Mapping[str, Any]], fields: Collection[str], *, issue_url: str
+) -> tuple[IssueEvent, ...]:
+    """The issue's history nodes as field changes, of `fields` alone: one event for each
+    field a node changed (an edit of several fields is several events), in the kind's
+    field order, by the node's actor keyed by the tracker's user id, or by its bot, and
+    linked to the issue, as the tracker has no link of a change."""
+    events: list[IssueEvent] = []
+    for node in nodes:
+        actor = node.get("actor")
+        bot = node.get("botActor")
+        for field_name in EVENT_FIELDS["linear"]:
+            if field_name not in fields:
+                continue
+            before, after = _values(node, field_name)
+            if (before is None and after is None) or before == after:
+                continue
+            events.append(
+                IssueEvent(
+                    field=field_name,
+                    from_value=before or "",
+                    to_value=after or "",
+                    actor=_name(actor) or _name(bot, "name"),
+                    actor_id=_name(actor, "id"),
+                    actor_non_human=bool(bot)
+                    or (isinstance(actor, Mapping) and actor.get("app") is True),
+                    at=_at(node.get("createdAt")),
+                    url=issue_url,
+                    event_id=str(node.get("id") or ""),
+                )
+            )
+    return tuple(events)
+
+
+def history_of(
+    newest: Sequence[Mapping[str, Any]],
+    oldest: Sequence[Mapping[str, Any]],
+    fields: Collection[str],
+    *,
+    issue_url: str,
+) -> IssueHistory:
+    """The issue's history as a turn read it: every node (`newest`), the composer counting
+    its events; or, past the read bound, the newest nodes and the `oldest`, whose first
+    event leads, counted as the events read with `more` set, since the nodes between are
+    not read."""
+    events = field_changes(newest, fields, issue_url=issue_url)
+    if not oldest:
+        return IssueHistory(events)
+    read = {str(n.get("id") or "") for n in newest}
+    earlier = field_changes(
+        [n for n in oldest if str(n.get("id") or "") not in read], fields, issue_url=issue_url
+    )
+    first = min(earlier, key=lambda e: (e.at, e.event_id), default=None)
+    return IssueHistory(
+        (*((first,) if first else ()), *events), len(events) + len(earlier), more=True
     )
 
 
@@ -292,11 +425,16 @@ def issue_document(
     *,
     revision: str,
     max_bytes: int,
+    history: IssueHistory = NO_HISTORY,
+    events_max: int = EVENTS_MAX,
 ) -> NativeDocument | None:
-    """The issue's document, titled `<identifier> <title>`, its comments its turns, every
-    participant keyed `uid:linear:<user id>`; None only when the composer leaves it out."""
-    record = issue_record(node, comments)
-    composed = compose_issue(record, IgnoreLists(), store_kind="linear", max_bytes=max_bytes)
+    """The issue's document, titled `<identifier> <title>`, its comments and the changes of
+    its `history` its turns, every participant keyed `uid:linear:<user id>`; None only
+    when the composer leaves it out."""
+    record = issue_record(node, comments, history)
+    composed = compose_issue(
+        record, IgnoreLists(), store_kind="linear", max_bytes=max_bytes, events_max=events_max
+    )
     if composed is None:
         return None
     modified = parse_iso_aware(node.get("updatedAt"))
@@ -317,7 +455,11 @@ def issue_document(
         item_type=ISSUE_TYPE,
         turn_map=composed.turn_map(topic=record.title, item_time=modified or utc_now()),
         access=None,
-        counts={**composed.dropped, "cut_comments": composed.cut_comments},
+        counts={
+            **composed.dropped,
+            "cut_comments": composed.cut_comments,
+            "events_folded": composed.events_folded,
+        },
     )
 
 
@@ -645,6 +787,11 @@ PRIVATE_TEAMS_ATTESTED = OptionSpec(
 )
 
 
+# The fields of each issue's history its document shows as History turns; only a source
+# of team or workspace items reads issues.
+ISSUE_EVENT_FIELDS = event_fields_option("linear", for_items=names_teams)
+
+
 def private_reads(src: KnowledgeSource) -> Literal["members", "namespace", ""]:
     """Who reads the copies of the private teams' issues `src` reads: `members`, each
     team's, on a source kept in the namespace's mirror; `namespace`, every reader of the
@@ -752,7 +899,7 @@ SPEC = KindSpec(
     kind="linear",
     item_types=tuple(ITEM_FIELDS["linear"]),
     document_item_types=frozenset({ISSUE_TYPE, ""}),
-    options=(AUTHOR_TAGS, ARCHIVED, PRIVATE_TEAMS, PRIVATE_TEAMS_ATTESTED),
+    options=(AUTHOR_TAGS, ARCHIVED, PRIVATE_TEAMS, PRIVATE_TEAMS_ATTESTED, ISSUE_EVENT_FIELDS),
     author_tags_default=frozenset({ISSUE_TYPE}),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -786,6 +933,7 @@ SPEC = KindSpec(
 __all__ = [
     "ADDRESS_KIND",
     "ARCHIVED",
+    "ISSUE_EVENT_FIELDS",
     "ISSUE_TYPE",
     "MOVES_STATE",
     "ORG_STATE",
@@ -812,6 +960,8 @@ __all__ = [
     "comment_filter",
     "customer_request_document",
     "document_id",
+    "field_changes",
+    "history_of",
     "ids_filter",
     "issue_comment_filter",
     "issue_document",

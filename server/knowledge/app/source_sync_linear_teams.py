@@ -35,14 +35,15 @@ its last page was handled with nothing waiting, to the newest change its first p
 showed, never past that read's start less the skew margin.
 
 An issue whose stored copy has the listed revision is skipped without a fetch; a
-changed one has every comment read and is written through `native_write`, so the
-namespace's speaker suppression and keep-out apply to every write. An issue a stream
-shows in the trash is retired at once, decided by its own record (`lookup`), and one
-archived is kept, marked archived, or retired when the source says so (`archived`,
-decided by that `rule`); either is written again once it comes back. Each other data set
-has a stream of its own over the visible teams whose items name it. A full turn reads
-every copy of the source; an incremental one counts them by team and data set and reads
-a page's copies as it reaches them.
+changed one has every comment read and, once every live process writes event turns, its
+history in the source's `issue_event_fields` (`linear.issue_history`), and is written
+through `native_write`, so the namespace's speaker suppression and keep-out apply to
+every write. An issue a stream shows in the trash is retired at once, decided by its own
+record (`lookup`), and one archived is kept, marked archived, or retired when the source
+says so (`archived`, decided by that `rule`); either is written again once it comes
+back. Each other data set has a stream of its own over the visible teams whose items
+name it. A full turn reads every copy of the source; an incremental one counts them by
+team and data set and reads a page's copies as it reaches them.
 
 An issue moved out of the teams the turn reads leaves their streams, so before them a
 turn reads the moves stream: the issues changed in every other team since its stamp, by
@@ -134,6 +135,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, kinds, source_fields
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import linear as kind
+from server.knowledge.domain.kinds.issues import NO_HISTORY, IssueHistory
 from server.knowledge.domain.kinds.linear import (
     TEAM_ARCHIVED,
     TEAM_NOT_VISIBLE,
@@ -157,6 +159,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
+from server.observability.metrics import record_issue_events_folded
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -253,6 +256,10 @@ class _Turn:
     # Issues a lookup found archived, which the source retires (`rule`).
     ruled: set[str] = field(default_factory=set)
     reconciled: int = 0  # teams whose stored issues' comments were all counted
+    # The fields of each written issue's history the turn reads; () reads none.
+    history: tuple[str, ...] = ()
+    events: int = 0  # field changes the turn's written issues hold
+    events_folded: int = 0  # and those their documents leave out
     # Which publication was owed when a source in the mirror read its copies, empty when
     # none (`documents.publications_owed`): a head not in ClickHouse yet was not among
     # them, so the turn vouches for no list.
@@ -309,6 +316,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         _failed(t, e)
         return result
     await _read_copies(t)
+    t.history = await sync.issue_history_fields(src)
     held = {c for c, n in t.counts.items() if n}
     reads = bool(kind.private_reads(src))
     t.teams = _teams(src, listed, _entries(detail.get(TEAMS)), held, reads=reads)
@@ -798,17 +806,30 @@ async def _item(
 async def _write_issue(t: _Turn, node: dict[str, Any], f: dict[str, Any], team_id: str) -> str:
     """Read every comment of an issue, compose it and write it: `written`, `skipped`,
     `waiting`, `given_up`, `held` or `stop`, as `sync.sync_item` expects."""
+    history = NO_HISTORY
     try:
         comments = await linear.issue_comments(t.key, str(node["id"]))
+        if t.history:
+            history = await _history(t, node)
     except linear.LinearError as e:
         return _fetch_failed(t, f, e)
     doc = kind.issue_document(
-        t.org_id, node, comments, revision=f["modifiedTime"], max_bytes=DOCUMENT_MAX_BYTES
+        t.org_id,
+        node,
+        comments,
+        revision=f["modifiedTime"],
+        max_bytes=DOCUMENT_MAX_BYTES,
+        history=history,
+        events_max=settings.knowledge_issue_events_max,
     )
     if doc is None:
         return sync.counted(t.result, False)
     if doc.counts.get("cut_comments"):
         t.result.comments_cut += 1
+    folded = doc.counts.get("events_folded", 0)
+    t.events += len(history.events)
+    t.events_folded += folded
+    record_issue_events_folded(folded)
     extra = {
         source_fields.SOURCE_CONTAINER: team_id,
         source_fields.SOURCE_COMMENT_COUNT: sum(1 for c in comments if not c.get("archivedAt")),
@@ -818,6 +839,14 @@ async def _write_issue(t: _Turn, node: dict[str, Any], f: dict[str, Any], team_i
         ),
     }
     return await _write(t, f, _placed(t, doc, team_id), extra)
+
+
+async def _history(t: _Turn, node: Mapping[str, Any]) -> IssueHistory:
+    """The issue's field changes of the source's history fields: its whole history, or
+    past the read bound its newest nodes and its oldest page (`linear.issue_history`)."""
+    newest, oldest = await linear.issue_history(t.key, str(node["id"]))
+    url = str(node.get("url") or "")
+    return kind.history_of(newest, oldest, t.history, issue_url=url)
 
 
 def _placed(t: _Turn, doc: kinds.NativeDocument, container: str) -> kinds.NativeDocument:
@@ -1713,7 +1742,7 @@ def _record(t: _Turn) -> None:
     t.result.newest = max((s for s in stamps if sync.valid_stamp(s)), default="")
     log.info(
         "linear teams turn %s/%s: written=%d withheld=%d removed=%d private_teams=%d "
-        "unread_acl=%d reconciled=%d",
+        "unread_acl=%d reconciled=%d events=%d events_folded=%d",
         t.src.namespace,
         t.src.name,
         t.written,
@@ -1722,6 +1751,8 @@ def _record(t: _Turn) -> None:
         sum(bool(t.teams[i]["private"]) for i in t.reading),
         sum(members is None for members in t.members.values()),
         t.reconciled,
+        t.events,
+        t.events_folded,
     )
 
 

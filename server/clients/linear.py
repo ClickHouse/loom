@@ -62,6 +62,9 @@ pause = asyncio.sleep  # the pause between pages; a test replaces it here alone
 ID_PAGE_SIZE = 250  # not a setting: the API's page-size ceiling
 # Comments of one issue read at most: past them the issue is not written, never in part.
 MAX_ISSUE_COMMENTS = 2000  # not a setting: far above any issue's discussion
+# The history nodes of one issue read from its newest: twice the ceiling of the events an
+# issue's document keeps, 40 pages. Past it the oldest page is read instead of the rest.
+HISTORY_NODES_MAX = 10_000  # not a setting: as above
 # A bound on one listing page's answer (50 nodes of ids, titles, stamps and links).
 _PAGE_MAX_BYTES = 4 * 1024 * 1024  # not a setting: far above any real page
 # The tracker's ids are UUIDs.
@@ -238,6 +241,44 @@ query IssueComments($id: String!, $first: Int!, $after: String) {
   }
 }
 """
+
+# What a history node changed: each pair is null on both sides for a field it left as is.
+_HISTORY_NODES = """
+      nodes {
+        id createdAt actor { id displayName app } botActor { name }
+        fromState { name } toState { name } fromAssignee { displayName } toAssignee { displayName }
+        fromPriority toPriority fromTitle toTitle fromProject { name } toProject { name }
+        fromCycle { number name } toCycle { number name }
+        addedLabels { name } removedLabels { name }
+      }
+      pageInfo { hasNextPage endCursor }
+"""
+
+# An issue's history, newest first, as the tracker lists every connection.
+_ISSUE_HISTORY = (
+    """
+query IssueHistory($id: String!, $first: Int!, $after: String) {
+  issue(id: $id) {
+    history(first: $first, after: $after, orderBy: createdAt) {"""
+    + _HISTORY_NODES
+    + """    }
+  }
+}
+"""
+)
+
+# The oldest page of an issue's history: its last nodes, newest first.
+_ISSUE_HISTORY_OLDEST = (
+    """
+query IssueHistoryOldest($id: String!, $last: Int!) {
+  issue(id: $id) {
+    history(last: $last, orderBy: createdAt) {"""
+    + _HISTORY_NODES
+    + """    }
+  }
+}
+"""
+)
 
 _ISSUE_IDS = """
 query IssueIds($team: ID!, $first: Int!, $after: String) {
@@ -996,6 +1037,46 @@ async def issue_comments(
     return await _every_page(read, what, limit=limit)
 
 
+async def issue_history(
+    api_key: Credential, issue_id: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """An issue's history nodes from its newest, ID_PAGE_SIZE a page, the pages
+    `PAGE_PACE_S` apart, up to HISTORY_NODES_MAX; and, when more are left past that, its
+    oldest page, so the first change is read without the pages between; [] otherwise.
+    NotFound when the key cannot see the issue."""
+    what = f"issue {issue_id} history"
+
+    async def read(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        data = await graphql(
+            api_key, query, {"id": _checked(issue_id), **variables}, what, max_bytes=_PAGE_MAX_BYTES
+        )
+        issue = data.get("issue")
+        if not isinstance(issue, dict):
+            raise LinearError(what, "no_issue")
+        return issue
+
+    newest: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    cursor = ""
+    while True:
+        issue = await read(_ISSUE_HISTORY, {"first": ID_PAGE_SIZE, "after": cursor or None})
+        nodes, cursor = _connection(issue, "history", what, cursor)
+        newest.extend(nodes)
+        if not cursor:
+            return newest, []
+        if len(newest) >= HISTORY_NODES_MAX:
+            break
+        if cursor in seen:
+            raise LinearError(what, "repeated_cursor")
+        seen.add(cursor)
+        await pause(PAGE_PACE_S)
+    await pause(PAGE_PACE_S)
+    oldest, _ = _connection(
+        await read(_ISSUE_HISTORY_OLDEST, {"last": ID_PAGE_SIZE}), "history", what, ""
+    )
+    return newest, oldest
+
+
 async def issue_lookup(api_key: Credential, filter: dict[str, Any]) -> list[dict[str, Any]]:
     """Every issue `filter` names, read to its last page: a lookup by id, whose answer is
     whole or raises."""
@@ -1112,6 +1193,7 @@ async def search_documents(
 
 
 __all__ = [
+    "HISTORY_NODES_MAX",
     "ID_PAGE_SIZE",
     "MAX_ISSUE_COMMENTS",
     "ORIGIN",
@@ -1136,6 +1218,7 @@ __all__ = [
     "graphql",
     "graphql_undrawn",
     "issue_comments",
+    "issue_history",
     "issue_id_page",
     "issue_lookup",
     "issue_page",

@@ -39,7 +39,7 @@ def _settings_person_fields(input: CollectionSettingsSetInput) -> tuple[str, ...
     """The fields of a settings change only a person sends, which MCP refuses: the
     attribution opt-out lists and the label fields (`label_settings.person_fields`), and
     the per-item limits, which bind agents."""
-    limits = tuple(name for name in LIMIT_NAMES if getattr(input, name) is not None)
+    limits = tuple(name for name in LIMIT_NAMES if getattr(input, name, None) is not None)
     return settings_person_fields(input) + limits
 
 

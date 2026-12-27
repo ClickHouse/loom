@@ -21,7 +21,7 @@ import pytest
 from server.auth.directory import ClassificationUnavailable
 from server.clients import linear
 from server.code.app.index.pass_budget import PassBudget
-from server.core import background
+from server.core import background, instances
 from server.core.errors import ChecksRequiredError, LegalHoldError, ValidationError
 from server.core.fresh import Fresh, FreshUnavailable
 from server.core.hashing import sha256_text
@@ -44,7 +44,12 @@ from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
+from server.knowledge.domain.sources import (
+    ISSUE_EVENTS_MIGRATION,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    mirror_uri,
+)
 from server.knowledge.store import source_rules as rules_store
 from server.live.app import broker, fresh
 from server.memory.domain.provenance import pipeline_actor
@@ -205,6 +210,112 @@ def test_a_comment_that_leaves_its_issue_s_time_writes_the_issue_again(
     tracker.requests.clear()
     assert _sync().changed == 0
     assert tracker.ops("IssueComments") == []
+
+
+def test_a_changed_issue_s_history_is_read_once_and_written_after_its_comments(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    tracker.comment(1, 1, updated=11, body="Seen on the main branch too.")
+    tracker.change(1, minute=12, fromState={"name": "Todo"}, toState={"name": "In Progress"})
+    tracker.change(1, minute=13, by=2, toAssignee={"displayName": "Bo"}, toTitle="Renamed")
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    assert sorted(v["id"] for v in tracker.ops("IssueHistory")) == [uid(1), uid(2)]
+    content = world.docs[_uri(1)]["content"]
+    # The default fields: the title change is not shown.
+    assert content.endswith(
+        "History\n\n"
+        "Person 1 changed status at 2026-01-01T00:12:00Z: Todo → In Progress\n\n"
+        "Person 2 changed assignee at 2026-01-01T00:13:00Z: (none) → Bo"
+    )
+    turns = world.turn_maps[_uri(1)].turns
+    assert [t.turn_kind for t in turns] == ["", "", "event", "event"]
+    assert f"uid:linear:{uid(502)}" in world.turn_maps[_uri(1)].speaker_keys()
+    # Only a changed issue's history is read again.
+    tracker.requests.clear()
+    tracker.issues[uid(2)]["updatedAt"] = at(30)
+    _sync()
+    assert [v["id"] for v in tracker.ops("IssueHistory")] == [uid(2)]
+
+
+def test_a_long_history_is_read_a_page_of_ids_at_a_time(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(600):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    assert [v["after"] for v in tracker.ops("IssueHistory")] == [None, "250", "500"]
+    assert tracker.ops("IssueHistoryOldest") == []
+    content = world.docs[_uri(1)]["content"]
+    assert "→ S0\n\n100 changes between 2026-01-01 and 2026-01-01 are not included." in content
+    assert content.count(" changed status at ") == 500
+
+
+def test_a_history_past_its_read_bound_reads_its_oldest_page_once_and_says_more_than(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(linear, "HISTORY_NODES_MAX", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(800):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    assert len(tracker.ops("IssueHistory")) == 2
+    assert [v["last"] for v in tracker.ops("IssueHistoryOldest")] == [linear.ID_PAGE_SIZE]
+    content = world.docs[_uri(1)]["content"]
+    # The first change leads, then the latest 499: of the 750 read, 250 are left out, and
+    # the 50 between the pages were never read.
+    assert content.split("History\n\n", 1)[1].startswith(
+        "Person 1 changed status at 2026-01-01T00:20:00Z: (none) → S0\n\n"
+        "More than 250 changes between 2026-01-01 and 2026-01-01 are not included."
+    )
+
+
+@pytest.mark.parametrize("off", ["gate", "no_fields"])
+def test_no_history_is_read_before_the_gate_or_for_no_fields(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, off: str
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.change(1, minute=12, toState={"name": "Done"})
+    source = _teams_source(_team(eng))
+    if off == "gate":
+        fleet_at = instances.fleet_at_cached
+
+        async def below(migration: int) -> bool:
+            return migration != ISSUE_EVENTS_MIGRATION and await fleet_at(migration)
+
+        monkeypatch.setattr(instances, "fleet_at_cached", below)
+    else:
+        source = dataclasses.replace(source, kind_options={"issue_event_fields": []})
+    world.sources = [source]
+    _sync()
+    assert tracker.ops("IssueHistory") == []
+    assert "History" not in world.docs[_uri(1)]["content"]
+
+
+def test_a_rate_limited_history_writes_nothing_of_the_issue_and_retires_nothing(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.change(1, minute=12, toState={"name": "Done"})
+    world.sources = [_teams_source(_team(eng))]
+    _once(tracker, "IssueHistory", lambda v: True, _limited())
+    result = _sync()
+    assert result.changed == 0 and _detail(world)["status"] == "rate_limited"
+    assert world.docs == {}
+    tracker.answers.clear()
+    assert _sync().changed == 1
+    assert "→ Done" in world.docs[_uri(1)]["content"]
 
 
 def test_a_team_turned_private_has_its_copies_removed_for_privacy(

@@ -1,6 +1,6 @@
 """The `linear` kind's documents (server/knowledge/domain/kinds/linear.py): an issue as one
-discussion document with its comments as turns and its people keyed by the tracker's user
-id, the other data sets' plain documents, the addresses each lives at, a team's privacy
+discussion document with its comments and its field changes as turns and its people keyed
+by the tracker's user id, the other data sets' plain documents, the addresses each lives at, a team's privacy
 and the filters a turn reads by. Every node is made up here."""
 
 from __future__ import annotations
@@ -79,6 +79,107 @@ def test_an_issue_is_one_document_whose_turns_are_its_body_and_comments() -> Non
         "label:planner",
         "priority:High",
     )
+
+
+def _change(n: int, **kw: Any) -> dict[str, Any]:
+    return {
+        "id": f"h-{n:05d}",
+        "createdAt": f"2026-01-0{1 + n // 1440}T{n // 60 % 24:02d}:{n % 60:02d}:00.000Z",
+        "actor": {"id": "u-7", "displayName": "Cy", "app": False},
+        "botActor": None,
+        **kw,
+    }
+
+
+def test_one_history_node_is_one_change_for_each_field_it_set() -> None:
+    node = _change(
+        1,
+        fromState={"name": "Todo"},
+        toState={"name": "In Progress"},
+        fromAssignee=None,
+        toAssignee={"displayName": "Bo"},
+        fromPriority=3,
+        toPriority=1,
+        addedLabels=[{"name": "bug"}, {"name": "planner"}],
+        removedLabels=[{"name": "triage"}],
+        fromCycle={"number": 4, "name": None},
+        toCycle={"number": 5, "name": "Sprint 5"},
+        fromTitle="Old",
+        toTitle="New",
+        toProject={"name": "Query engine"},
+    )
+    url = _issue()["url"]
+    events = kind.field_changes([node], kind.EVENT_FIELDS["linear"], issue_url=url)
+    assert [(e.field, e.from_value, e.to_value) for e in events] == [
+        ("status", "Todo", "In Progress"),
+        ("assignee", "", "Bo"),
+        ("priority", "Medium", "Urgent"),
+        ("project", "", "Query engine"),
+        ("cycle", "Cycle 4", "Sprint 5"),
+        ("title", "Old", "New"),
+        ("labels", "triage", "bug, planner"),
+    ]
+    assert {(e.actor, e.actor_id, e.actor_non_human, e.url) for e in events} == {
+        ("Cy", "u-7", False, url)
+    }
+    # The fields chosen alone, and a node that changed none of them gives nothing.
+    two = kind.field_changes([node], ("status", "assignee"), issue_url=url)
+    assert [e.field for e in two] == ["status", "assignee"]
+    assert (
+        kind.field_changes([_change(2, fromTitle="A", toTitle="B")], ("status",), issue_url=url)
+        == ()
+    )
+    # A change by an integration is a bot's.
+    (by_bot,) = kind.field_changes(
+        [_change(3, actor=None, botActor={"name": "Importer"}, toState={"name": "Done"})],
+        ("status",),
+        issue_url=url,
+    )
+    assert (by_bot.actor, by_bot.actor_id, by_bot.actor_non_human) == ("Importer", "", True)
+
+
+def test_an_issue_s_changes_follow_its_comments_as_history_turns() -> None:
+    nodes = [_change(n, fromState={"name": "Todo"}, toState={"name": "Done"}) for n in (600, 601)]
+    history = kind.history_of(nodes, [], ("status",), issue_url=_issue()["url"])
+    doc = kind.issue_document(
+        ORG,
+        _issue(),
+        [_comment(1)],
+        revision="r",
+        max_bytes=DOCUMENT_MAX_BYTES,
+        history=history,
+    )
+    assert doc is not None and doc.turn_map is not None
+    assert doc.text.endswith(
+        "History\n\nCy changed status at 2026-01-01T10:00:00Z: Todo → Done\n\n"
+        "Cy changed status at 2026-01-01T10:01:00Z: Todo → Done"
+    )
+    assert [t.turn_kind for t in doc.turn_map.turns] == ["", "", "event", "event"]
+    assert "uid:linear:u-7" in doc.turn_map.speaker_keys()
+    assert doc.counts["events_folded"] == 0
+
+
+def test_a_history_past_its_read_bound_leads_with_its_oldest_change_and_says_more_than() -> None:
+    url = _issue()["url"]
+    newest = [_change(n, toState={"name": f"S{n}"}) for n in range(100, 104)]
+    oldest = [_change(n, toState={"name": f"S{n}"}) for n in (1, 2, 100)]
+    history = kind.history_of(newest, oldest, ("status",), issue_url=url)
+    assert history.more and history.total == 6
+    assert [e.to_value for e in history.events] == ["S1", "S100", "S101", "S102", "S103"]
+    doc = kind.issue_document(
+        ORG,
+        _issue(),
+        [],
+        revision="r",
+        max_bytes=DOCUMENT_MAX_BYTES,
+        history=history,
+        events_max=3,
+    )
+    assert doc is not None
+    assert "→ S1\n\nMore than 3 changes between 2026-01-01 and 2026-01-01 are not included." in (
+        doc.text
+    )
+    assert doc.counts["events_folded"] == 3
 
 
 def test_an_integration_s_issue_is_written_as_a_bot_s() -> None:

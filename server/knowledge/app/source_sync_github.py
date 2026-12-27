@@ -13,27 +13,30 @@ from the change time the page before reached, so an issue changed between two re
 which moves to the end of the order, shifts no other past the listing; the turn's
 document bound and the pass's time bound are checked before each page. An issue whose
 stored copy has the listed revision is skipped without a fetch; a changed one has its
-comments read (only when it has any), is composed with them as its turns and written
-through `native_write`, so the namespace's speaker suppression and keep-out apply to
-every write. The stamp moves after each page whose issues were all handled, to the
-page's latest change less a margin and never past the listing's start less the same
-margin, so a turn that stops resumes from the last whole page; once an issue of the
-listing waits, the stamp stays below that issue's change, so the next listing names it
+comments read (only when it has any) and, once every live process writes event turns, the
+first and the latest field changes of its timeline in the source's `issue_event_fields`
+with their count, the first page of them in its comment query, is composed with them as
+its turns and written through `native_write`, so the namespace's speaker suppression and
+keep-out apply to every write. The stamp moves after each page whose issues were all
+handled, to the page's latest change less a margin and never past the listing's start less
+the same margin, so a turn that stops resumes from the last whole page; once an issue of
+the listing waits, the stamp stays below that issue's change, so the next listing names it
 again. A wait or a held write recorded at a change the listing passed without naming its
 issue is dropped: the issue is gone, or listed again at its new change. The repositories
-are read in turn order, the next turn starting after the last one this turn began; after
-a turn that read every one, it starts after the first one a page stuck in, so a page that
+are read in turn order, the next turn starting after the last one this turn began; after a
+turn that read every one, it starts after the first one a page stuck in, so a page that
 stays stuck is asked after the others' and leaves them their step-down.
 
 A repository whose last full listing is older than the full interval, whose ignore lists
-changed, or that a full sync request or a released held issue names, is then listed
-whole, from its own cursor (`full_since`), so an issue that did not change is named too.
-A full listing stays due until it reaches its end, so one the turn's listing of changes or
-the pass cut short runs at a later turn, from that cursor, and counts from its own start
-(`full_started_at`); a full sync asked for after that start lists the repository again
-from its first issue. Each full listing that starts after another completed gives the
-repository's given-up issues one more try. A listing from no stamp, which may take several
-turns, counts as a full one once it ends, unless a full sync was asked for after it began.
+or whose source's history fields changed, or that a full sync request or a released held
+issue names, is then listed whole, from its own cursor (`full_since`), so an issue that
+did not change is named too. A full listing stays due until it reaches its end, so one the
+turn's listing of changes or the pass cut short runs at a later turn, from that cursor,
+and counts from its own start (`full_started_at`); a full sync asked for after that start
+lists the repository again from its first issue. Each full listing that starts after
+another completed gives the repository's given-up issues one more try. A listing from no
+stamp, which may take several turns, counts as a full one once it ends, unless a full sync
+was asked for after it began.
 
 A repository the installation lists, or one GitHub answers the token for (a list that
 stopped early can miss one), is read, unless it is private and no person attested that
@@ -127,7 +130,13 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import github, github_pulls
 from server.knowledge.domain.kinds.base import NativeDocument
-from server.knowledge.domain.kinds.issues import ComposedIssue, compose_issue
+from server.knowledge.domain.kinds.issues import (
+    NO_HISTORY,
+    ComposedIssue,
+    IssueHistory,
+    chosen_event_fields,
+    compose_issue,
+)
 from server.knowledge.domain.removals import Mechanism
 from server.knowledge.domain.sources import (
     BACKFILL_STATUSES,
@@ -135,7 +144,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     json_object,
 )
-from server.observability.metrics import record_change_request_written
+from server.observability.metrics import record_change_request_written, record_issue_events_folded
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -192,6 +201,8 @@ class _Repository:
     item: Mapping[str, Any]
     state: dict[str, Any]
     digest: str = ""
+    # The fields of each written issue's history the turn reads; () reads none.
+    history: tuple[str, ...] = ()
     # Each issue the turn's listings handled, by file id, at the revision listed: a full
     # listing passes over those the listing of changes handled.
     handled: dict[str, str] = field(default_factory=dict)
@@ -273,6 +284,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     released = {_repository_of(k) for k in result.checks_released}
     named = set(keys)
     _forget_unnamed(result, kept, named, by_repo)
+    history = await sync.issue_history_fields(src)
     start = keys.index(detail[NEXT]) if detail.get(NEXT) in keys else 0
     ended = False  # a repository's full listing ended on this turn
     go_on = True
@@ -280,9 +292,13 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     stuck_after = 0  # repositories read by the time a page first stuck; 0 while none has
     for key in keys[start:] + keys[:start]:
         repo = _Repository(
-            key, items[key], dict(kept.get(key) or {}), github.ignore_digest(items[key])
+            key,
+            items[key],
+            dict(kept.get(key) or {}),
+            github.revision_digest(items[key], chosen_event_fields("github", src.kind_options)),
+            history,
+            copies=by_repo.get(key, {}),
         )
-        repo.copies = by_repo.get(key, {})
         kept[key] = repo.state
         if bound := run.cut_by():
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
@@ -1252,8 +1268,10 @@ async def _write(
     # Its duplicate marks count only while its state reason is `duplicate`, and the pull
     # requests that close it are asked only of a repository whose pull requests are read.
     duplicates = entry.get("state_reason") == "duplicate"
+    # Its field changes come with its first comment page.
+    types = github.timeline_types(repo.history)
     # An issue with no comment and no fact to ask costs no comment query.
-    if type(listed) is not int or listed > 0 or duplicates or repo.pulls:
+    if type(listed) is not int or listed > 0 or duplicates or repo.pulls or types:
         try:
             nodes, total, node = await github_issues.issue_thread(
                 inst,
@@ -1263,16 +1281,30 @@ async def _write(
                 policy=_step_policy(run, result),
                 duplicates=duplicates,
                 pulls=repo.pulls,
+                events=types,
             )
         except (page_step.PageStuck, github_issues.VendorError) as e:
             return _unread(e, repo, f, result, "comments_unread")
-    record = github.record_of(entry, nodes, repo.key)
-    composed = compose_issue(record, github.ignore_lists(record, repo.item), store_kind="github")
+    events_max = settings.knowledge_issue_events_max
+    history = NO_HISTORY
+    if types:
+        try:
+            history = await _history(inst, repo, entry, node, events_max)
+        except github_issues.VendorError as e:
+            return _unread(e, repo, f, result, "events_unread")
+    record = github.record_of(entry, nodes, repo.key, history)
+    composed = compose_issue(
+        record,
+        github.ignore_lists(record, repo.item),
+        store_kind="github",
+        events_max=events_max,
+    )
     if composed is None:
         # Only an ignored author or label drops an issue, and `_entry` passed those over.
         return sync.counted(result, False)
     unread = max(0, total - len(nodes))
     _count_dropped(repo.counts, composed)
+    _count_events(repo.counts, len(record.events), composed.events_folded)
     if composed.cut_comments or unread:
         result.comments_cut += 1
     doc = github.document(
@@ -1289,6 +1321,38 @@ async def _write(
     except Exception as e:  # noqa: BLE001 — one issue's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+
+
+async def _history(
+    inst: Installation,
+    repo: _Repository,
+    entry: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    events_max: int,
+) -> IssueHistory:
+    """The issue's field changes of the repository's history fields: its first timeline
+    item and its latest `events_max - 1`, with the count of every one, read on from what
+    its first comment page answered (`facts`)."""
+    nodes, total = await github_issues.issue_events(
+        inst,
+        repo.key,
+        int(entry["number"]),
+        facts,
+        types=github.timeline_types(repo.history),
+        keep=events_max - 1,
+    )
+    url = str(entry.get("html_url") or "")
+    return github.history_of(nodes, total, repo.history, issue_url=url)
+
+
+def _count_events(counts: Counter[str], events: int, folded: int) -> None:
+    """An issue's field changes read and those its document leaves out, into its
+    repository's counts and the folded ones into their metric."""
+    if events:
+        counts["events"] += events
+    if folded:
+        counts["events_folded"] += folded
+        record_issue_events_folded(folded)
 
 
 def _unread(

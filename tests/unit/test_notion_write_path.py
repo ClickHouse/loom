@@ -162,6 +162,7 @@ def test_the_turn_map_is_stored_at_the_document_s_key_and_reads_back(
         "turn_permalink": ["", ""],
         "turn_confidence": row["turn_confidence"],  # NaN, which equals nothing
         "turn_author_kind": ["person", "bot"],
+        "turn_kind": [],
         "low_confidence": [],
         "version": 7,
     }

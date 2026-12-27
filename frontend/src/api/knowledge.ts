@@ -1183,6 +1183,10 @@ export interface DiscussionTurn {
   /** Who wrote the turn: "bot" for an integration or app account; "" when the store does not
    *  say (absent from an older server). */
   author_kind?: "" | "person" | "bot" | "agent";
+  /** "event" for a change of an issue's field (its text "<actor> changed <field> at <time>:
+   *  <from> → <to>"), which an issue thread lists after its comments; "message" otherwise
+   *  (absent from an older server). */
+  turn_kind?: "message" | "event";
   /** From the start of the turn's own recording file; null for chat and section precision. */
   offset_start_ms: number | null;
   offset_end_ms: number | null;

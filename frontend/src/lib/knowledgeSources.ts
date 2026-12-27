@@ -1070,6 +1070,11 @@ export interface KnowledgeSourceKindOptions {
   /** github: title patterns whose open boards of the repositories' owners are proposed for
    *  approval, at most BOARD_RULES_MAX; absent from an older server. */
   board_rules?: string[] | null;
+  /** github, and linear team or workspace items: the fields of each issue's history shown as
+   *  History turns after its comments (`EVENT_FIELDS` of the kind); an entry answers the list
+   *  in effect, the kind's default when none is stored, and an older server none. [] reads no
+   *  history. */
+  issue_event_fields?: string[] | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -3884,6 +3889,9 @@ export interface SourceForm {
   privateTeamsAttested: boolean;
   /** linear, teams or workspace: whether an archived issue is kept or retired. */
   archived: ArchivedChoice;
+  /** github and linear, teams or workspace: the history fields ticked; null keeps the kind's
+   *  default, which the add then leaves out. */
+  historyFields: string[] | null;
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -4107,6 +4115,7 @@ export function emptySourceForm(): SourceForm {
     privateTeams: "",
     privateTeamsAttested: false,
     archived: "keep",
+    historyFields: null,
     pages: "",
     databases: "",
     notionWorkspace: false,
@@ -5222,6 +5231,56 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
+/** The fields of each tracker kind's issue history a source can show as History turns, in the
+ *  server's order, and those it shows when the source names none (tests/fixtures/event_fields.json
+ *  holds the server's copy). */
+export const EVENT_FIELDS = {
+  github: ["status", "resolution", "assignee", "labels", "title", "milestone"],
+  linear: ["status", "assignee", "priority", "project", "cycle", "title", "labels"],
+} as const satisfies Record<string, readonly string[]>;
+export const DEFAULT_EVENT_FIELDS = {
+  github: ["status", "resolution", "assignee"],
+  linear: ["status", "assignee"],
+} as const satisfies Record<keyof typeof EVENT_FIELDS, readonly string[]>;
+export type EventKind = keyof typeof EVENT_FIELDS;
+
+/** The tracker kind whose issue history a shared add's source reads: a github source, or a
+ *  linear one of teams or the workspace; null for any other. */
+export function historyKind(f: SourceForm): EventKind | null {
+  if (f.credentialMode !== "shared") return null;
+  return f.kind === "github" ? "github" : linearTeams(f) ? "linear" : null;
+}
+
+/** `fields` in the kind's order, each once. */
+export function orderedFields(kind: EventKind, fields: readonly string[]): string[] {
+  return EVENT_FIELDS[kind].filter((f) => fields.includes(f));
+}
+
+/** Whether two lists of history fields name the same fields. */
+export function sameFields(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((f) => b.includes(f));
+}
+
+/** `issue_event_fields` as an add sends it: only when the ticked fields differ from the
+ *  kind's default, so an add that keeps it waits for no rolling upgrade. */
+export function historyFieldsBody(
+  kind: EventKind | null,
+  fields: readonly string[] | null,
+): { issue_event_fields?: string[] } {
+  if (kind === null || fields === null || sameFields(fields, DEFAULT_EVENT_FIELDS[kind])) return {};
+  return { issue_event_fields: orderedFields(kind, fields) };
+}
+
+/** A stored source's history fields as its entry answers them, and its kind; null for a
+ *  source that reads no issue history, or from a server that does not answer them. */
+export function storedHistoryFields(
+  s: Pick<KnowledgeSource, "kind" | "kind_options">,
+): { kind: EventKind; fields: string[] } | null {
+  const fields = s.kind_options?.issue_event_fields;
+  if (!Array.isArray(fields) || (s.kind !== "github" && s.kind !== "linear")) return null;
+  return { kind: s.kind, fields: orderedFields(s.kind, fields) };
+}
+
 /** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked, on
  *  github the private repositories' statement, and on a tracker source of teams the
  *  archived issues retired and who reads the private teams, with the attestation for
@@ -5233,6 +5292,7 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
     ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
     ...(f.kind === "github" && f.privateAttested ? { private_repositories_attested: true } : {}),
     ...(teams && f.archived === "retire" ? { archived: "retire" as const } : {}),
+    ...historyFieldsBody(historyKind(f), f.historyFields),
     ...(teams && f.privateTeams ? { private_teams: { access: f.privateTeams } } : {}),
     ...(teams && f.privateTeams === "namespace" && f.privateTeamsAttested ? { private_teams_attested: true } : {}),
   };
