@@ -42,13 +42,14 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core import label_scope, pg
-from server.core.ch import get_client
+from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
 from server.core.naming import is_anonymous_user, is_shadow
 from server.core.per_item_scope import Rows
 from server.core.vectors.index import methods
 from server.core.vectors.index.classes import Method
+from server.embedding import get_embedder
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -56,6 +57,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_and,
 )
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
@@ -101,6 +103,9 @@ log = logging.getLogger(__name__)
 
 
 DEFAULT_CONFLICT_POLICY = "auto_reinforce"
+# The step a write's peer read names its statements by in the query log (`query_step_tag`),
+# so the conflict read of one write is told from the rest of its request.
+PEER_STEP = "conflict_peers"
 
 # The key the running `memory.move` renames, while it writes its destination.
 _renamed_key: ContextVar[str] = ContextVar("conflict_renamed_key", default="")
@@ -349,7 +354,9 @@ async def nearest_peer_rows(
     serving method (`peer_candidates`), in the shape the `Quantized` codec answers
     codes-first (a bare distance ORDER BY + LIMIT and `vector_search_settings()`),
     guarded on `embedding.size0` — `length(embedding)` decodes the full-precision
-    column and turns codes-first off. Stage B reads the candidates inside `max_dist` by
+    column and turns codes-first off. On a scope whose graph or clusters serve the read
+    (`_indexed_keys`), one read of the index first proposes that many keys, and stage A
+    ranks their live heads alone, exactly. Stage B reads the candidates inside `max_dist` by
     sort key under `FINAL` and applies the row-side filters (type, status, tombstone, end),
     which is where the two tables can disagree (vectors of non-live rows, live rows
     whose vector says otherwise). When every candidate is dead, of another type or of
@@ -362,29 +369,57 @@ async def nearest_peer_rows(
     Both stages stay inside `scope` and the label scope of the rows the write is judged
     beside (`_peer_label`, of its label set `label_set_id`), so other users' rows, rows the
     request may not read and rows whose readers differ from the write's never take the
-    places, and stage B keeps the write's scope key before it counts them."""
+    places, and stage B keeps the write's scope key before it counts them. Every
+    statement that reads rows is named `PEER_STEP` in the query log."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
     method = await _serving_method(params["org"], params["ns"])
     label = await _peer_label(params, label_set_id)
     k = settings.memory_conflict_candidates_max
-    cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method)
-    if (near := _nearest.get()) is not None:
-        near[:] = [(_ident(c), 1.0 - float(c["dist"])) for c in cand]
-    inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
-    rows: list[dict[str, Any]] = []
-    if inside and from_heads:
-        rows = await _peer_heads(params, inside, label)
-    elif inside:
-        sql = label_scope.fill(_PEER_ROWS_SQL + written_before(params), label, params)
-        rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
-    live = {_ident(r): r for r in rows}
-    out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
-    out = fact_scope.peers_for(out, write_scope)
-    if pinned and len(out) < limit and len(inside) == k:
-        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
+    with query_step_tag(PEER_STEP):
+        keys = await _indexed_keys(params, method, scope, label, k)
+        cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method, keys=keys)
+        if (near := _nearest.get()) is not None:
+            near[:] = [(_ident(c), 1.0 - float(c["dist"])) for c in cand]
+        inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
+        rows: list[dict[str, Any]] = []
+        if inside and from_heads:
+            rows = await _peer_heads(params, inside, label)
+        elif inside:
+            sql = label_scope.fill(_PEER_ROWS_SQL + written_before(params), label, params)
+            rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
+        live = {_ident(r): r for r in rows}
+        out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
+        out = fact_scope.peers_for(out, write_scope)
+        if pinned and len(out) < limit and len(inside) == k:
+            out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
+
+
+async def _indexed_keys(
+    params: Mapping[str, Any],
+    method: Method,
+    scope: ReadFilters,
+    label: label_scope.LabelScope,
+    k: int,
+) -> tuple[memory_vector_leg.FactKey, ...] | None:
+    """The keys the scope's graph or clusters propose for a peer read of `k` candidates
+    (`memory_vector_leg.peer_keys`), or None, its scan. The index holds the namespace's
+    own rows of every user, and no label column, so a read narrowed to the writer's user
+    or session, one under label removals the request does not hold and one beside a
+    readable shadow are scanned: identity leads the sort key of
+    `loom.memory_embeddings`, so a narrowed scan reads the writer's own rows."""
+    if scope.narrowed or label.narrows or label_scope.read_names(label) != [params["ns"]]:
+        return None
+    return await memory_vector_leg.peer_keys(
+        params["org"],
+        params["ns"],
+        method,
+        model=get_embedder().model_name,
+        vector=params["emb"],
+        limit=k,
+    )
 
 
 # A peer row's identity, its namespace first: the label condition can admit a readable

@@ -194,8 +194,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` (50) of the namespace's nearest private vectors
     inside the writer's scope (a promoted copy's vector has no memory row), from the
     namespace's serving vector method (codes first where the codes apply, full precision
-    on `exact`), then those candidates' memory rows by key under `FINAL`, which decide
-    type, status, scope key and whether the row is past its `valid_to` or `expires_at`
+    on `exact`; on a scope whose graph or clusters serve, the live heads of the keys
+    they propose, after one read of the index:
+    [vector methods](#vector-methods-of-memory-scopes)), then those candidates' memory
+    rows by key under `FINAL`, which decide type, status, scope key and whether the row
+    is past its `valid_to` or `expires_at`
     (`CURRENT_ROWS`, the reads' own rule: no search serves such a row, so it is no peer, and
     a write past its own end reads none). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers: the read never widens and never scans
@@ -203,7 +206,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     and left places empty, a third statement reads the writer's scope's pinned rows of
     the write's type (`pinned_peers_sql`), so a close pinned row refuses the write however
     many nearer vectors are dead. A type identified by its key, which no pinned row
-    refuses, skips that statement. In order:
+    refuses, skips that statement. Each of these statements carries the step
+    `conflict_peers` after the request's tag in `system.query_log.log_comment`, so a
+    write's conflict read is told from the rest of the request. In order:
     - canonical-form match: `merge`, no insert (`_set_merge`);
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and
@@ -2067,6 +2072,27 @@ read that fails names the scan `failed` for 30 seconds, and while a process belo
 copies' migration is live the scan serves, named `unverified`. The chunk leg reads the
 namespace's chunk copy in `memory_chunk_ivf` the same way when its chunk build is
 `ready`.
+
+A write's conflict check takes its candidates from the same graph or copy
+(`memory_vector_leg.peer_keys`), over the namespace's own rows (scope `private`), when
+its scope's method is `hnsw` with a graph ready and vouched for, or `ivf` with its
+clusters serving. One read of the index asks for the candidates a search of
+`LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` rows asks for, folds them into one per memory key
+and keeps the nearest `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` keys. The check's first
+statement then ranks those keys' rows of `memory_embeddings` under `FINAL`, at full
+precision, so a key a dead version proposed is ranked by its live head or left out, and
+the keyed read of the memory rows receives at most as many ids. The index read takes the
+place of the scan, and the keyed rank reads about one granule of `memory_embeddings` for
+each key. The check scans the scope instead, as on a scan method: when it is narrowed to
+the writer's user or session, which the table's sort key narrows to the writer's own
+rows, since the index holds every user's rows; when the request holds label removals or
+reads a readable shadow, since the index holds no label column and only the namespace's
+own rows; when the graph or the copy would not serve a search for a reason that does not
+weigh a request's filters (not built, not vouched for, another model or width, past the
+rescoring bound, a process below the copies' migration live, more than half
+`vector_index_candidate_ceiling` asked for); and for 30 seconds after a read of the
+index failed, the skip a search of the scope takes too. The check reports nothing in
+coverage.
 
 ### Raw turns beside memories
 

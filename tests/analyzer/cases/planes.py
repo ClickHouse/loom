@@ -1919,6 +1919,11 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
         await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
+    # ... and keyed, over the keys a graph or the clusters proposed.
+    proposed = [(AGENT, "-", "-", "k2")]
+    await conflict_candidates.peer_candidates(
+        ch, _peer, "", 50, label=label, method="hnsw", keys=proposed
+    )
     peer_rows = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, label, _peer)
     await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.

@@ -79,6 +79,11 @@ last 30 s (`failed`), is noted in `degraded` as
 the fact leg's skips are. The chunk plan names no entry of `coverage.legs[].vector`:
 that list holds one entry for each namespace, which the fact leg's plan fills, and a
 second of the chunk leg's would need a field of the wire model to tell the two apart.
+
+A write's conflict read (`conflicts.nearest_peer_rows`) takes its candidates the same
+way (`peer_keys`): on a scope whose graph or clusters serve, the keys of the
+namespace's own rows they propose, which its first stage ranks by their live heads,
+under the refusals above that do not weigh a request's terms; it reports nothing.
 """
 
 from __future__ import annotations
@@ -165,6 +170,9 @@ _CountKey = tuple[str, str, str, str, str]
 CHUNK_SCOPE: Final = methods.MEMORY_CHUNK_SCOPE
 # What this process's caches name a scope's coded copy by, apart from its graph's.
 IVF_SCOPE: Final = "ivf:"
+# The memory scope a write's conflict read ranks (`peer_keys`): the namespace's own rows,
+# as its scan reads them.
+PEER_SCOPE: Final = "private"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -433,21 +441,19 @@ async def _narrowed_count(
 
 
 async def _probes(
-    spec: vi.IndexSpec, q: SearchQuery, scope: str
+    spec: vi.IndexSpec, org: str, namespace: str, scope: str, model: str, vector: Sequence[float]
 ) -> tuple[list[int] | None, int, tuple[int, int] | None]:
     """The clusters a clustered read of the scope reads, from its serving generation
     (`copy_routers.centroids`): the fresh tier, the emptied ids and the probes nearest
-    the query, clamped to the scan threshold (`ivf.probe_ids`); None, every cluster, for
-    a copy read as one cluster. With the codes multiplier the generation's check settled
-    on, and the probes routed and kept when the clamp cut them."""
-    cents = await copy_routers.centroids(
-        spec, q.org, q.namespace, "memory", scope, q.embedding_model
-    )
+    the query `vector`, clamped to the scan threshold (`ivf.probe_ids`); None, every
+    cluster, for a copy read as one cluster. With the codes multiplier the generation's
+    check settled on, and the probes routed and kept when the clamp cut them."""
+    cents = await copy_routers.centroids(spec, org, namespace, "memory", scope, model)
     if cents is None:
         return None, settings.vector_ivf_codes_multiplier, None
     probes = max(settings.vector_ivf_probes, cents.probes)
     cids, clamped = await asyncio.to_thread(
-        ivf.probe_ids, q.query_vec, cents, probes, thresholds.scan_rows("memory")
+        ivf.probe_ids, vector, cents, probes, thresholds.scan_rows("memory")
     )
     return cids, max(settings.vector_ivf_codes_multiplier, cents.codes_multiplier), clamped
 
@@ -477,7 +483,9 @@ async def _clustered(
         return _scanned(q, scan, narrowed)
     count, fallback = narrowed
     try:
-        cids, multiplier, clamped = await _probes(MEMORY_INDEX, q, q.scope)
+        cids, multiplier, clamped = await _probes(
+            MEMORY_INDEX, q.org, q.namespace, q.scope, q.embedding_model, q.query_vec
+        )
         rows = await _spanned(
             "ch.query.memory_ivf",
             copy_repo.candidates(
@@ -508,6 +516,101 @@ async def _clustered(
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "ivf", count=count, fallback=fallback)
     return MemoryLegPlan(leg, scan, keys, full, clamped)
+
+
+async def peer_keys(
+    org: str,
+    namespace: str,
+    method: Method,
+    *,
+    model: str,
+    vector: Sequence[float],
+    limit: int,
+) -> tuple[FactKey, ...] | None:
+    """The keys of the namespace's own memories (scope `private`) nearest to a write's
+    `vector` that the scope's graph or clusters propose for its conflict read of `limit`
+    candidates, at most `limit`, nearest first. None when the read ranks the scope by
+    its scan instead: the serving `method` is neither `hnsw` nor `ivf`, the indexes are
+    switched off, `limit` passes half `vector_index_candidate_ceiling`, the graph is not
+    built, vouched for or of the write's model and width, or its rows to rescore pass
+    the bound, a process below the copies' migration is live, or this process saw a read
+    of the graph or of the copy fail in the last `INDEX_SKIP_SECONDS`. A read that fails
+    is skipped for that long, as a search's is.
+
+    The read asks for the candidates a search of `limit` rows asks for, so the graph
+    rescores as many rows, and keeps the first `limit` keys: the keyed rank of their
+    live heads reads a granule of `loom.memory_embeddings` for each key it names."""
+    count = _candidate_count(limit)
+    if method not in ("hnsw", "ivf") or count is None or budget.switched_off():
+        return None
+    clustered = method == "ivf"
+    skip_key = (org, namespace, f"{IVF_SCOPE}{PEER_SCOPE}" if clustered else PEER_SCOPE)
+    if clustered:
+        serves = await instances.fleet_at_cached(MEMORY_COPY_MIGRATION)
+    else:
+        serves = await _graph_serves(org, namespace, model, len(vector), count)
+    if not serves or skip_key in _skips:
+        return None
+    try:
+        if clustered:
+            cids, multiplier, _clamped = await _probes(
+                MEMORY_INDEX, org, namespace, PEER_SCOPE, model, vector
+            )
+            rows = await _spanned(
+                "ch.query.memory_ivf",
+                copy_repo.candidates(
+                    copy_repo.FACTS,
+                    org,
+                    namespace,
+                    model=model,
+                    vector=vector,
+                    cids=cids,
+                    count=count,
+                    multiplier=multiplier,
+                    seconds=vi.SEARCH_READ_SECONDS,
+                    scope=PEER_SCOPE,
+                ),
+            )
+        else:
+            rows = await _spanned(
+                "ch.query.memory_vectors",
+                repo.candidates(
+                    org,
+                    namespace,
+                    model=model,
+                    scope=PEER_SCOPE,
+                    vector=vector,
+                    count=count,
+                    candidate_list=max(settings.vector_hnsw_ef_search, count),
+                    seconds=vi.SEARCH_READ_SECONDS,
+                ),
+            )
+    except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
+        log.warning(
+            "memory conflict read of the %s index failed for org %s; its scope is scanned: %s",
+            method,
+            log_value(org),
+            error_summary(e),
+        )
+        _skips.put(skip_key, True)
+        return None
+    return tuple(
+        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+        for r in rows[:limit]
+    )
+
+
+async def _graph_serves(org: str, namespace: str, model: str, width: int, count: int) -> bool:
+    """Whether the namespace's graph may serve a read of `count` candidates of `model` at
+    `width`: built and vouched for, of that model and width, its rows to rescore within
+    the bound."""
+    verified = await index_state.verified_states(MEMORY_INDEX, org)
+    if verified is None or namespace not in verified.states:
+        return False
+    if verified.refusal(namespace, model=model, width=width):
+        return False
+    rescored = verified.states[namespace].rescored_rows()
+    return vi.rescored_by(rescored, count) < vi.RESCORING_BOUND_ROWS
 
 
 def _bound(terms: Sequence[str], params: Mapping[str, Any]) -> dict[str, Any]:
@@ -893,7 +996,9 @@ async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPl
     if count is None:
         return _CHUNK_SCAN
     try:
-        cids, multiplier, _clamped = await _probes(MEMORY_CHUNK_INDEX, q, CHUNK_SCOPE)
+        cids, multiplier, _clamped = await _probes(
+            MEMORY_CHUNK_INDEX, q.org, q.namespace, CHUNK_SCOPE, q.embedding_model, q.query_vec
+        )
         rows = await _spanned(
             "ch.query.memory_chunk_ivf",
             copy_repo.candidates(

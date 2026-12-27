@@ -4,11 +4,15 @@ its serving vector method (the shape the Quantized codec answers codes-first), s
 reads the candidates' rows by sort key with the row-side filters. It never widens and
 never scans the scope; the conflict gate reads the scope's pinned rows past a page that
 was all inside the reach and left places empty. A Postgres-authority set's stage B reads
-the candidates' heads instead."""
+the candidates' heads instead. On a scope whose graph or clusters serve a namespace-wide
+read, stage A ranks the live heads of the keys they propose alone; a read narrowed to a
+user or a session, or under label removals, scans. Each statement names the peer read's
+step in the query log."""
 
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -16,7 +20,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core import label_scope, naming
 from server.core.vectors.index import state as index_state
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import conflicts as cf
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.search_types import SHARED_AGENT
@@ -69,6 +75,9 @@ class _TwoStageCH:
             ]
         if "loom.memory_embeddings FINAL" in sql and "JOIN" not in sql:
             read = self.vectors if "scope = 'private'" in sql else self.vectors + self.shared
+            if "peer_keys" in params:  # a keyed stage A ranks the proposed keys alone
+                proposed = {key for *_identity, key in params["peer_keys"]}
+                read = [v for v in read if v[1] in proposed]
             return [
                 {"namespace": "n", "agent": a, "user_id": "-", "session_id": "-"}
                 | {"memory_key": k, "dist": d}
@@ -284,22 +293,152 @@ def test_stage_a_reads_on_the_scopes_serving_method(
     monkeypatch: pytest.MonkeyPatch, method: str, quantized: bool | None
 ) -> None:
     """`exact` keeps the codes flag out of stage A whatever the deployment says; the other
-    methods read the codes first where they apply."""
-    built: list[tuple[int, bool | None]] = []
+    methods read the codes first where they apply, `hnsw` and `ivf` when their index does
+    not serve the read."""
+    built: list[tuple[int, bool | None, bool]] = []
     real = conflict_candidates._peer_candidates_sql
 
-    def recording(limit: int, in_scope: str = "", *, quantized: bool | None = None) -> str:
-        built.append((limit, quantized))
-        return real(limit, in_scope, quantized=quantized)
+    def recording(
+        limit: int, in_scope: str = "", *, quantized: bool | None = None, keyed: bool = False
+    ) -> str:
+        built.append((limit, quantized, keyed))
+        return real(limit, in_scope, quantized=quantized, keyed=keyed)
 
     async def serving(org: str, namespace: str) -> str:
         assert (org, namespace) == ("o", "n")
         return method
 
+    async def unserved(*_a: Any, **_k: Any) -> None:
+        return None
+
     monkeypatch.setattr(conflict_candidates, "_peer_candidates_sql", recording)
     monkeypatch.setattr(cf, "_serving_method", serving)
+    monkeypatch.setattr(cf.memory_vector_leg, "peer_keys", unserved)
     _run(_TwoStageCH([("x", 0.1)], {"x"}))
-    assert built == [(settings.memory_conflict_candidates_max, quantized)]
+    assert built == [(settings.memory_conflict_candidates_max, quantized, False)]
+
+
+def _indexed(
+    monkeypatch: pytest.MonkeyPatch, method: str, keys: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """The scope serves `method`, and its index proposes `keys`, nearest first (None: it
+    does not serve the read); the calls `peer_keys` took."""
+    asked: list[dict[str, Any]] = []
+
+    async def serving(org: str, namespace: str) -> str:
+        return method
+
+    async def peer_keys(org: str, namespace: str, served: str, **kw: Any) -> Any:
+        asked.append({"org": org, "namespace": namespace, "method": served, **kw})
+        return None if keys is None else tuple(("a", "-", "-", k) for k in keys)
+
+    monkeypatch.setattr(cf, "_serving_method", serving)
+    monkeypatch.setattr(cf.memory_vector_leg, "peer_keys", peer_keys)
+    return asked
+
+
+@pytest.mark.parametrize("method", ["hnsw", "ivf"])
+def test_an_indexed_scope_ranks_the_live_heads_of_the_keys_its_index_proposes(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """The graph or the clusters propose the keys; stage A ranks only those keys' rows,
+    exactly, at most `memory_conflict_candidates_max` of them, nearest first, and stage
+    B receives no more ids. A key whose head is not live (another type, superseded) is
+    dropped by stage B as on the scan, and a nearer row the index did not propose is
+    not read."""
+    from server.embedding import get_embedder
+
+    monkeypatch.setattr(settings, "memory_conflict_candidates_max", 12)
+    proposed = [f"near{i:02d}" for i in range(16)] + ["dead"]
+    asked = _indexed(monkeypatch, method, proposed)
+    vectors = [("unproposed", 0.001), ("dead", 0.002)] + [
+        (f"near{i:02d}", 0.01 + i * 0.001) for i in range(16)
+    ]
+    ch = _TwoStageCH(vectors, {k for k, _ in vectors} - {"dead"})
+    out = _run(ch)
+    assert asked == [
+        {
+            "org": "o",
+            "namespace": "n",
+            "method": method,
+            "model": get_embedder().model_name,
+            "vector": _BASE["emb"],
+            "limit": 12,
+        }
+    ]
+    [(stage_a, sent_a)] = [(sql, p) for sql, p in ch.calls if "k" in p]
+    assert sent_a["peer_keys"] == [("a", "-", "-", k) for k in proposed] and sent_a["k"] == 12
+    assert "(agent, user_id, session_id, memory_key) IN {peer_keys:" in stage_a
+    assert "LIMIT {k:UInt32}" in stage_a and "vector_search_use_quantized_codes" not in stage_a
+    assert stage_a.rstrip().endswith("SETTINGS ignore_data_skipping_indices = 'memory_key_ngram'")
+    [ids] = [p["ids"] for _sql, p in ch.calls if "ids" in p]
+    assert len(ids) == 12 and "unproposed" not in {key for *_i, key in ids}
+    assert [r["memory_key"] for r in out] == [f"near{i:02d}" for i in range(10)]
+
+
+def test_an_index_that_proposes_no_key_sends_no_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _indexed(monkeypatch, "hnsw", [])
+    ch = _TwoStageCH([("x", 0.1)], {"x"})
+    assert _run(ch) == [] and ch.calls == []
+
+
+_SHADOW = label_scope.LabelScope(targets=("n",), shadows={naming.shadow_of("n"): (7,)})
+_REMOVALS = label_scope.LabelScope(targets=("n",), unheld={"n": ("restricted",)})
+
+
+@pytest.mark.parametrize(
+    ("scope", "label"),
+    [
+        (ReadFilters(scope="own_user", user_id="alice", session_id=None), None),
+        (ReadFilters(scope="own_session", user_id="alice", session_id="s1"), None),
+        (WHOLE_NAMESPACE, _REMOVALS),
+        (WHOLE_NAMESPACE, _SHADOW),
+    ],
+    ids=["own-user", "own-session", "label-removals", "readable-shadow"],
+)
+def test_a_read_the_index_cannot_bound_scans_the_scope(
+    monkeypatch: pytest.MonkeyPatch, scope: ReadFilters, label: Any
+) -> None:
+    """The index holds every user's rows of the namespace and no label column: a read
+    narrowed to the writer's user or session, under label removals the request does not
+    hold, or beside a readable shadow, asks it for nothing and reads the codes-first scan."""
+    asked = _indexed(monkeypatch, "hnsw", ["x"])
+    if label is not None:
+
+        async def peer_label(*_a: Any) -> Any:
+            return label
+
+        monkeypatch.setattr(cf, "_peer_label", peer_label)
+    ch = _TwoStageCH([("x", 0.1)], {"x"})
+    asyncio.run(cf.nearest_peer_rows(ch, dict(_BASE), scope, write_scope=EVERYWHERE_KEY))
+    [stage_a] = [sql for sql, p in ch.calls if "k" in p]
+    assert asked == [] and "peer_keys" not in stage_a
+    assert "embedding.size0 = {dim:UInt16}" in stage_a
+
+
+def test_every_statement_of_the_peer_read_names_its_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stage A, stage B and the pinned rows past a full page carry the request's tag with
+    the peer read's step, so the query log tells the conflict read of a write from the
+    rest of its request."""
+    from server.core.ch import current_query_tag, set_query_tag
+
+    tags: list[str] = []
+    ch = _TwoStageCH([(f"other{i:02d}", 0.01) for i in range(60)], set(), pinned=[("rule", 0.1)])
+    query_all = ch.query_all
+
+    async def tagged(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        tags.append(current_query_tag())
+        return await query_all(sql, params)
+
+    monkeypatch.setattr(ch, "query_all", tagged)
+    set_query_tag("memory.set 0123abcd")
+    try:
+        asyncio.run(cf.nearest_peer_rows(ch, dict(_BASE), write_scope=EVERYWHERE_KEY, pinned=True))
+    finally:
+        set_query_tag("")
+    assert len(tags) == 3 and set(tags) == {f"memory.set 0123abcd {cf.PEER_STEP}"}
 
 
 def test_a_full_precision_stage_a_sends_no_codes_flag(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,6 +591,64 @@ def test_stage_b_after_its_own_insert_keeps_pinned_rows_and_rows_stored_before_i
         "later_second_pinned",
         "same_second_lower",
     ]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("k", "ranked"), [(10, ["near", "far"]), (1, ["near"])])
+def test_a_keyed_stage_a_ranks_the_live_heads_of_the_proposed_keys_alone(
+    k: int, ranked: list[str]
+) -> None:
+    """Fails when the keyed statement ranks a key by a version its head replaced, keeps a
+    key whose head is tombstoned, of another width or of the shared scope, reads a row the
+    index did not propose (another key, or the same key of another user), or ranks the
+    write's own key. Run on clickhouse-local, against the production table."""
+    dim = 3072
+    # (key, user, scope, version, angle from the write's vector, dim, tombstoned)
+    rows = [
+        ("near", "-", "private", 1, 0.0, dim, False),
+        ("near", "-", "private", 2, 0.2, dim, False),
+        ("far", "-", "private", 1, 0.6, dim, False),
+        ("gone", "-", "private", 1, 0.05, dim, False),
+        ("gone", "-", "private", 2, 0.05, dim, True),
+        ("me", "-", "private", 1, 0.01, dim, False),
+        ("narrow", "-", "private", 1, 0.01, 1536, False),
+        ("shared", "-", "shared", 1, 0.0, dim, False),
+        ("near", "u2", "private", 1, 0.0, dim, False),
+        ("unproposed", "-", "private", 1, 0.0, dim, False),
+    ]
+    values = ", ".join(
+        f"('o', 'n', 'a', '{user}', '-', '{key}', 'semantic', '{scope}', 'x', 'm', {version}, "
+        f"{width}, arrayResize([cos({angle}), sin({angle})], {dim}, 0), "
+        f"arrayWithConstant({dim}, 0), {'now()' if gone else 'NULL'})"
+        for key, user, scope, version, angle, width, gone in rows
+    )
+    insert = (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, content_excerpt, embedding_model, version, "
+        f"embedding_dim, embedding, memory_key_embedding, tombstoned_at) VALUES {values}"
+    )
+    setup = [*clickhouse_local.EMBEDDINGS, insert]
+
+    class _LocalCH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return clickhouse_local.run(setup, sql, params)
+
+    keys = [("a", "-", "-", key) for key in ("near", "far", "gone", "me", "narrow", "shared")]
+    params = {"org": "o", "ns": "n", "self_key": "me", "emb": [1.0] + [0.0] * (dim - 1)}
+    got = asyncio.run(
+        conflict_candidates.peer_candidates(
+            _LocalCH(),
+            {**params, "dim": dim},
+            "",
+            k,
+            label=label_scope.every_row("n"),
+            method="hnsw",
+            keys=keys,
+        )
+    )
+    assert [r["memory_key"] for r in got] == ranked
+    # The head's distance, not its older version's (which matched the write exactly).
+    assert float(got[0]["dist"]) == pytest.approx(1 - math.cos(0.2), abs=1e-3)
 
 
 def test_a_check_given_its_insert_binds_it_for_its_peer_read(monkeypatch) -> None:

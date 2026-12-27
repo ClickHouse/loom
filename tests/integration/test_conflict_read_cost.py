@@ -3,16 +3,20 @@ candidates' rows, and when they hold fewer live peers than it weighs, nothing wi
 the scope's pinned rows past them. A writer narrowed to one user pays, in the conflict
 check, its own scoped read plus a read of the namespace's pinned rows' vectors, so at
 most about twice a namespace-wide writer's cost; and another user's pinned row blocks it
-whatever its vector row says and however many of the writer's rows sit closer. Measured
-from system.query_log on the configured ClickHouse; skips without LOOM_CH_HOST."""
+whatever its vector row says and however many of the writer's rows sit closer. On a
+scope whose graph or clusters serve, the check reads them once, then ranks the live heads
+of the keys they propose, inside one write's CPU budget. Measured from system.query_log on
+the configured ClickHouse; skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import os
 import secrets
 from typing import Any
 
 import pytest
 
+from server.core.vectors.index import domain as vi
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.settings import settings
 from tests.integration._resources import unique_org
@@ -396,3 +400,132 @@ async def test_a_foreign_pinned_row_blocks_a_narrowed_write_single_and_bulk(
     logged = [q["query"] for q in await _logged(ch, tag)]
     assert len([q for q in logged if "embedding.size0" in q]) == len(keys)
     assert not [q for q in logged if "qidx" in q or "length(e.embedding)" in q]
+
+
+# The rows of the indexed scope a write's conflict read is measured on: few here, and
+# 250,000 or 2,500,000 for the scope sizes its CPU budget is stated for.
+_INDEXED_ROWS = int(os.environ.get("LOOM_TEST_CONFLICT_ROWS") or 2_000)
+# The CPU one write's conflict read may spend on a scope its graph or clusters serve,
+# whatever the scope's size: one read of the index, one keyed rank of at most
+# `memory_conflict_candidates_max` keys and one keyed read of their memory rows.
+_CPU_BUDGET_S = 0.2
+# The topics the indexed scope's vectors gather around: a row's nearest neighbours are
+# its topic's, as in a real scope, so a graph passes its recall check.
+_TOPICS = 50
+
+
+def _topic_vec(n: str) -> str:
+    """Row `n`'s vector: its topic's centre and a smaller part of its own."""
+    centre = f"(cityHash64(({n}) % {_TOPICS}, j) % 2000) / 1000.0 - 1.0"
+    own = f"(cityHash64({n}, j, 1) % 2000) / 1000.0 - 1.0"
+    return f"arrayMap(j -> toFloat32({centre} + 0.5 * ({own})), range({_DIM}))"
+
+
+async def _seed_topics(ch: Any, org: str, model: str, rows: int) -> None:
+    """`rows` live semantic memories of one user, row n under key `k<n>`, each with its
+    search document of `model`."""
+    key = "concat('k', toString(number))"
+    await ch.execute(
+        f"""
+        INSERT INTO loom.memory
+            (org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version)
+        SELECT '{org}', '{_NS}', 'bot', '-', '-', {key}, 'semantic',
+               concat('fact ', toString(number)), 1
+        FROM numbers({rows})
+        """
+    )
+    await ch.execute(
+        f"""
+        INSERT INTO loom.memory_embeddings
+            (org, namespace, agent, user_id, session_id, memory_key, memory_type, scope,
+             content_excerpt, embedding_model, embedding_dim, embedding, memory_key_embedding)
+        SELECT '{org}', '{_NS}', 'bot', '-', '-', {key}, 'semantic', 'private',
+               concat('fact ', toString(number)), '{model}', {_DIM}, {_topic_vec("number")},
+               arrayWithConstant({_DIM}, 0)
+        FROM numbers({rows})
+        """
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("method", [vi.HNSW, vi.IVF])
+async def test_a_writes_conflict_read_on_an_indexed_scope_fits_its_cpu_budget(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A scope whose method row says `hnsw` or `ivf`, its graph or its copy built: one
+    write's conflict read (its statements named by the peer read's step in the query log)
+    reads the index once, ranks the live heads of at most `memory_conflict_candidates_max`
+    of the keys it proposed, and hands stage B no more ids; the write's nearest peers are
+    its own topic's, its exact match first, and the three statements together take at most
+    the CPU budget. Prints each read's rows, bytes and CPU. `LOOM_TEST_CONFLICT_ROWS` sets
+    the scope's size: the budget holds at any size, since no statement reads the scope."""
+    from server.core.ch import set_query_tag
+    from server.embedding import get_embedder
+    from server.memory.app import conflicts
+    from server.memory.app.vector_index_build import MEMORY
+    from server.memory.domain.vector_index import MEMORY_INDEX
+    from server.memory.store.conflict_candidates import PEER_LIMIT
+    from tests.integration import _in_process, _vector_index
+
+    org = unique_org(f"conflict-{method}")
+    k = 20
+    monkeypatch.setattr(settings, "memory_conflict_candidates_max", k)
+    async with _in_process.stores() as ch:
+        model = get_embedder().model_name
+        await _seed_topics(ch, org, model, _INDEXED_ROWS)
+        await _vector_index.set_method(org, _NS, method, spec=MEMORY_INDEX)
+        if method == vi.IVF:
+            await _vector_index.memory_ivf_until_ready(org, _NS, turns=8 + _INDEXED_ROWS // 10_000)
+        else:
+            await _vector_index.build_until_ready(org, _NS, model=model, plane=MEMORY)
+        row = await ch.query_one(f"SELECT {_topic_vec('47')} AS v")
+        params = {
+            "org": org,
+            "ns": _NS,
+            "mt": "semantic",
+            "self_key": "new",
+            "emb": [round(float(x), 3) for x in row["v"]],
+            "max_dist": 2.0,
+            "dim": _DIM,
+        }
+        # The first read loads the method's state, the graph's and the fleet's, which the
+        # process keeps: the measured read sends the peer read's statements alone.
+        await conflicts.nearest_peer_rows(ch, dict(params), write_scope=EVERYWHERE_KEY)
+        sent: list[tuple[str, dict[str, Any]]] = []
+        query_all = ch.query_all
+
+        async def recorded(sql: str, *args: Any, params: Any = None, **kw: Any) -> Any:
+            sent.append((sql, dict(params or {})))
+            return await query_all(sql, *args, params=params, **kw)
+
+        monkeypatch.setattr(ch, "query_all", recorded)
+        tag = f"it.conflict_indexed.{secrets.token_hex(4)}"
+        set_query_tag(tag)
+        try:
+            peers = await conflicts.nearest_peer_rows(ch, dict(params), write_scope=EVERYWHERE_KEY)
+        finally:
+            set_query_tag("")
+            monkeypatch.setattr(ch, "query_all", query_all)
+        logged = await _logged(ch, f"{tag} {conflicts.PEER_STEP}")
+
+    index = "loom.memory_ivf" if method == vi.IVF else "loom.memory_vectors"
+    reads = {"index": index, "rank": "loom.memory_embeddings FINAL", "rows": "loom.memory FINAL"}
+    for name, table in reads.items():
+        assert len([sql for sql, _ in sent if table in sql]) == 1, (name, [s for s, _ in sent])
+    (ranked,) = [p for sql, p in sent if reads["rank"] in sql]
+    (rows,) = [p for sql, p in sent if reads["rows"] in sql]
+    assert ranked["k"] == k and 0 < len(ranked["peer_keys"]) <= k
+    assert 0 < len(rows["ids"]) <= k
+    assert peers[0]["memory_key"] == "k47" and len(peers) == PEER_LIMIT
+    assert all(int(r["memory_key"][1:]) % _TOPICS == 47 for r in peers), peers
+
+    measured = [q for q in logged if any(table in q["query"] for table in reads.values())]
+    assert len(measured) == len(reads), [q["query"] for q in logged]
+    for q in measured:
+        read = next(name for name, table in reads.items() if table in q["query"])
+        print(
+            f"{method} {read}: {q['read_rows']} rows, {q['read_bytes']} B, "
+            f"{int(q['cpu_us']) / 1e6:.3f} CPU-s"
+        )
+    cpu_s = sum(int(q["cpu_us"]) for q in measured) / 1e6
+    assert cpu_s <= _CPU_BUDGET_S, f"{cpu_s:.3f} CPU-s on {_INDEXED_ROWS} rows"
