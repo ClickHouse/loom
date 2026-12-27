@@ -1517,6 +1517,188 @@ def _guarded_reader(
     return local
 
 
+_ACCEPTS = "I can read the stream buffer in a reader"
+_REFUSES = "doing that while draining throws"
+_CHECKED = "Where in readFrame is that rule enforced?"
+_REPEAT = f"{_ACCEPTS}, but {_REFUSES}. {_CHECKED}"
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [_ACCEPTS, _ACCEPTS.replace("I can", "We can"), _ACCEPTS.replace("buffer", "buffer directly")],
+)
+@pytest.mark.parametrize("contrast", [", but ", ", yet ", " whereas "])
+@pytest.mark.parametrize(
+    "question",
+    [
+        _CHECKED,
+        "Where does readFrame enforce that restriction?",
+        "Where is this check in readFrame?",
+    ],
+)
+def test_a_repeated_action_can_fail_in_the_second_context(subject, contrast, question):
+    local = _guarded_reader()
+    q = subject + contrast + _REFUSES + ". " + question
+    assert local.catalog.source_paths_for(q, expected_commit=_COMMIT)
+    assert not local.catalog.shortlist(q, expected_commit=_COMMIT)
+    assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.ts",)
+    assert not local.shortlist(q, expected_commit="c" * 40)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("stream buffer", "stream length"),
+        ("read", "close"),
+        ("in a reader", "in another writer"),
+        ("reader", "buffer"),
+        ("draining", "writing"),
+        ("draining", "draining the account"),
+        ("while draining", "before draining"),
+        ("doing that", "not doing that"),
+        ("doing that", "reading another stream"),
+        ("throws", "succeeds"),
+        ("throws", "never throws"),
+        ("rule", "write limit"),
+        ("I can", "I cannot"),
+        ("in readFrame", "in openReader"),
+        ("checked", "written"),
+        ("rule enforced", "rule enforced twice"),
+        ("enforced", "enforced after recovery"),
+        ("enforced", "enforced in tests"),
+        ("that rule", "the billing rule"),
+        ("in a reader", "in a buffer in a reader"),
+        ("read the stream buffer", "read the stream buffer or read the code"),
+    ],
+)
+def test_a_failure_needs_the_same_action_with_a_distinct_success_context(old, new):
+    local = _guarded_reader()
+    q = _REPEAT.replace("enforced", "checked") if old == "checked" else _REPEAT
+    assert old in q
+    assert not local.shortlist(q.replace(old, new), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(action='throw new Error("billing error")'),
+        dict(copies=2),
+        dict(owner="class"),
+        dict(duplicate=True, extra="function readFrame() {}"),
+        dict(card=False),
+    ],
+)
+def test_the_failing_side_still_needs_a_unique_guard(changes):
+    assert not _guarded_reader(**changes).shortlist(_REPEAT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "drain the stream buffer while reading",
+        "make the stream buffer while draining",
+        "read the buffer stream while draining",
+        "read the stream while buffering",
+        "drain the stream buffer while draining",
+    ],
+)
+def test_the_trigger_is_distinct_from_the_action_that_fails(operation):
+    action, _, trigger = operation.partition(" while ")
+    q = _REPEAT.replace("read the stream buffer", action).replace(
+        "while draining", "while " + trigger
+    )
+    assert not _guarded_reader().shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("contrast", [" but ", " whereas "])
+def test_a_non_interface_passage_is_still_eligible(contrast):
+    sources = {
+        "src/stream.py": 'def readFrame(reader, stream):\n    if reader.draining:\n        raise RuntimeError("Cannot read the stream buffer while draining")\n    return stream.buffer\n',
+        "src/other.py": "def billing(): pass\n",
+        "src/unrelated.py": "def summarise(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    q = _REPEAT.replace("I can", "We can").replace(", but ", contrast)
+    assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.py",)
+
+
+@pytest.mark.parametrize(
+    "substitute",
+    [
+        " ",
+        "   ",
+        "",
+        "read into the",
+        "read over the",
+        "read to the",
+        "read from the",
+        "read past the",
+        "read without the",
+        "read behind the",
+        "read with the",
+        "read some other",
+    ],
+)
+def test_only_a_direct_action_can_use_the_failing_context(substitute):
+    q = _REPEAT.replace(
+        "read the stream buffer",
+        substitute if not substitute.strip() else substitute + " stream buffer",
+    )
+    local = _guarded_reader()
+    local.catalog.source_paths_for(q, expected_commit=_COMMIT)
+    assert not local.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Cannot read the stream buffer except while draining",
+        "You may read the stream buffer while draining",
+        "You can only read the stream buffer while draining",
+        "Read the stream buffer while draining instead",
+        "Cannot read the stream buffer unless draining",
+        "Cannot read the stream buffer only while draining",
+        "Cannot read the stream buffer while draining is disabled",
+        "Cannot read the stream buffer while draining is not running",
+    ],
+)
+def test_a_permitted_context_cannot_establish_a_failure(msg):
+    local = _guarded_reader(action='throw new Error("' + msg + '")')
+    assert not local.shortlist(_REPEAT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Cannot write while draining. You may read the stream buffer instead.",
+        "Cannot close the stream while draining. Read the stream buffer instead.",
+        "Cannot read into the stream buffer while draining",
+        "Cannot read the stream buffer contents while draining",
+        "Cannot read the stream buffer from backup while draining",
+        "Cannot call source.writeFrame() while draining. Try reading the stream buffer.",
+        "Cannot call queue.readFrame() while draining. Try reading the stream buffer.",
+    ],
+)
+def test_the_prohibition_must_name_the_action_and_object_together(message):
+    local = _guarded_reader(action=f'throw new Error("{message}")')
+    assert not local.shortlist(_REPEAT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("name", ["readFrame", "getFrame"])
+def test_the_prohibited_method_can_be_the_named_read(name):
+    local = _guarded_reader(
+        action=f'throw new Error("You may not call stream.{name}() while draining. Use the frame instead of reading from the stream.")',
+        exact=name,
+    )
+    q = _REPEAT.replace("the stream buffer", "the stream").replace("readFrame", name)
+    if name == "readFrame":
+        assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.ts",)
+        assert not local.shortlist(q.replace("the stream", "the frame"), expected_commit=_COMMIT)
+    else:
+        assert not local.shortlist(q, expected_commit=_COMMIT)
+
+
 _BUFFER = "Where does readFrame throw the stream buffer error?"
 
 
@@ -1788,154 +1970,3 @@ def test_a_trace_step_can_act_on_a_plural_without_an_article(template, descripti
     local, _ = _writers()
     query = template.replace("receiving the item", description)
     assert local.shortlist(query, expected_commit=_COMMIT) == ((_BATCH,) if ok else ())
-
-
-_ACCEPTS = "I can read the stream buffer in a reader"
-_REFUSES = "doing that while draining throws"
-_CHECKED = "Where in readFrame is that rule enforced?"
-_REPEAT = f"{_ACCEPTS}, but {_REFUSES}. {_CHECKED}"
-
-
-@pytest.mark.parametrize(
-    "subject",
-    [_ACCEPTS, _ACCEPTS.replace("I can", "We can"), _ACCEPTS.replace("buffer", "buffer directly")],
-)
-@pytest.mark.parametrize("contrast", [", but ", ", yet ", " whereas "])
-@pytest.mark.parametrize(
-    "question",
-    [
-        _CHECKED,
-        "Where does readFrame enforce that restriction?",
-        "Where is this check in readFrame?",
-    ],
-)
-def test_a_repeated_action_can_fail_in_the_second_context(subject, contrast, question):
-    local = _guarded_reader()
-    q = subject + contrast + _REFUSES + ". " + question
-    assert local.catalog.source_paths_for(q, expected_commit=_COMMIT)
-    assert not local.catalog.shortlist(q, expected_commit=_COMMIT)
-    assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.ts",)
-    assert not local.shortlist(q, expected_commit="c" * 40)
-
-
-@pytest.mark.parametrize(
-    "old,new",
-    [
-        ("stream buffer", "stream length"),
-        ("read", "close"),
-        ("in a reader", "in another writer"),
-        ("reader", "buffer"),
-        ("draining", "writing"),
-        ("draining", "draining the account"),
-        ("while draining", "before draining"),
-        ("doing that", "not doing that"),
-        ("doing that", "reading another stream"),
-        ("throws", "succeeds"),
-        ("throws", "never throws"),
-        ("rule", "write limit"),
-        ("I can", "I cannot"),
-        ("in readFrame", "in openReader"),
-        ("checked", "written"),
-        ("rule enforced", "rule enforced twice"),
-        ("enforced", "enforced after recovery"),
-        ("enforced", "enforced in tests"),
-        ("that rule", "the billing rule"),
-        ("in a reader", "in a buffer in a reader"),
-        ("read the stream buffer", "read the stream buffer or read the code"),
-    ],
-)
-def test_a_failure_needs_the_same_action_with_a_distinct_success_context(old, new):
-    local = _guarded_reader()
-    q = _REPEAT.replace("enforced", "checked") if old == "checked" else _REPEAT
-    assert old in q
-    assert not local.shortlist(q.replace(old, new), expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        dict(action='throw new Error("billing error")'),
-        dict(copies=2),
-        dict(owner="class"),
-        dict(duplicate=True, extra="function readFrame() {}"),
-        dict(card=False),
-    ],
-)
-def test_the_failing_side_still_needs_a_unique_guard(changes):
-    assert not _guarded_reader(**changes).shortlist(_REPEAT, expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "operation",
-    [
-        "drain the stream buffer while reading",
-        "make the stream buffer while draining",
-        "read the buffer stream while draining",
-        "read the stream while buffering",
-        "drain the stream buffer while draining",
-    ],
-)
-def test_the_trigger_is_distinct_from_the_action_that_fails(operation):
-    action, _, trigger = operation.partition(" while ")
-    q = _REPEAT.replace("read the stream buffer", action).replace(
-        "while draining", "while " + trigger
-    )
-    assert not _guarded_reader().shortlist(q, expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize("contrast", [" but ", " whereas "])
-def test_a_non_interface_passage_is_still_eligible(contrast):
-    sources = {
-        "src/stream.py": 'def readFrame(reader, stream):\n    if reader.draining:\n        raise RuntimeError("Cannot read the stream buffer while draining")\n    return stream.buffer\n',
-        "src/other.py": "def billing(): pass\n",
-        "src/unrelated.py": "def summarise(): pass\n",
-    }
-    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
-    assert local
-    q = _REPEAT.replace("I can", "We can").replace(", but ", contrast)
-    assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.py",)
-
-
-@pytest.mark.parametrize(
-    "substitute",
-    [
-        " ",
-        "   ",
-        "",
-        "read into the",
-        "read over the",
-        "read to the",
-        "read from the",
-        "read past the",
-        "read without the",
-        "read behind the",
-        "read with the",
-        "read some other",
-    ],
-)
-def test_only_a_direct_action_can_use_the_failing_context(substitute):
-    q = _REPEAT.replace(
-        "read the stream buffer",
-        substitute if not substitute.strip() else substitute + " stream buffer",
-    )
-    local = _guarded_reader()
-    local.catalog.source_paths_for(q, expected_commit=_COMMIT)
-    assert not local.shortlist(q, expected_commit=_COMMIT)
-
-
-@pytest.mark.parametrize(
-    "msg",
-    [
-        "Cannot read the stream buffer except while draining",
-        "You may read the stream buffer while draining",
-        "You can only read the stream buffer while draining",
-        "Read the stream buffer while draining instead",
-        "Cannot read the stream buffer unless draining",
-        "Cannot read the stream buffer only while draining",
-        "Cannot read the stream buffer while draining is disabled",
-        "Cannot read the stream buffer while draining is not running",
-    ],
-)
-def test_a_permitted_context_cannot_establish_a_failure(msg):
-    local = _guarded_reader(action='throw new Error("' + msg + '")')
-    assert not local.shortlist(_REPEAT, expected_commit=_COMMIT)

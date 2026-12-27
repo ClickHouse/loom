@@ -249,6 +249,16 @@ _WHERE_CHECK = re.compile(
 _CONTEXT = r"(?:in|during|while) (?:an? |the )?([a-z]+)"
 
 
+_DIRECT_ACTION = r"([a-z]+) (?:an? |the )?([a-z]+(?: [a-z]+){0,3}?)"
+
+
+def _verb_object(verb: str, obj: str) -> tuple[bytes, ...]:
+    # Intervening prepositions can reverse which object is acted on.
+    words = [verb, *obj.split()]
+    action = tuple(_terms(" ".join(words)))
+    return action if _COMMON.isdisjoint(words) and len(action) == len(words) else ()
+
+
 def _repeated_action(query: str) -> _Repeated | None:
     report, sep, check = query.rstrip("?.").partition(". ")
     if not sep or not (ask := _WHERE_CHECK.fullmatch(check)):
@@ -259,8 +269,7 @@ def _repeated_action(query: str) -> _Repeated | None:
     if len(sides) != 2:
         return None
     good = re.fullmatch(
-        r"(?:I|[Ww]e) can ([a-z]+) (?:an? |the )?([a-z]+(?: [a-z]+){0,3}?)"
-        rf"(?: directly)? {_CONTEXT},?",
+        rf"(?:I|[Ww]e) can {_DIRECT_ACTION}(?: directly)? {_CONTEXT},?",
         sides[0].rstrip(),
     )
     bad = re.fullmatch(
@@ -268,13 +277,7 @@ def _repeated_action(query: str) -> _Repeated | None:
     )
     if not good or not bad:
         return None
-    # Intervening prepositions can reverse which object is acted on.
-    words = [good[1], *good[2].split()]
-    if not _COMMON.isdisjoint(words):
-        return None
-    action = tuple(_terms(" ".join(words)))
-    if len(action) != len(words):
-        return None
+    action = _verb_object(good[1], good[2])
     success, failure = set(_terms(good[3])), set(_terms(bad[1]))
     if (
         len(action) < 2
@@ -614,19 +617,13 @@ class _ErrorEvidence(NamedTuple):
     path: str
     terms: frozenset[bytes]
     events: frozenset[bytes]
-    message: tuple[bytes, ...]
+    action: tuple[bytes, ...]
 
     def supports(self, repeat: _Repeated) -> bool:
-        size = len(repeat.action)
-        return repeat.failure <= self.events and any(
-            self.message[i : i + size] == repeat.action for i in range(len(self.message) - size + 1)
-        )
+        return repeat.failure <= self.events and self.action == repeat.action
 
 
-def _error_terms(path: str, guard: str, message: str) -> _ErrorEvidence:
-    # Keep the location of each predicate separate from the ordered
-    # action. Reversing two words can describe a different failing call.
-    # Only a prohibition can identify the failing side of the contrast.
+def _error_terms(path: str, name: str, guard: str, message: str) -> _ErrorEvidence:
     # Advice in later sentences may mention a permitted alternative.
     first = re.split(r"\.(?:\s|['\"])|['\"]\s*\+", message, maxsplit=1)[0].strip("'\" ")
     clause = re.fullmatch(
@@ -634,16 +631,20 @@ def _error_terms(path: str, guard: str, message: str) -> _ErrorEvidence:
         r"(?:while|when|in|during) (?:the |an? )?([a-z]+)(?: is (?:executing|running|active))?",
         first,
     )
-    event = ""
-    if clause and not re.search(
-        r"\b(?:except|unless|only|but|outside|until|not|or|and|when|while|if|during)\b",
-        clause[1],
-        re.I,
-    ):
-        event = clause[2]
-    words = tuple(_terms(message))
+    action: tuple[bytes, ...] = ()
+    if clause:
+        if direct := re.fullmatch(_DIRECT_ACTION, clause[1]):
+            action = _verb_object(direct[1], direct[2])
+        elif call := re.fullmatch(r"call ([a-z]+)\.((?:read|get)[A-Z]\w*)\(\)", clause[1]):
+            # A prohibited call names a read only for the named accessor
+            # on this receiver. Other calls must not imply that operation.
+            if call[2] == name:
+                action = _verb_object("read", call[1])
     return _ErrorEvidence(
-        path, frozenset((*_terms(guard), *words)), frozenset(_terms(event)), words
+        path,
+        frozenset(_terms(guard + " " + message)),
+        frozenset(_terms(clause[2])) if clause else frozenset(),
+        action,
     )
 
 
@@ -743,7 +744,7 @@ def source_catalog(
             lines = source.split("\n")
             for name, item in pending[module.path]:
                 if cause := leading_error(lines, item, name):
-                    errors[name] = _error_terms(module.path, *cause)
+                    errors[name] = _error_terms(module.path, name, *cause)
         total += doc.length
         frequency.update(doc.positions.keys())
         if len(frequency) > _VOCABULARY:
