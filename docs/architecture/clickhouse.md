@@ -2800,10 +2800,14 @@ centroids of scope `''`; `memory_chunk_ivf` under `build/memory/chunks`,
 the copy from the base table's servable rows a range at a time, deletes the dead rows,
 and serves the copy as one cluster below the scan threshold (`thresholds.scan_rows`), or
 trains, rewrites and checks recall@10 on each leg as the document build does
-([clusters of the coded copy](#clusters-of-the-coded-copy)). A ready build moves its
-fresh tier into its clusters once it holds a cluster's rows, and hourly whatever it
-holds. A namespace set to `ivf` keeps no graph: the index build's sweep drops its graph
-partitions once the `ivf` build's row has replaced the graph's.
+([clusters of the coded copy](#clusters-of-the-coded-copy)): a check the pass's budget
+cuts keeps the exact neighbours it read in the build row and goes on from them in the
+next pass. A ready build moves its fresh tier into its clusters once it holds a
+cluster's rows, and hourly whatever it holds; those moves rewrite the build row, so the
+generations below the serving one are deleted `SEARCH_HOLD_SECONDS` after the serve
+stamped `ready_at`, not after the row's last write. A namespace set to `ivf` keeps no
+graph: the index build's sweep drops its graph partitions once the `ivf` build's row has
+replaced the graph's.
 
 **The candidate read** (`vector_copy.candidates`) reads the scope's rows of the probed
 clusters (the fresh tier, the emptied ids and the probes nearest the query,

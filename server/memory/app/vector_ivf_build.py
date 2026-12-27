@@ -33,10 +33,12 @@ for `loom.memory_chunk_ivf`, whose build row is `build/memory/chunks`. Each row
   row a stopped turn inserted before its delete is not inserted again.
 - `verify` checks recall@10 of the clustered read on each leg's stored vectors against
   an exact read of the copy, raising the codes multiplier, then the probes, until it
-  reaches `vi.RECALL_FLOOR_METHOD` or the clamp would cut the probes. Then the scope's
-  `generation` row names the generation and the build is `ready`; below the floor it is
-  `failed`, counted for `LoomVectorBuildFailed`, and begins again a day later. The
-  generations below the serving one are deleted once no read can route by them.
+  reaches `vi.RECALL_FLOOR_METHOD` or the clamp would cut the probes. A check the pass's
+  budget cuts keeps the exact neighbours it read in the build row and goes on from them
+  in the next pass. Then the scope's `generation` row names the generation and the build
+  is `ready`; below the floor it is `failed`, counted for `LoomVectorBuildFailed`, and
+  begins again a day later. The generations below the serving one are deleted once no
+  read can route by them, timed from the write that changed the generation.
 
 A `ready` build is kept each pass: its fresh tier moves into the serving generation's
 clusters once it holds a cluster's rows (`vector_ivf_target_cluster_rows`), and hourly
@@ -73,7 +75,7 @@ import logging
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -125,6 +127,9 @@ INSERT_BY_SECONDS: Final = vi.FILL_SECONDS / 2
 # not a setting: a namespace's copy rows outlive its move by at most this.
 SWEEP_SECONDS: Final = vi.AUDIT_SECONDS
 _PRUNE: Final = "prune"
+# What a recall check the pass's budget cut kept: the exact neighbours of each sampled
+# stored vector it read, by the vector's key.
+RECALL_REFERENCE: Final = "recall_reference"
 # Where the walk of a fill, or of a ready build's audit, goes on from in the next pass.
 _CURSOR: Final = "cursor"
 # The highest generation number the namespace's builds used, carried from build to build.
@@ -606,37 +611,15 @@ class Recall:
 
 async def check_recall(t: _Turn, cents: ivf.Centroids, *, spent: Callable[[], bool]) -> Recall:
     """Recall@10 of the clustered read of each leg's sampled stored vectors against an
-    exact read of the copy, from the probes and multiplier the detail holds (the
-    settings' at least), raising the multiplier and then the probes below the floor
-    until the clamp would cut them."""
-    d, env, kind = t.detail, t.env, t.kind
+    exact read of the copy (`recall_reference`), from the probes and multiplier the
+    detail holds (the settings' at least), raising the multiplier and then the probes
+    below the floor until the clamp would cut them."""
+    d = t.detail
     probes = max(settings.vector_ivf_probes, int(d.get("probes") or 0))
     multiplier = max(settings.vector_ivf_codes_multiplier, int(d.get("codes_multiplier") or 0))
-    references: list[tuple[str, tuple[Any, ...], list[float], list[tuple[Any, ...]]]] = []
-    for leg in kind.legs:
-        sample = await copy_repo.recall_sample(
-            kind.copy,
-            t.org,
-            t.namespace,
-            model=env.model,
-            dim=env.dim,
-            leg=leg,
-            vectors=vi.RECALL_SAMPLE_VECTORS,
-            seed=cents.generation,
-        )
-        for key, vector in sample:
-            if spent():
-                return Recall(probes, multiplier, {}, SPENT)
-            exact = await copy_repo.exact_neighbours(
-                kind.copy,
-                t.org,
-                t.namespace,
-                model=env.model,
-                of=key,
-                vector=vector,
-                count=vi.RECALL_NEIGHBOURS,
-            )
-            references.append((leg, key, vector, exact))
+    references = await recall_reference(t, cents.generation, spent=spent)
+    if references is None:
+        return Recall(probes, multiplier, {}, SPENT)
     while True:
         if spent():
             return Recall(probes, multiplier, {}, SPENT)
@@ -654,11 +637,81 @@ async def check_recall(t: _Turn, cents: ivf.Centroids, *, spent: Callable[[], bo
 PASSED: Final = "passed"
 SPENT: Final = "spent"
 
+# A sampled stored vector of a leg, its key, and the keys of its exact neighbours.
+Reference = tuple[str, tuple[Any, ...], list[float], list[tuple[Any, ...]]]
+
+
+async def recall_reference(
+    t: _Turn, seed: int, *, spent: Callable[[], bool]
+) -> list[Reference] | None:
+    """Each leg's sampled stored vectors, picked under `seed`, with the exact neighbours
+    of each. The neighbours read so far are kept in the detail by key
+    (`RECALL_REFERENCE`), so a check the pass's budget cut goes on from the first sampled
+    vector it holds none for; once every sampled vector has them, the detail keeps those
+    alone. At least one exact read a turn once sampled; None when the budget ran out
+    first."""
+    env, kind = t.env, t.kind
+    kept = _kept_reference(t.detail.get(RECALL_REFERENCE))
+    if not kept and spent():
+        return None
+    references: list[Reference] = []
+    read = False
+    for leg in kind.legs:
+        sample = await copy_repo.recall_sample(
+            kind.copy,
+            t.org,
+            t.namespace,
+            model=env.model,
+            dim=env.dim,
+            leg=leg,
+            vectors=vi.RECALL_SAMPLE_VECTORS,
+            seed=seed,
+        )
+        for key, vector in sample:
+            if key not in kept:
+                if read and spent():
+                    _keep_reference(t.detail, kept)
+                    return None
+                kept[key] = await copy_repo.exact_neighbours(
+                    kind.copy,
+                    t.org,
+                    t.namespace,
+                    model=env.model,
+                    of=key,
+                    vector=vector,
+                    count=vi.RECALL_NEIGHBOURS,
+                )
+                read = True
+            references.append((leg, key, vector, kept[key]))
+    _keep_reference(t.detail, {key: exact for _leg, key, _vector, exact in references})
+    return references
+
+
+def _keep_reference(
+    detail: dict[str, Any], kept: Mapping[tuple[Any, ...], Sequence[tuple[Any, ...]]]
+) -> None:
+    """Keep the exact neighbours `kept` in the detail, as JSON holds them."""
+    detail[RECALL_REFERENCE] = [
+        [list(key), [list(n) for n in exact]] for key, exact in kept.items()
+    ]
+
+
+def _kept_reference(held: object) -> dict[tuple[Any, ...], list[tuple[Any, ...]]]:
+    """The exact neighbours a cut check kept, by sampled key (`recall_reference`); none
+    for a detail that holds none, or holds what is not one. A key's values keep their
+    JSON types, the ones `Copy.key_of` and `Copy.candidate_key` give."""
+    if not isinstance(held, list):
+        return {}
+    try:
+        return {tuple(key): [tuple(n) for n in exact] for key, exact in held}
+    except (TypeError, ValueError):
+        return {}
+
 
 async def _recall(
     t: _Turn,
     cents: ivf.Centroids,
-    references: Sequence[tuple[str, tuple[Any, ...], list[float], list[tuple[Any, ...]]]],
+    references: Sequence[Reference],
     probes: int,
     multiplier: int,
 ) -> dict[str, float]:
@@ -703,18 +756,21 @@ def _widens(cents: ivf.Centroids, probes: int) -> bool:
 
 
 async def _verify(t: _Turn) -> str:
-    """Check the generation's recall and serve it, or fail the build."""
+    """Check the generation's recall and serve it, or fail the build. A check the pass's
+    budget cut keeps what it read in the detail and goes on from there."""
     d, env = t.detail, t.env
     g = int(d["generation"])
     sizes = await copy_repo.cluster_sizes(t.kind.copy, t.org, t.namespace, model=env.model)
     cents = await t.centroids(g, {**d, FRESH_ROWS: sizes.get(0, 0)})
     if cents is None:
         d["phase"] = vi.PHASE_TRAIN
+        d.pop(RECALL_REFERENCE, None)
         return await t.write(vi.CLUSTERING)
     checked = await check_recall(t, cents, spent=env.spent)
     d.update(probes=checked.probes, codes_multiplier=checked.multiplier)
     if checked.verdict == SPENT:
         return await t.write(vi.VERIFYING)
+    d.pop(RECALL_REFERENCE, None)
     d["recall"] = checked.recall
     if checked.verdict == PASSED:
         return await _serve(t, sizes)
@@ -792,11 +848,11 @@ async def _purge(t: _Turn) -> str:
 
 async def _settled(t: _Turn) -> str:
     """A ready or failed build: delete the generations below the one it served, or
-    the one it failed, but the serving one, once no read can route by them; begin a
-    failed build again FAILED_RETRY_SECONDS after its last write; keep a ready one
-    (`_upkeep`)."""
+    the one it failed, but the serving one, once no read can route by them
+    (`_generation_age_ms`); begin a failed build again FAILED_RETRY_SECONDS after its
+    last write; keep a ready one (`_upkeep`)."""
     state, d = t.state, t.detail
-    if _PRUNE in d and state.build_age_ms >= build.unread_after_ms():
+    if _PRUNE in d and _generation_age_ms(state) >= build.unread_after_ms():
         serving, _detail = await t.serving()
         with governance_journal.not_journalled("vector_index.ivf_build"):
             await vector_centroids.delete_generations_below(
@@ -814,6 +870,15 @@ async def _settled(t: _Turn) -> str:
         t.log("begins again after its failure")
         return await _begin(t)
     return await _upkeep(t)
+
+
+def _generation_age_ms(state: IndexState) -> int:
+    """How long ago the build last changed what a read routes by: a ready build stamps
+    `ready_at` with that write, and the fresh tier's moves, which rewrite the row each
+    batch, leave it as it is; a failed build's row was last written by its failure."""
+    if state.build == vi.READY:
+        return state.ages_ms.get(vi.READY_AT, state.build_age_ms)
+    return state.build_age_ms
 
 
 async def _upkeep(t: _Turn) -> str:

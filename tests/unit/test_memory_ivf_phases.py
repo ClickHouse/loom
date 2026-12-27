@@ -1,20 +1,23 @@
 """The phases of the memory `ivf` build (`server/memory/app/vector_ivf_build.py`) over a
 coded copy held in memory: a training numbered above every cluster id the copy holds,
 the rewrite of the fresh tier and an earlier generation's ids into the trained
-clusters, the recall check that serves the generation or fails the build, a purge that
-begins the build again, the upkeep that moves a ready copy's fresh tier, and the sweep
-of the namespaces that left `ivf`.
+clusters, the recall check that serves the generation or fails the build and goes on
+across passes, the prune of the generations below the serving one, a purge that begins
+the build again, the upkeep that moves a ready copy's fresh tier, and the sweep of the
+namespaces that left `ivf`.
 
 A defect these fail on: a generation whose ids overlap a cluster the copy holds; a row
 left outside the generation's clusters, or held twice after a turn stopped between a
 batch's insert and its delete; a generation served below the recall floor, or whose
 `generation` row does not record the probes and multiplier its check settled on; a
 failed check that does not raise the multiplier before the probes, or widens the probes
-past the clamp; a purge that leaves a generation serving or its centroids stored; a
-ready copy's fresh tier left out of its clusters; and a sweep that stops at the first
-namespace whose delete fails, runs past the pass's budget, reads the copy with no budget
-left, begins again from the first namespace after the budget cut it, or costs the pass
-its turns.
+past the clamp; a check the pass's budget cut that reads a sampled vector's exact
+neighbours again in the next pass, or keeps them in the build row once it served; old
+generations kept while the fresh tier's moves keep rewriting the build row; a purge
+that leaves a generation serving or its centroids stored; a ready copy's fresh tier
+left out of its clusters; and a sweep that stops at the first namespace whose delete
+fails, runs past the pass's budget, reads the copy with no budget left, begins again
+from the first namespace after the budget cut it, or costs the pass its turns.
 """
 
 from __future__ import annotations
@@ -354,6 +357,72 @@ async def test_a_purge_empties_the_generation_row_deletes_the_centroids_and_begi
     assert (begun["phase"], begun["numbered"]) == (vi.PHASE_FILL, 1)
     value, detail, _stamp = world.builds[-1]
     assert (value, detail["reason"], detail["prune"]) == (vi.READY, ivf_build.ONE_CLUSTER, 2)
+
+
+def _clustered(world: _World) -> None:
+    """Each group's rows in its cluster of generation 1 (ids 6 to 8)."""
+    for r in world.rows:
+        r["cid"] = 6 + int(r["memory_key"][1])
+
+
+async def test_a_check_the_budget_cuts_goes_on_from_the_neighbours_it_kept(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass's budget runs out after five exact reads: the build stays `verifying`
+    with their neighbours in its row, and the next pass reads every other sampled
+    vector's once, none of those five again, and serves the generation."""
+    _clustered(world)
+    world.serve(1, (6, 8))
+    world.generation = ("", {})  # trained and moved, not served yet
+    fake = store.exact_neighbours
+    read: list[Any] = []
+
+    async def exact_neighbours(*args: Any, of: Any, **kw: Any) -> Any:
+        read.append(of)
+        return await fake(*args, of=of, **kw)
+
+    monkeypatch.setattr(store, "exact_neighbours", exact_neighbours)
+    verifying = world.state(
+        vi.VERIFYING, phase=vi.PHASE_VERIFY, generation=1, **{methods.FILED_IDS: [6, 8]}
+    )
+    cut = _env()
+    monkeypatch.setattr(cut, "spent", lambda: len(read) >= 5)
+
+    assert await ivf_build.turn(verifying, cut) == vi.VERIFYING
+    value, detail, _stamp = world.builds[-1]
+    assert value == vi.VERIFYING and len(detail[ivf_build.RECALL_REFERENCE]) == len(read) == 5
+
+    assert await ivf_build.turn(world.state(vi.VERIFYING, **detail), _env()) == vi.READY
+    assert len(read) == len(set(read)) == len(ivf_build.FACTS.legs) * vi.RECALL_SAMPLE_VECTORS
+    assert methods.generation_of(world.generation[0]) == 1
+    assert world.generation[1]["recall"] == {"value": 1.0, "key": 1.0}
+    value, detail, _stamp = world.builds[-1]
+    assert value == vi.READY and ivf_build.RECALL_REFERENCE not in detail
+
+
+async def test_old_generations_are_deleted_a_hold_after_the_serve_whatever_the_moves_since(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fresh tier's moves rewrite the build row each batch, so its age stays short:
+    the generations below the serving one are deleted once the hold has passed since
+    the serve stamped `ready_at`."""
+    pruned: list[tuple[int, int]] = []
+
+    async def delete_generations_below(*args: Any, generation: int, keep: int) -> None:
+        pruned.append((generation, keep))
+
+    monkeypatch.setattr(vector_centroids, "delete_generations_below", delete_generations_below)
+    _clustered(world)
+    world.serve(2, (6, 8))
+    ready = world.state(vi.READY, prune=2)
+    hold_ms = build.unread_after_ms()
+    assert ready.build_age_ms < hold_ms
+
+    for ready_ms, deleted in ((hold_ms - 1, []), (hold_ms, [(2, 2)])):
+        aged = ready._replace(ages_ms={**ready.ages_ms, vi.READY_AT: ready_ms})
+        assert await ivf_build.turn(aged, _env()) == vi.READY
+        assert pruned == deleted
+    assert "prune" not in world.builds[-1][1]
 
 
 async def test_a_ready_copy_moves_its_fresh_tier_once_it_holds_a_clusters_rows(
