@@ -461,7 +461,7 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
 /** What the 2xx answer `res` to a write says of it: "sent"; for a usage write that
  *  sent turns, "unrecorded" when its insert failed (`recorded: 0`), and "keep" when no
  *  count can be read (a body cut off after the 200), since it may be that failure. */
-export function taken(res, { op, body }) {
+export function writeOutcome(res, { op, body }) {
   if (op !== "cost.record_turns" || !body?.turns?.length) return "sent";
   if (!Number.isInteger(res.body?.recorded)) return "keep";
   return res.body.recorded === 0 ? "unrecorded" : "sent";
@@ -475,13 +475,13 @@ export function taken(res, { op, body }) {
  *  refuses for its own configuration (`detail.category`) is kept; so is a
  *  request that never got an answer. Every other answer, a 403
  *  or 404 included, would come again for these bytes: the line is dropped and
- *  the next one tried. A 2xx is judged by `taken`: "unrecorded" drops the line,
+ *  the next one tried. A 2xx is judged by `writeOutcome`: "unrecorded" drops the line,
  *  since the server stores that answer under its key, and leaves every later one
  *  for another pass. */
 function verdict(res, line) {
   const status = Number(res?.status) || 0;
   const detail = res?.body?.detail;
-  if (status >= 200 && status < 300) return taken(res, line);
+  if (status >= 200 && status < 300) return writeOutcome(res, line);
   if (status === 409 && detail?.code === "IDEMPOTENT_CONFLICT") return "conflict";
   // The server's own state (a store not set up, session protection off), not
   // this line's: every line would get the same answer, a later pass another.

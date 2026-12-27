@@ -4,13 +4,9 @@ version (`server.memory.app.decision_current.settled_changes`)."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import pytest
-
-from server.core.paths import MIGRATIONS_DIR
 from server.memory.app import decision_current
 from server.memory.app.records import UNSET
 from server.memory.domain import decision_versions as dv
@@ -19,7 +15,6 @@ from server.memory.domain.lineage import LineageEdge
 from server.memory.store.records import KindRecord
 
 T0 = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
-GATE_FILE = "decision_versions_gate.sql"
 
 
 def _at(hours: float) -> datetime:
@@ -206,40 +201,3 @@ def test_a_row_moved_to_a_version_cites_the_document_that_stated_it() -> None:
 def test_no_version_left_writes_nothing() -> None:
     held = [_held("v1", 1, status="active")]
     assert decision_current.settled_changes(held, {"v1"}, ordinal=1) == (None, {})
-
-
-def test_the_versions_gate_names_its_comment_only_migration() -> None:
-    """A placement waits for the fleet at the constant's migration, so a renumber that
-    misses the constant would wait on another file."""
-    [migration] = [p for p in MIGRATIONS_DIR.glob("*.sql") if p.name.split("_", 1)[1] == GATE_FILE]
-    assert int(migration.name.split("_", 1)[0]) == dv.DECISION_VERSIONS_MIGRATION
-    assert all(ln.startswith("--") for ln in migration.read_text().splitlines() if ln.strip())
-
-
-async def test_the_versions_gate_waits_for_the_people_marks_and_its_own(
-    _decision_marks_unset: tuple[Callable[[], Awaitable[bool]], ...],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a placement is open while a live server runs below the versions mark or
-    before the people marks hold."""
-    from server.core import instances
-    from server.memory.app import decision_gates
-
-    # The real gate, which reads the people marks and the fleet through the module.
-    versions_ready = _decision_marks_unset[4]
-
-    for people_held, marked, want in (
-        (False, True, False),
-        (True, False, False),
-        (True, True, True),
-    ):
-
-        async def people(held: bool = people_held) -> bool:
-            return held
-
-        async def fleet_at_cached(migration: int, marked: bool = marked) -> bool:
-            return marked and migration == dv.DECISION_VERSIONS_MIGRATION
-
-        monkeypatch.setattr(decision_gates, "people_ready", people)
-        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
-        assert await versions_ready() is want, (people_held, marked)

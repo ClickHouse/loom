@@ -232,7 +232,10 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(
     outcome, scenario, hash, people or their addresses."""
     pages: list[list[People]] = []
 
-    async def served_addresses(org: str, people: list[People]) -> list[PeopleAddresses]:
+    async def served_addresses(
+        org: str, people: list[People], *, timeout_s: float | None
+    ) -> list[PeopleAddresses]:
+        assert timeout_s is not None and timeout_s <= rq.GUIDANCE_TIMEOUT_S
         pages.append(list(people))
         return [PeopleAddresses(owner="entity:person/ben") for _ in people]
 

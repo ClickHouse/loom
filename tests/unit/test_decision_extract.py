@@ -22,7 +22,7 @@ from server.core.errors import DerivationPendingError
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.addresses import decision_address
-from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.app import decision_extract as de
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
@@ -6722,6 +6722,28 @@ async def test_a_meeting_edge_holds_its_located_quotes_in_order(monkeypatch) -> 
         assert DOC[q.char_start : q.char_end] == q.text
         assert (q.turn_id, q.speaker, q.recording_file) == (2, "Ben", 2)
         assert (q.offset_start_ms, q.said_at) == (5_000, _SAID)
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_edge_keys_its_speaker_as_the_turn_map_names_them(monkeypatch) -> None:
+    """Fails when a mined edge names its outcome quote's speaker by label alone: a person
+    erasure then never matches that speaker by their person keys."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.lineage_ready = True
+    _meeting(monkeypatch, world)
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    first, said = _turn_map().turns
+    ben = Participant("Ben", "ben@example.com", "", person_keys=("k-ben",))
+    keyed = replace(_turn_map(), participants=(ben,), turns=(first, replace(said, speaker_ref=0)))
+
+    async def turn_maps(org: str, ns: str, pairs: Any) -> dict[Any, TurnMap]:
+        return {("doc.md", 3): keyed}
+
+    monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
+    await _run()
+    ((edge, _over),) = world.edge_rewrites
+    assert (edge.speaker, edge.speaker_keys) == ("Ben", ("k-ben",))
 
 
 @pytest.mark.asyncio

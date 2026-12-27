@@ -203,7 +203,7 @@ is JSON on stdin.
   the replay sends the same one, so a write the server kept but did not answer,
   or that a claim also read, is stored once. A detached `loom-write-replay`
   process posts the spool, started at most once a minute at a session start, or
-  when a later `observe.record` or `cost.record_turns` is answered 2xx. It
+  when a later `observe.record` or `cost.record_turns` is stored. It
   stops at the first answer that says to retry (the store is down or busy, a
   configuration the server has not finished, 401, 429, no answer) and keeps the
   rest; it reads each line's session just before its post, and again after such

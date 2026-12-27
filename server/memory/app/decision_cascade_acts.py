@@ -725,7 +725,7 @@ async def _apply(
             batch.counts["purge_deferred"] += 1
         return False
     if plan.dropped:
-        await store.drop_edges(batch.org, plan.dropped, wait=True, removed=True)
+        await store.drop_edges(batch.org, plan.dropped, wait=True, any_state=True)
     batch.counts["versions_purged"] += len(plan.purged)
     batch.counts["versions_retired"] += len(plan.retired)
     batch.counts["kept"] += bool(kept)

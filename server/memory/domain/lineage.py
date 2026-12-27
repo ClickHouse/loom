@@ -98,7 +98,6 @@ REMOVAL_CAUSES: Final = (
 # The frozen reason of a row a person restored while one of its documents is gone (R7).
 RESTORED: Final = "restored"
 KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
-CASCADE_ACTIONS: Final = ("retired", "deleted", "kept", "restored")
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
 ERASURE_CAUSE: Final = "erasure"

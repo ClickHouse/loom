@@ -38,8 +38,9 @@ versions, `said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `st
 ([versions and scopes](#versions-and-scopes)). A re-mine's rewrite writes `said_at`,
 `speaker`, `speaker_keys` and `scope` once every live server keeps one record per mined
 decision, and keeps the stored ones before then. It keeps the stored `record_ids` and
-`stance`, which only a placement or a version write's pin sets, except over an earlier
-incarnation's edge, whose versions and stance are of a row that is gone.
+`stance`, which only a placement sets, on its own edge and on each edge of its target that
+names no version, pinned first, except over an earlier incarnation's edge, whose versions
+and stance are of a row that is gone.
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -1427,7 +1428,8 @@ content author cannot be read. Before anything is written, each edge of the targ
 names no version is pinned to the current version it supports (`pin_edges`): the document
 that stated the decision then reads as one of several sources, and keeps supporting what
 it said. An edge or row moved since the lease's read makes the placement read the target
-again once, then defer.
+again once, then defer. An edge placed on a current version marked `source_gone` takes the
+mark off it: the version has a live source again.
 
 The current version is the one said latest among the held versions, ingest time breaking
 a tie, and the versions' intervals tile by said time: a version's `valid_to` is the next
@@ -1521,11 +1523,11 @@ that for a version they strip.
 | Version                                                                                 | Action                                                                                                                                                                    |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A person stands behind it, and it lost its last live source or its author               | `keep_source_gone`: it stays, marked `source_gone` once no live source is left, without the people fields its removed author's source gave it (basis `stated` or `field`) |
-| A person stands behind it otherwise                                                     | `keep`                                                                                                                                                                    |
+| A person stands behind it otherwise                                                     | `keep`, its `source_gone` mark taken off while a live source supports it                                                                                                  |
 | Not live, and a removed source supported it, or a privacy removal found no source of it | `purge`                                                                                                                                                                   |
 | Not live, its documents gone with no privacy cause                                      | `retire`: its record is tombstoned and the history keeps it                                                                                                               |
 | Live, its author removed                                                                | `rederive`: purged as `purge` is, since its words came from the removed source                                                                                            |
-| Live, only restating or folded sources removed                                          | `keep`: its text and people fields stay, since none came from them                                                                                                        |
+| Live, only restating or folded sources removed                                          | `keep`: its text and people fields stay, since none came from them, and its `source_gone` mark goes                                                                       |
 
 The current version is the one said latest among those that stay, write time breaking a
 tie, never the one written last. With none left the decision goes whole: `delete` under
@@ -1546,7 +1548,8 @@ key's live edge at the gone document brings it back at the namespace's next swee
    deletes the record's lower rows and the conflict rows holding an emptied person
    (every conflict row naming the record when an emptied field holds a value no person
    key reaches: a due date, or a person or group named without keys), and the
-   `source_gone` mark alone by an insert, so that record's history stays.
+   `source_gone` mark alone, set or taken off, by an insert, so that record's history
+   stays.
 2. The versions are settled (`decision_current.retire_versions`): a retired version is
    tombstoned, and each purged one is held until its purge with an empty interval (its
    `valid_to` at its own start), superseded when it was active, so `memory.record.query`

@@ -310,8 +310,8 @@ until the process that records it has finished. A queued write or event whose
 process stopped before sending it stays until you replay or delete it;
 `loom-status` counts these and names the directory. A write the
 server refuses, or that cannot reach the server, is discarded, except an
-`observe.record` or `cost.record_turns` that got no answer, which waits in the write
-spool below. Chat turns that fail are sent again at the end of the next reply, and a
+`observe.record` or `cost.record_turns` that got no answer, or a usage write whose answer
+was cut off, which waits in the write spool below. Chat turns that fail are sent again at the end of the next reply, and a
 brief's events at the next brief save. At session start the plugin tries to remove
 other state files untouched for a day. They can remain longer, especially when no new
 session starts. The code hook's record of the reads and searches it checked (paths,
@@ -320,7 +320,8 @@ has stored it, at most seven days (`LOOM_SHUNT_REPORT=off` keeps none).
 An `observe.record` or `cost.record_turns` request that got no answer (the connection
 was refused or unreachable, the request bound passed, the hook process exited first, or
 a proxy in front of a stopped server answered 502, 503 or 504 with no Loom error), or a
-5xx the server marks retryable, is kept in `loom-write-spool-<hash>.writes.jsonl`, one
+5xx the server marks retryable, or a `cost.record_turns` whose 2xx answer was cut off
+before its count, is kept in `loom-write-spool-<hash>.writes.jsonl`, one
 file for each server and token, mode 0600. A line holds the request body as it was sent,
 redacted, so it holds prompt and tool text, and the headers except the token and any
 cookie. It holds at most 2,000 writes or 8 MiB; the write that passes a limit cuts it to

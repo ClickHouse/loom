@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from server.core.errors import OverloadedError
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
@@ -401,8 +402,47 @@ async def test_a_restatement_adds_an_edge_on_the_current_version(planes: _Planes
         "thread.md",
     )
     assert edge.said_at == _at(5) and edge.speaker == "Ana" and edge.doc_user_id == "u1"
+    assert edge.speaker_keys == ()
     assert {q.record_id for q in edge.quotes} == {"rid-decision:other"}
     assert planes.leases == ["id-decision:other"] and len(planes.calls) == 1
+
+
+async def test_a_placed_edge_keys_its_speaker_as_the_turn_map_names_them(
+    planes: _Planes,
+) -> None:
+    """Fails when a placed edge names its outcome quote's speaker by label alone: a person
+    erasure then never matches the speaker of a placed quote by their person keys."""
+    planes.add("decision:other")
+    turn = Turn(1, "Ana", 0, None, None, _at(5), 0, len(PASSAGE), "", None)
+    ana = Participant("Ana", "ana@example.com", "U1", person_keys=("k-ana",))
+    turn_map = TurnMap(
+        "chat", "slack_thread", _at(5), "turn", None, "", "", (ana,), (turn,), (), False
+    )
+    await _placed(planes.ctx(turn_map=turn_map), _inp(), _quotes(), None)
+    (edge,) = planes.mined
+    assert (edge.speaker, edge.speaker_keys) == ("Ana", ("k-ana",))
+
+
+@pytest.mark.parametrize("marked", [True, False])
+async def test_a_restatement_takes_the_source_gone_mark_off_the_version_it_supports(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    """Fails when a document that restates a decision whose current version is marked
+    `source_gone` leaves the mark: the version's history would read "source removed"
+    while this document is a live source of it."""
+    from server.memory.app import decision_current
+
+    unmarked: list[tuple[str, list[str]]] = []
+
+    async def unmark(org: str, ns: str, key: str, edges: list[LineageEdge]) -> bool:
+        unmarked.append((key, [e.source_uri for e in edges]))
+        return True
+
+    monkeypatch.setattr(decision_current, "unmark_source_gone", unmark)
+    planes.add("decision:other", record={"source_gone": True} if marked else {})
+    placed = await _placed(planes.ctx(), _inp(), _quotes(), None)
+    assert placed == placing.Placed("restated", "decision:other")
+    assert unmarked == ([("decision:other", ["thread.md"])] if marked else [])
 
 
 async def test_with_the_gate_off_every_candidate_is_new_and_nothing_is_read(

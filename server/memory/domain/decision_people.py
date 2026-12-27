@@ -39,7 +39,7 @@ FIELD_KEYS: Final = {
     "due": ("due", "due_basis", "due_text"),
 }
 # The record keys beside a decision maker's name, which an emptied maker holds no value of.
-_MAKER_EXTRAS: Final = ("decision_maker_basis", "decision_maker_ref")
+_MAKER_EXTRAS: Final = FIELD_KEYS["decision_maker"][1:]
 # not a setting: the longest name a ref keeps, as quoted or sent
 NAME_CHARS: Final = 200
 

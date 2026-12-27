@@ -50,6 +50,9 @@ class VersionStep:
     # marked yet.
     source_gone: bool = False
     frozen: str = ""  # why a person or a process stands behind it; '' for none
+    # Take the `source_gone` mark off the version's record: it stays with a live source, a
+    # source it got back outside the cascade (a placement, or an older build's release).
+    source_back: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,9 +100,12 @@ class VersionPlan:
 
     @property
     def restamped(self) -> tuple[VersionStep, ...]:
-        """The kept versions whose record changes: people fields emptied or marked."""
+        """The kept versions whose record changes: people fields emptied, or the mark set
+        or taken off."""
         return tuple(
-            s for s in self.steps if s.action == "keep_source_gone" and (s.cleared or s.source_gone)
+            s
+            for s in self.steps
+            if (s.action == "keep_source_gone" and (s.cleared or s.source_gone)) or s.source_back
         )
 
     @property
@@ -139,8 +145,9 @@ def decide_versions(
     its last live source or an author, the people fields that author's source gave it
     (`stated`, `field`) emptied; else `keep`. Not frozen and not live, it is purged when
     stripped or, under a privacy removal, when no edge supports it, else retired. Live and
-    stripped by an author, `rederive`; else `keep`. The current version is the one said
-    latest of those that stay, ingest time breaking a tie, as the settle picks it."""
+    stripped by an author, `rederive`; else `keep`. A version that stays live loses its
+    `source_gone` mark (`source_back`). The current version is the one said latest of
+    those that stay, ingest time breaking a tie, as the settle picks it."""
     removed = {at for at, c in out.items() if c in PRIVACY_CAUSES}
     cause = next((c for c in out.values() if c in PRIVACY_CAUSES), next(iter(out.values()), ""))
     held = [v for v in versions if not v.proposal]
@@ -168,15 +175,16 @@ def decide_versions(
                     cleared,
                     source_gone=gone and not v.source_gone,
                     frozen=reason,
+                    source_back=live and v.source_gone,
                 )
             )
         elif not live:
             goes = bool(stripped) or (bool(removed) and not sources)
             steps.append(VersionStep(v.version_id, "purge" if goes else "retire", live))
+        elif by_author:
+            steps.append(VersionStep(v.version_id, "rederive", live, cleared))
         else:
-            steps.append(
-                VersionStep(v.version_id, "rederive" if by_author else "keep", live, cleared)
-            )
+            steps.append(VersionStep(v.version_id, "keep", live, source_back=v.source_gone))
     staying = [by_id[s.record_id] for s in steps if s.action in _STAYS]
     order = oldest_first([VersionStamp(v.version_id, v.said_at, v.ingested_at) for v in staying])
     current = order[-1].record_id if order else None
