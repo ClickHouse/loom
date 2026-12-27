@@ -958,9 +958,8 @@ async def test_a_mirrored_preview_samples_the_copies_its_callers_listing_selects
     source selects first, in the listing's order: one call of the selection, for the
     source alone, in the default order from its start. The selection answers the copy
     past the 200 a dry run samples, whose text is not read; the first 50 are listed and
-    the answer retains one proof over the 200. Fails when the sample is drawn by a
-    statement that does not know the caller, whose count then moves with copies the
-    listing does not show them."""
+    the answer retains one proof over the 200. Fails when the dry run takes its sample
+    from anything but that selection."""
     copies = [f"https://tracker.example.com/acme/{n}" for n in range(100, 301)]
     rows = [_copy(u, "no URL", parent="40") for u in copies]
     stored_at = [r.source_uri for r in rows]

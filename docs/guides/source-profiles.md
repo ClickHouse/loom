@@ -616,7 +616,7 @@ removes them all, waits until every server runs a version that derives them (503
 
 ## Preview, then apply
 
-A dry run checks the change and previews it on a stable sample of up to 200 of the
+A dry run checks the change and previews it on a sample of no more than 200 of the
 source's stored items that you can read, with nothing written: the rule ids it adds,
 removes and changes, the links each item would gain, keep with a new authority, trust
 entry or attributes, and lose (up to 50 items and 20 links of each), and the counts of
