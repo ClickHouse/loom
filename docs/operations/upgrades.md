@@ -4284,20 +4284,26 @@ upstream ids and mirrors).
 
 ### Rolling back below the label releases
 
-Five releases are named by their migrations: the release that reads labels (migration
-350), the release that writes them (migration 394), the release that reads a
-working-memory block in a shadow (migration 408), the release whose derived rows carry
-removals (migration 420) and the release that checks a label's per-item entries
-(migration 427). A build below the per-item release serves a row whose label carries
-items to every reader its other entries admit; a build below the derived release serves a
-thread title, a link, a facet or a derivation record that carries removals to every
-reader of its namespace; a build below the block release reads a block under its
-namespace alone; a build below the writing release stores a bot's write without the label
-its reads call for; a build below the reading release serves labelled rows to every
-reader of the namespace. Before any rollback, run the check on the build you roll back
-from, with the target build's schema version: the number of its last migration, the
-highest-numbered file in that release's `schemas/migrations/`, which its processes write
-into `loom.instances` as `schema_version`:
+The check covers these releases, each named by its migration: the release that reads
+labels (migration 350), the release that writes them (migration 394), the release that
+reads a working-memory block in a shadow (migration 408), the release whose derived rows
+carry removals (migration 420), the release that checks a label's per-item entries
+(migration 427), the release that records per-item reads (migration 435), the release
+whose writes keep a row's per-item entries (migration 463), the release that stores task
+and run lines with their per-item entries (migration 466), the release that stores a
+question's line and readers (migration 468) and the release whose link target checks
+carry removals (migration 475). A build below migration 427 serves a row whose
+label carries items to every reader its other entries admit; a build below the derived
+release serves a thread title, a link, a facet or a derivation record that carries
+removals to every reader of its namespace; a build below the block release reads a block
+under its namespace alone; a build below the writing release stores a bot's write without
+the label its reads call for; a build below the reading release serves labelled rows to
+every reader of the namespace. The lines below say what a build below each later release
+does. A target at or above migration 475 gets the target line alone. Before any rollback,
+run the check on the build you roll back from, with the target build's schema version:
+the number of its last migration, the highest-numbered file in that release's
+`schemas/migrations/`, which its processes write into `loom.instances` as
+`schema_version`:
 
 ```bash
 loom doctor --rollback-to 340
@@ -4341,8 +4347,8 @@ Follow its lines:
   declassify or erase the documents the other rows came from, or roll forward instead. Its
   ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
-  fails while a shadow row's label set carries them: a build below the per-item release
-  serves such a row by its namespaces alone, and a later one below the write release
+  fails while a shadow row's label set carries them: a build below migration 427 serves
+  such a row by its namespaces alone, and a later one below migration 463
   stores its own revision, consolidation, declassification or copy of the row without
   them, for every reader of its target. Under the Postgres memory authority it fails while
   any label set carries them, read from Postgres, since ClickHouse may not yet hold every
