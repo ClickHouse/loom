@@ -562,7 +562,7 @@ def _report(result: dict[str, Any]) -> None:
     if result.get("stopped_move"):
         from server.cli.cell_restore_moves import recover_hint
 
-        print(f"loom cell restore: {recover_hint(result['stopped_move']['org'])}", file=sys.stderr)
+        print(f"loom cell restore: {recover_hint(result['stopped_move'])}", file=sys.stderr)
     if not result["org_rows_loaded"]:
         hint = "" if settings.cell_router_token else " (it needs LOOM_CELL_ROUTER_TOKEN)"
         print(

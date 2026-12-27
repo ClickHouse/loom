@@ -761,14 +761,20 @@ async def abort(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
         )
     if (record["from_cell"], record["to_cell"]) != (cells.source.cell, settings.cell):
         raise Refused(f"move {record['move_id']} is not from the source cell to this one")
-    return await end_before_flip(cells, directory, record, new_owner("abort"))
+    owner = new_owner("abort")
+    await end_before_flip(cells, directory, record, owner)
+    released = await directory.call(
+        "POST", f"/{record['move_id']}/release", {"owner": owner["owner"]}
+    )
+    return {"org": org, "move_id": record["move_id"], "state": released["state"]}
 
 
 async def end_before_flip(
     cells: Cells, directory: Directory, record: dict[str, Any], owner: dict[str, str]
-) -> dict[str, Any]:
+) -> None:
     """`abort`'s steps under `owner`, an abort's or a `recover`'s that already took the
-    move over. C2's row may also read `sealed`: a restore of C2 sealed it."""
+    move over, all but `release`, which the caller posts: a `recover` settles the move
+    first. C2's row may also read `sealed`: a restore of C2 sealed it."""
     org = record["org"]
     move = cell_move_copy.Move(record["move_id"], owner["owner"], org)
     # A run's flip at C2 compares its own owner, so from this commit it cannot flip; the
@@ -844,8 +850,6 @@ async def end_before_flip(
                 f"DELETE FROM loom.{table} WHERE move_id = $1", move.move_id
             )
     await drop_fences(cells)
-    released = await directory.call("POST", f"/{move.move_id}/release", {"owner": move.owner})
-    return {"org": org, "move_id": move.move_id, "state": released["state"]}
 
 
 # --- Wiring -------------------------------------------------------------------------------

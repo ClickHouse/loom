@@ -307,18 +307,17 @@ async def test_a_flipping_move_aborts_and_keeps_its_placement(dsn: str) -> None:
         await moves.restored(move.move_id, restorer.owner, found)
         recoverer = _owner("recover")
         await moves.take_over(move.move_id, restorer.owner, recoverer)
-        # The recover's abort steps let the cells go before it settles the record: no move
-        # of the org opens until then, so a recover rerun finds this one as its latest.
-        await moves.release(move.move_id, recoverer.owner)
-        with pytest.raises(moves.MoveRefused, match="recover --org x") as stopped:
-            await moves.open_move("x", a, b, _owner())
-        assert (await moves.check("x", a, b))["refusal"] == stopped.value.reason
+        # The move keeps its cells until the record is settled, so `check` still finds it.
+        with pytest.raises(moves.MoveRefused, match=f"recover --org x --to {b}"):
+            await moves.release(move.move_id, recoverer.owner)
+        assert (await moves.check("x", a, b))["move"]["move_id"] == move.move_id
         with pytest.raises(moves.MoveRefused, match="aborted with nothing copied again"):
             await moves.recovered(move.move_id, recoverer.owner, ["postgres"])
         settled = await moves.recovered(move.move_id, recoverer.owner, [])
         assert settled.settled == 1 and not settled.postgres_copied_at
         waited = await moves.waited(move.move_id, recoverer.owner, list(settled.unwaited))
         assert not waited.stopped()
+        await moves.release(move.move_id, recoverer.owner)
         assert (await moves.open_move("x", a, b, _owner())).state == "open"
     finally:
         await conn.close()

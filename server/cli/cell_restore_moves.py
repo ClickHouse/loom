@@ -50,10 +50,11 @@ _ROWS = (
 )
 
 
-def recover_hint(org: str) -> str:
+def recover_hint(move: dict[str, Any]) -> str:
+    org = move["org"]
     return (
         f"a move of org {org!r} names this cell: its row here is sealed until `loom cell "
-        f"move recover --org {org}` ends the move"
+        f"move recover --org {org} --to {move['to_cell']}` ends the move"
     )
 
 

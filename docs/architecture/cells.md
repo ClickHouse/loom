@@ -1955,10 +1955,9 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   last copy again. One unfinished move per org, and `loom_router.move_cells` holds each
   cell to one move at a time. Opening locks the org's name, its directory row and both
   cells' rows, refuses an org that is not active or not placed on the source, a cell that
-  is not serving, a closed or full target, and an org whose earlier move a restore stopped
-  and no `recover` has settled, and adds the org to the target's `placed`; an abort takes
-  it back. A takeover names the owner it replaces; an abort's owner is replaced by no run,
-  and only it aborts or releases. The operator routes live under
+  is not serving, a closed or full target, and adds the org to the target's `placed`; an
+  abort takes it back. A takeover names the owner it replaces; an abort's owner is replaced
+  by no run, and only it aborts or releases. The operator routes live under
   `/cells/v1/operator/moves` (check, open, list, newest first, read, `recovery`, `placed`,
   `arrivals`, and a move's `owner`, `waited`, `org`, `flipping`, `flipped`, `abort`,
   `release`, `backed-up`, `removing`, `done`, `restored` and `recovered`), refused 404
@@ -2303,7 +2302,8 @@ its backup (`server/cli/cell_restore_moves.py`).
   Once removal has started C1's copy is not whole, and `recover` stops instead, naming the
   backup to restore each lacking store from. Where removal had finished at C1 (its row
   `moved` with no move) before the router recorded `done`, `recover` leaves C1 alone, and
-  `remove` then ends the move.
+  `remove` then ends the move. The router keeps a stopped move's cells until a `recover`
+  settles it, so `check` finds every move a restore stopped.
 - **No move names the cell.** Every move it took part in has ended, so each org's row
   follows its placement: `held` with no move columns where the org is placed on the cell,
   and `moved` to the cell it is placed on, naming the org's host there, where that is

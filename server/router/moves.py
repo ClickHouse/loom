@@ -5,18 +5,18 @@ state and owner, so two runs that race fail at the step where they meet.
 
 The open takes X's name lock, its directory row's lock and both cells' row locks (in name
 order), refuses unless X is placed on the source and active, neither cell takes part in
-another unfinished move (`move_cells`), no move of X waits for a `recover` and the target
-has room under its quota, then writes the move `open`, both `move_cells` rows and one more
-org in the target's `placed`, so no create can fill the target before the flip, which cannot
-be refused. `check` names the same refusals, so `loom cell move plan` refuses what the open
-would. An abort before the flip writes the move `aborted` and takes that org back; a later
-call frees `move_cells`.
+another unfinished move (`move_cells`) and the target has room under its quota, then writes
+the move `open`, both `move_cells` rows and one more org in the target's `placed`, so no
+create can fill the target before the flip, which cannot be refused. `check` names the
+same refusals, so `loom cell move plan` refuses what the open would. An abort before the
+flip writes the move `aborted` and takes that org back; a later call frees `move_cells`.
 
 After the flip, `backed_up` records the target's backups, `removing` records the start of
 the source's removal once they are recorded, and `done` ends the move and frees its cells.
 A restore of either cell of an unfinished move writes a restore's owner on its row
 (`recovery`) and records what it found (`restored`); until `loom cell move recover` settles
-those records (`recovered`), no owner but a recover's takes the move.
+those records (`recovered`), no owner but a recover's takes the move, and the move keeps its
+cells.
 """
 
 from __future__ import annotations
@@ -246,18 +246,6 @@ def _busy_refusal(busy: list[Any]) -> str:
     return f"a cell takes part in one move at a time: {taken}"
 
 
-# X's aborted moves. A `recover` that stopped between `release` and `recovered` leaves one
-# stopped and its cells free, so `_BUSY` misses it; an unfinished move keeps its cells.
-_ABORTED = f"{_MOVE} WHERE org = $1 AND state = 'aborted' ORDER BY opened_at DESC"
-
-
-def _stopped_refusal(aborted: list[Move]) -> str:
-    """Why X opens no move: an earlier one a restore stopped waits for `recover`, which
-    reruns on X's latest move ('' for none)."""
-    stopped = next((m for m in aborted if m.stopped()), None)
-    return _stopped_reason(stopped) if stopped is not None else ""
-
-
 def _cells_refusal(rows: dict[str, Any], from_cell: str, to_cell: str) -> str:
     for name in (from_cell, to_cell):
         if name not in rows:
@@ -287,13 +275,7 @@ async def open_move(org: str, from_cell: str, to_cell: str, owner: Owner) -> Mov
             raise MoveRefused(reason)
         rows = await _locked_cells(conn, [from_cell, to_cell])
         busy = await conn.fetch(_BUSY, [from_cell, to_cell])
-        # Read after `busy`: a restore records on a move before its cells are let go.
-        aborted = [_move(r) for r in await conn.fetch(_ABORTED, org)]
-        if reason := (
-            _cells_refusal(rows, from_cell, to_cell)
-            or _busy_refusal(busy)
-            or _stopped_refusal(aborted)
-        ):
+        if reason := _cells_refusal(rows, from_cell, to_cell) or _busy_refusal(busy):
             raise MoveRefused(reason)
         move_id = secrets.token_hex(16)
         row = await conn.fetchrow(
@@ -371,7 +353,6 @@ async def check(org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
             [from_cell, to_cell],
         )
         busy = await conn.fetch(_BUSY, [from_cell, to_cell])
-        aborted = [_move(r) for r in await conn.fetch(_ABORTED, org)]
         move = await unfinished(conn, org)
     rows = {str(r["cell"]): r for r in cells}
     refusal = ""
@@ -380,7 +361,6 @@ async def check(org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
             _open_refusal(org, from_cell, to_cell, placed_on, state)
             or _cells_refusal(rows, from_cell, to_cell)
             or _busy_refusal(busy)
-            or _stopped_refusal(aborted)
         )
     return {
         "org": org,
@@ -627,21 +607,24 @@ async def abort(move_id: str, owner: str) -> Move:
 
 async def release(move_id: str, owner: str) -> Move:
     """Free an aborted move's `move_cells` rows, so either cell can take part in another
-    move. A move already freed answers its row."""
+    move. A move already freed answers its row. Refused while a restore stops the move: it
+    keeps its cells, so `check` finds it, until `recover` settles it."""
     async with directory.session() as conn, conn.transaction():
-        row = await _for_change(conn, move_id, owner)
-        if row["state"] != ABORTED:
-            raise MoveRefused(f"move {move_id} is {row['state']}: only an aborted move frees")
+        move = _move(await _for_change(conn, move_id, owner))
+        if move.state != ABORTED:
+            raise MoveRefused(f"move {move_id} is {move.state}: only an aborted move frees")
+        if move.stopped():
+            raise MoveRefused(_stopped_reason(move))
         freed = await conn.execute("DELETE FROM loom_router.move_cells WHERE move_id = $1", move_id)
         if freed != "DELETE 0":
             await _audit(conn, "move_release", {"move_id": move_id, "owner": owner})
-        return _move(row)
+        return move
 
 
 def _stopped_reason(move: Move) -> str:
     return (
         f"a restore stopped move {move.move_id}: run `loom cell move recover --org "
-        f"{move.org}` first"
+        f"{move.org} --to {move.to_cell}` first"
     )
 
 

@@ -5,7 +5,6 @@ tests/integration/test_cell_move_apply_cells.py."""
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -76,19 +75,6 @@ def test_a_restore_stops_the_move_until_a_recover_settles_its_record():
     # rerun of a recover that stopped partway takes it again; its end settles the record.
     assert _move(owner="c" * 32, owners=recover_owner, restores=record).stopped()
     assert not _move(owner="c" * 32, owners=recover_owner, restores=record, settled=1).stopped()
-
-
-def test_no_move_of_the_org_opens_while_an_earlier_one_waits_for_recover():
-    # A recover that stopped between `release` and `recovered` leaves its aborted move
-    # stopped with the cells let go. The open refuses, so a recover rerun still finds that
-    # move as the org's latest.
-    owners = {"r" * 32: {"kind": moves.RESTORE}, "c" * 32: {"kind": moves.RECOVER}}
-    record = ({"cell": "c2", "owner": "r" * 32},)
-    stopped = _move(state="aborted", owner="c" * 32, owners=owners, restores=record)
-    plain = _move(state="aborted", move_id="n" * 32)
-    said = moves._stopped_refusal([plain, stopped])
-    assert "m" * 32 in said and "recover --org acme" in said
-    assert moves._stopped_refusal([plain, replace(stopped, settled=1)]) == ""
 
 
 # --- `remove` -----------------------------------------------------------------------------
@@ -504,9 +490,7 @@ async def _nothing(*_args):
     return None
 
 
-async def _recover(
-    monkeypatch, found, c1_row, c2_row, latest=None
-) -> tuple[list[str], dict[str, Any]]:
+async def _recover(monkeypatch, found, c1_row, c2_row) -> tuple[list[str], dict[str, Any]]:
     from server.cli import cell_move_apply as apply
     from server.settings import settings
 
@@ -540,9 +524,6 @@ async def _recover(
         async def check(self, org, from_cell, to_cell):
             assert (from_cell, to_cell) == ("c1", "c2")
             return {"move": found}
-
-        async def latest(self, org):
-            return latest
 
         async def call(self, method, path, body=None):
             if method == "POST":
@@ -612,21 +593,15 @@ async def test_a_recover_rerun_after_its_switch_copies_nothing_again(monkeypatch
     assert steps == ["fences", "own c2", "own c1", "switch", "move_in", "moved", "recovered"]
 
 
-async def test_recover_of_an_aborted_move_ends_it_as_abort_does_then_settles(monkeypatch):
+async def test_recover_of_an_aborted_move_settles_it_before_letting_the_cells_go(monkeypatch):
     found = _stopped("aborted", [_restore("c2", "incoming", None, owner=B)])
     steps, got = await _recover(monkeypatch, found, None, None)
-    assert got["state"] == "aborted" and steps == ["end_before_flip", "recovered"]
-
-
-async def test_a_recover_rerun_after_the_abort_let_the_cells_go_only_settles(monkeypatch):
-    # The first run's abort steps ended with the release, and `/recovered` failed: the
-    # router's `check` no longer finds the move, but it is still stopped.
-    aborted = _stopped("aborted", [_restore("c2", "incoming", None, owner=B)])
-    steps, got = await _recover(monkeypatch, None, None, None, latest=aborted)
-    assert got["state"] == "aborted" and steps == ["recovered"]
-    for latest in (None, {**aborted, "stopped": False}, {**aborted, "state": "done"}):
-        with pytest.raises(move.Refused, match="no unfinished move"):
-            await _recover(monkeypatch, None, None, None, latest=latest)
+    assert got["state"] == "aborted"
+    assert steps == ["end_before_flip", "recovered", "release"]
+    # A run that stopped after settling left the move unstopped, holding its cells: the rerun
+    # names `abort`, which frees them.
+    with pytest.raises(move.Refused, match="`abort`"):
+        await _recover(monkeypatch, {**found, "stopped": False}, None, None)
 
 
 async def test_a_removal_rerun_after_the_end_clears_the_target_row(monkeypatch):

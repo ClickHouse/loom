@@ -65,9 +65,10 @@ point. Before the flip, `loom cell move abort` ends the move and deletes C2's co
 ## When a cell is restored
 
 A restore of either cell while a move names it stops the move: `loom cell restore` seals the
-org's row at that cell and prints `loom cell move recover --org acme`. Give the restore the
-point of each store you restored, and only those: a store given no point is taken as one the
-restore left as it was, with every write it took. After a restore of C2's Postgres alone:
+org's row at that cell and prints `loom cell move recover --org acme --to c2`. Give the
+restore the point of each store you restored, and only those: a store given no point is
+taken as one the restore left as it was, with every write it took. After a restore of C2's
+Postgres alone:
 
 ```bash
 loom cell restore --cell c2 --postgres-point 2026-01-05T13:10:00+00:00
@@ -77,9 +78,10 @@ loom cell move recover --org acme --to c2 --source-env ~/cells/c1.env
 `recover` ends a move that had not flipped as `abort` does. After the flip it makes C2 the
 authority and copies the org from C1 again into each of C2's stores that may lack the copy,
 and into no other; once `remove` has started it stops instead (exit 5) and names the backup
-to restore that store from. A `recover` that stops partway runs again, and no new move of
-the org opens until it ends. After a copy again, record new backups of C2 that started an
-hour or more after `recover` ended, then run `backed-up` and `remove` as above.
+to restore that store from. A `recover` that stops partway runs again; once it answers that
+no restore stopped the move, `abort` ends a move that had not flipped. After a copy again,
+record new backups of C2 that started an hour or more after `recover` ended, then run
+`backed-up` and `remove` as above.
 
 A cell restored after its moves ended settles each org's row by its placement, and deletes
 again the rows of each org that moved away unless no move into the cell came after the org's
