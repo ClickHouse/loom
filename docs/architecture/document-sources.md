@@ -3056,7 +3056,11 @@ A source's `access`:
 
 The choice is made once, at add. `knowledge.source.update` takes no `access` and names
 one sent in `ignored_args`, since a switch would leave copies read under the other rule;
-a source changes it by a removal with its documents and a new add. A `shared` add with
+a source changes it by a removal with its documents and a new add, under another name
+for a mirrored source, which keeps its name once removed. A `shared` `gdrive` source read
+per item answers `check`, `rotate`, `sync_now` and an update of its items, file kinds,
+kind options or config with 422 `SOURCE_NOT_SERVED` naming that removal: its turns keep
+their own sync state under the mirror, which those ops do not read. A `shared` add with
 `access: "mirrored"` answers 503 `OVERLOADED`, `reason: rollout_incomplete`, until every
 live process runs a build that reads a list's [origin](#the-permission-list) (its dry
 run is answered), and is refused with `mirrored_sources_off` while mirrored sources are
@@ -4159,12 +4163,12 @@ is one to count.
 A copy that keeps its comments names them in its metadata (`source_parts_inline`), and
 the list refresh reads that mark with the list of the commit it rewrites: under the
 Postgres authority the copy's newest commit, one ClickHouse has not published yet
-included, whatever the source's `include_comments` is now. When a listing finds some
-reader of such a file who may not read its comments (a person added as a viewer, or a
-commenter made a viewer, which leaves the file's own list as it was), the copy takes only
-the entries both lists hold and is fetched again, and that write places the comments for
-the new lists. The fetch comes in the same turn unless the turn's pass bound is spent; a
-copy the bound leaves unfetched stays narrowed, and a later turn's refresh marks it again.
+included. When a listing finds some reader of such a file who may not read its comments
+(a person added as a viewer, or a commenter made a viewer, which leaves the file's own
+list as it was), the copy takes only the entries both lists hold and is fetched again,
+and that write places the comments for the new lists. The fetch comes in the same turn
+unless the turn's pass bound is spent; a copy the bound leaves unfetched stays narrowed,
+and a later turn's refresh marks it again.
 
 ### Org identity evidence
 

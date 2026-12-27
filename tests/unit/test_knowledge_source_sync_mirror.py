@@ -1568,6 +1568,32 @@ def test_a_committed_list_reads_the_parts_its_head_holds(
     }
 
 
+def test_the_head_read_ships_metadata_only_where_it_may_name_the_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the list read ships every head's metadata, though few name the parts
+    their text holds, or reads a head whose metadata it left out as anything but none."""
+    from server.core import pg
+    from server.knowledge.domain.source_fields import PARTS_INLINE_KEY
+    from server.knowledge.store import pg_documents
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+    commented = '{"source_parts_inline": "comments"}'
+
+    async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((sql, args))
+        return [
+            {"source_uri": "a", "access_json": "[]", "metadata": commented},
+            {"source_uri": "b", "access_json": "[]", "metadata": None},
+        ]
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    got = asyncio.run(pg_documents.head_lists_with_metadata("acme", "docs", ["a", "b"]))
+    assert got == {"a": ("[]", commented), "b": ("[]", "")}
+    [(sql, args)] = asked
+    assert "strpos(row->>'metadata', $4) > 0" in sql and args[3] == PARTS_INLINE_KEY
+
+
 def test_comments_a_viewer_may_not_read_are_counted_from_their_first_page(
     world: Any, mirror: Any
 ) -> None:

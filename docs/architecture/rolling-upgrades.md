@@ -24824,10 +24824,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `access: mirrored` that takes comments and keeps it paused while N-1 runs, or
      removes it with its documents: a paused source runs no turn, and its copies are
      withheld once its last listing is older than
-     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Turning `include_comments` off is not
-     enough: a copy keeps the comments it holds until its file is written again, at its
-     next change or its rolling re-derive. A copy N-1 wrote carries no mark, so once N
-     runs again its refresh reads it as one without comments until its file changes.
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Neither build can turn `include_comments`
+     off on such a source, since both refuse an update of its kind options, so a pause or
+     a removal is the operator's step. A copy N-1 wrote carries no mark, so once N runs
+     again its refresh reads it as one without comments until its file changes.
      `tests/unit/test_access_list.py`,
      `tests/unit/test_knowledge_source_add_access.py` and
      `tests/unit/test_linear_teams_turn.py` check N's side. The mixed-version gate's

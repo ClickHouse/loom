@@ -372,6 +372,38 @@ def test_add_sends_per_item_access_only_when_asked(tmp_path: Path, calls: list[A
     assert calls[-1][1]["access"] == "mirrored"
 
 
+@pytest.mark.parametrize(
+    ("kw", "sent"),
+    [
+        ({"kind": "slack", "private_channels": "members"}, False),
+        ({"kind": "linear", "kind_option": ['private_teams:={"access": "members"}']}, False),
+        ({"kind": "recording", "item_json": []}, False),
+        ({"kind": "slack", "private_channels": "namespace"}, True),
+    ],
+    ids=["chat-members", "tracker-members", "recording-participants", "chat-namespace"],
+)
+def test_add_sends_no_access_its_options_already_keep_for_members(
+    tmp_path: Path, kw: dict[str, Any], sent: bool
+) -> None:
+    """Fails when an add whose options keep its copies for members sends `access:
+    mirrored`, which an older server stores mirrored through those options and names in
+    `ignored_args`, so the CLI would tell the person to remove a source stored as asked;
+    or when options that keep them for every reader hold `access` back."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps({"provider": "zoom", "scope": "account", "audience": "participants"}),
+        encoding="utf-8",
+    )
+    flags = {"credential_file": str(key), "access": "mirrored"}
+    flags["item_json"] = ['{"type": "channel", "id": "C0123456789"}']
+    if kw["kind"] == "recording":
+        flags["config"] = str(config)
+    body = cli._add_body(_args(**(flags | kw)))
+    assert body is not None and ("access" in body) is sent
+
+
 def test_an_add_whose_access_was_not_applied_prints_the_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

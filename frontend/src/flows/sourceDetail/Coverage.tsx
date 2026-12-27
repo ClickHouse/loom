@@ -333,8 +333,9 @@ function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
  * did not read, **Check a link**, which says where Loom stands on pasted links across the
  * place's sources, the controls over what it reads (a Slack source's channels, and those
  * its follow item found that wait for their notice), what its last turn did to its items'
- * links and the blocks it left out of a page store's copies. Another reader is told how
- * many channels wait, never which.
+ * links, the blocks it left out of a page store's copies and the embedded parts a
+ * mirrored source's copies left out. Another reader is told how many channels wait, never
+ * which.
  */
 export function Coverage({
   org,

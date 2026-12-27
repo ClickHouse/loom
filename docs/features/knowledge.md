@@ -3889,11 +3889,16 @@ lists, and an account the store refuses it is refused (422 `BAD_CONFIG`,
 
 The choice holds for the source's life: `knowledge.source.update` takes no `access` and
 names one sent in `ignored_args`. To change it, remove the source with its documents and
-add it again. A Drive source read per item answers `check`, `rotate`, `update` and
-`sync_now` with 422 `SOURCE_NOT_SERVED`; pause and removal serve it, so a new credential
-or a change of its items takes a removal with its documents and a new add. `loom knowledge source add --access mirrored` against a server that ignores
-the field says the source was not added that way, and prints the command that removes it
-with its documents.
+add it again; a removed mirrored source keeps its name, so a source read per item comes
+back under another. A Drive source read per item answers `check`, `rotate`, `sync_now`,
+and an `update` of its items, file kinds, kind options or config, with 422
+`SOURCE_NOT_SERVED`, whose message names that removal; its sync passes keep it current.
+An `update` of its card, secret policy, rate budget or `paused` serves it, and so does
+its removal, so a new credential or a change of what it reads takes a removal with its
+documents and a new add.
+`loom knowledge source add --access mirrored` against a server that ignores the field
+says the source was not added that way, and prints the command that removes it with its
+documents.
 
 ### Org-wide and link-shared copies in search
 

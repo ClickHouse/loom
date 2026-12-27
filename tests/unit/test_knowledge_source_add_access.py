@@ -6,8 +6,9 @@ connected or crawl source takes only mirrored, and an update keeps what the add 
 A defect these fail on: a shared tracker or chat source stored mirrored with no proof its
 lists are kept, a per-item add stored while an older build would keep it for every reader
 of the namespace, a per-item add taken with mirrored sources off or without sign-in or
-whose account sees no permission list, an add stored otherwise than its `access` asked,
-and an update that switches who reads a source's copies.
+whose account sees no permission list, an add stored otherwise than its `access` asked or
+audited without it, an update that switches who reads a source's copies, and a refusal of
+a per-item source's check, rotate, sync or item change that promises an upgrade.
 """
 
 from __future__ import annotations
@@ -19,13 +20,19 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import LoomServerError
-from server.knowledge.api.models_sources import KnowledgeSourceAddInput, KnowledgeSourceUpdateInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceAddInput,
+    KnowledgeSourceCheckInput,
+    KnowledgeSourceRotateInput,
+    KnowledgeSourceSyncNowInput,
+    KnowledgeSourceUpdateInput,
+)
 from server.knowledge.app import source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import access_list
 from server.knowledge.domain import sources as domain
 from server.settings import settings
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import NS, ORG, SECRET, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 ROLLOUT = ("OVERLOADED", "rollout_incomplete", 30)
@@ -126,6 +133,15 @@ def test_a_kind_whose_release_does_not_prove_its_lists_is_refused_per_item(
     refused = _refusal(app.handle_knowledge_source_add(page_store))
     assert refused["reason"] == "capability_missing"
     assert "kind_options" not in refused["message"]
+    meetings = _add(
+        name="calls",
+        kind="recording",
+        config={"provider": "zoom", "ids": ["123456789"]},
+        access="mirrored",
+    )
+    refused = _refusal(app.handle_knowledge_source_add(meetings))
+    assert refused["reason"] == "capability_missing"
+    assert "config.audience to participants" in refused["message"]
     assert domain.mirror_capable("gdrive")
     for kind in ("linear", "slack", "notion", "recording", "github"):
         assert not domain.mirror_capable(kind), kind
@@ -212,10 +228,14 @@ def test_a_per_item_drive_add_whose_account_sees_no_permission_list_is_refused(
     assert fake.rows == {}
 
 
-def test_a_connected_source_takes_no_namespace_access(fake: _Store, fleet: dict[str, Any]) -> None:
-    """Fails when a connected source, whose copies are always read per item, is taken with
-    `access: namespace` as if every reader of the namespace read them."""
-    sent = _add(credential_mode="connected", access="namespace")
+@pytest.mark.parametrize("mode", ["connected", "crawl"])
+def test_a_connected_or_crawl_source_takes_no_namespace_access(
+    fake: _Store, fleet: dict[str, Any], mode: str
+) -> None:
+    """Fails when a connected or crawl source, whose copies are always read per item, is
+    taken with `access: namespace` as if every reader of the namespace read them, or the
+    refusal waits for its mode's own add."""
+    sent = _add(credential_mode=mode, access="namespace")
     refused = _refusal(app.handle_knowledge_source_add(sent))
     assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "access")
     assert fake.rows == {} and fake.probes == []
@@ -240,6 +260,72 @@ def test_an_add_whose_options_keep_copies_for_members_takes_no_repository_tag(
     )
     assert refused["code"] == "BAD_CONFIG" and "repo" in refused["message"]
     assert fake.rows == {} and fake.probes == []
+
+
+@pytest.mark.parametrize(
+    ("kw", "stored"),
+    [
+        ({"access": "mirrored"}, domain.MIRRORED_ACCESS),
+        ({}, domain.NAMESPACE_ACCESS),
+    ],
+    ids=["per-item", "namespace"],
+)
+def test_the_add_audit_row_records_who_reads_the_copies(
+    fake: _Store, fleet: dict[str, Any], per_item: None, kw: dict[str, Any], stored: str
+) -> None:
+    """Fails when the audit row of a shared add does not say whether every reader of the
+    namespace reads its copies, or says otherwise than the source stored."""
+    sent = _add(**kw)
+    out = asyncio.run(app.handle_knowledge_source_add(sent))
+    assert app.source_add_audit_subject(sent, out.model_dump())["access"] == stored
+    assert fake.rows[KEY].access == stored
+    members = _tracker_of_members(None)
+    out = asyncio.run(app.handle_knowledge_source_add(members))
+    subject = app.source_add_audit_subject(members, out.model_dump())
+    assert subject["access"] == domain.MIRRORED_ACCESS
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="design-decks")
+        ),
+        lambda: app.handle_knowledge_source_rotate(
+            KnowledgeSourceRotateInput(
+                org=ORG, namespace=NS, name="design-decks", credential=SECRET
+            )
+        ),
+        lambda: app.handle_knowledge_source_sync_now(
+            KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+        ),
+        lambda: app.handle_knowledge_source_update(
+            KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="design-decks", include=["pdf"])
+        ),
+    ],
+    ids=["check", "rotate", "sync_now", "update"],
+)
+def test_a_per_item_source_is_changed_only_by_a_new_add(
+    fake: _Store, fleet: dict[str, Any], per_item: None, call: Any
+) -> None:
+    """Fails when an op this build does not serve for a source read per item promises an
+    upgrade that serves it, or does not name the removal and the new add, under another
+    name since the removed source keeps its own, that change it."""
+    asyncio.run(app.handle_knowledge_source_add(_add(access="mirrored")))
+    refused = _refusal(call())
+    assert refused["code"] == "SOURCE_NOT_SERVED"
+    assert "remove it with its documents" in refused["message"]
+    assert "another name" in refused["message"] and "upgrade" not in refused["message"]
+
+
+def test_a_per_item_source_is_paused_by_an_update(
+    fake: _Store, fleet: dict[str, Any], per_item: None
+) -> None:
+    """Fails when a source read per item cannot be paused, which is how its turns stop."""
+    asyncio.run(app.handle_knowledge_source_add(_add(access="mirrored")))
+    update = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="design-decks", paused=True)
+    asyncio.run(app.handle_knowledge_source_update(update))
+    assert fake.rows[KEY].paused
 
 
 def test_an_update_takes_no_access() -> None:
