@@ -23723,6 +23723,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
      check this rule.
 
+965. **A worker or push source's issue thread is composed only once every live build
+     composes it** (`481_issue_thread_shape_gate.sql`, no statement). N-1 refuses the
+     record (`application/vnd.loom.issue-thread+json`) as invalid input: its put model
+     refuses the media type with 422. Its `put_batch` input counts the record among the
+     document types, which travel as base64, so it refuses the whole call with 422: for
+     the record's `identity` or `gzip` encoding, and for more than four records a call.
+     The worker sends such a call again in halves until the record goes alone, and
+     counts the document failed as that `put`'s refusal. N lists `issue_thread_put`
+     among a claim's `server_features` only once every live replica runs migration 481
+     (`instances.fleet_at_cached(ISSUE_THREAD_SHAPE_MIGRATION)`), and before then
+     answers a put of a record with 503 `OVERLOADED`, reason `rollout_incomplete`, and a
+     `put_batch` entry of one with `failed`, error code `OVERLOADED`. A worker or a push
+     session of N sends a record only to a claim that lists the word, and counts it
+     `withheld_n1` otherwise, so worker N against server N-1 sends none and its copies
+     stay as they are; a worker of N-1 sends no record. N's commit takes three more
+     failed reasons, `invalid_format`, `shape_record_incomplete` and
+     `shape_column_invalid`. A worker of N counts a document under one only in a turn
+     whose claim listed the word, so N-1, whose commit refuses a reason it does not
+     name, never gets one. **Rollback**: N-1 serves each copy N composed as written, its
+     event turns included; its claim lists no `issue_thread_put`, so workers and push
+     sessions send no record and count it `withheld_n1`.
+     `tests/unit/test_source_worker_put_shapes.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
+966. **`loom backup run` refuses a schema behind its build's newest migration, and a restore
+     reads which path holds the address history where no layout says** (no migration, no
+     wire change, no new layout;
+     [backup layouts](../operations/backup-and-recovery.md#backup-layouts)). N's
+     `loom backup run` on N-1's schema, as a schedule of N's image that fires before N's
+     migrations run, refuses each group and records no row: its path would name N's layout
+     at a head whose own builds may predate that layout, so after a restore whose final
+     migrate is refused no build would both serve at that head and read the path. N-1's runs
+     on N's schema back up as rule 907 says, and so do its runs on a head that is no
+     build's newest migration, which N's migrations reach part way (a staged
+     `loom migrate --target <n>` of N's build, or a boot migration still running or stopped
+     by a precheck): N restores those paths, and after a refused final migrate N-1, which
+     wrote them, reconciles and serves. Every run of N's image refuses until N's migrations
+     have run, so back up with N-1's image until then: one refused 30-minute run stays
+     inside the hour, but a longer wait, such as a slow boot migration or a refused
+     precheck, is covered only by N-1's runs.
+     Where the set's governance path names layout 0, or it has none and its content path
+     names layout 0, at a head that has `loom.person_address_history` (migration 437,
+     rule 875), N's restore reads whether a layout-0 governance path holds it, then a
+     layout-0 content path only when that does not, by a `RESTORE` of the table's
+     definition alone into a copy it drops, and takes the table from the path that holds
+     it; a set with a path of each group that may hold it and no copy is refused before any
+     table is emptied. Taken from the content path, the table comes back at the content
+     point, up to 24 hours before the governance point, which under the ClickHouse
+     authority is the provisioning users' point: an address a provisioning write dropped in
+     between is in neither. N-1's restore names the table in the governance `RESTORE` of
+     every such set that has a governance path, and fails there on one whose governance
+     path a build before migration 437 wrote; from a set with a content path alone it keeps
+     the table as its migrate wrote it, empty. A table a later change creates straight into
+     the governance or memory group is a move from content at a new layout, which that
+     change declares with a rule of its own. A rollback needs no step.
+     `tests/unit/test_backup_groups.py` and `tests/unit/test_backup_cli.py` check N's side;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

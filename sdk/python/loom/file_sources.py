@@ -41,7 +41,7 @@ from loom.file_selection import (
     _root,
     repository_path,
 )
-from loom.file_slices import slice_request, slice_sites
+from loom.file_slices import SliceSite, conflicting_slice, slice_request, slice_sites
 from loom.file_stage_links import Stage, can_stage, rust_loader, stage_links, stage_paths
 from loom.file_topics import Topic
 from loom.file_traversals import walk_request, walks
@@ -210,6 +210,24 @@ def _question(query: str) -> bool:
     )
 
 
+def _clauses(query: str) -> Iterator[str]:
+    parts = sentences(query)
+    # A named check of "that condition" refers to the reported failure.
+    # A different request must have evidence of its own.
+    if len(parts) == 2 and _FAILURE.search(parts[0].text):
+        question = parts[1].text
+        name = ""
+        if site := _FAILURE_SITE.fullmatch(question):
+            name = site[1] if _REFERENCE.fullmatch(site[3].strip()) else ""
+        elif ask := _WHERE_CHECK.fullmatch(question):
+            name = _referenced_check(ask)
+        if _SPELLED.search(name):
+            yield from _SEPARATOR.split(query)
+            return
+    for part in parts:
+        yield from _SEPARATOR.split(part.text)
+
+
 def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     parts = []
     # "Does the queue store ..." requires the queue, even when only the
@@ -219,14 +237,14 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     # verified against declaration metadata, not words in a source passage.
     if _DEFINITION_TARGET.match(query):
         query = _DEFINITION.sub(" ", query)
-    for item in _SEPARATOR.split(query):
+    for item in _clauses(query):
         head, *tail = _TEMPORAL.split(item)
         parts.append(tuple(_terms(head)))
         for text in tail:
             words = tuple(_terms(text))
             # A single event like "after rollback" qualifies the preceding action.
             # It must occur in the source but need not distinguish the file alone.
-            if len(text.split()) == len(words) == 1:
+            if parts[-1] and len(text.split()) == len(words) == 1:
                 modifiers.update(words)
                 parts[-1] += words
             else:
@@ -267,11 +285,15 @@ def _verb_object(verb: str, obj: str) -> tuple[bytes, ...]:
     return action if _COMMON.isdisjoint(words) and len(action) == len(words) else ()
 
 
+def _referenced_check(ask: re.Match[str]) -> str:
+    if _REFERENCE.fullmatch(ask[2] or ask[3] or ask[6]):
+        return ask[1] or ask[4] or ask[5]
+    return ""
+
+
 def _contrast_check(check: str, verb: str, failed: str) -> str:
     if ask := _WHERE_CHECK.fullmatch(check):
-        if _REFERENCE.fullmatch(ask[2] or ask[3] or ask[6]):
-            return ask[1] or ask[4] or ask[5]
-        return ""
+        return _referenced_check(ask)
     # An explicit prohibition must name the failing actor and the action,
     # not the successful actor from the first half of the report.
     target = re.fullmatch(
@@ -735,12 +757,12 @@ def _limit_terms(catalog: FileCatalog, sources: Mapping[str, str]) -> _LimitInde
 
 def _slice_terms(
     catalog: FileCatalog, sources: Mapping[str, str], unique: frozenset[bytes]
-) -> Mapping[bytes, str]:
-    slices: dict[bytes, str] = {}
-    for value, part, path in slice_sites(catalog, sources):
+) -> Mapping[bytes, SliceSite | None]:
+    slices: dict[bytes, SliceSite | None] = {}
+    for value, part, site in slice_sites(catalog, sources):
         marker = _digest(value + "." + part)
         # Distinguish an ambiguous slice from an unrelated source question.
-        slices[marker] = "" if marker in slices or unique.isdisjoint(_terms(part)) else path
+        slices[marker] = None if marker in slices or unique.isdisjoint(_terms(part)) else site
     return MappingProxyType(slices)
 
 
@@ -1037,7 +1059,7 @@ class SourceCatalog:
     _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
 
     _copies: Mapping[bytes, str] = field(repr=False)
-    _slices: Mapping[bytes, str] = field(repr=False)
+    _slices: Mapping[bytes, SliceSite | None] = field(repr=False)
     _stages: Mapping[tuple[str, str], Stage | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
@@ -1370,8 +1392,9 @@ class SourceCatalog:
             return _locations(query, (self._bounds[key],)) if key in self._bounds else ()
         if self._slices and (cut := _slice_query(query)) and cut[0] in self._slices:
             marker, context, contrast = cut
-            if not (chosen := self._slices[marker]):
+            if not (slice_site := self._slices[marker]):
                 return ()
+            chosen = slice_site.path
             positions = next(d.positions for d in self._documents if d.path == chosen)
             if not context.issubset(positions) or (
                 contrast
@@ -1416,6 +1439,15 @@ class SourceCatalog:
         ):
             return ()
         if not best.supported or not modifiers.issubset(best.doc.positions):
+            return ()
+        if (
+            self._slices
+            and not anchor
+            and (marker := conflicting_slice(query))
+            and (site := self._slices.get(_digest(marker)))
+            and site.exclusive
+            and site.path == best.doc.path
+        ):
             return ()
         guarded = self._error_location(request, best, rivals)
         if repeated and not guarded:

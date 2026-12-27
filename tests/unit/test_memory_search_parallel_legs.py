@@ -193,6 +193,32 @@ async def _run_scoped(auth, **overrides: Any):
         set_current_auth(None)
 
 
+@pytest.mark.parametrize("ordered", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_an_explicit_list_searches_both_names_after_a_strong_first_hit(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, ordered: bool, reverse: bool
+) -> None:
+    from server.auth.fanout import named_scope
+    from server.settings import settings
+
+    names = ["home", "team"]
+    if reverse:
+        names.reverse()
+    monkeypatch.setattr(settings, "memory_search_fanout_max_namespaces", 1)
+    monkeypatch.setattr(settings, "memory_search_tier_stop_similarity", 0.4)
+    monkeypatch.setattr(settings, "memory_search_private_first_stop_similarity", 0.4)
+    auth = _scoped_auth("o", home="admin", team="viewer", skipped="viewer") if ordered else None
+    env.hits_by_ns["home"] = [_svc_hit("guide", sim=0.80)]
+    env.hits_by_ns["team"] = [_svc_hit("policy", sim=0.60)]
+    env.hits_by_ns["skipped"] = [_svc_hit("excess", sim=0.90)]
+    with named_scope("o", [*names, "skipped"]):
+        out = await _run_scoped(auth, namespace="home", namespace_scope="all_mine")
+    assert {q.namespace for q in env.search_queries} == {"home", "team"}
+    assert {hit.namespace for hit in out.results} == {"home", "team"}
+    assert out.namespaces_searched == names
+    assert out.namespaces_skipped == ["skipped"]
+
+
 async def test_tier_waterfall_stops_on_confident_hit(env) -> None:
     """A higher-priority hit clearing the stop cutoff (default 0.40) suppresses
     the lower-priority search entirely — even when the lower tier holds an
@@ -217,6 +243,65 @@ async def test_tier_waterfall_falls_through_on_middling_hit(env) -> None:
     await _run_scoped(auth, namespace="priv", namespace_scope="all_mine")
     queried = {q.namespace for q in env.search_queries}
     assert {"priv", "pub"} <= queried
+
+
+@pytest.mark.parametrize("ordered", [False, True])
+@pytest.mark.parametrize(("score", "reached"), [(0.55, ["priv"]), (0.30, ["priv", "pub"])])
+async def test_a_path_only_reads_the_namespaces_the_vector_search_reaches(
+    env, monkeypatch: pytest.MonkeyPatch, ordered: bool, score: float, reached: list[str]
+) -> None:
+    import server.auth.context as auth_ctx
+    import server.identity.app.namespace_visibility as nv
+    from server.memory.app.search import key_match
+    from server.settings import settings
+    from tests.unit._memory_search_pkg import patch_handler_name
+
+    reads: list[str] = []
+
+    async def heads(keys: Any) -> dict[Any, Any]:
+        return {k: {"version": 1, "status": "active", "tags": []} for k in keys}
+
+    patch_handler_name(monkeypatch, "guidance_heads", heads)
+
+    async def mine(org: str, subject: str | None = None) -> list[str]:
+        return ["priv", "pub"]
+
+    async def visibility(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {"priv": "private", "pub": "public"}
+
+    async def named(ch: Any, q: Any, key: str, per_key: int) -> list[dict[str, Any]]:
+        reads.append(q.namespace)
+        if q.namespace == "priv":
+            return []
+        return [
+            dict(
+                memory_key=key,
+                agent="a",
+                user_id="-",
+                session_id="-",
+                version=1,
+                similarity=0.9,
+                status="active",
+                content_excerpt="signed plan",
+                strength=1,
+            )
+        ]
+
+    monkeypatch.setattr(settings, "memory_search_private_first_stop_similarity", 0.4)
+    monkeypatch.setattr(settings, "memory_search_tier_stop_similarity", 0.4)
+    monkeypatch.setattr(auth_ctx, "resolve_my_namespaces", mine)
+    monkeypatch.setattr(nv, "visibility_map", visibility)
+    monkeypatch.setattr(key_match, "_named_rows", named)
+    env.hits_by_ns["priv"] = [_svc_hit("local", sim=score)]
+    auth = _scoped_auth("o", priv="admin", pub="viewer") if ordered else None
+    out = await _run_scoped(
+        auth, query="a/b", namespace="priv", namespace_scope="all_mine", top_k=1
+    )
+    assert {q.namespace for q in env.search_queries} == set(reached)
+    assert sorted(reads) == reached
+    assert [(r.namespace, r.memory_key) for r in out.results] == [
+        ("pub", "a/b") if "pub" in reached else ("priv", "local")
+    ]
 
 
 async def test_tier_stop_cutoff_is_setting_driven(env, monkeypatch: pytest.MonkeyPatch) -> None:

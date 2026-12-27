@@ -753,6 +753,59 @@ def test_an_ambiguous_list_item_stays_open():
 
 
 @pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Where are thumbnails rendered?", ()),
+        ("Which file formats thumbnails?", ()),
+        ("Where is the lease clock updated?", ("src/jobs.py",)),
+    ],
+)
+def test_a_report_cannot_supply_the_only_evidence_for_a_location(question, expected):
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    query = "The scheduler updates the lease clock.  " + question
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+def test_a_report_cannot_break_a_tie_for_the_requested_operation():
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/other.py": "def adjust(): return update(lease, clock)\n",
+    }
+    query = "The scheduler updates the lease clock. Where is the lease clock updated?"
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("order", ["Before", "After"])
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "rounding fractional charges, where does checkout record invoice currency?",
+        "a temporary outage. Where does the pending notification queue resume delivery?",
+        "outage. Where does the pending notification queue resume delivery?",
+    ],
+)
+def test_a_leading_event_cannot_establish_execution_order(order, rest):
+    question = f"{order} {rest}"
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "Which file defines Checkout for recording invoice currency before rounding fractional charges?",
@@ -1710,6 +1763,7 @@ _BUFFER = "Where does readFrame throw the stream buffer error?"
         _BUFFER,
         "The stream buffer throws during draining. Where does readFrame enforce this check?",
         "A draining stream buffer throws. Where does readFrame check that condition?",
+        "The stream buffer throws. Where does readFrame raise this exception?",
         "Where does readFrame throw an error for a draining stream buffer?",
     ],
 )

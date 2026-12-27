@@ -3,6 +3,8 @@ revision that carries a listed link, the answers its matchers and error states n
 and which transport runs a mapping. The request an HTTP call sends, and the bound and
 the value of an answer, are the same for a live operation of a live profile.
 
+An issue thread's record is read through its `thread` paths (`thread_record`).
+
 A path is a version 1 list of object keys or a version 2 JSON path (`jsonpath`). A key
 list keeps the reader's rules of version 1. A JSON path reaches nothing through an
 absent member or a null, and a member of another type where the path goes on refuses
@@ -15,7 +17,7 @@ import hashlib
 import json
 import re
 from collections import abc
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 from urllib.parse import quote, urlencode
@@ -24,8 +26,18 @@ import httpx
 
 from . import jsonpath
 from ._syntax import canonical, folded_revision, utf8_size
+from .issue_thread import person, record_link
 from .jsonpath import Star
-from .mapping import PLACEHOLDER, DateFormat, HttpCall, Mapping, Matcher, PathSpec
+from .mapping import (
+    PLACEHOLDER,
+    DateFormat,
+    HttpCall,
+    Mapping,
+    Matcher,
+    PathSpec,
+    Thread,
+    ThreadPerson,
+)
 from .sync_types import ReaderCode, ReaderError, ToolResult
 
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
@@ -94,13 +106,17 @@ def found(value: Any, path: PathSpec | None) -> Any:
 def optional(value: Any, path: PathSpec | None) -> str:
     """The string at a path that may be absent: empty when `found` finds none. A value
     of another type, or one that is not UTF-8 text, refuses."""
-    text = found(value, path)
-    if text is None:
+    return _text(found(value, path))
+
+
+def _text(found_value: Any) -> str:
+    """A value `found` answered as `optional` reads it."""
+    if found_value is None:
         return ""
-    if not isinstance(text, str):
+    if not isinstance(found_value, str):
         raise ReaderError("protocol")
-    size(text)
-    return text
+    size(found_value)
+    return found_value
 
 
 def next_cursor(value: Any, path: PathSpec | None) -> str:
@@ -355,3 +371,109 @@ def error_state(m: Mapping, *, is_error: bool, texts: Sequence[str]) -> ReaderEr
         if matches(state.matcher, is_error=is_error, texts=texts):
             return ReaderError(_STATE_CODES[state.state], detail=state.action)
     return None
+
+
+def _scalar(value: Any, path: PathSpec | None) -> str:
+    """The string at a path that may be absent, as `optional` reads it, or a number or a
+    boolean there written as JSON writes it: an issue's number, a field's value or an id
+    may be one."""
+    raw = found(value, path)
+    if isinstance(raw, bool | int | float):
+        return json.dumps(raw)
+    return _text(raw)
+
+
+def _flag(value: Any, path: PathSpec | None) -> bool:
+    """The boolean at a path that may be absent: false when there is none."""
+    raw = found(value, path)
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise ReaderError("protocol")
+    return raw
+
+
+def _utc_text(stamp: str) -> str:
+    """A time with its offset written in UTC; '' for none."""
+    return utc(stamp).isoformat() if stamp else ""
+
+
+def _time(value: Any, path: PathSpec | None, fmt: DateFormat) -> str:
+    """The time at a path that may be absent, as `date_at` reads it, in UTC; '' for
+    none."""
+    return _utc_text(date_at(value, path, fmt))
+
+
+def _person(value: Any, paths: ThreadPerson) -> dict[str, Any]:
+    return person(
+        optional(value, paths.name_path),
+        optional(value, paths.email_path),
+        _flag(value, paths.non_human_path),
+    )
+
+
+def _needed(text: str) -> str:
+    """A value the record needs: `shape_record_incomplete` for none."""
+    if not text:
+        raise ReaderError("shape_record_incomplete")
+    return text
+
+
+def thread_record(
+    value: Any, thread: Thread, fmt: DateFormat, *, opened: str, link: Callable[[str], str]
+) -> dict[str, Any]:
+    """The issue thread's record a fetched record holds, read through `thread`: its
+    comments and its changes to `thread.event_fields`, each read from its item, and every
+    time in UTC. `opened`: the document's own time, when the record names no opening.
+    `link` keeps a link the mapping may send, '' for one it may not, and a link the record
+    may not carry is sent as none too (`record_link`). A title, an opening, a comment's
+    time or a change's field or time that is missing refuses with
+    `shape_record_incomplete`; a value of the wrong type with `protocol`."""
+
+    def url(item: Any, path: PathSpec | None) -> str:
+        return record_link(link(optional(item, path)))
+
+    comments = []
+    if (c := thread.comments) is not None:
+        for item in _members(value, c.items_path) or ():
+            comments.append(
+                {
+                    "author": _person(item, c.author),
+                    "created_at": _needed(_time(item, c.created_path, fmt)),
+                    "url": url(item, c.url_path),
+                    "body": optional(item, c.body_path),
+                    "hidden": _flag(item, c.hidden_path),
+                }
+            )
+    events = []
+    if (e := thread.events) is not None:
+        for item in _members(value, e.items_path) or ():
+            field = _needed(_scalar(item, e.field_path))
+            if field not in thread.event_fields:
+                continue  # read no further: the spec does not send it
+            change = {
+                "field": field,
+                "from": _scalar(item, e.from_path),
+                "to": _scalar(item, e.to_path),
+                "actor": _person(item, e.actor),
+                "at": _needed(_time(item, e.at_path, fmt)),
+                "url": url(item, e.url_path),
+                "id": _scalar(item, e.id_path),
+            }
+            events.append(change)
+    title = found(value, thread.title_path)
+    if title is None:
+        raise ReaderError("shape_record_incomplete")
+    return {
+        "number": _scalar(value, thread.number_path),
+        "title": _text(title),
+        "container": optional(value, thread.container_path),
+        "state": optional(value, thread.state_path),
+        "labels": list(every(value, thread.labels_path)),
+        "author": _person(value, thread.author),
+        "opened_at": _needed(_time(value, thread.opened_path, fmt) or _utc_text(opened)),
+        "url": url(value, thread.url_path),
+        "body": optional(value, thread.body_path),
+        "comments": comments,
+        "events": events,
+    }

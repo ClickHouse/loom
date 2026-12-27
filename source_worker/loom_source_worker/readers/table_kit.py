@@ -88,6 +88,14 @@ ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
     "recording_link": ("String", "Nullable(String)"),
     "started_at": ("DateTime", "DateTime64(3)", "Nullable(DateTime)", "Nullable(DateTime64(3))"),
     "participants": ("String", "Nullable(String)"),
+    # An issue thread's number, state, labels and author's email, and its comments and
+    # field changes as JSON text (`table._ThreadColumns`).
+    "thread_number": ("String", "Nullable(String)"),
+    "thread_state": ("String", "Nullable(String)"),
+    "thread_labels": ("Array(String)",),
+    "thread_author_email": ("String", "Nullable(String)"),
+    "thread_comments": ("String", "Nullable(String)"),
+    "thread_events": ("String", "Nullable(String)"),
 }
 # Not a setting: the skew a row's time may run ahead of the table server's clock, the
 # one an access list's check time may run ahead of the server's.
