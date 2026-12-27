@@ -1788,3 +1788,52 @@ def test_a_trace_step_can_act_on_a_plural_without_an_article(template, descripti
     local, _ = _writers()
     query = template.replace("receiving the item", description)
     assert local.shortlist(query, expected_commit=_COMMIT) == ((_BATCH,) if ok else ())
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "when it receives",
+        "from the moment it sees",
+        "from the point it encounters",
+        "from the moment it receives",
+    ],
+)
+@pytest.mark.parametrize("active", ["trigger", "trip", "hit"])
+@pytest.mark.parametrize("order", [True, False])
+def test_an_event_in_a_trace_cannot_change_the_named_limit(event, active, order):
+    first = "How can an incoming item " + active + " the record quota during writeItem?"
+    then = f"Could you trace the batch writer {event} an item to the check that throws?"
+    question = " ".join((first, then) if order else (then, first))
+    local, sources = _writers()
+    assert local.catalog.source_paths_for(question, expected_commit=_COMMIT)
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    for method in (deferred.shortlist, local.shortlist):
+        assert method(question, expected_commit=_COMMIT) == (_BATCH,)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("receives", "never receives"),
+        ("receives", "ignores"),
+        ("item to the", "outgoing item to the"),
+        ("incoming", "outgoing"),
+        ("writer", "reader"),
+        ("quota", "timeout"),
+        ("trip", "skip"),
+        ("trip", "not trip"),
+        ("during writeItem", "during flush"),
+        ("trace", "trace tests of"),
+        ("throws", "throws and logs"),
+        ("the moment", "the second"),
+        ("check that throws", "check that never throws"),
+        ("item to", "item away from"),
+    ],
+)
+def test_trace_observation_has_to_agree_with_the_report_and_direction(a, b):
+    q = "How can an incoming item trip the record quota during writeItem? Could you trace the batch writer from the moment it receives an item to the check that throws?"
+    local, _ = _writers()
+    assert a in q
+    assert not local.shortlist(q.replace(a, b), expected_commit=_COMMIT)

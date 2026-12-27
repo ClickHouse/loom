@@ -23,6 +23,7 @@ from loom.file_defaults import Interface, default_paths, default_request, read_i
 from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
+from loom.file_intent import sentences
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_omissions import can_omit, omission_paths, omission_sites
@@ -270,7 +271,7 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
     return left, right
 
 
-_LIMIT_ACTION = r"(?:hit|reach|exceed|trigger|throw)"
+_LIMIT_ACTION = r"(?:hit|reach|exceed|trigger|trip|throw)"
 _LIMIT_NAME = r"(?P<name>[a-z][a-zA-Z]+)"
 _BOUND = r"(?P<limit>[a-z ]+?)"
 _LIMIT = re.compile(
@@ -279,23 +280,33 @@ _LIMIT = re.compile(
 )
 _TRIGGER = re.compile(
     rf"(?:[Hh]ow|[Ww]hy) (?:can|does|would) (?P<detail>[a-z ]+?) (?:still )?"
-    rf"{_LIMIT_ACTION} {_BOUND} (?:in|inside) {_LIMIT_NAME}"
+    rf"{_LIMIT_ACTION} {_BOUND} (?:in|inside|during) {_LIMIT_NAME}"
 )
 _TRIGGERED = re.compile(
     rf"(?:[Hh]ow|[Ww]hy) (?:is|was) {_BOUND} (?:triggered|reached|exceeded) by "
-    rf"(?P<detail>[a-z ]+?) (?:in|inside) {_LIMIT_NAME}"
+    rf"(?P<detail>[a-z ]+?) (?:in|inside|during) {_LIMIT_NAME}"
 )
-_LIMIT_TRACE = re.compile(
-    r"[?.] (?:[Tt]race|[Ff]ollow) (?:what happens )?([a-z ,]+) (?:throws|fails)$"
+_LIMIT_TRACE = re.compile(r"(?:[Tt]race|[Ff]ollow) (?:what happens )?([a-z ,]+) (?:throws|fails)")
+# Keep the object of a step and every qualifier. Only the temporal
+# introduction and the act of receiving the input are incidental.
+_OBSERVES = re.compile(
+    r"\b(?:from the (?:point|moment)(?: that)?|when) it (?:encounters|receives|sees) "
 )
 
 
 def _limit_roles(query: str) -> tuple[str, str, str, str] | None:
-    if len(query) > 256:
+    parts = sentences(query)
+    if len(parts) not in (1, 2):
         return None
-    text = query[:-1] if query.endswith(("?", ".")) else query
-    direction = _LIMIT_TRACE.search(text)
-    request, trace = (text[: direction.start()], direction[1]) if direction else (text, "")
+    request, trace = parts[0].text, ""
+    if len(parts) == 2:
+        for step, cause_part in (parts, parts[::-1]):
+            if direction := _LIMIT_TRACE.fullmatch(step.action):
+                request = cause_part.text
+                trace = _OBSERVES.sub("from ", direction[1], count=1)
+                break
+        else:
+            return None
     # "Follow" introduces the trace only at a sentence boundary. The same
     # word in an operand still signals a second request.
     if _SKIP.intersection(re.findall("[a-z]+", (request + " " + trace).lower())):
