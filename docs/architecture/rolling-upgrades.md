@@ -22609,7 +22609,7 @@ in ClickHouse as before.
      in the others, and an index already placed, with or without a slot row, keeps its
      table. Once none is live, N also holds a first build before it starts while every
      table offered is at the part budget, and refuses `hnsw` with the part budget's
-     sentence. N-1 does neither. While a process below 461 is live, N holds no such build
+     sentence. N-1 does neither. While a process below 462 is live, N holds no such build
      either: N-1 reads a `held` row as a build that holds partitions, and with no model
      in it would begin it at once as stale, past `vector_index_builds_in_flight`. N names
      `table` and `part_budget` in the vector search status, which N-1 does not answer.
