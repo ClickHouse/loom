@@ -651,6 +651,9 @@ def test_a_welcome_table_the_platform_shows_keeps_an_answer_table_s_bounds(
     [
         "x" * (second.TEXT_MAX + 1),  # past one block
         "\n\n".join(["y" * 200] * 3),  # each block fits, the message does not
+        # The blocks fit a message, not with the blank lines between them and the help
+        # reply's line of commands.
+        "\n\n".join(["y" * 240] * 2),
     ],
 )
 def test_a_welcome_past_the_platform_s_characters_a_block_or_a_message_is_refused(

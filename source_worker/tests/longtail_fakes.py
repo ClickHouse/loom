@@ -34,7 +34,7 @@ class Ledger(httpx.AsyncBaseTransport):
     reports `version` in `x-ledger-version`. Every request is kept in `requests`."""
 
     def __init__(self) -> None:
-        self.version = "2026-01"
+        self.version = RECORDED_VERSION
         self.granted: list[str] = []
         self.requests: list[httpx.Request] = []
 

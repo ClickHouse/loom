@@ -110,7 +110,7 @@ export interface AssistantAskInput {
   history_budget_chars?: number | null;
   /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
   effort?: "" | "low" | "medium" | "high";
-  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. */
+  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads the home namespace's default answer set, [] the home namespace on */
   namespaces?: string[] | null;
   /** Live data in this answer: null offers the named live operations and approved composite reads of the namespaces it reads, when they hold any; true also has its s */
   live?: boolean | null;
@@ -7008,6 +7008,8 @@ export interface CorrectFields {
 }
 
 export interface DecisionReviewInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   memory_id: string;
@@ -7017,12 +7019,15 @@ export interface DecisionReviewInput {
   reason?: string;
   note?: string;
   proposed_revision_id?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DecisionReviewOutput {
+  audience?: string | null;
   changed: boolean;
   memory_id: string;
   namespace: string;
+  source_class?: string;
   version: number;
   content_sha256: string;
   status: string;
@@ -7034,7 +7039,7 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
-  people?: DecisionPeopleOut | null;
+  stored_people?: DecisionPeopleOut | null;
 }
 
 export interface DecisionReviewQueueInput {
@@ -8768,7 +8773,7 @@ export interface LabelledRow {
   id: string;
   /** The target the row belongs to. */
   target: string;
-  /** The row's title; null unless your label scope of its target admits the row, its removals included, and a read serves a document's address. */
+  /** The row's title; null unless your label scope of its target admits the row, its removals included, and, for a document, a read serves its address. */
   title?: string | null;
   /** The label namespaces you read. */
   label_namespaces?: string[];
@@ -20347,6 +20352,8 @@ export interface ChainNode {
   hop: number;
   direction: "seed" | "why" | "impact";
   rows: ChainRow[];
+  namespace?: string;
+  version_id?: string;
 }
 
 export interface ChainRow {
@@ -20379,6 +20386,10 @@ export interface ChainEdge {
   from_key: string;
   to_key: string;
   relation: string;
+  from_namespace?: string;
+  to_namespace?: string;
+  from_version?: string;
+  to_version?: string;
   author?: string;
   at: string; // date-time
   sentence: string;
@@ -25877,6 +25888,10 @@ export interface NamespaceSnapshotOutput {
   audit_tail_count: number;
   include_embeddings: boolean;
   memories: SnapshotMemoryRow[];
+  labelled_memories?: SnapshotLabelledRow[];
+  labelled_memory_count?: number;
+  kept_left_out?: number;
+  applied?: Applied[];
   types: SnapshotTypeRow[];
   grants: SnapshotGrantRow[];
   audit_tail: SnapshotAuditRow[];
@@ -25898,6 +25913,7 @@ export interface SnapshotMemoryRow {
   expires_at?: string | null;
   entities?: string[];
   version?: number;
+  version_text?: string;
   content_sha256?: string;
   actor?: string;
   source_class?: string;
@@ -25948,6 +25964,83 @@ export interface SnapshotMemoryRow {
   concepts?: string[];
   input_namespaces?: string[];
   reach_removed?: string[];
+  seal?: string;
+}
+
+export interface SnapshotLabelledRow {
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  run_id: string;
+  memory_key: string;
+  memory_type: string;
+  value: string;
+  confidence: number;
+  source_trace: string;
+  pinned: boolean;
+  pinned_by?: string;
+  expires_at?: string | null;
+  entities?: string[];
+  version?: number;
+  version_text?: string;
+  content_sha256?: string;
+  actor?: string;
+  source_class?: string;
+  evidence_class?: string;
+  source_resource_id?: string;
+  verified_by?: string;
+  verified_at?: string | null;
+  verified_sha256?: string;
+  verified_via?: string;
+  confirmed_at?: string | null;
+  grounding?: string;
+  evidence?: string;
+  tags?: string[];
+  valid_at?: string | null;
+  valid_to?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  value_json?: string;
+  status?: "active" | "conflicted" | "tombstoned" | "duplicate" | "superseded" | "rejected" | "proposed";
+  requires_review?: boolean | null;
+  conflict_with?: string[];
+  duplicate_of?: string;
+  evidence_count?: number;
+  recall_count?: number;
+  last_recalled_at?: string | null;
+  cross_promoted_from_memory_id?: string;
+  cross_promoted_from_namespace?: string;
+  superseded_by?: string;
+  rejection_reason?: string;
+  temporal_anchor?: string | null;
+  temporal_confidence?: number;
+  invalid_at?: string | null;
+  char_limit?: number | null;
+  reinforcement_count?: number;
+  last_reinforced_at?: string | null;
+  mentioned_at?: string | null;
+  sensitivity?: string;
+  redacted_at?: string | null;
+  redaction_reason?: string;
+  lock_mode?: string;
+  lock_reason?: string;
+  lock_until?: string | null;
+  locked_by?: string;
+  locked_at?: string | null;
+  on_expire?: string;
+  expire_reason?: string;
+  files?: string[];
+  concepts?: string[];
+  input_namespaces?: string[];
+  reach_removed?: string[];
+  seal?: string;
+  items?: SnapshotItem[];
+}
+
+export interface SnapshotItem {
+  mirror: string;
+  source_uri: string;
 }
 
 export interface SnapshotTypeRow {

@@ -45,7 +45,7 @@ from server.knowledge.app.item_links_write import served_open as served_text_of_
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.facets import LiveFacet
+from server.knowledge.domain.facets import FacetValue, LiveFacet
 from server.knowledge.domain.item_links import (
     _SOURCE_KINDS,
     FAILED_ALONE,
@@ -128,6 +128,7 @@ class Store:
             "insert_links",
             "insert_aliases",
             "insert_derivations",
+            "relabel_record",
         ):
             monkeypatch.setattr(store, name, self._tagged(getattr(self, name)))
         for name in ("live_facets", "insert_facets"):
@@ -182,6 +183,25 @@ class Store:
 
     async def insert_derivations(self, rows: list[dict[str, Any]], **_: Any) -> None:
         self._insert("records", self.records, rows)
+
+    async def relabel_record(
+        self,
+        org: str,
+        namespace: str,
+        uri: str,
+        *,
+        label_set_id: int,
+        reach_removed: Sequence[str],
+        now_ns: int,
+        **_: Any,
+    ) -> None:
+        """The statement as the store runs it (its SQL is checked on clickhouse-local in
+        test_item_links_store_sql.py): the newest record again under the label given."""
+        r = self.newest_records().get((org, namespace, uri))
+        if r is not None:
+            version = max(r["version"] + 1, now_ns)
+            label = {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
+            self._insert("records", self.records, [{**r, **label, "version": version}])
 
     @staticmethod
     def _newest(rows: list[dict[str, Any]], key_of: Any) -> dict[Any, dict[str, Any]]:
@@ -3030,6 +3050,49 @@ async def test_a_move_carries_the_owned_rows(links: Store) -> None:
     )
     assert links.live_alias_reasons(owner, "team") == {owner: "lookup_form"}
     assert (links.live(owner), links.live_alias_reasons(owner)) == ({}, {})
+
+
+# Fails when a document relabelled in place keeps the rows it owns under the label it had.
+async def test_a_relabel_in_place_writes_the_owned_rows_under_the_new_label(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """The links, a tombstone among them, the facet values and the record of an owner whose
+    head was relabelled in place are written again under its new label, each keeping its
+    writer; a relabel to the label they carry writes no link or record again."""
+    uri = "kb://docs/d.md"
+    row = labelled(doc(uri, refs=["kb://docs/b.md", "kb://docs/c.md"]), 9, REMOVAL)
+    await on_wave([stored(row)])
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/b.md"], revision=2), 9, REMOVAL))])
+    held = ItemRef(ORG, NS, uri, 2, "docs", label_set_id=9, reach_removed=(REMOVAL,))
+    await declare(held, assertion("kb://docs/e.md"))
+    value = FacetValue("team", "billing", "keyword")
+    links.facets.append(facets_store.facet_row(held, PERSON, value, version=1))
+    before = {k: r["actor"] for k, r in links.newest_links().items()}
+    assert set(before.values()) == {SYNC_WORKER_ACTOR, PERSON.actor}
+    await item_links_write.relabel_owner(ORG, NS, uri, {"label_set_id": 4, "reach_removed": []})
+    newest = links.newest_links()
+    assert {k: r["actor"] for k, r in newest.items()} == before
+    assert {r["removed"] for r in newest.values()} == {0, 1}
+    owned = [*newest.values(), *links.newest_facets().values(), links.record(uri)]
+    assert {label_of(r) for r in owned if r is not None} == {(4, ())}
+    assert links.live_facet_values(uri) == {"team": ["billing"]}
+    assert links.record(uri)["state"] == "current"
+    mark = links.mark()
+    await item_links_write.relabel_owner(ORG, NS, uri, {"label_set_id": 4, "reach_removed": []})
+    assert links.since(mark) == ["facets"]
+
+
+async def test_a_failed_relabel_of_owned_rows_is_logged_and_never_raises(
+    links: Store, contributing: None, gate: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    uri = "kb://docs/d.md"
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/b.md"]), 9, REMOVAL))])
+    links.fail["links"] = 1
+    with caplog.at_level("WARNING", logger="loom.knowledge.item_links_write"):
+        await item_links_write.relabel_owner(ORG, NS, uri, {"label_set_id": 4})
+    assert [label_of(r) for r in links.live(uri).values()] == [(9, (REMOVAL,))]
+    assert label_of(links.record(uri)) == (9, (REMOVAL,))
+    assert "not relabelled: ConnectionError" in caplog.text
 
 
 async def test_a_failed_carry_is_logged_and_never_raises(

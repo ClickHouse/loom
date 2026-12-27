@@ -2409,7 +2409,8 @@ def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() -> Non
 async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     """On the production tables each count takes a namespace's live rows, never a deleted
     one, nor the older live version of a row deleted since; with `--namespace`, the
-    exported namespaces' and the org's own (namespace '')."""
+    exported namespaces' and the org's own (namespace ''), where the org layer's terms
+    (namespace '_org') count."""
     from server.cli import instance_export as exp
 
     # A column of each kind's rows, its value in a live row and in a deleted one (none
@@ -2472,11 +2473,14 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         k for k in exp._LEFT_BEHIND if not k[0].startswith("documents_") and k[0] not in _GROUPED
     ]
     for kind, table, _ in counted:
-        name = table.removesuffix(" FINAL")
+        # A kind that reads through a subquery names its table inside it.
+        name = re.search(r"loom\.\w+", table).group()  # type: ignore[union-attr]
         col, live, dead = marks.get(kind, ("tombstoned_at", "NULL", "now()"))
         rows = [("n", live), ("other", live)] + ([("gone", dead)] if dead else [])
         if kind == "extraction_policies":
             rows.append(("", live))  # the org's own
+        if kind == "namespace_ontology":
+            rows.append(("_org", live))  # the org layer's terms, counted as the org's own
         extra, more = {
             # A task's key is its inbox, not its namespace.
             "tasks": (", inbox", "'{ns}'"),
@@ -2488,7 +2492,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         # Where a count reads the newest version, the deleted row's older live version
         # lands first, in a part of its own that no merge folds: read without FINAL, the
         # count would take it. An entity type's is read through its memory row.
-        older = table.endswith(" FINAL") and bool(dead) and kind != "entity_types"
+        older = " FINAL" in table and bool(dead) and kind != "entity_types"
         found = re.search(r"ReplacingMergeTree\((\w+)\)", ddl(name.removeprefix("loom.")))
         version = f", {found.group(1)}" if older and found else ""
         cols = f"org, namespace, {col}{extra}{version}"
@@ -2509,7 +2513,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     left = {
         str(o): await exp._left_behind(_Counting(*setup), ["o"], o) for o in (None, {"o": ["n"]})
     }
-    own = [("extraction_policies", "", 1)]
+    own = [("extraction_policies", "", 1), ("namespace_ontology", "", 1)]
     assert got(None) == sorted(
         own + [(k, ns, 1) for k, _, _ in counted for ns in ("n", "other")]
     ), got(None)
@@ -5529,3 +5533,77 @@ async def test_a_grant_the_target_would_store_under_public_is_left_out(
     await imp._grants(run)
     assert counted == {"grants": 1, "grants_public_reserved": 1}
     assert [(r["subject"], r["namespace"]) for r in written] == [("bob", "team")]
+
+
+async def test_a_target_row_under_public_is_no_grant_or_revocation_of_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import reads the target's row under `public`, the public principal's,
+    as held by a person an account whose handle is `public` is tied to: the live one as a
+    grant that already covers theirs, the revoked one as their own revocation, either of
+    which leaves their grant out. The target's directory is read as the import reads it."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        row = {"org": "t", "subject": "public", "role": "viewer", "version": 1}
+        row |= {"pending_role": None, "pending_since": None, "expires_at": None}
+        return [
+            {**row, "namespace": "team", "revoked": False, "live": True},
+            {**row, "namespace": "lab", "revoked": True, "live": False},
+        ]
+
+    async def accounts(
+        org: str, subject: str, ch: Any, *, verified: bool, **_: Any
+    ) -> list[dict[str, Any]]:
+        # ann's email is verified on her own account and on a second one, whose handle is
+        # `public`; another account under that handle names bea's address, unverified.
+        held = [
+            ("ann", "ann@x.io", True),
+            ("public", "ann@x.io", True),
+            ("public", "bea@x.io", False),
+        ]
+        return [
+            {"owner_email": owner, "contact_email": address}
+            for owner, address, proved in held
+            if subject.lower() in (owner, address) and (proved or not verified)
+        ]
+
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", accounts)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    grants = [
+        {"org": "s", "namespace": "n", "subject": "ann@x.io", "role": "viewer"},
+        {"org": "s", "namespace": "m", "subject": "bea@x.io", "role": "viewer"},
+    ]
+    counted: Counter[str] = Counter()
+    run: Any = SimpleNamespace(
+        ch=SimpleNamespace(query_all=query_all),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
+        by_source={
+            ("s", "n"): NsDecision("s", "n", "t", "team", "create"),
+            ("s", "m"): NsDecision("s", "m", "t", "lab", "create"),
+        },
+        subject=lambda org, s: s,
+        revoked=set(),
+        now=datetime(2026, 2, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 7,
+        count=lambda _d, name, n=1: counted.update({name: n}),
+    )
+    await imp._grants(run)
+    assert counted == {"grants": 2}
+    assert [(r["subject"], r["namespace"]) for r in written] == [
+        ("ann", "team"),
+        ("bea@x.io", "lab"),
+    ]

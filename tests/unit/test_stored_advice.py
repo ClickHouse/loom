@@ -18,7 +18,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.clock_fake import ManualClock
 from tests.unit.stored_advice_fake import StoredAdvice
 
-KEY = stored_advice.AdviceKey("o", "ns", "namespace_health", "", 7 * 86400)
+KEY = stored_advice.AdviceKey("o", "ns", "namespace_health", "", 7 * 86400, "")
 TTL = 3600
 RETRY = 300
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -42,6 +42,36 @@ async def test_a_stored_row_reads_back_whole_and_the_newest_wins(
     assert await store.read(KEY) == (first + timedelta(minutes=5), {"criticals": 0, "codes": []})
     assert await store.read(other) == (first, {"usage": {"memory.get": 3}})
     assert await store.read(dataclasses.replace(KEY, window_seconds=86400)) is None
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_read_under_a_label_scope_serves_only_a_reader_under_that_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _no_stored_advice: Any
+) -> None:
+    """Fails when a row stored under one scope reads back under another or under a plain
+    one, or a plain row under a scope: the reader would be told counts of rows it does not
+    read. Fails too when a scoped row lands in `loom.stored_advice`, which an older build
+    reads by the key alone."""
+    monkeypatch.setattr(store, "read", _no_stored_advice[0])
+    monkeypatch.setattr(store, "write", _no_stored_advice[1])
+    ch = KeptCH(tmp_path, ddl("stored_advice"), ddl("scoped_advice"))
+    monkeypatch.setattr(store, "get_client", lambda: ch)
+    at = naive_utc_now_ms()
+    plain = dataclasses.replace(KEY, kind="mentor_read/1", agent="bot")
+    one, other = (dataclasses.replace(plain, scope=digest) for digest in ("a" * 64, "b" * 64))
+    await store.write(plain, at, {"documents": 1})
+    await store.write(one, at, {"documents": 0})
+
+    assert await store.read(one) == (at, {"documents": 0})
+    assert await store.read(other) is None
+    assert await store.read(plain) == (at, {"documents": 1})
+    await store.write(other, at + timedelta(seconds=1), {"documents": 2})
+    assert await store.read(other) == (at + timedelta(seconds=1), {"documents": 2})
+    assert await store.read(one) == (at, {"documents": 0})
+    assert await ch.query_all("SELECT body FROM loom.stored_advice") == [
+        {"body": '{"documents": 1}'}
+    ]
 
 
 class _Deployment(StoredAdvice):
@@ -210,6 +240,25 @@ async def test_a_whole_stored_advice_serves_over_one_with_a_part_missing(
     assert await deployment.get() == stored_advice.Advice(7, TTL + 1.0, TTL - 1.0)
     assert deployment.rows[KEY] == stored and deployment.computed == 1
     assert deployment.released == deployment.taken and len(deployment.taken) == 1
+
+
+def test_each_scope_of_a_key_takes_its_own_lease_and_a_plain_key_keeps_its_name() -> None:
+    """Fails when two scopes of one key share a lease, so one scope's read waits on the
+    other's, or when a plain key's lease name moves from the one an older build takes, so
+    both builds compute it at once during an upgrade."""
+    plain = stored_advice._lease_name(KEY)
+    assert plain == "stored_advice:cd203469d3d93ea23275f639a3e180c9"
+    scopes = ("a" * 64, "b" * 64)
+    scoped = {stored_advice._lease_name(dataclasses.replace(KEY, scope=s)) for s in scopes}
+    assert len(scoped) == 2 and plain not in scoped
+
+
+def test_each_key_builds_a_row_of_its_tables_columns() -> None:
+    """Fails when a row leaves out or adds a column of its table: a scoped row without its
+    scope would be stored under a plain key's."""
+    at = naive_utc_now_ms()
+    assert set(store.row(KEY, at, {})) == set(store.COLUMNS)
+    assert set(store.row(dataclasses.replace(KEY, scope="d"), at, {})) == set(store.SCOPED_COLUMNS)
 
 
 def test_a_key_of_any_agent_name_has_a_lease_name_the_lease_store_holds() -> None:

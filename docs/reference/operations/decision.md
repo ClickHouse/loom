@@ -186,6 +186,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the caller works in; the decision's own namespace is found from its id. |
 | `memory_id` | `str` | required | The decision row's memory_id (memory.get_by_id, decision.precedents). |
@@ -195,12 +196,15 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
 | `note` | `str` | `''` | A note kept with the review (at most 500 characters), shown to writers of the namespace. |
 | `proposed_revision_id` | `str` | `''` | accept and decline only, and required there (refused otherwise: proposed_revision_id): the `proposed_revision_id` of the decision's pending revision. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `changed` | `bool` | False when no review record was written: a repeat of the same action by the same caller (a confirm at the same content, the rejecter's or the withdrawer's retry), which still finishes any write an earlier attempt left undone. |
 | `memory_id` | `str` |  |
 | `namespace` | `str` | The decision's namespace (the audit row is filed under it). |
+| `source_class` | `str` | `imported` or `external` for a decision copied from outside Loom, `imported` too for one whose row stores no class Loom knows, so the prompt fence reads its people as it reads them on the decision; '' otherwise. |
 | `version` | `int` | The row's version and content hash after the action. |
 | `content_sha256` | `str` |  |
 | `status` | `str` | The decision's status: active, or rejected after a reject. |
@@ -212,7 +216,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `participant` | `bool` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `reopened` | `bool` | True when this withdraw reopened a decision marked wrong. |
 | `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
-| `people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as stored, each with its basis, and which of them name no person (`unlinked`); null otherwise. |
+| `stored_people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as its record now stores them, each with its basis, and which of them name no person (`unlinked`); null otherwise. |
 
 ## `decision.review_queue`
 

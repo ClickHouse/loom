@@ -12842,6 +12842,16 @@ fn decision_review() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "decision.review:audience"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.review:source_class"
+    );
+    assert_eq!(
         encoded["review_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "decision.review:review_id"
@@ -12877,9 +12887,9 @@ fn decision_review() {
         "decision.review:as_admin"
     );
     assert_eq!(
-        encoded["people"],
+        encoded["stored_people"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "decision.review:people"
+        "decision.review:stored_people"
     );
 }
 #[test]
@@ -14065,6 +14075,26 @@ fn namespace_snapshot() {
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.snapshot:audience"
+    );
+    assert_eq!(
+        encoded["labelled_memories"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.snapshot:labelled_memories"
+    );
+    assert_eq!(
+        encoded["labelled_memory_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.snapshot:labelled_memory_count"
+    );
+    assert_eq!(
+        encoded["kept_left_out"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.snapshot:kept_left_out"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.snapshot:applied"
     );
 }
 #[test]

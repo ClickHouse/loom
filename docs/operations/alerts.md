@@ -2696,10 +2696,11 @@ a call served could not be stored, so nothing the call found was sent
 ([run reads](../features/runs.md#run-reads-and-parent-runs)).
 
 - A bot that can write is refused before its call runs, or once a read answered, an
-  audited read (`knowledge.synthesize`) or one above the viewer role (`erasure.export`)
-  included. A call that writes is refused only before it writes; one whose record fails
-  after it wrote is served, its run marked incomplete, or, when no marker lands either,
-  left unmarked: `loom.run.reads_incomplete` counts those with `outcome` `unmarked`.
+  audited read (`knowledge.synthesize`), one above the viewer role (`erasure.export`) and
+  a write's dry run (`dry_run=true`) included. A call that writes is refused only before
+  it writes; one whose record fails after it wrote is served, its run marked incomplete,
+  or, when no marker lands either, left unmarked: `loom.run.reads_incomplete` counts those
+  with `outcome` `unmarked`.
 - A person's call is served, its run marked incomplete. It is refused when the run the
   request names cannot be read, and a read is refused when no marker lands either; a
   write whose marker fails too is served unmarked. Under `fleet_unread` nothing is
@@ -2883,8 +2884,7 @@ In the answer of `get` or `report`:
   value, its Wilson 95% interval (`ci_low`, `ci_high`) and its state. `fail` is below the
   gate. Decision precision fails when its interval's low bound is under 0.85; every other
   figure fails when its value is under its own threshold. A figure over fewer than 30
-  items reads `too_few` and never fails, so a fresh task raises nothing. A people figure
-  that no review can correct reads `not_measured` and never fails either.
+  items reads `too_few` and never fails, so a fresh task raises nothing.
 - The precision figures come from the people's reviews of the sampled decisions; recall
   from the documents two labellers labelled and agreed on, or a third adjudicated;
   lineage from the linked sets whose every document has settled gold, from two agreeing

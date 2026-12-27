@@ -602,8 +602,9 @@ class TurnResult:
     # and begins a listing's progress (`source_passes.begins_listing`).
     walk_began: bool = False
     # The turn began reading one item of the source from its start, as a tracker team's
-    # own issue stream once the team joined the source, and the rest on from where they
-    # stood: a listing that ended goes on with it (`source_passes.advance_native`).
+    # own issue stream once the team joined the source or a code host repository's first
+    # listing, and the rest on from where they stood: a listing that ended goes on with
+    # it (`source_passes.advance_native`).
     item_began: bool = False
     # A kind that lists each item whole at its own times (github): this turn ended such a
     # listing, and every item has had one, so the copies' fields are read as after a full
@@ -1916,11 +1917,7 @@ async def _ended_full_listing(
     """`_ends_full_listing` against the row `_date_full_listings` tests, the one the turn's
     sync state is written to: the namespace row `state`, or a mirrored source's mirror
     row, read only when a walk time decides it. A mirrored turn that knew no mirror
-    records no listing (`_write_mirrored_state`). A kind that lists each item whole at its
-    own times (github) ends one with a complete turn that ends an item's listing once every
-    item has had one (`listed_whole`)."""
-    if turn.listed_whole and turn.complete:
-        return True
+    records no listing (`_write_mirrored_state`)."""
     if not _mirrored(src):
         return _ends_full_listing(turn, json_object(state.get("detail", "")))
     if not turn.mirror:
@@ -4903,12 +4900,15 @@ def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:
 
 def _ends_full_listing(turn: TurnResult, detail: Mapping[str, Any]) -> bool:
     """Whether `turn` ended a complete full listing of the source whose sync state
-    `detail` it started from: a full turn that completed, or a turn of a kind that lists
-    in full over many turns that records a new `full_listed_at` in its own state. Slack
-    dates that one by the start of its oldest finished channel walk, so the listing ended
-    with the turn that moved it."""
+    `detail` it started from: a full turn that completed, a complete turn of a kind that
+    lists each item whole at its own times that ended such a listing once every item has
+    had one (`listed_whole`), or a turn of a kind that lists in full over many turns that
+    records a new `full_listed_at` in its own state. Slack dates that one by the start of
+    its oldest finished channel walk, so the listing ended with the turn that moved it."""
     walked = turn.kind_state.get("full_listed_at")
-    return (turn.full and turn.complete) or bool(walked and walked != detail.get("full_listed_at"))
+    return ((turn.full or turn.listed_whole) and turn.complete) or bool(
+        walked and walked != detail.get("full_listed_at")
+    )
 
 
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:

@@ -1247,12 +1247,12 @@ item it serves. A stored answer replayed for an `Idempotency-Key` is recorded th
 way, under the resend's run and token, before it is served: the namespaces its first
 call's handler noted, which the stored answer keeps, each one that call was admitted on,
 and the one the call addressed, else those its items name. A call that served an item
-whose namespace could not be read stores no answer unless it is a content write, so its
-resend runs again and marks its run incomplete again; a content write's answer is stored
-all the same, since running its resend would write a second time. The record is one waited
-insert that every ClickHouse replica can read (`loom.run_reads`, or its Postgres twin
-under the Postgres authority). It is kept so a run's writes are labelled with what the
-run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
+whose namespace could not be read stores no answer unless it writes (a write's dry run
+does not), so its resend runs again and marks its run incomplete again; a content write's
+answer is stored all the same, since running its resend would write a second time. The
+record is one waited insert that every ClickHouse replica can read (`loom.run_reads`, or
+its Postgres twin under the Postgres authority). It is kept so a run's writes are labelled
+with what the run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
 
 - **The run.** A request's reads go under the run its `X-Loom-Run-Id` header names, else
   under its MCP session's run, when that run belongs to the caller's run family: the
@@ -1300,7 +1300,8 @@ run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
   counted by cause and by whether its run was marked
   ([`loom.run.reads_incomplete`](../operations/monitoring.md#watch), `outcome` `marked`
   or `unmarked`). Every other content call is a read here, an audited one
-  (`knowledge.synthesize`) and one above the viewer role (`erasure.export`) included.
+  (`knowledge.synthesize`), one above the viewer role (`erasure.export`) and a write's
+  dry run (`dry_run=true`, which makes none of the write's changes) included.
 - **Parent runs.** `run.begin` takes `parent_run`, the run this run continues: the reads
   its record holds count as this run's too. The parent must belong to the caller's run
   family (or be the run of a bot that names the caller as its companion writer), and it

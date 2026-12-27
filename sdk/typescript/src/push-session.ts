@@ -602,7 +602,7 @@ export class PushSession {
       items.push(...((page.items as Json[] | undefined) ?? []));
       const following = String(page.next ?? "");
       if (!following) return items;
-      // The same page again would never end.
+      // The same page again: refused at once, not at the turn's deadline.
       if (following === after) throw new PushError("the stored answer is unreadable", { code: "UNREADABLE" });
       after = following;
     }

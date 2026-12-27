@@ -339,6 +339,7 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
         hits=[_row_hit("m1", "alice")],
         max_chars_per_memory=1000,
         max_chars_total=5000,
+        held_out=True,
         ch=ch,
     )
     assert [t.content for t in turns] == ["the scoped turn"]
@@ -370,6 +371,7 @@ async def test_fetch_skips_the_evidence_read_when_no_link_is_live() -> None:
             hits=[_row_hit("m1", "alice")],
             max_chars_per_memory=10,
             max_chars_total=10,
+            held_out=True,
             ch=ch,
         )
         == []
@@ -463,6 +465,7 @@ async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() 
         hits=[_row_hit("m1", "alice"), _row_hit("m2", "alice")],
         max_chars_per_memory=500,
         max_chars_total=560,
+        held_out=True,
         ch=ch,
     )
     per_key = {}
@@ -476,7 +479,12 @@ async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() 
 
 async def _fetch(ch: _FakeCH, search: MemorySearchInput, *hits: _MemorySearchHit) -> list[str]:
     turns = await fetch_raw_evidence(
-        search_input=search, hits=hits, max_chars_per_memory=60, max_chars_total=5000, ch=ch
+        search_input=search,
+        hits=hits,
+        max_chars_per_memory=60,
+        max_chars_total=5000,
+        held_out=True,
+        ch=ch,
     )
     return [t.content for t in turns]
 
@@ -575,6 +583,7 @@ async def test_a_turn_carries_each_key_the_prompt_shows_its_memory_under() -> No
         ],
         max_chars_per_memory=60,
         max_chars_total=5000,
+        held_out=True,
         ch=ch,
     )
     assert {t.memory_keys: t.content for t in turns} == {
@@ -634,6 +643,7 @@ async def test_fetch_is_fail_open() -> None:
             hits=[_row_hit("m1", "alice")],
             max_chars_per_memory=10,
             max_chars_total=10,
+            held_out=True,
             ch=_Boom(),
         )
         == []
@@ -648,6 +658,7 @@ async def test_fetch_with_no_hits_does_not_query() -> None:
             hits=[],
             max_chars_per_memory=10,
             max_chars_total=10,
+            held_out=True,
             ch=ch,
         )
         == []

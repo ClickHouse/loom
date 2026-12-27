@@ -19,6 +19,7 @@ their decision reading the store that authority keeps the accounts and the links
 from __future__ import annotations
 
 import ast
+import inspect
 import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -46,7 +47,7 @@ from server.auth import (
     sso_links,
     tenancy,
 )
-from server.auth.jwt import AuthInfo, mint_token, verify_token
+from server.auth.jwt import AuthInfo, check_admitted, mint_token, verify_token
 from server.core import cell, ch, leases, pg, ttl_cache
 from server.core.paths import REPO_ROOT
 from server.identity.app import account_admin
@@ -809,12 +810,22 @@ async def test_a_link_writes_no_revocation(
 
 # ---- where the decision is asked --------------------------------------------------
 
-# The functions that ask the decision for a token (`refuses_auth`): authentication, in
-# the token's own org, and the one gate that asks the org a call names.
+# The functions that ask the decision for a token (`refuses_auth`): authentication's
+# check past the token, which asks the token's own org unless its caller passes one, and
+# the one gate that asks the org a call names.
 _ASKS_FOR_A_TOKEN = {
-    ("server/auth/jwt.py", "authenticate_token"),
+    ("server/auth/jwt.py", "check_admitted"),
     ("server/auth/authz.py", "_check_provisioning"),
 }
+# The callers of `check_admitted`, each with the token it verified: authentication, and
+# the MCP listen stream's recheck of the token it verified.
+_ADMITS = {
+    ("server/auth/jwt.py", "authenticate_token"),
+    ("server/transport/mcp_listen.py", "token_watch"),
+}
+# Those that pass it an org: authentication alone, with its fallback for a token of no
+# one org. Every other caller asks the token's own org.
+_PASSES_AN_ORG = {("server/auth/jwt.py", "authenticate_token")}
 # The functions that ask it for a subject (`refuses_subject`) outside the decision's own
 # modules: each asks the account's own org, with the address the caller verified.
 _ASKS_FOR_A_SUBJECT = {
@@ -840,7 +851,7 @@ _BUILDS_A_DECISION = {
 _OWN_MODULES = ("server/auth/scim.py", "server/auth/scim_people.py")
 
 
-_ASKED = ("refuses_auth", "refuses_subject", "_Decision")
+_ASKED = ("refuses_auth", "refuses_subject", "_Decision", "check_admitted")
 
 
 def _calls() -> dict[str, list[tuple[str, str, ast.Call]]]:
@@ -869,12 +880,32 @@ def _calls() -> dict[str, list[tuple[str, str, ast.Call]]]:
 
 def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     """Fails when a new caller asks the decision of another org by a name: a call of
-    `refuses_auth` outside authentication and the provisioning gate, a call of
-    `refuses_subject` outside the listed own-org callers or one that passes a token's
-    org or issue time, a decision built elsewhere, or `refuses_auth` not passing the
-    token's org and issue time."""
+    `refuses_auth` outside authentication's `check_admitted` and the provisioning gate,
+    one there that passes an org other than its caller's, `check_admitted`'s org not
+    defaulting to none, a call of `check_admitted` outside authentication and the MCP
+    listen stream's recheck, one with another token than the one its caller verified, or
+    one that passes an org outside authentication or other than its fallback for a token
+    of no one org, a call of `refuses_subject` outside the listed own-org callers or one
+    that passes a token's org or issue time, a decision built elsewhere, or
+    `refuses_auth` not passing the token's org and issue time."""
     calls = _calls()
     assert {(f, fn) for f, fn, _ in calls["refuses_auth"]} == _ASKS_FOR_A_TOKEN
+    admitting = [c for f, fn, c in calls["refuses_auth"] if fn == "check_admitted"]
+    assert {(k.arg, ast.unparse(k.value)) for c in admitting for k in c.keywords} <= {
+        ("org", "org")
+    }
+    assert {ast.unparse(c.args[0]) for c in admitting} == {"auth"}
+    assert not [c for c in admitting if c.args[1:]]
+    assert inspect.signature(check_admitted).parameters["org"].default is None
+    assert {(f, fn) for f, fn, _ in calls["check_admitted"]} == _ADMITS
+    tokens = {ast.unparse(c.args[0]) if c.args else "" for _, _, c in calls["check_admitted"]}
+    assert tokens == {"auth"}
+    passing = [(f, fn, c) for f, fn, c in calls["check_admitted"] if c.args[1:] or c.keywords]
+    assert {(f, fn) for f, fn, _ in passing} == _PASSES_AN_ORG
+    fallback = "fallback_org if auth.org in ('', '*') else None"
+    assert [[(k.arg, ast.unparse(k.value)) for k in c.keywords] for _, _, c in passing] == [
+        [("org", fallback)]
+    ]
     subject_calls = calls["refuses_subject"]
     outside = [(f, fn, c) for f, fn, c in subject_calls if f not in _OWN_MODULES]
     assert {(f, fn) for f, fn, _ in outside} == _ASKS_FOR_A_SUBJECT

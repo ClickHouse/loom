@@ -1043,7 +1043,11 @@ Freeze a namespace's curated state as a portable JSON payload.
 | `grant_count` | `int` | Number of rows in `grants`. |
 | `audit_tail_count` | `int` | Number of rows in `audit_tail`. |
 | `include_embeddings` | `bool` | Echoes the request; the payload carries no vectors either way. |
-| `memories` | `list[_SnapshotMemoryRow]` | Every non-tombstoned memory row, oldest first, whatever its status. |
+| `memories` | `list[_SnapshotMemoryRow]` | Every non-tombstoned memory row the caller reads, oldest first, whatever its status, but those in `labelled_memories`. |
+| `labelled_memories` | `list[_SnapshotLabelledRow]` | The rows whose label carries items or a person's kept entry, oldest first: by default the caller's own (`include_per_item`), with `true` every one the caller's per-item check admits, within the collections' `bulk_per_item`. |
+| `labelled_memory_count` | `int` | Number of rows in `labelled_memories`. |
+| `kept_left_out` | `int` | The rows of the namespace kept for a person that the payload does not hold. |
+| `applied` | `list[Applied]` | The `include_per_item` entry: the rows the scope served, and how many the caller's per-item check admits that the payload leaves out. |
 | `types` | `list[_SnapshotTypeRow]` | The namespace's per-tag configuration rows. |
 | `grants` | `list[_SnapshotGrantRow]` | Active grants only; pending requests and revoked grants are left out. |
 | `audit_tail` | `list[_SnapshotAuditRow]` | The newest audit rows of the namespace, newest first, at most `include_audit_tail_n`. |

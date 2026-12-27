@@ -391,12 +391,12 @@ def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
     else:
         items = ((r, node, ok) for r in pool.reads for node, ok in _candidates(citation, r))
     wanted = quotes.quote_forms(citation.quote)
-    found: Failure = "not_read"
+    failure = "not_read"
     for receipt, node, held in items:
         if not held:
             # The source was read, though not the section it names.
-            if found == "not_read":
-                found = "section_not_returned"
+            if failure == "not_read":
+                failure = "section_not_returned"
             continue
         if not citation.quote:
             if require_quotes and citation.kind in QUOTED_KINDS:
@@ -409,8 +409,8 @@ def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
             folded = pool.folded[id(node)] = quotes.fold(text_of(node))
         if quotes.quote_held(wanted, folded):
             return Match(None, receipt, node, quote=quotes.held_form(citation.quote, folded))
-        found = "quote_not_found"
-    return Match(found)
+        failure = "quote_not_found"
+    return Match(failure)
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -486,23 +486,35 @@ def cited_items(
     part's read as the read it ran (`Pool.reads`). A document's revision comes from the
     citation, else from that item, and its `doc_id` only from a `knowledge.get` read; a
     memory's version from the citation, digits by its pattern. A revision that is no
-    integer reads as 0, unknown."""
+    integer reads as 0, unknown. An item is `quoted` when a citation of it verified with
+    a quote, as written or as the provider citation span that held on its marker
+    (`_verified`): what the check counts as a `found` quote."""
+    # The texts of the citations that verified with a quote: equal texts check alike.
+    quoted_texts = {c.text for c in checked.citations if c.verified and c.quote}
     items: dict[tuple[str, str, str, int], CitedItem] = {}
     for citation, receipt, node in checked.matched:
         if citation.kind not in ("memory", "doc") or citation.text not in delivered:
             continue
         ns = str(node.get("namespace") or receipt.arguments.get("namespace") or home)
+        quoted = citation.text in quoted_texts
         if citation.kind == "memory":
             version = int(citation.version)
-            item = CitedItem("memory", ns, citation.key, version, -1, True)
+            item = CitedItem("memory", ns, citation.key, version, -1, True, quoted=quoted)
         else:
             revision = _int_or(citation.revision or node.get("revision"), 0)
             doc_id = str(node.get("doc_id") or "") if receipt.op == "knowledge.get" else ""
             chunk = _int_or(node.get("chunk_idx", -1), -1)
-            item = CitedItem("document", ns, citation.source_uri, revision, chunk, True, doc_id)
-        items.setdefault((item.kind, item.namespace, item.item_key, item.version), item)
-        if len(items) == MAX_CITED_ITEMS:
-            break
+            item = CitedItem(
+                "document", ns, citation.source_uri, revision, chunk, True, doc_id, quoted
+            )
+        key = (item.kind, item.namespace, item.item_key, item.version)
+        if key not in items and len(items) == MAX_CITED_ITEMS:
+            # Past the cap a new item is left out, and a later quote of a held one counts.
+            continue
+        held = items.setdefault(key, item)
+        if quoted and not held.quoted:
+            # A later citation of the item quoted it: the first one's fields stay.
+            items[key] = replace(held, quoted=True)
     return tuple(items.values())
 
 

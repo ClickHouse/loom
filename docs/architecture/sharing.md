@@ -210,8 +210,9 @@ what may reach anyone a reply goes to. Its grant opens the shared collection it 
 and none of that collection's children, and at most to read: a `public` grant above
 `viewer` counts as `viewer`. It opens no personal collection. No grant is written under
 `public` but such a public grant, no token is ever `public`, and no account takes it as
-its login handle. A person's grant ranks a row under `public` as no grant of theirs,
-and revoking a person never takes the public principal's rows.
+its login handle. A row under `public` is the public principal's alone: no read of a
+person's grants counts it, a person's join, leave or withdrawn request leaves it as it
+is, and revoking a person never takes it.
 
 The public's grant stops at its collection because a person decided it on that
 collection's dry run, which counts that collection alone. A child created or moved under
@@ -916,7 +917,7 @@ these rules too.
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to
 it. `grants.invite` and `grants.accept_invite` both read that account's grants as the gate
-reads them (`authz.subject_grant_role`): on a collection its own, its groups' and
+reads them (`authz.account_grant_role`): on a collection its own, its groups' and
 everyone's, there or on a collection above; elsewhere its grant, or an inheriting service
 account's creator's. The maker's account must also be active and their subject not
 revoked, as for a token they delegated (`delegation.creator_account_active`,
@@ -1074,12 +1075,18 @@ nobody, since the step revokes the user's grants first. The request ledger keeps
 user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
 has its audience scrubbed when it names them under any spelling the directory ties to
 them (a read records a person audience by login handle), and keeps its caller's
-identity. The user's newest-call
-row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
-later under the same id starts with none. Collections that hold other writers' documents
-stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what
-its collection held (a namespace erasure that takes the rows off disk) before the
-collection leaves the tree. A user-scope `erasure.export` returns the chunks and the
+identity. A call of another caller whose `subject` or `read_user_id` entry names the user
+and nobody else (by their id, the login handle of their account, active or deactivated, an
+address the directory ties to them that no other account holds, apart from an email their
+account stores unverified where the account is deactivated or another person holds the
+address as a verified alias, or, while their account holds a verified email, a verified
+alias of theirs that no other account holds) has that entry and the digest of its
+arguments scrubbed, and keeps its caller's identity and every other entry. The user's
+newest-call row is deleted. Deleting a SCIM group revokes the grants that named it, so a
+group made later under the same id starts with none. Collections that hold other writers'
+documents stay: Loom deletes only what its writer asked to delete. `collection.delete`
+purges what its collection held (a namespace erasure that takes the rows off disk) before
+the collection leaves the tree. A user-scope `erasure.export` returns the chunks and the
 conversation rows (transcript turns, saved messages and threads) that user owns in the
 collections its caller may read, and in the user's own personal collection. An org admin
 may erase a collection's rows without reading them; a platform admin sees every

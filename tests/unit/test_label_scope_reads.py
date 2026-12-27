@@ -400,6 +400,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.lexical:ranked_sql",
             "server.knowledge.store.lexical:ranked",
             "server.knowledge.store.lexical:tie_group",
+            "server.knowledge.store.link_checks:_report",
             "server.knowledge.store.near_duplicates:_checked_out",
             "server.knowledge.store.near_duplicates:_page_chunks",
             "server.knowledge.store.near_duplicates:_page_keys",
@@ -510,7 +511,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
             "server.memory.store.past_time:before_retained_history",
+            "server.memory.store.pg_memory:kept_head_count",
             "server.memory.store.profile_sources:sources_digest",
+            "server.memory.store.reads:kept_row_count",
             "server.memory.store.reads:namespace_version",
             "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
@@ -866,6 +869,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the rows a declared list's writes stored, read by the ids their audit rows name: "
         "the caller gives a title only for a row its own scope admits"
     ),
+    "server.memory.store.history:_target_sql": (
+        "the read of a version by (memory_id, version): a redaction's of the version it "
+        "scrubs, and a restore's match of a payload row, whose stored label the restore "
+        "takes only where its caller administers the version's namespace; neither serves "
+        "the row"
+    ),
     "server.memory.store.declassify:target_counts": _STATISTICS,
     "server.memory.store.declassify:waiting_runs": _STATISTICS,
     # A thread's metadata row and head, which writes rewrite and the titler re-checks:
@@ -919,6 +928,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _OWNER_HEAD,
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
+    "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "
@@ -934,6 +944,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             # (`item_links_read.lineage_holders`)
             "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
+            "server.knowledge.store.item_links:relabel_record",
         ),
         _WRITE,
     ),
@@ -965,16 +976,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _BACKGROUND,
     ),
-    **dict.fromkeys(
-        (
-            "server.knowledge.store.item_derive:pending_unsourced",
-            "server.knowledge.store.link_checks:backfill_sql",
-            "server.knowledge.store.link_checks:linked_keys",
-            "server.knowledge.store.link_checks:new_links",
-            "server.knowledge.store.link_checks:owner_sources",
-        ),
-        _UPKEEP,
-    ),
+    "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:newest_live_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
@@ -1103,7 +1105,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.memory.store.history:_delivered_target",
             "server.memory.store.history:_delivered_traces",
             "server.memory.store.pg_memory:text_left",
             "server.memory.store.redaction:_live_texts",
@@ -1153,6 +1154,12 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.conflict_candidates:pinned_key_holders": (
         "a write's guard of a pinned key: the pin of a row the caller's label scope leaves "
         "out still guards its key, and the holder is returned marked `hidden`"
+    ),
+    "server.memory.store.reads:_judged": (
+        "which keys, or writers' keys, the typed links and chunks a read serves name that the "
+        "caller does not read: it reads every row of them, a deleted one included, tests the "
+        "rows each key is judged by with the request's scope, and returns the keys alone, so "
+        "those links and chunks are left out"
     ),
     "server.memory.store.private_notes:heads": (
         "a private save and a move decide on the row that holds the key, whatever its labels, "
@@ -1593,18 +1600,27 @@ async def sampled(ch, copy: Copy, org):
 
 async def untyped(ch, copy, org):
     return await ch.query_all(copy.count, {"org": org})
+
+
+async def nested(ch, copy: Copy, org):
+    async def nested_read():
+        return await ch.query_all(copy.count, {"org": org})
+
+    return await nested_read()
 """
 
 
 def test_the_check_reads_a_field_of_a_typed_parameter_as_every_instance_gives_it() -> None:
     """Fails when a read of a statement held in a field of a module-level instance, through
     a parameter annotated with its class, is not seen as a read of what each instance's
-    field reads, so a read with no condition would pass."""
+    field reads, so a read with no condition would pass. A closure reads the field of its
+    enclosing function's parameter as that function would."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIELD_FIXTURE)
     index = label_reads.analyse([module])
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
     assert {name: fn.tables for name, fn in reads.items()} == {
         "counted": {"memory_embeddings"},
         "sampled": {"memory_chunks"},
+        "nested_read": {"memory_embeddings"},
     }
     assert not any(fn.guarded for fn in reads.values())

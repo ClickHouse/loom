@@ -20243,6 +20243,7 @@ class DecisionPeopleOut(TypedDict, total=False):
 
 
 class DecisionReviewInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
@@ -20252,6 +20253,7 @@ class DecisionReviewInput(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CorrectFields(TypedDict, total=False):
@@ -20266,6 +20268,7 @@ class CorrectFields(TypedDict, total=False):
 
 
 class DecisionReviewBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
@@ -20275,12 +20278,15 @@ class DecisionReviewBody(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionReviewOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     changed: Required[bool]
     memory_id: Required[str]
     namespace: Required[str]
+    source_class: NotRequired[str]
     version: Required[int]
     content_sha256: Required[str]
     status: Required[str]
@@ -20292,7 +20298,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
-    people: NotRequired[Optional["DecisionPeopleOut"]]
+    stored_people: NotRequired[Optional["DecisionPeopleOut"]]
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):
@@ -36443,6 +36449,8 @@ class ChainNode(TypedDict, total=False):
     hop: Required[int]
     direction: Required[Literal["seed", "why", "impact"]]
     rows: Required[list["ChainRow"]]
+    namespace: NotRequired[str]
+    version_id: NotRequired[str]
 
 
 class ChainRow(TypedDict, total=False):
@@ -36475,6 +36483,10 @@ class ChainEdge(TypedDict, total=False):
     from_key: Required[str]
     to_key: Required[str]
     relation: Required[str]
+    from_namespace: NotRequired[str]
+    to_namespace: NotRequired[str]
+    from_version: NotRequired[str]
+    to_version: NotRequired[str]
     author: NotRequired[str]
     at: Required[str]  # date-time as ISO-8601 text
     sentence: Required[str]
@@ -44467,6 +44479,10 @@ class NamespaceSnapshotOutput(TypedDict, total=False):
     audit_tail_count: Required[int]
     include_embeddings: Required[bool]
     memories: Required[list["SnapshotMemoryRow"]]
+    labelled_memories: NotRequired[list["SnapshotLabelledRow"]]
+    labelled_memory_count: NotRequired[int]
+    kept_left_out: NotRequired[int]
+    applied: NotRequired[list["Applied"]]
     types: Required[list["SnapshotTypeRow"]]
     grants: Required[list["SnapshotGrantRow"]]
     audit_tail: Required[list["SnapshotAuditRow"]]
@@ -44490,6 +44506,7 @@ class SnapshotMemoryRow(TypedDict, total=False):
     expires_at: NotRequired[Optional[str]]
     entities: NotRequired[list[str]]
     version: NotRequired[int]
+    version_text: NotRequired[str]
     content_sha256: NotRequired[str]
     actor: NotRequired[str]
     source_class: NotRequired[str]
@@ -44544,6 +44561,91 @@ class SnapshotMemoryRow(TypedDict, total=False):
     concepts: NotRequired[list[str]]
     input_namespaces: NotRequired[list[str]]
     reach_removed: NotRequired[list[str]]
+    seal: NotRequired[str]
+
+
+class SnapshotLabelledRow(TypedDict, total=False):
+    "A row whose label carries items or the kept entry of a person: its entries and the"
+
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    run_id: Required[str]
+    memory_key: Required[str]
+    memory_type: Required[str]
+    value: Required[str]
+    confidence: Required[float]
+    source_trace: Required[str]
+    pinned: Required[bool]
+    pinned_by: NotRequired[str]
+    expires_at: NotRequired[Optional[str]]
+    entities: NotRequired[list[str]]
+    version: NotRequired[int]
+    version_text: NotRequired[str]
+    content_sha256: NotRequired[str]
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    evidence_class: NotRequired[str]
+    source_resource_id: NotRequired[str]
+    verified_by: NotRequired[str]
+    verified_at: NotRequired[Optional[str]]
+    verified_sha256: NotRequired[str]
+    verified_via: NotRequired[str]
+    confirmed_at: NotRequired[Optional[str]]
+    grounding: NotRequired[str]
+    evidence: NotRequired[str]
+    tags: NotRequired[list[str]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    created_at: NotRequired[Optional[str]]
+    updated_at: NotRequired[Optional[str]]
+    value_json: NotRequired[str]
+    status: NotRequired[
+        Literal[
+            "active", "conflicted", "tombstoned", "duplicate", "superseded", "rejected", "proposed"
+        ]
+    ]
+    requires_review: NotRequired[Optional[bool]]
+    conflict_with: NotRequired[list[str]]
+    duplicate_of: NotRequired[str]
+    evidence_count: NotRequired[int]
+    recall_count: NotRequired[int]
+    last_recalled_at: NotRequired[Optional[str]]
+    cross_promoted_from_memory_id: NotRequired[str]
+    cross_promoted_from_namespace: NotRequired[str]
+    superseded_by: NotRequired[str]
+    rejection_reason: NotRequired[str]
+    temporal_anchor: NotRequired[Optional[str]]
+    temporal_confidence: NotRequired[float]
+    invalid_at: NotRequired[Optional[str]]
+    char_limit: NotRequired[Optional[int]]
+    reinforcement_count: NotRequired[int]
+    last_reinforced_at: NotRequired[Optional[str]]
+    mentioned_at: NotRequired[Optional[str]]
+    sensitivity: NotRequired[str]
+    redacted_at: NotRequired[Optional[str]]
+    redaction_reason: NotRequired[str]
+    lock_mode: NotRequired[str]
+    lock_reason: NotRequired[str]
+    lock_until: NotRequired[Optional[str]]
+    locked_by: NotRequired[str]
+    locked_at: NotRequired[Optional[str]]
+    on_expire: NotRequired[str]
+    expire_reason: NotRequired[str]
+    files: NotRequired[list[str]]
+    concepts: NotRequired[list[str]]
+    input_namespaces: NotRequired[list[str]]
+    reach_removed: NotRequired[list[str]]
+    seal: NotRequired[str]
+    items: NotRequired[list["SnapshotItem"]]
+
+
+class SnapshotItem(TypedDict, total=False):
+    "One item a labelled row carries: the mirror that holds the copy and its source"
+
+    mirror: Required[str]
+    source_uri: Required[str]
 
 
 class SnapshotTypeRow(TypedDict, total=False):

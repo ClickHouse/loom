@@ -21,6 +21,13 @@ from tests.unit._docs_tables import ROOT, code_spans, section
 ARCHITECTURE = ROOT / "docs/architecture/assistant.md"
 
 
+def _reserve(definition: service.Definition) -> float:
+    """A turn of 100 request bytes reserved as the answer reserves it, with the marker a
+    turn carries under the settings in force: the route's write rate where it marks the
+    prefix, the input rate elsewhere."""
+    return agent._reserve(agent.State(), 100, definition, models.cache_marker(definition.model))
+
+
 @pytest.fixture
 def configured(monkeypatch):
     monkeypatch.setattr(settings, "assistant_enabled", True)
@@ -56,7 +63,7 @@ def test_assistant_accepts_a_vendor_prefixed_price(configured, monkeypatch, expl
     definition = service.current_definition()
     assert definition.model == model
     assert definition.price_model == "openai/gpt-6-luna"
-    assert agent._reserve(agent.State(), 100, definition) == pytest.approx(0.000084)
+    assert _reserve(definition) == pytest.approx(0.000074)
 
 
 @pytest.mark.parametrize("check", ("readiness", "reservation"))
@@ -81,13 +88,14 @@ def test_unverified_assistant_route_needs_an_explicit_price(
         assert service.configuration_error() == "model_price_unknown"
     else:
         with pytest.raises(AssistantUpstreamError, match="no configured price"):
-            agent._reserve(agent.State(), 100, service.current_definition())
+            _reserve(service.current_definition())
 
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     definition = service.current_definition()
     assert definition.model == model
     assert service.configuration_error() == ""
-    assert agent._reserve(agent.State(), 100, definition) == pytest.approx(0.00084)
+    # Bedrock writes the request at the five-minute rate; openai sends no marker.
+    assert _reserve(definition) == pytest.approx({"bedrock": 0.000765, "openai": 0.00074}[provider])
 
 
 def test_unlisted_vertex_route_needs_an_explicit_price(configured, monkeypatch):
@@ -106,13 +114,11 @@ def test_unlisted_vertex_route_needs_an_explicit_price(configured, monkeypatch):
     assert service.current_definition().model == "vertex:gemini-9-flash"
     assert service.configuration_error() == "model_price_unknown"
     with pytest.raises(AssistantUpstreamError, match="no configured price"):
-        agent._reserve(agent.State(), 100, service.current_definition())
+        _reserve(service.current_definition())
 
     monkeypatch.setattr(loaded, "assistant_price_model", "vertex:gemini-3.1-flash-lite")
     assert service.configuration_error() == ""
-    assert agent._reserve(agent.State(), 100, service.current_definition()) == pytest.approx(
-        0.0002662
-    )
+    assert _reserve(service.current_definition()) == pytest.approx(0.0002387)
 
 
 @pytest.mark.parametrize("model", ("gemini-3.1-flash-lite", "vertex:gemini-3.1-flash-lite"))
