@@ -1573,6 +1573,7 @@ async def test_a_qualifier_after_the_new_reading_is_not_a_unit(
         "is {current} instead of {prior}",
     ],
 )
+@pytest.mark.parametrize("scope", ["for billing", "in production", "at station 1"])
 async def test_a_change_of_unit_needs_review_before_replacing_either_measurement(
     row_env: NS,
     reverse: bool,
@@ -1582,9 +1583,10 @@ async def test_a_change_of_unit_needs_review_before_replacing_either_measurement
     current: str,
     side: str,
     change: str,
+    scope: str,
 ) -> None:
-    first = f"The limit is {prior if side == 'prior' else current} for billing."
-    second = "The limit " + change.format(prior=prior, current=current) + " for billing."
+    first = f"The limit is {prior if side == 'prior' else current} {scope}."
+    second = "The limit " + change.format(prior=prior, current=current) + f" {scope}."
     _pair_values(row_env, *((first, second) if reverse else (second, first)))
     if linked:
         row_env.mem.conflict_with = ["m2"]

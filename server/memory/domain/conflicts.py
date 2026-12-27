@@ -680,17 +680,25 @@ def _trailing_target(text: str) -> tuple[str, str]:
             return text, ""
         if _SERVICE_VALUE.fullmatch(amount):
             return body, text[len(body) :]
-    # In “40 ms, up from 12 ms at station 1” the station locates
-    # the reading. Keep it after comparing the two measurements.
-    if reading := _QUALIFIED_MEASURE.search(text):
-        context = reading["context"]
-        body = text[: reading.start("context")]
-        if (
-            _QUALIFIER.match(context)
-            and (history := _HISTORY_END.search(body))
-            and _same_measure_or_state(body[: history.start()], history["previous"])
-        ):
-            return body, context
+    body, context = _history_scope(text)
+    if (
+        context
+        and (history := _HISTORY_END.search(body))
+        and _same_measure_or_state(body[: history.start()], history["previous"])
+    ):
+        return body, context
+    return text, ""
+
+
+def _history_scope(text: str) -> tuple[str, str]:
+    """In “40 ms, up from 12 ms at station 1” the station locates
+    the reading. An earlier sentence can contain its own measurement."""
+    start = 0
+    for gap in _SENTENCE_GAP.finditer(text):
+        start = gap.end()
+    reading = _QUALIFIED_MEASURE.search(text, start)
+    if reading and reading["history"] and _QUALIFIER.match(reading["context"]):
+        return text[: reading.start("context")], reading["context"]
     return text, ""
 
 
@@ -976,7 +984,11 @@ def _compound_site(text: str) -> bool:
             continue
         # A previous reading of this station belongs to the same claim.
         current, _ = _stated_values(claim.rstrip(" .!?"))
-        if len(_VALUE_RE.findall(current)) > 1 or len(_READING_FIELD.findall(current)) > 1:
+        if len(_READING_FIELD.findall(current)) > 1:
+            return True
+        amounts = len(_VALUE_RE.findall(current))
+        # Keep both units for review without inventing a second station.
+        if amounts > 1 and not (count == 1 and amounts == 2 and _mixed_units(current)):
             return True
     return False
 
@@ -1322,6 +1334,7 @@ def _change_amounts(text: str) -> tuple[str, str, str] | None:
         if change.re is _CHANGE_FROM and change["subject"]:
             subject += change["subject"]
     else:
+        body, _ = _history_scope(body)
         tail = _HISTORY_END.search(body)
         if not tail or not _MEASURED_VALUE.fullmatch(tail["previous"]):
             return None
@@ -1655,7 +1668,7 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
 # Read the whole rate before looking for a service.
 _QUALIFIED_MEASURE = re.compile(
     rf"{_MEASURE_VERB}(?P<value>{_RATE})"
-    rf"(?:(?:,\s*(?:(?:up|down)\s+from|previously|formerly)|\s+instead\s+of)"
+    rf"(?P<history>(?:,\s*(?:(?:up|down)\s+from|previously|formerly)|\s+instead\s+of)"
     rf"\s+{_RATE})?(?P<context>(?:(?:{_QUALIFIER.pattern}|[.!?]\s+).*)?)\Z",
     re.I | re.S,
 )
@@ -1835,7 +1848,7 @@ def _compare_amounts(a: str, b: str, *, allow_history: bool) -> _Reading | None:
         or not (_QUANTITY.search(a[: left.start()]) or _QUANTITY.search(b[: right.start()]))
     ):
         return None
-    if not allow_history and any(m.end("value") != m.start("context") for m in (left, right)):
+    if not allow_history and (left["history"] or right["history"]):
         # The change parser left a comparison intact. Its history can still matter.
         return None
 

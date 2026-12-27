@@ -1420,6 +1420,14 @@ async def test_a_number_or_symbol_survives_word_matching(
             "The retry delay changed from 12 ms to 40 ms for billing.",
             "The retry delay changed from 12 ms to 41 seconds for billing.",
         ),
+        (
+            "The retry delay is 40 seconds, up from 12ms in production.",
+            "The retry delay is 12ms in production.",
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 40 seconds, up from 12ms at station 1.",
+            "The timeout is 1 ms. The retry delay is 12ms at station 1.",
+        ),
     ],
 )
 async def test_a_change_of_unit_cannot_retire_a_different_reading(
@@ -1621,6 +1629,28 @@ async def test_independent_details_are_neither_a_restatement_nor_a_duplicate(
     )
     assert result.verdict == "conflict"
     assert not result.duplicate_of_id
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize("distance", [0.01, 0.10])
+@pytest.mark.parametrize(
+    "intro", ["", "The timeout is 1 ms. ", "The limit is 1.5 MB. The gate is on. "]
+)
+@pytest.mark.parametrize("peer", ["12ms", "40ms"])
+async def test_the_last_measurement_keeps_its_history_after_an_introduction(
+    env: NS, reverse: bool, policy: str, distance: float, intro: str, peer: str
+) -> None:
+    first = f"{intro}The retry delay is {peer} at station 1."
+    second = f"{intro}The retry delay is 40ms, up from 12ms at station 1."
+    old, new = map(json.dumps, (second, first) if reverse else (first, second))
+    env.rows[:] = [_row(_P1, "records/first", old, distance)]
+    result = await _check(new, memory_key="records/next", resolved_policy=policy)
+    if peer == "40ms":
+        assert result.verdict == ("duplicate" if distance == 0.01 else "clear")
+        assert not result.review
+    else:
+        assert result.verdict == "conflict" and result.review
 
 
 @pytest.mark.parametrize("station", ["5", "−5"])
