@@ -58,7 +58,7 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
     new Response(JSON.stringify(body), { status, headers });
   if (path === "/v1/namespace.get") return json({ found: true, ...stored });
   if (path !== "/v1/namespace.register" && path !== "/v1/collection.settings_set")
-    return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+    return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   await gate;
   const next = answers.shift() ?? { registered: true, namespace: ROLE_NAMESPACE };
   return Array.isArray(next)

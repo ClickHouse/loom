@@ -110,7 +110,6 @@ from server.memory.app import run_reads
 from server.observability import inflight, invocation, metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
-from server.observability.event_args import RESULT_PREFIX
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
@@ -1135,18 +1134,19 @@ async def _ended(
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.
         ticket.release()
+    # Kept before anything is sent: a stream cancelled from here on still records its completion.
+    answer.completion = done
+    metrics.record_assistant_cost_status(done.cost_status)
     for chart in answer.charts:
         yield _event("loom.chart", answer.run_id, chart=chart.model_dump())
     yield checked
     recorded = await _record(ticket, answer)
-    done = done.model_copy(
+    answer.completion = done = done.model_copy(
         update={
             "feedback_recorded": recorded,
             "feedback_note_chars": settings.answer_feedback_note_chars if recorded else 0,
         }
     )
-    answer.completion = done
-    metrics.record_assistant_cost_status(done.cost_status)
     log.debug(
         "assistant answer done run=%s status=%s cost=%s",
         answer.run_id,
@@ -1259,11 +1259,12 @@ def _note_trail(work: request_work.RequestWork | None, text: str, answer: Answer
     try:
         abstained = is_abstention(text)
         check_failed = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
-        columns = trail.trail_args(
-            text, support=answer.support, abstained=abstained, check_failed=check_failed
-        )
         if work is not None:
-            work.answer_facts.update({k.removeprefix(RESULT_PREFIX): v for k, v in columns.items()})
+            work.answer_facts.update(
+                trail.trail_args(
+                    text, support=answer.support, abstained=abstained, check_failed=check_failed
+                )
+            )
         metrics.record_answer_support(
             grade=answer.support, check_failed=check_failed, abstain=abstained
         )

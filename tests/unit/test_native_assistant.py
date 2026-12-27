@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
+import inspect
 import json
 from typing import Any
 
@@ -11,7 +13,7 @@ import httpx
 import pytest
 
 from server.assistant.api.models import AskOptions
-from server.assistant.app import agent, evidence, runtime, service, tools
+from server.assistant.app import agent, evidence, ledger_facts, runtime, service, tools
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history, instructions
@@ -27,7 +29,7 @@ from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.llm.billing import Usage
 from server.observability import cost_accumulator, events, ledger
-from server.observability.event_args import request_work_columns
+from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
@@ -1956,9 +1958,13 @@ def _trailed(
     return answer, bag, ticks
 
 
+# The ledger columns of the trail's figures.
+TRAIL_COLUMNS = tuple(f"out_{key}" for key in TRAIL_KEYS)
+
+
 def _trail(bag: request_work.RequestWork) -> dict[str, str]:
     """The trail figures the bag puts on the answer's ledger row."""
-    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_KEYS}
+    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_COLUMNS}
 
 
 def _answer_row(
@@ -2025,7 +2031,7 @@ def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch)
     assert answer.mirrored and answer.support == "unsupported"
     assert ticks == []
     # The trail reaches the bag; the row's marking alone keeps it off the row written.
-    assert _trail(bag).keys() == set(TRAIL_KEYS)
+    assert _trail(bag).keys() == set(TRAIL_COLUMNS)
     event = _answer_row(monkeypatch, bag, success=True, error_code=None)
     assert event.mirror_marked is True
     inserted: list[dict[str, Any]] = []
@@ -2041,7 +2047,30 @@ def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch)
     monkeypatch.setattr(events, "get_client", lambda: Private())
     asyncio.run(commit())
     (row,) = inserted
-    assert row["mirror_marked"] == 1 and not row["args"].keys() & set(TRAIL_KEYS)
+    assert row["mirror_marked"] == 1 and not row["args"].keys() & set(TRAIL_COLUMNS)
+
+
+def _keys_stored(function: Any) -> set[str]:
+    """Each constant key `function`'s source stores a value under, bare or after a prefix
+    (`out[RESULT_PREFIX + "key"]`)."""
+    keys: set[str] = set()
+    for node in ast.walk(ast.parse(inspect.getsource(function))):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            key = node.slice.right if isinstance(node.slice, ast.BinOp) else node.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                keys.add(key.value)
+    return keys
+
+
+def test_no_ledger_fact_takes_a_trail_figures_name() -> None:
+    """Fails when an answer's ledger fact is named as a trail figure: both ride the bag's
+    facts, so the one written last would replace the other on the row. Every key `facts`
+    can write is read from its source, the coverage block's among them, so a fact only
+    some answers carry is compared too."""
+    keys = _keys_stored(ledger_facts.facts) | _keys_stored(coverage_columns)
+    # Among them, facts only some answers carry.
+    assert {"charts_dropped", "history_used", "composite_part_states", "coverage_legs"} <= keys
+    assert not keys & set(TRAIL_KEYS)
 
 
 def test_an_abstention_is_on_the_trail(offline, monkeypatch):
@@ -2062,7 +2091,7 @@ def test_the_row_of_a_request_that_fails_after_the_checks_keeps_the_trail(offlin
     _, bag, _ = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
     row = _answer_row(monkeypatch, bag, success=False, error_code="HTTP_499")
     assert (row.success, row.error_code) == (False, "HTTP_499")
-    assert {k: row.args[k] for k in TRAIL_KEYS} == _trail(bag)
+    assert {k: row.args[k] for k in TRAIL_COLUMNS} == _trail(bag)
     assert row.args["out_check_failed"] == "true"
 
 

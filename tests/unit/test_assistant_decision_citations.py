@@ -1,8 +1,9 @@
 """A verified decision citation's fields and its one line are read off the decision reads
 the citation matched: its quote's origin, source title, speaker, said time, offset and
 link, from its version's source said last that the reader can open, else the read whose
-quote is fullest; whether its version is current; and its decision maker and owner, with
-their bases, from the read that names them."""
+quote is fullest; whether its version is current; and its decision maker and owner field
+by field: the name from the first read that names them, the basis from the first that
+serves one, and resolved when any read carries their address."""
 
 from __future__ import annotations
 
@@ -435,7 +436,8 @@ def test_a_person_s_basis_comes_from_a_read_that_serves_it() -> None:
     fields = _cited(projected, full).fields
     assert (fields["decision_maker_basis"], fields["decision_maker_resolved"]) == ("field", False)
     assert fields["line"].endswith('; decided by "Ana Diaz" (unconfirmed)')
-    # An address still wins over a basis alone, and of equals the first read gives them.
+    # The person resolves when any read carries their address, and the basis still comes
+    # from the first read that serves one.
     resolved = _decided(
         decision_maker="Ana Diaz",
         decision_maker_basis="stated",

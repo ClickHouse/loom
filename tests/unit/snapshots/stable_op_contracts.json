@@ -7409,6 +7409,25 @@
       "string"
      ]
     },
+    "outcomes[].withheld.shared_unchanged": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "outcomes[].withheld.shared_unchanged.key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "outcomes[].withheld.shared_unchanged.memory_id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "outcomes[].withheld.ways_forward": {
      "maxItems": 8,
      "required": false,
@@ -7644,6 +7663,25 @@
       "derived_from_mirror",
       "per_item_label_too_wide"
      ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld.shared_unchanged": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "written[].withheld.shared_unchanged.key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld.shared_unchanged.memory_id": {
      "required": true,
      "type": [
       "string"
@@ -30633,6 +30671,25 @@
       "string"
      ]
     },
+    "written[].withheld.shared_unchanged": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "written[].withheld.shared_unchanged.key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld.shared_unchanged.memory_id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "written[].withheld.ways_forward": {
      "maxItems": 8,
      "required": false,
@@ -31676,6 +31733,25 @@
       "derived_from_mirror",
       "per_item_label_too_wide"
      ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.shared_unchanged": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "withheld.shared_unchanged.key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.shared_unchanged.memory_id": {
      "required": true,
      "type": [
       "string"
@@ -38256,6 +38332,25 @@
       "string"
      ]
     },
+    "withheld.shared_unchanged": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "withheld.shared_unchanged.key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.shared_unchanged.memory_id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "withheld.ways_forward": {
      "maxItems": 8,
      "required": false,
@@ -42448,6 +42543,16 @@
      "required": true,
      "type": [
       "boolean"
+     ]
+    },
+    "client_kind": {
+     "enum": [
+      "public",
+      "confidential"
+     ],
+     "required": false,
+     "type": [
+      "string"
      ]
     },
     "consent_expires_at": {

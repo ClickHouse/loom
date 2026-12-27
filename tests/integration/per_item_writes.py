@@ -51,13 +51,14 @@ class Writes:
 
     w: PerItemWorld
 
-    async def read(self, *items: ItemRef) -> None:
-        """x's reads of `items`, as item entries under x's writer identity key."""
+    async def read(self, *items: ItemRef, key: str = KEY) -> None:
+        """x's reads of `items`, as item entries under x's writer identity key `key`, that
+        of x's writer token's session unless named."""
         ident = run_reads.Ident(actor="x")
         rows = [
             run_reads._row(
                 self.w.org,
-                KEY,
+                key,
                 ITEM,
                 i.mirror,
                 0,

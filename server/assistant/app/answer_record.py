@@ -6,22 +6,28 @@ credits the items it quoted against its run (`credit_quotes`)."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from server.assistant.app import evidence
 from server.assistant.domain.feedback import CitedItem, FinishedAnswer, answer_digest
 from server.assistant.store import feedback as feedback_store
 from server.core import instances
+from server.core.principals import USER
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.app import citation_credits
 from server.knowledge.domain.citation_credits import CreditItem
+from server.memory.domain.trust import actor_subject
 from server.settings import settings
 
 if TYPE_CHECKING:
     from server.assistant.app.feedback import Labeler
     from server.assistant.app.runtime import Answer, Ticket
+
+# The unfinished erasures one fence reads; a full page counts as one that may have passed.
+_LEDGER_ROWS: Final = 100  # not a setting: bounds one read
 
 
 def finished_answer(ticket: Ticket, answer: Answer) -> FinishedAnswer:
@@ -50,30 +56,57 @@ def finished_answer(ticket: Ticket, answer: Answer) -> FinishedAnswer:
     )
 
 
-async def _erasure_may_have_passed(answer: FinishedAnswer, asked_s: int) -> bool:
-    """Whether an erasure that may reach a namespace the answer read, or a user's, had not
-    finished when the answer was asked (`asked_s`, wall-clock seconds), or finished since
+def people_named(*, user_id: str, actor: str, labeler: str = "", audience: str = "") -> set[str]:
+    """Who a user erasure deletes a feedback row for (`predicates.FEEDBACK_PERSON`): its
+    user, its labeler and its writer, each principal by its subject, and a `user:`
+    audience."""
+    named = {user_id, actor_subject(labeler), actor_subject(actor)}
+    if audience.startswith(USER):
+        named.add(audience.removeprefix(USER))
+    return {p.lower() for p in named if p and p != "-"}
+
+
+async def erasure_may_have_passed(
+    org: str, namespaces: Iterable[str], people: Iterable[str], since_s: int
+) -> bool:
+    """Whether an erasure that deletes a feedback row of `namespaces` or of `people` had not
+    finished at `since_s` (wall-clock seconds), or finished since
     (`ledger_reads.unfinished_since`): its step for the table may already have passed, so
-    a row written now would keep the names and item keys it erased. Raises when the ledger
-    cannot be read, and the caller writes nothing."""
+    a row written now would keep what it erased. Any scope but a user's counts when it may
+    cover one of `namespaces` (`may_cover`); a user's only when it names a spelling of one
+    of `people` (`ledger_reads.names_a_person`). One ledger read for every namespace, a
+    full page of which counts as one. An abandoned saga is left out, since it would stay
+    unfinished for good. Resumed, its census counts what was written meanwhile that it
+    deletes: a row of its namespace, and a row of its user stamped up to the second it was
+    recorded, such as a close's copy, which keeps the label's `ts`. An answer row is
+    stamped when written, after the erasure was recorded, so it is no residue of a user's.
+    Raises when the ledger or the directory cannot be read, and the caller writes
+    nothing."""
     rows = await ledger_reads.unfinished_since(
-        answer.org, asked_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
+        org, since_s, ledger_reads.LEDGER_CLOCK_MARGIN_S, limit=_LEDGER_ROWS, skip_abandoned=True
     )
-    return any(
-        may_cover(str(row["scope_type"]), str(row["scope_value"]), namespace)
-        for row in rows
-        for namespace in answer.namespaces_read
-    )
+    if len(rows) >= _LEDGER_ROWS:
+        return True
+    names = set(namespaces)
+    users: set[str] = set()
+    for row in rows:
+        scope, value = str(row["scope_type"]), str(row["scope_value"])
+        if scope == "user_id":
+            users.add(value.lower())
+        elif any(may_cover(scope, value, namespace) for namespace in names):
+            return True
+    return await ledger_reads.names_a_person(org, users, people)
 
 
 async def record_answer(
     answer: FinishedAnswer, *, asker: Labeler, answered_at: datetime, asked_s: int
 ) -> bool:
     """Write the answer row; False, writing nothing, while a live replica lacks the
-    table's migration, read from the heartbeat rows in memory, or while an erasure may
-    have passed the answer (`_erasure_may_have_passed`). Raises on a failed insert or an
-    unread erasure ledger, and ValueError, with nothing written, on a citation outside the
-    namespaces the answer read."""
+    table's migration, read from the heartbeat rows in memory, or while an erasure of a
+    namespace the answer read or of a person the row names may have passed the answer
+    (`erasure_may_have_passed`). Raises on a failed insert or an unread erasure ledger or
+    directory, and ValueError, with nothing written, on a citation outside the namespaces
+    the answer read."""
     if not instances.every_live_replica_at(feedback_store.ANSWER_FEEDBACK_MIGRATION):
         return False
     row = feedback_store.answer_row(
@@ -83,7 +116,8 @@ async def record_answer(
         answered_at=answered_at,
         retention_days=settings.answer_feedback_retention_days,
     )
-    if await _erasure_may_have_passed(answer, asked_s):
+    people = people_named(user_id=asker.user_id, actor=asker.actor, audience=answer.audience)
+    if await erasure_may_have_passed(answer.org, answer.namespaces_read, people, asked_s):
         return False
     await feedback_store.insert_rows([row])
     return True

@@ -439,7 +439,7 @@ export async function pinMemory(
 /** Make a memory kept for one session, branch or person apply everywhere, as a new version,
  *  or with `undo` give it back the scope that removed. `ifMatchSha256` is the hash of the
  *  content the page shows: a memory changed since answers 409. A server a release behind
- *  answers 404. */
+ *  answers `UNKNOWN_OP`, or a 404 with no code. */
 export async function applyEverywhere(
   org: string,
   memoryId: string,

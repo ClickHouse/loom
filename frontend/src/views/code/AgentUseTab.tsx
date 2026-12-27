@@ -114,7 +114,7 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
     [repo.org, scopeNs, branch, days, client, reads],
   );
 
-  // A replica a release behind answers a refresh with the same 404: an answer on screen stays.
+  // A replica a release behind answers a refresh as an unserved op: an answer on screen stays.
   if (!shown && isOpAbsent(error))
     return <p className="text-sm text-text-muted">This server does not report agent use yet.</p>;
 
