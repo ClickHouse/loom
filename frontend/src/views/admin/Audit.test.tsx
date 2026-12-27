@@ -148,6 +148,14 @@ describe("Audit rows", () => {
     expect(summarize("governance.declassified", { target: "eng", dropped: ["legal", "hr"], count: 12 })).toBe(
       "Declassified 12 rows in eng (dropped legal, hr)",
     );
+    // A row as a reader of some, or none, of the dropped namespaces gets it: the others counted.
+    const some = { target: "eng", dropped: ["legal", "hr"], dropped_hidden: 2, count: 12 };
+    expect(summarize("governance.declassified", some)).toBe(
+      "Declassified 12 rows in eng (dropped legal, hr and 2 namespaces you cannot see)",
+    );
+    expect(summarize("governance.declassified", { target: "eng", dropped: [], dropped_hidden: 1, count: 12 })).toBe(
+      "Declassified 12 rows in eng (dropped 1 namespace you cannot see)",
+    );
     expect(summarize("governance.declassified", { target: "eng", run: "r1", reviewed: true, count: 3 })).toBe(
       "Marked the Declared complete writes of run r1 in eng reviewed",
     );

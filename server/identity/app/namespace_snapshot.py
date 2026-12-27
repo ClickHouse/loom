@@ -126,9 +126,11 @@ async def handle_namespace_snapshot(
     # A copy's source is named only to a reader of it, in a row's lineage and in the audit
     # tail alike, with one check per source: for any other caller the row carries no
     # lineage, and a restore stores it as an uncopied row. The same check decides which
-    # namespaces of a changed default label the tail names. A restricted namespace the
-    # caller reads is recorded as one the op named, as `audit.list` and `erasure.export`
-    # record it: a lineage, a copy's audit row or a label change can name it.
+    # namespaces of a changed default label the tail names, whether it names the other
+    # end of a document move, and which namespaces a declassification dropped. A
+    # restricted namespace the caller reads is recorded as one the op named, as
+    # `audit.list` and `erasure.export` record it: a lineage or any of those rows can
+    # name it.
     named = await named_namespaces(
         input.org,
         [

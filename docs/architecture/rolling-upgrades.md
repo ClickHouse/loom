@@ -22783,6 +22783,25 @@ in ClickHouse as before.
      ([labels](labels.md#setting-it)).
      `tests/unit/test_label_settings_audit.py` checks N's side; the mixed-version gate
      does not check this rule.
+934. **A document move's and a declassification's audit rows name the namespaces their
+     reader reads** (no migration, no stored form): N's `audit.list`, `erasure.export` and
+     `namespace.snapshot` audit tail answer a `knowledge.move` row with the namespace at
+     the move's other end (`to_namespace` on the row filed where the documents were,
+     `from_namespace` on the row filed where they went) only to a caller who reads it as a
+     viewer, and blank to any other. They answer a `governance.declassified` row with
+     `dropped` holding the namespaces the caller reads, in stored order, and
+     `dropped_hidden` beside it counting the others, and a row that leaves a name out
+     carries its `preview_sha256`, which covers the entries dropped, as `{"chars": 64}`; a
+     caller who reads every name gets each row as stored. N-1 answers the subjects as
+     stored. While both builds serve, and after a rollback, a reader of the row's
+     namespace is told every name and the hash by an N-1 replica, and only the names it
+     reads by an N one. The dashboard and `loom audit document` word a move whose
+     `to_namespace` is blank "Moved to another namespace"; a dashboard bundle or an SDK a
+     release behind words it with the namespace the documents were in. Both builds store
+     the same rows, so a rollback leaves nothing behind
+     ([reading the trail](../features/observability/audit.md#reading-the-trail)).
+     `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

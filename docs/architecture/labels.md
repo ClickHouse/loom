@@ -2474,11 +2474,14 @@ readers. The confirm writes one `governance.declassified` audit row (the id of e
 wrote, by kind, a digest of the selector, counts, never a title) and a widening governance
 journal record for the rows it wrote (counts alone: the ids, up to `declassify_rows_max`,
 are more than a journal record holds), also when a later row failed, each counting those
-rows, and only then lowers the estimates, a failure of which is logged. The selection and
-the reviewed confirm's read of the audit log decide what a confirm does, so they read with
-the decision settings and sequential consistency. The lists decide nothing and read with
-the default settings, but their reads of the label sets and of what waits for review (the
-`labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
+rows, and only then lowers the estimates, a failure of which is logged. A reader of the
+target is named the namespaces the audit row holds in `dropped` only where it reads them,
+with the others counted in `dropped_hidden`
+([reading the trail](../features/observability/audit.md#reading-the-trail)). The selection
+and the reviewed confirm's read of the audit log decide what a confirm does, so they read
+with the decision settings and sequential consistency. The lists decide nothing and read
+with the default settings, but their reads of the label sets and of what waits for review
+(the `labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
 sequential consistency, as a read after the caller's own confirm does.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the

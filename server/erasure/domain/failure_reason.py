@@ -20,6 +20,7 @@ from server.core.audit_label import without_labels
 from server.core.errors import stored_caller_text
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.identity.domain.label_settings_audit import scoped_label_subject
+from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
     SOURCE_NAMING_EVENTS,
@@ -93,8 +94,9 @@ def caller_audit_subject(
     each reader serves only the rows whose labels the caller's scope admits), an erasure's
     failure reason cut by `shown_reason`, a copy's subject by who reads its source, a
     label settings change's by which namespaces of its default label the caller reads, a
-    repository group edit's and a trunk access change's by which of the namespaces it
-    names `code.repos` lists to the caller, any other subject as stored.
+    document move's and a declassification's by which of the namespaces it names the
+    caller reads, a repository group edit's and a trunk access change's by which of the
+    namespaces it names `code.repos` lists to the caller, any other subject as stored.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
@@ -107,7 +109,11 @@ def caller_audit_subject(
     settings change's subject names in its default label, before and after, only the
     namespaces in `readable_names` and counts the others beside each list, and with a
     name left out carries the hash that confirmed the change as its length alone
-    (`scoped_label_subject`). A group edit's subject, and a trunk access change's, names
+    (`scoped_label_subject`). A document move's subject names the namespace at the move's
+    other end, and a declassification's the label namespaces it dropped, only when they
+    are in `readable_names`: the one name is blank otherwise, and the list keeps the
+    names the caller reads and counts the others, as a label settings change's does
+    (`scoped_naming_subject`). A group edit's subject, and a trunk access change's, names
     only the namespaces in `listed_namespaces` and counts the others
     (`scoped_audit_subject`). Each default withholds."""
     subject = without_labels(subject)
@@ -117,6 +123,8 @@ def caller_audit_subject(
         return _copy_subject(event_type, subject, readable_names)
     if event_type == LABEL_SETTINGS_EVENT:
         return scoped_label_subject(subject, readable_names)
+    if event_type in NAMING_EVENTS:
+        return scoped_naming_subject(event_type, subject, readable_names)
     field = _REASON_FIELDS.get(event_type)
     if field is None:
         return subject

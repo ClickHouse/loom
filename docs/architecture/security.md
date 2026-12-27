@@ -1790,6 +1790,19 @@ exist:
   ([default label](labels.md#setting-it)). A row that leaves a name out carries the
   change's `preview_sha256`, a hash over the names, as its length alone. A check that
   fails withholds the name and marks the request.
+- The audit rows of a document move and of a declassification name other namespaces by
+  the same rule, with each distinct name checked once per answer. A move is audited
+  twice (`knowledge.move`): by the op's own row where the documents were, which names
+  where they went in `to_namespace`, and by a row where they went, which names where
+  they came from in `from_namespace`. `audit.list`, `erasure.export` and a snapshot's
+  audit tail answer that name only to a caller who reads the namespace and blank to any
+  other, as `knowledge.restore` names where a moved document went
+  ([moving documents](../features/knowledge.md#moving-documents)). The row of a
+  declassification (`governance.declassified`) names in `dropped` only the namespaces
+  the caller reads, in stored order, with the others counted in `dropped_hidden`, and a
+  row that leaves a name out carries the confirm's `preview_sha256`, a hash over the
+  entries dropped, as its length alone ([declassify](labels.md#declassify)). A check
+  that fails withholds the name and marks the request.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
