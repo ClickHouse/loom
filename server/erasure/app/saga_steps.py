@@ -26,7 +26,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from server.auth import alias_rows, namespace_labels, namespace_rows
+from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
@@ -270,6 +270,43 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
     return sorted({s.lower() for s in await spellings(org, user_id)})
 
 
+async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> list[str]:
+    """The spellings that name the user and nobody else, lower-cased: what an entry another
+    caller typed is matched by. The user id alone, unless exactly one account of the org
+    holds it as its login handle or its verified email (`alias_rows.holders_of`): that
+    account is the user's, in any state. Then also each of `spellings`
+    (`folded_spellings`), and the handle and each verified email of a deactivated account,
+    to which the directory ties nothing (`aliases.verified_tie`), that no other account
+    holds: the handle, and an address the directory ties to the user alone. Of the
+    verified aliases (`alias_rows.verified_pairs`), the user's own that key them in any
+    state of their account (`alias_rows.admitted`) add their address, and another
+    person's at an address no account holds takes it out, with no read of that person's
+    account: an email the user's account stores unverified names the person who proved
+    it. A spelling another account holds, or two accounts do, is left out: it names that
+    account, or nobody alone. The alias rows are still stored when the ledger step asks,
+    which runs ahead of the steps that delete them (`USER_STEPS`). Decision reads,
+    uncached and past another replica's write; a failed read raises: the step fails
+    closed and the saga retries it."""
+    uid = user_id.lower()
+    ch = _default_client()
+    tied, _ = await aliases.verified_tie(
+        org, user_id, ch=ch, with_aliases=False, include_inactive=True
+    )
+    candidates = sorted({uid, *spellings, *(s.lower() for s in tied)})
+    holders = await alias_rows.holders_of(org, candidates, ch)
+    mine = holders.get(uid, set())
+    if len(mine) != 1:
+        return [uid]
+    names = {s for s in candidates if holders.get(s, set()) <= mine}
+    with own_write_reads(), decision_reads():
+        verified = await alias_rows.verified_pairs(org, mine, names - {uid}, ch)
+        held = [pair for pair in verified if pair[0] in mine]
+        admitted = await alias_rows.admitted(org, held, ch, include_inactive=True)
+    own = {address for _, address in admitted}
+    others = {a for person, a in verified if person not in mine and a not in holders}
+    return sorted((names - others) | own)
+
+
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
     """Whether a reminder or question task names one of the users under a spelling the
     directory ties to them: a task their erasures' `pg_tasks.delete` deletes. With no user,
@@ -374,6 +411,14 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     (`actor`), the person read for (`person`) or a `user:` entry of the audience, under any
     spelling the directory ties to the user."""
     return await ledger_steps.delete_read_receipts_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_citation_credits_by_user(org: str, user_id: str) -> int:
+    """The credits of the citations the user made, as the end user (`user_id`) or as the
+    writer (`actor`), under any spelling the directory ties to the user."""
+    return await ledger_steps.delete_citation_credits_by_user(
         org, await folded_spellings(org, user_id)
     )
 
@@ -651,10 +696,13 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
     """The user's ledger rows, those answered to them under any of their spellings
-    included, and spend rollup rows, then this process's cached spend of the org, which
-    may hold the user's figure (`budget.forget_org`)."""
+    included, the entries that name the user on the rows of other callers of the org,
+    under a spelling that names the user and nobody else (`naming_spellings`), and spend
+    rollup rows, then this process's cached spend of the org, which may hold the user's
+    figure (`budget.forget_org`)."""
+    spellings = await folded_spellings(org, user_id)
     scrubbed = await memory_steps.scrub_events_by_user(
-        org, user_id, await folded_spellings(org, user_id)
+        org, user_id, spellings, await naming_spellings(org, user_id, spellings)
     )
     budget.forget_org(org)
     return scrubbed
@@ -2516,6 +2564,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
     ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
+    ("citation_credits.delete", ledger_steps.delete_citation_credits_by_namespace),
     ("run_reads.delete", _step_delete_run_reads_by_ns),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_ns),
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_ns),
@@ -2566,6 +2615,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
+    ("citation_credits.delete", _step_delete_citation_credits_by_user),
     ("run_reads.delete", _step_delete_run_reads_by_user),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_user),
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),

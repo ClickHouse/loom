@@ -1123,8 +1123,10 @@ describe("Decision labelling, admin", () => {
     expect(within(recall).getByText("35%–65%")).toBeInTheDocument();
     expect(within(recall).getByText("20 of 40")).toBeInTheDocument();
     expect(within(recall).getByText("Below the gate")).toBeInTheDocument();
-    expect(within(figures).getAllByText("Not measured").length).toBeGreaterThan(0);
-    expect(within(figures).getAllByText("Too few").length).toBeGreaterThan(0);
+    const row = (name: string) => within(within(figures).getByText(name).closest("[role=row], tr") as HTMLElement);
+    expect(row("Due precision").getByText("Not measured")).toBeInTheDocument();
+    for (const name of ["Decision-maker precision", "Lineage precision", "Lineage recall"])
+      expect(row(name).getByText("Too few")).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Figures by source" })).toHaveTextContent("acme-meetings");
     expect(screen.getByText("Loom's public stratum passed: Meetings.")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);

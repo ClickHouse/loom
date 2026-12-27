@@ -466,8 +466,9 @@ single-row write and on each result row of a multi-row one, such as `memory.impo
 
 `run_label_unavailable` means the record of the run's reads could not be read or stored.
 It refuses a write before the write stores anything, a `run.begin` before its run opens,
-and a read by a bot that can write with nothing the read found reaching the bot; a
-refused `run.begin` or read is sent again after `Retry-After` too.
+and a read by a bot that can write, a write's dry run included, with nothing the read
+found reaching the bot; a refused `run.begin` or read is sent again after `Retry-After`
+too.
 
 A bot's write that declares nothing after reading nothing is refused 422
 `derivation_required` by `memory.set`, `memory.pin`, `knowledge.upsert` and the

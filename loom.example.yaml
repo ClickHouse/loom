@@ -4084,8 +4084,9 @@ settings:
   # also the most rows of the coded copies one search reads whole. [live]
   # vector_method_threshold_documents: 2200000
 
-  # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
-  # yet. [live]
+  # The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past
+  # which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf`
+  # read's probes are cut to it. [live]
   # vector_method_threshold_memory: 1070000
 
   # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
@@ -8195,8 +8196,9 @@ settings:
   # two windows' starts until the larger N has passed, never below zero. [restart]
   # retention_memory_usage_events_days: 0
 
-  # Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's
-  # longest `served_to` window) to 3,650. Applied by the retention pass. [live]
+  # Days both receipt tables, and the citation credits read against them, keep a row,
+  # for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied
+  # by the retention pass. [live]
   # retention_read_receipts_days: 190
 
   # The supervisor re-applies table TTLs from settings + namespace rows on this timer as
