@@ -19,7 +19,11 @@ from server.core import namespace_write_marks
 from server.core.hashing import sha256_value
 from server.memory.app import curation
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.redaction_lineage import REDACTED_VALUE, Version
+from server.memory.domain.redaction_lineage import (
+    REDACTED_VALUE,
+    Version,
+    copy_texts_to_scrub,
+)
 from server.memory.store import redaction
 from server.memory.store.history import HistoryTarget
 from server.memory.store.redaction import SharedCopy
@@ -40,7 +44,8 @@ def _target(value: Any = SECRET, served: Any = None) -> HistoryTarget:
         org="acme",
         memory_id="33333333-3333-3333-3333-333333333333",
         content_sha256=sha256_value(value),
-        copy_sha256s=frozenset({sha256_value(served or value)}),
+        copy_sha256s=frozenset({sha256_value(value), sha256_value(served or value)}),
+        text_sha256=sha256_value(value),
     )
 
 
@@ -103,19 +108,40 @@ async def test_a_copy_of_the_served_value_is_scrubbed(calls: dict[str, Any]) -> 
     assert await curation._scrub_shared_copies("acme", target, head) == {"k", "old", "renamed"}
 
 
-@pytest.mark.parametrize(
-    ("target", "head"),
-    [
-        (_target(SECRET), _head(WITH_NULL, served=SECRET)),
-        (_target(WITH_NULL, served=SECRET), _head(SECRET)),
-    ],
-    ids=["the head stores a null member", "the redacted version stores one"],
-)
-async def test_a_live_head_serving_the_text_keeps_its_copies(
-    calls: dict[str, Any], target: HistoryTarget, head: Any
-) -> None:
-    assert await curation._scrub_shared_copies("acme", target, head) == set()
+async def test_a_live_head_serving_the_text_keeps_its_copies(calls: dict[str, Any]) -> None:
+    head = _head(WITH_NULL, served=SECRET)
+    assert await curation._scrub_shared_copies("acme", _target(SECRET), head) == set()
     assert calls["scrubbed"] == []
+
+
+@pytest.mark.parametrize(
+    ("head", "scrubbed"),
+    [
+        (_head(SECRET), ["full"]),
+        (_head(WITH_NULL), []),
+        (_head(WITH_NULL, served=SECRET), []),
+        (_head({"note": "rotated"}), ["full", "reduced"]),
+        (None, ["full", "reduced"]),
+    ],
+    ids=["the reduced text", "the full text", "both", "another text", "no head"],
+)
+async def test_a_live_head_keeps_only_the_copies_whose_text_it_holds(
+    calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch, head: Any, scrubbed: list[str]
+) -> None:
+    """Fails when a head that holds one form of the text keeps the copies of every form: the
+    full copy holds a member the head does not."""
+    copies = [
+        SharedCopy("full", 3, 0, json.dumps(WITH_NULL)),
+        SharedCopy("reduced", 4, 0, json.dumps(SECRET)),
+    ]
+
+    async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
+        return copies
+
+    monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    target = _target(WITH_NULL, served=SECRET)
+    assert await curation._scrub_shared_copies("acme", target, head) == set(scrubbed)
+    assert [key for _, rows in calls["scrubbed"] for key, _, _ in rows] == scrubbed
 
 
 async def test_the_placeholder_of_a_row_with_no_hash_names_no_text(calls: dict[str, Any]) -> None:
@@ -380,9 +406,12 @@ async def test_a_key_whose_copies_are_all_scrubbed_gets_no_mutation(
 # -- under the Postgres authority: the shared heads -------------------------------------
 
 
+V7, SERVED_V7, V8 = (sha256_value(v) for v in ("v7", "v7 as served", "v8"))
+
+
 @pytest.mark.parametrize(
     "live_sha, scrubbed",
-    [("sha-of-v8", ["served-v7", "sha-of-v7"]), ("sha-of-v7", []), ("served-v7", [])],
+    [(V8, sorted([SERVED_V7, V7])), (V7, []), (SERVED_V7, [V7])],
     ids=["a later version is live", "the text is still live", "the served value is still live"],
 )
 async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_every_copy(
@@ -390,8 +419,8 @@ async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_ever
 ) -> None:
     """In the redaction's transaction, after its scrub of the memory's jobs (which a job
     carrying a copy is indexed under): the head whose row is the redacted version's copy
-    is scrubbed, unless the key's live head still holds that text, as ClickHouse's scrub
-    spares it then, and every head the key's entry names gets a job."""
+    is scrubbed, unless the key's live head still holds the text of that copy, as
+    ClickHouse's scrub spares it then, and every head the key's entry names gets a job."""
     from server.memory.store import pg_memory, pg_shared
 
     calls: list[tuple[Any, ...]] = []
@@ -402,7 +431,8 @@ async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_ever
 
     monkeypatch.setattr(pg_shared, "redact", redact)
     key = ("acme", "shop", "a", "-", "-", "k")
-    await pg_memory._redact_shared("conn", key, {"sha-of-v7", "served-v7"}, {live_sha})
+    texts = copy_texts_to_scrub({V7, SERVED_V7}, V7, {live_sha})
+    await pg_memory._redact_shared("conn", key, texts)
     assert calls == [("conn", "acme", SOURCE, scrubbed, REDACTED_VALUE)]
 
 

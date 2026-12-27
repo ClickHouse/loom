@@ -38,8 +38,8 @@ the text of a version, and what this module scrubs:
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
     whose `value` is the redacted text, as stored or as ClickHouse serves it, is scrubbed
     in both tables and the key's search rows (scope 'shared') below the next shared
-    version after the copy, or all of them for the newest, are deleted, unless the live
-    head holds the text too
+    version after the copy, or all of them for the newest, are deleted, except a copy
+    whose text the live head holds
     (`shared_copies`, `scrub_shared_copies`). A version a merge of loom.shared folded
     away is found in loom.shared_versions. A copy an earlier redact scrubbed is reached
     again. Writes
@@ -362,6 +362,7 @@ async def redact_versions(
     head: tuple[str, int] | None,
     profiles: Sequence[tuple[str, str]],
     copy_sha256s: frozenset[str] = frozenset(),
+    text_sha256: str = "",
     ch: _CHClient | None = None,
 ) -> list[int]:
     """Scrub the named (memory_id, version) of `key`, the later versions of the key that
@@ -387,6 +388,7 @@ async def redact_versions(
             delivered=delivered,
             profiles=profiles,
             copy_sha256s=copy_sha256s,
+            text_sha256=text_sha256,
         )
         # A publisher of the old text still in flight lands before ClickHouse is scrubbed.
         await pg.wait_out(leases)

@@ -86,6 +86,7 @@ from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
+    copy_texts_to_scrub,
     is_content_hash,
     later_copies,
 )
@@ -5340,6 +5341,7 @@ async def redact(
     delivered: Sequence[Version],
     profiles: Sequence[tuple[str, str]],
     copy_sha256s: frozenset[str] = frozenset(),
+    text_sha256: str = "",
 ) -> tuple[list[float], list[int]]:
     """`memory.redact` on the authority: the same rows' text, in the heads and
     `loom.memory_journal`, their staged vectors, and the memory's content in the jobs that
@@ -5499,22 +5501,20 @@ async def redact(
         redacted = next(
             (v.content_sha256 for v in (*history, *delivered) if v.version == int(version)), ""
         )
-        texts = {h for h in (str(redacted), *copy_sha256s) if is_content_hash(h)}
-        await _redact_shared(conn, key, texts, live_shas)
+        texts = copy_texts_to_scrub((str(redacted), *copy_sha256s), text_sha256, live_shas)
+        await _redact_shared(conn, key, texts)
     return [float(r["left_s"]) for r in leases] + job_leases, copies
 
 
-async def _redact_shared(conn: Any, key: IdentityKey, texts: set[str], live_shas: set[str]) -> None:
+async def _redact_shared(conn: Any, key: IdentityKey, texts: set[str]) -> None:
     """The shared heads promoted from the redacted key: those whose row is the redacted
-    version's copy (`texts`, the hashes of its text) are scrubbed, unless the key's live
-    head still holds the text (as ClickHouse's scrub of the copies spares them then), and
+    version's copy (`texts`, the hashes `copy_texts_to_scrub` names) are scrubbed, and
     every head the key's entry names gets a job built from it as it now stands
     (`pg_shared.redact`)."""
     from server.memory.domain.promotion_source import promotion_source
     from server.memory.store import pg_shared
 
-    scrubbed = [] if live_shas & texts else sorted(texts)
-    await pg_shared.redact(conn, key[0], promotion_source(*key), scrubbed, REDACTED_VALUE)
+    await pg_shared.redact(conn, key[0], promotion_source(*key), sorted(texts), REDACTED_VALUE)
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:

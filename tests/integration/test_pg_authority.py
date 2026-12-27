@@ -9568,6 +9568,66 @@ async def test_a_redaction_of_a_validity_edit_reaches_a_copy_in_clickhouses_rend
     await _redacted_shared_copy(call, pg_conn, org, ch_client, ns, version)
 
 
+async def test_a_live_head_keeps_the_shared_copy_of_its_own_text_alone(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """Fails when a live head that holds one form of the redacted text keeps the copies of
+    every form: ClickHouse renders the full value and the head's alike, and the full copy
+    holds a key the head does not."""
+    from server.core.hashing import sha256_value
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+    from server.memory.domain.sealed_memory import key_sql
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    key = {"namespace": ns, "agent": "a", "memory_key": "k"}
+    member = f"key-{uuid.uuid4().hex[:8]}"
+    reduced = {"note": "ok"}
+    wrote = []
+    for value, shared_keys in (({**reduced, member: None}, ("full", "k")), (reduced, ("k",))):
+        # Episodic: no closeness check refuses a second shared key with the same text.
+        answer = await call(
+            "memory.set", {**_set(ns, "k", ""), "memory_type": "episodic", "value": value}
+        )
+        assert answer.status_code == 200, answer.text
+        wrote.append(answer.json())
+        for shared_key in shared_keys:
+            promoted = await call("memory.promote", {**key, "target_key": shared_key})
+            assert promoted.status_code == 200, promoted.text
+        await _published(pg_conn, org)
+    aged = await pg_conn.execute(
+        "UPDATE loom.jobs SET lease_until = now() - interval '1 hour', fenced_until = NULL "
+        "WHERE org = $1 AND state = 'done'",
+        org,
+    )
+    assert aged == "UPDATE 3"
+
+    version = {"memory_id": wrote[0]["memory_id"], "version": wrote[0]["version"]}
+    target = await _redaction_target(org, version)
+    assert target.copy_sha256s == {sha256_value({**reduced, member: None}), sha256_value(reduced)}
+    redacted = await call("memory.redact", version)
+    assert redacted.status_code == 200 and redacted.json()["redacted"], redacted.text
+    await _published(pg_conn, org)
+    heads = await pg_conn.fetch(
+        f"SELECT c.memory_key, c.row, {key_sql('c')} AS content_key FROM loom.shared_current c "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    values = {
+        r["memory_key"]: pg_memory.decode_stored(r["row"], r["content_key"])["value"] for r in heads
+    }
+    assert values == {"full": REDACTED_VALUE, "k": json.dumps(reduced)}
+    held = ch_client.query(
+        "SELECT count() FROM (SELECT value FROM loom.shared WHERE org = {org:String} "
+        "AND namespace = {ns:String} UNION ALL SELECT value FROM loom.shared_versions "
+        "WHERE org = {org:String} AND namespace = {ns:String}) "
+        "WHERE position(value, {member:String}) > 0",
+        parameters={"org": org, "ns": ns, "member": member},
+    ).result_rows
+    assert held == [(0,)]
+
+
 async def test_a_redaction_of_a_version_verified_on_clickhouse_reaches_its_validity_edit(
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:

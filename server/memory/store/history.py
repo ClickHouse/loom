@@ -133,10 +133,9 @@ class HistoryVersion:
         )
 
 
-def _copy_sha256s(r: Mapping[str, Any]) -> frozenset[str]:
-    """The hashes of the row's value as its text holds it and as its JSON column does."""
-    served = (clickhouse_row_value({"value": r.get("value")}), clickhouse_row_value(r))
-    return frozenset(served_content_sha256(v) for v in served) - {""}
+def _text_sha256(r: Mapping[str, Any]) -> str:
+    """The hash of the row's value as its text holds it."""
+    return served_content_sha256(clickhouse_row_value({"value": r.get("value")}))
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +156,7 @@ class HistoryTarget:
     # and that of the value as ClickHouse renders it. Empty for a redacted version, whose
     # value is gone.
     copy_sha256s: frozenset[str] = frozenset()
+    text_sha256: str = ""  # the first of them, empty for a redacted version too
     tags: tuple[str, ...] = ()
     redacted_at: str | None = None
     expires_at: str | None = None
@@ -171,6 +171,9 @@ class HistoryTarget:
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryTarget:
+        text = rendered = ""
+        if not r.get("redacted_at"):
+            text, rendered = _text_sha256(r), served_content_sha256(clickhouse_row_value(r))
         return cls(
             org=str(r.get("org") or ""),
             memory_id=str(r.get("memory_id") or ""),
@@ -181,7 +184,8 @@ class HistoryTarget:
             memory_key=str(r.get("memory_key") or ""),
             version=int(r.get("version") or 0),
             content_sha256=str(r.get("content_sha256") or ""),
-            copy_sha256s=frozenset() if r.get("redacted_at") else _copy_sha256s(r),
+            copy_sha256s=frozenset({text, rendered}) - {""},
+            text_sha256=text,
             tags=tuple(r.get("tags") or ()),
             redacted_at=str(r["redacted_at"]) if r.get("redacted_at") else None,
             expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
@@ -493,7 +497,7 @@ async def _delivered_traces(
 
 
 async def _rendered_sha256s(target: HistoryTarget, ch: _CHClient) -> frozenset[str]:
-    """`copy_sha256s` of the key's versions in ClickHouse with the target's content hash:
+    """The renderings of the key's versions in ClickHouse with the target's content hash:
     the journal's row holds the JSON column as it was written, not as ClickHouse renders it,
     and a copy promoted while ClickHouse held live memory came from one of these versions.
     None for a target with no hash, which names no text."""
@@ -514,7 +518,7 @@ async def _rendered_sha256s(target: HistoryTarget, ch: _CHClient) -> frozenset[s
             "sha": target.content_sha256,
         },
     )
-    return frozenset().union(*(_copy_sha256s(r) for r in rows))
+    return frozenset(served_content_sha256(clickhouse_row_value(r)) for r in rows) - {""}
 
 
 async def _delivered_target(

@@ -1163,7 +1163,9 @@ with another note, or restore it.
 
 Out of scope: tags, files, `content_sha256`, `loom.memory_evidence` (owned by erasure), the
 lineage tables (ids and hashes only) and the entity graph. A shared copy is left as it is
-while the live head holds the redacted text too (an edit reverted to it), stored or served.
+while the live head holds its text too (an edit reverted to it), stored or served. A head that
+holds only one form of the redacted value, such as an edit that dropped a null member, keeps
+the copies of that form, and a copy with the member is scrubbed.
 
 - It refuses the memory's live head (`refused_head=true`): delete or rewrite the key
   first. A scrubbed live profile is left out of renders, packs and profile search until the

@@ -96,7 +96,7 @@ from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenc
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
-    is_content_hash,
+    copy_texts_to_scrub,
     records_of_versions,
 )
 from server.memory.domain.sensitivity import listed_text, value_reads_high
@@ -1046,12 +1046,12 @@ async def _scrub_version(
     now = naive_utc_now()
     reason_blob = reason[:512]
     by_blob = redacted_by[:128]
+    live = head if head is not None and head.redacted_at is None else None
     shared_keys: set[str] = set()
     if not pg.enabled():
         # Before the version: a copy is matched by the value the version serves, which a
         # retry could not read once the version is scrubbed. No later promotion copies the
         # text: it holds the key's write fence and checks that its source is the live head.
-        live = head if head is not None and head.redacted_at is None else None
         shared_keys = await _scrub_shared_copies(org, target, live)
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
@@ -1072,6 +1072,7 @@ async def _scrub_version(
         head=(str(head.memory_id), head.version) if head is not None else None,
         profiles=[(p.session_id, p.memory_key) for p in profiles],
         copy_sha256s=target.copy_sha256s,
+        text_sha256=target.text_sha256,
     )
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once
@@ -1081,11 +1082,11 @@ async def _scrub_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
-    if not shared_keys:
+    if not shared_keys or _copy_texts(target, head_now) - _copy_texts(target, live):
         # After `redact_versions`, which under Postgres waits out a publisher of the old text
-        # in flight; on ClickHouse, for a head that held the text and is overwritten by now.
+        # in flight; on ClickHouse, for a head that held a copy's text and is overwritten by now.
         # First of the scrubs, since a repeat after one that fails could not match the copy.
-        shared_keys = await _scrub_shared_copies(org, target, head_now)
+        shared_keys |= await _scrub_shared_copies(org, target, head_now)
     records = await _purge_kind_records(
         org, target, [version, *copies], head_now, stated_only=stated_only
     )
@@ -1329,20 +1330,30 @@ async def _scrub_profile_derivatives(
         await memory_repo.run_scrubs(scrubs, apply=True)
 
 
+def _copy_texts(target: HistoryTarget, head: MemoryRow | None) -> set[str]:
+    """The hashes of the texts whose shared copies a redaction of `target` scrubs beside
+    the live `head`."""
+    from server.memory.store.rows import stored_value_text
+
+    head_shas: tuple[str, ...] = ()
+    if head is not None:
+        text = _content_sha256_of_stored(stored_value_text(head))
+        head_shas = (head.content_sha256, served_content_sha256(head.value), text)
+    return copy_texts_to_scrub(
+        (target.content_sha256, *target.copy_sha256s), target.text_sha256, head_shas
+    )
+
+
 async def _scrub_shared_copies(
     org: str, target: HistoryTarget, head_now: MemoryRow | None
 ) -> set[str]:
     """Scrub the shared copies promoted from the key that hold the redacted text, as it is
     stored or as either store serves it, or that an earlier run scrubbed, and their search rows;
-    return the copies' keys. A live head that holds the text keeps them."""
+    return the copies' keys. A copy whose text the live head holds stays (`_copy_texts`)."""
     import server.memory.store as memory_repo
 
-    # A row with no hash holds a placeholder there, which names no text.
-    texts = {h for h in (target.content_sha256, *target.copy_sha256s) if is_content_hash(h)}
-    if head_now is not None and texts & {
-        head_now.content_sha256,
-        served_content_sha256(head_now.value),
-    }:
+    texts = _copy_texts(target, head_now)
+    if not texts and head_now is not None:
         return set()
     source = promotion_source(
         org, target.namespace, target.agent, target.user_id, target.session_id, target.memory_key

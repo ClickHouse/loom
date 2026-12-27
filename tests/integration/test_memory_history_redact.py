@@ -375,13 +375,18 @@ async def test_a_redact_that_fails_part_way_leaves_no_shared_copy_a_retry_misses
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", [False, True], ids=["completes", "fails-part-way"])
+@pytest.mark.parametrize(
+    "fails, beside_a_scrubbed_copy",
+    [(False, False), (True, False), (False, True)],
+    ids=["completes", "fails-part-way", "beside-a-scrubbed-copy"],
+)
 async def test_a_head_overwritten_during_the_redaction_does_not_keep_the_shared_copy(
-    control_plane_url, mint_test_token, monkeypatch, fails: bool
+    control_plane_url, mint_test_token, monkeypatch, fails: bool, beside_a_scrubbed_copy: bool
 ) -> None:
     """The live head holds the text when the redaction starts and is overwritten before the
     version is scrubbed: a repeat could not match the copy, so this call scrubs it, also
-    when a later scrub fails."""
+    when a later scrub fails, and when the head held the served form alone and another copy
+    of the key was scrubbed before."""
     from server.core import pg
 
     if pg.enabled():
@@ -397,10 +402,18 @@ async def test_a_head_overwritten_during_the_redaction_does_not_keep_the_shared_
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
+        if beside_a_scrubbed_copy:
+            older = await a.memory.set("k", {"note": "an older text"}, memory_type="semantic")
+            await a.memory.promote("k", target_key="older")
+            await a.memory.set("k", {"note": "it was replaced"}, memory_type="semantic")
+            await a.memory.redact(older["memory_id"], older["version"], reason="leak")
+            assert await _shared_value(ns, "older") == REDACTED_VALUE
         first = await a.memory.set("k", _SECRET_WITH_NULL, memory_type="semantic")
         await a.memory.promote("k")
         await a.memory.set("k", {"note": "the code was rotated"}, memory_type="semantic")
-        await a.memory.set("k", _SECRET_WITH_NULL, memory_type="semantic")
+        served = {k: v for k, v in _SECRET_WITH_NULL.items() if v is not None}
+        head = served if beside_a_scrubbed_copy else _SECRET_WITH_NULL
+        await a.memory.set("k", head, memory_type="semantic")
         scrub = memory_repo.redact_versions
 
         async def overwritten_first(*args: Any, **kwargs: Any) -> list[int]:
