@@ -3111,7 +3111,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     if not input.dry_run:
         name = domain.normalize_name(input.name)
         await source_profile.check_classes(input.org, input.namespace, name, merged)
-        await source_profile.require_backports_open(merged)
+        await source_profile.require_backports_open(profiles.SourceProfile(), merged)
         await source_profile.require_schemes_open(merged)
     out = await _add(input)
     if input.dry_run:

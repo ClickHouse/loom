@@ -15,6 +15,7 @@ import pydantic
 import pytest
 
 from server.auth.fanout import Split
+from server.core import diagnostics
 from server.core.errors import ValidationError
 from server.core.tag_sql import TagFilter
 from server.identity.domain import relations
@@ -64,7 +65,8 @@ class FilterWorld(LinkWorld):
     """A LinkWorld whose documents also answer the candidate read of a `not_linked`
     filter, each page recorded, and whose reach answers a check of a named namespace.
     `beyond` holds the namespaces of the reach a search's fan-out leaves out, which a
-    call may still name."""
+    call may still name. Its plan answers the stored keys a mirror read takes, and a case
+    may hand the reader a plan that is unread or failed, or one whose check fails."""
 
     candidate_reads: list[tuple[CandidateFilter, tuple[str, str], int]] = field(
         default_factory=list
@@ -73,9 +75,34 @@ class FilterWorld(LinkWorld):
     beyond: set[str] = field(default_factory=set)
     # What `copy_freshness.withheld` answers the request.
     held: Withheld = field(default_factory=Withheld)
+    # "unread" or "failed": the state `prepare` hands the plan over in.
+    plan_state: str = ""
+    # The check, counted from 1 over the world's plans, that fails its plan; 0 = none.
+    failing_check: int = 0
+    checks: int = 0
 
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach - self.beyond), list(self.skipped))
+
+    async def prepare(self, org: str, namespaces: list[str], **kw: Any) -> Any:
+        plan = await super().prepare(org, namespaces, **kw)
+        admits = plan.check
+        plan.failed, plan.unread = self.plan_state == "failed", self.plan_state == "unread"
+        plan.discovery_keys = lambda: ["anyone"]
+
+        async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
+            """As `ReadPlan.check`: a plan that failed or is unread admits nothing, and a
+            check that fails admits nothing and fails its plan."""
+            if plan.failed or plan.unread:
+                return []
+            self.checks += 1
+            if self.checks == self.failing_check:
+                plan.failed = True
+                return []
+            return list(await admits(candidates, live=live))
+
+        plan.check = check
+        return plan
 
     async def witness_candidates(
         self,
@@ -97,6 +124,8 @@ class FilterWorld(LinkWorld):
             if left_out.hides_address(ns, uri, tags=head.tags):
                 continue
             if f.source_homes and not {(ns, tag) for tag in head.tags} & set(f.source_homes):
+                continue
+            if f.source_tags and not set(head.tags) & set(f.source_tags):
                 continue
             if f.tags is not None and not _tags_pass(f.tags, head.tags):
                 continue
@@ -242,7 +271,7 @@ async def test_a_mirrored_end_is_kept_as_the_one_copy_it_resolves_to(world: Filt
     world.admitted.add(("acl-1", copy))
     assert await linked(address=ISSUE) == (("acl-1", copy),)
     assert await unlinked() == (("pub", ISSUE),)
-    assert world.candidate_reads[-1][0].namespaces == ("acl-1", "pub")
+    assert _reads(world) == [("pub",), ("acl-1",)]
 
     world.admitted.clear()  # the copy's access list no longer admits the reader
     assert await linked(address=ISSUE) == ()
@@ -665,6 +694,301 @@ async def test_a_search_called_directly_refuses_before_it_reads(
         await knowledge_search.handle_knowledge_search(sent)
     assert refused.value.extra == {"reason": "link_filter_candidates", "field": "not_linked"}
     assert world.pages == []
+
+
+# --- not_linked over a mirror's copies ---------------------------------------------------
+
+MIRROR = "acl-1"
+ONE = "doc://made-up/one"
+REFUSED = {"reason": "link_filter_candidates", "field": "not_linked"}
+
+
+@pytest.fixture
+def bound_of_20(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two pages of ten candidates: the reads take both numbers at call time."""
+    monkeypatch.setattr(link_filters, "WITNESS_CANDIDATES", 10)
+    monkeypatch.setattr(link_filters, "WITNESS_PAGES_MAX", 2)
+
+
+def _mirrored(
+    world: FilterWorld, address: str, *, readable: bool = True, shown: bool = True
+) -> tuple[str, str]:
+    """Store the copy of the mirrored source's document at `address`, of the source
+    registered on `pub`: one its list admits the reader to unless not `readable`, and
+    that search and listing show the reader unless not `shown`."""
+    world.mirror_sources[(MIRROR, SID)] = "pub"
+    at = (MIRROR, f"{address}#{SID}")
+    world.doc(at[1], ns=MIRROR, tags=(f"source-id:{SID}",))
+    if readable:
+        world.admitted.add(at)
+    if not shown:
+        world.unlisted.add(at)
+    return at
+
+
+def _fix_in_team(world: FilterWorld, *fixed: str) -> None:
+    """A fix the reader reads, outside the namespace searched, that names each of
+    `fixed`."""
+    world.reach.add("team")
+    world.doc(FIX, ns="team")
+    for address in fixed:
+        world.link(FIX, FIX, address, ns="team", relation="fixes")
+
+
+def _reads(world: FilterWorld) -> list[tuple[str, ...]]:
+    return [f.namespaces for f, _, _ in world.candidate_reads]
+
+
+@pytest.mark.parametrize("kind", ["absent", "deleted", "not_readable", "not_shown"])
+async def test_a_mirrored_copy_is_a_candidate_only_where_its_reader_is_shown_it(
+    world: FilterWorld, bound_of_20: None, kind: str
+) -> None:
+    """Fails when the candidate bound counts a mirrored copy its reader is not shown: with
+    as many documents as the bound holds, a copy that is absent, deleted, not readable, or
+    readable and not shown answers the same lists, and no source is asked about it."""
+    world.mirror_sources[(MIRROR, SID)] = "pub"
+    for i in range(20):
+        world.doc(f"docs/{i:02d}.md")
+    _fix_in_team(world, "docs/07.md")
+    if kind != "absent":
+        at = _mirrored(world, ONE, readable=kind != "not_readable", shown=kind != "not_shown")
+        world.heads[at].deleted = kind == "deleted"
+
+    got = await search(not_linked=NO_FIX, uri_prefix=["docs/", ONE])
+
+    assert got == LinkFilterTerms(None, (("pub", "docs/07.md"),))
+    assert world.confirmed == []
+
+
+async def test_candidates_the_reader_is_shown_past_the_bound_refuse_at_the_first_past_it(
+    world: FilterWorld, bound_of_20: None
+) -> None:
+    """Fails when a mirror is read on past the first copy kept past the bound: 12 documents
+    leave room for 8 copies, and the ninth copy the reader is shown, on the mirror's first
+    page, refuses before any link is read."""
+    for i in range(12):
+        world.doc(f"docs/{i:02d}.md")
+    for i in range(30):
+        # the first page: a copy not readable, then nine shown; no later copy is shown
+        _mirrored(world, f"drive/{i:02d}", readable=i != 0, shown=i < 10)
+
+    with pytest.raises(ValidationError) as refused:
+        await unlinked()
+
+    assert refused.value.extra == REFUSED
+    assert str(refused.value) == (
+        "not_linked: the search has more than 20 candidate documents, more than one filter "
+        "reads; narrow it by kinds, sources, tags, uri_prefix or dates"
+    )
+    assert world.pages == []
+    assert _reads(world) == [("pub",), ("pub",), (MIRROR,)]
+
+
+@pytest.mark.parametrize("state", ["unread", "failed"])
+async def test_a_plan_that_cannot_be_read_is_shown_no_mirrored_candidate(
+    world: FilterWorld, bound_of_20: None, state: str
+) -> None:
+    """Fails when a mirror is read, or its copies counted, for a reader whose plan failed
+    or could not be read: the filter answers from the documents of the namespaces
+    searched alone."""
+    world.plan_state = state
+    for i in range(5):
+        world.doc(f"docs/{i}.md")
+    _fix_in_team(world, "docs/3.md")
+    for i in range(30):
+        _mirrored(world, f"drive/{i:02d}")
+
+    assert await unlinked() == (("pub", "docs/3.md"),)
+    assert _reads(world) == [("pub",)]
+
+
+async def test_a_check_that_fails_ends_the_mirror_read_and_holds_no_copy(
+    world: FilterWorld, bound_of_20: None
+) -> None:
+    """Fails when a mirror read goes on past a check that failed its plan, or keeps a copy
+    an earlier check of the read admitted: the copy that holds a fix is left out while the
+    plan reads, and is no candidate once the second page's check fails."""
+    world.doc(ISSUE)
+    first, *_rest = [_mirrored(world, f"drive/{i:02d}", readable=i == 0) for i in range(25)]
+    _fix_in_team(world, "drive/00")
+
+    assert await unlinked() == (first,)
+    assert _reads(world) == [("pub",), (MIRROR,), (MIRROR,), (MIRROR,)]
+
+    world.candidate_reads.clear()
+    world.checks, world.failing_check = 0, 2
+    assert await unlinked() == ()
+    assert _reads(world) == [("pub",), (MIRROR,), (MIRROR,)]
+
+
+async def test_a_page_whose_check_fails_refuses_nothing_though_it_kept_copies_past_the_room(
+    world: FilterWorld, bound_of_20: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the bound refuses over the copies of a page whose check failed the plan:
+    16 documents leave room for 4 copies, the first check of the mirror's first page keeps
+    5 and the second fails the plan, so no copy is a candidate and none is counted."""
+    monkeypatch.setattr(item_links_read, "_CHECK_BATCH", 5)  # two checks a page of ten
+    for i in range(16):
+        world.doc(f"docs/{i:02d}.md")
+    copies = [_mirrored(world, f"drive/{i:02d}") for i in range(10)]
+    _fix_in_team(world, "docs/07.md", "drive/00")
+    world.failing_check = 2
+
+    assert await unlinked() == (("pub", "docs/07.md"),)
+    assert world.confirmed == copies[:5]  # kept by the first check, before the plan failed
+    assert _reads(world) == [("pub",), ("pub",), (MIRROR,)]
+
+
+async def test_a_mirror_is_read_apart_under_its_sources_tags_and_the_readers_keys(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirror's copies are read with the documents of the namespaces searched,
+    without the `source-id:` tags of the sources the plan binds there, or without the stored
+    keys that may admit the reader; under the Postgres authority no key term is sent."""
+    world.mirror_sources[(MIRROR, SID)] = "pub"
+    # a source registered on a namespace the search does not read binds no mirror read
+    world.mirror_sources[("acl-2", "22222222-2222-4222-8222-222222222222")] = "team"
+
+    await unlinked(tags=["state:closed"])
+
+    searched, mirror = (f for f, _, _ in world.candidate_reads)
+    closed = TagFilter(("state:closed",), "exact_any")
+    assert searched == CandidateFilter(namespaces=("pub",), tags=closed)
+    assert mirror == CandidateFilter(
+        namespaces=(MIRROR,),
+        tags=closed,
+        source_tags=(f"source-id:{SID}",),
+        access_keys=("anyone",),
+    )
+
+    monkeypatch.setattr(link_filters.pg, "enabled", lambda: True)
+    await unlinked()
+    assert world.candidate_reads[-1][0] == CandidateFilter(
+        namespaces=(MIRROR,), source_tags=(f"source-id:{SID}",), access_keys=None
+    )
+
+
+async def test_the_read_of_mirrored_copies_is_private_work_and_the_read_of_the_namespaces_is_not(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirror's copies are read as private work, as a mirror leg of search reads them, and
+    the documents of the namespaces searched are not: fails when either read runs as the
+    other does."""
+    world.doc(ISSUE)
+    _mirrored(world, "drive/notes")
+    read = world.witness_candidates
+    private: list[tuple[tuple[str, ...], bool]] = []
+
+    async def witness_candidates(org: str, f: CandidateFilter, **kw: Any) -> list[dict[str, Any]]:
+        private.append((f.source_tags, diagnostics.codes_only()))
+        return await read(org, f, **kw)
+
+    monkeypatch.setattr(link_filters.store, "witness_candidates", witness_candidates)
+
+    await unlinked()
+
+    assert private == [((), False), ((f"source-id:{SID}",), True)]
+
+
+async def test_a_source_filter_that_keeps_no_mirrored_source_reads_no_mirror(
+    world: FilterWorld,
+) -> None:
+    """Fails when a mirror is read, or named among the namespaces of the first read, for
+    a source the search's source filter does not keep."""
+    _mirrored(world, "drive/notes")
+    world.doc(ISSUE, tags=("source:tracker",))
+    tracker = SourceSelection(
+        sources=(), homes=(("pub", "source:tracker"),), namespaces=frozenset({"pub"})
+    )
+
+    await search(selection=tracker, not_linked=NO_FIX)
+    assert _reads(world) == [("pub",)]
+
+    # the mirrored source, selected: its mirror is read
+    world.candidate_reads.clear()
+    home = (MIRROR, f"source-id:{SID}")
+    plans = SourceSelection(sources=(), homes=(home,), namespaces=frozenset({"pub"}))
+    await search(selection=plans, not_linked=NO_FIX)
+    assert _reads(world) == [("pub",), (MIRROR,)]
+    assert world.candidate_reads[-1][0].source_homes == (home,)
+
+
+async def test_a_mirror_read_past_the_read_ceiling_refuses(
+    world: FilterWorld, bound_of_20: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirror's pages are read past the time one caller-shaped read may run,
+    or when a deployment with no ceiling refuses: each page here takes 31 seconds of the
+    stand-in clock, so the second page would start past a ceiling of 30."""
+    for i in range(25):
+        _mirrored(world, f"drive/{i:02d}", readable=False)
+    monkeypatch.setattr(link_filters, "_clock", lambda: 31.0 * _reads(world).count((MIRROR,)))
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", 30.0)
+
+    with pytest.raises(ValidationError) as refused:
+        await unlinked()
+    assert refused.value.extra == REFUSED
+    assert str(refused.value) == (
+        "not_linked: the search's candidate documents take longer to read than one read "
+        "may run; narrow it by kinds, sources, tags, uri_prefix or dates"
+    )
+    assert _reads(world) == [("pub",), (MIRROR,)] and world.pages == []
+
+    # with no caller-shaped ceiling the read class timeout holds, and 0 is no ceiling
+    world.candidate_reads.clear()
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", 0.0)
+    monkeypatch.setattr(link_filters, "class_timeout_s", lambda cls: {"read": 30.0}[cls])
+    with pytest.raises(ValidationError) as refused:
+        await unlinked()
+    assert refused.value.extra == REFUSED and _reads(world) == [("pub",), (MIRROR,)]
+
+    world.candidate_reads.clear()
+    monkeypatch.setattr(link_filters, "class_timeout_s", lambda cls: 0.0)
+    assert await unlinked() == ()
+    assert _reads(world) == [("pub",), (MIRROR,), (MIRROR,), (MIRROR,)]
+
+
+async def test_a_mirror_is_read_to_its_last_page_and_each_copy_kept_is_checked_once(
+    world: FilterWorld, bound_of_20: None
+) -> None:
+    """Fails when a mirror read stops before its last page, starts a page anywhere but
+    after the last row of the page before it, counts a link of a copy the reader is not
+    shown, or checks a kept copy again when its links are read."""
+    for i in range(5):
+        world.doc(f"docs/{i}.md")
+    copies = [
+        _mirrored(world, f"drive/{i:02d}", readable=i in (0, 3, 12, 15, 24), shown=i != 12)
+        for i in range(25)
+    ]
+    _fix_in_team(world, "drive/00", "drive/12", "drive/24")
+
+    assert await unlinked() == (copies[0], copies[24])
+    assert [(f.namespaces, after) for f, after, _ in world.candidate_reads] == [
+        (("pub",), ("", "")),
+        ((MIRROR,), ("", "")),
+        ((MIRROR,), copies[9]),
+        ((MIRROR,), copies[19]),
+    ]
+    assert world.confirmed == [copies[0], copies[3], copies[15], copies[24]]
+
+
+async def test_more_mirrored_copies_holding_a_link_than_the_node_cap_refuse(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the holders bound leaves out the copies a mirror read kept: three copies
+    the reader is shown each hold a fix, past a node cap of 2."""
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 2)
+    for i in range(3):
+        _mirrored(world, f"drive/{i:02d}")
+    _fix_in_team(world, "drive/00", "drive/01", "drive/02")
+
+    with pytest.raises(ValidationError) as refused:
+        await unlinked()
+    assert refused.value.extra == {
+        "reason": "limit_exceeded",
+        "field": "not_linked",
+        "setting": "knowledge_links_traverse_max_nodes",
+        "limit": 2,
+    }
 
 
 def test_the_feature_page_names_each_bound_and_its_narrowing() -> None:

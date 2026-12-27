@@ -17865,7 +17865,7 @@ in ClickHouse as before.
      `user_id`, `subject` or `audience` that names the person, which it rewrites, so no
      later step selects the row by one of them, a second request for the same user or
      person included: a row keeps the form of the build whose step rewrote it, apart
-     from the entries rule 945 names, for as long as the ledger keeps the row (the
+     from the entries rule 946 names, for as long as the ledger keeps the row (the
      retention rule 662 states). Where N's form is wanted for an erasure, request it
      once every replica runs N. N-1's `knowledge.reads` counts a read N rewrote under
      the address `<erased>`; N counts it under none. Rolled back, nothing is rewritten
@@ -18214,19 +18214,23 @@ in ClickHouse as before.
      fleet cannot be read N derives no `github` item under either answer, and its record
      reads `pending`. Once the gate opens, the class digests of each `github` source
      move, so its stored items derive again, as after a profile change.
-     `knowledge.source.update` stores changed `backports`, and `knowledge.source.add` a
-     profile with them, only then too (503 `OVERLOADED`, `retry_after_s` 30; an update's
-     dry run that changes them is refused alike, since N would preview no backport link,
-     and any other dry run is answered while the fleet can be read): N-1 keeps the
-     profile row's `backports` key as a key it does not know but derives no backport
-     link. The field `backports` of the wire profile is additive: N-1 refuses it as an
-     unknown field (422), and the dashboard names it a key the server does not serve. A
-     profile without backport rules digests alike on both builds, since the key is left
-     out while empty. Rolled back to N-1: its derive retracts the default rules' links
-     and the backport links at each item's next derive, keeps the stored metadata, and N
-     writes them again once the fleet runs N. `tests/unit/test_backport_rules.py` and
-     `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
-     check this rule.
+     `knowledge.source.update` stores `backports` changed to a non-empty list, and
+     `knowledge.source.add` a profile with them, only then too (503 `OVERLOADED`,
+     `retry_after_s` 30; an update's dry run that changes them to a non-empty list is
+     refused alike, since N would preview no backport link, and any other dry run is
+     answered while the fleet can be read): N-1 keeps the profile row's `backports` key
+     as a key it does not know but derives no backport link. The field `backports` of
+     the wire profile is additive: N-1 refuses it as an unknown field (422), and the
+     dashboard names it a key the server does not serve. A profile without backport
+     rules digests alike on both builds, since the key is left out while empty. Rolled
+     back to N-1: its derive retracts the default rules' links and the backport links at
+     each item's next derive, keeps the stored metadata, and N writes them again once
+     the fleet runs N. `tests/unit/test_backport_rules.py` and
+     `tests/unit/test_github_links.py` check the gate. The mixed-version gate does not
+     check this rule: it syncs no `github` source, so neither build derives an item
+     there, and N's refusal of backport rules is the fleet check
+     (`machines.require_fleet`) that its case `link_target_checks_across` drives with
+     unresolvable schemes.
 
 766. **Agent findings: a record schema's link** (`389_memory_schema_link.sql`: the column
      `loom.memory_schemas.link_json`; Postgres `157_record_schema_link.sql`:
@@ -23135,7 +23139,28 @@ in ClickHouse as before.
      rows hold in the source, writing none as the caller's content
      (`snapshot_restore_across`).
 
-945. **A user erasure rewrites the `subject` and `read_user_id` entries that name the
+945. **The tables that refuse a reserved name refuse `_org`**
+     (`472_reserved_names_org_layer.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.read_receipts`, `loom.answer_feedback` and
+     `loom.decision_strata` with one that refuses every reserved name of
+     `naming.not_reserved_sql`, the org layer's `_org` as well as a mirror's, a code
+     store's and a derived shadow's, so an insert that carries one is refused (code 469)
+     with every row it holds. N files an answer that carries an item under `_org` whole in
+     `loom.read_receipts_private` (`is_private_answer`), and no token, store or request of
+     N names `_org` (rule 943), so neither an answer's home nor a task's collection is
+     one. N-1 runs on N's schema with the constraint and meets it only on a deployment
+     whose rows sit under a namespace `_org` of their own, which `loom doctor` names
+     before the upgrade so that they move first (rule 943): a read N-1 serves from such a
+     namespace files its receipts in the process's shared receipt batch, one insert per
+     table per interval, so the constraint refuses that insert with every receipt the
+     replica queued in the interval, other orgs' included. ClickHouse checks a constraint
+     on an insert only, so the rows already stored, merges, and the erasure and retention
+     deletes of both builds run as before. A rollback keeps the constraint.
+     `tests/unit/test_read_receipts.py`, `tests/unit/test_answer_feedback_schema.py` and
+     `tests/unit/test_mirror_names_refused.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+946. **A user erasure rewrites the `subject` and `read_user_id` entries that name the
      user on every ledger row of the org, by the statement of the build that runs its
      step** (no migration; the stored form is the `args` map of a `loom.agent_events` or
      `loom.agent_events_private` row): N's step selects a row by the `user_id`,

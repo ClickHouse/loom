@@ -30,6 +30,11 @@ def preview_terms(st: _SearchState, query: str, report: str) -> frozenset[str]:
 
 
 def plain_preview(st: _SearchState, query: str, report: str) -> frozenset[str]:
+    return frozenset() if st.definition_rows else preview_prose(st, query, report)
+
+
+def preview_prose(st: _SearchState, query: str, report: str) -> frozenset[str]:
+    """Check the prose after the caller has accounted for any exact definitions."""
     result = st.result
     if (
         result.route != "hybrid"
@@ -40,7 +45,6 @@ def plain_preview(st: _SearchState, query: str, report: str) -> frozenset[str]:
         or st.intent
         or st.history_units
         or st.history_rows
-        or st.definition_rows
         or result.pick_confidence
         or result.partial
         or result.abstain

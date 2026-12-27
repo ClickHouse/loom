@@ -8120,7 +8120,7 @@ def test_a_mark_s_lines_fence_the_decision_text_its_note_quotes_and_name_a_copie
 
 
 async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, every_row_read: None
 ) -> None:
     """`memory.export_evidence`: a chunk linked to a memory that was ever copied names
     `imported`, one linked only to memories of Loom's own class names none unless its
