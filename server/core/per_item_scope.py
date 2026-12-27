@@ -89,7 +89,7 @@ StoredLimit = Literal["", "any", "people", "off"]
 # schemas/migrations/467_collection_per_item_limits.sql, which adds a collection's limits. A
 # build before it serves per-item content with no limit, so a collection's limit, and a
 # deployment default narrower than `any`, is stored only once every live process runs it.
-LIMITS_MIGRATION: Final = 467
+LIMITS_MIGRATION: Final = 467  # not a setting: a migration's number
 
 
 class CensusClass(StrEnum):

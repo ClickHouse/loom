@@ -147,13 +147,26 @@ def test_a_review_sends_no_drop(
     assert out[-1].endswith(f"--run r1 --reviewed --confirm {HASH}")
 
 
+def test_a_reviewed_confirm_says_writes_may_wait_for_the_next_review() -> None:
+    """Fails when a review's answer reads as settling the run: it marks a bounded number
+    of writes and none of the last minute, and the answer does not say whether it left
+    any."""
+    args = _args("--namespace", "team", "--run", "r1", "--reviewed", "--confirm", HASH)
+    done = {**ANSWER, "dry_run": False}
+    assert cli_declassify.render(args, done) == [
+        "marked 3 Declared complete writes of run r1 reviewed",
+        "writes past the review's bound or from the last minute wait for the next review: "
+        "run --dry-run again to see them",
+    ]
+
+
 def test_a_confirm_says_which_rows_it_left(capsys: pytest.CaptureFixture[str]) -> None:
     args = _args("--namespace", "team", "--run", "r1", "--drop", "legal", "--confirm", HASH)
     done = {**ANSWER, "dry_run": False, "declassified": 2, "moved_to_target": 1}
     assert cli_declassify.render(args, done) == [
         "declassified 2 of 3 rows (1 moved to the target)",
-        "1 rows changed since the selection was read and were left as they were: run "
-        "--dry-run again",
+        "1 rows changed since the selection was read, or another write held them, and were "
+        "left as they were: run --dry-run again",
     ]
     assert cli_declassify.render(args, {**done, "declassified": 3}) == [
         "declassified 3 of 3 rows (1 moved to the target)"

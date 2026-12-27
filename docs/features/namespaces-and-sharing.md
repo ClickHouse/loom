@@ -1531,7 +1531,7 @@ The `review` kind is the items under
 ([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
 that wait for a reviewer: a proposed revision, a mined decision no person confirmed, or
 an owner or decision maker no person confirmed
-([below](#conversation-decisions-in-the-worklist)), the `decision_owner_inactive` kind the
+([below](#decisions-in-the-worklist)), the `decision_owner_inactive` kind the
 open decisions whose owner's account was deactivated or removed
 ([below](#decisions-whose-owner-left-in-the-worklist)), the `learning` kind the
 candidates a seeder proposed that wait for an admin's review
@@ -1740,7 +1740,7 @@ derives (`INTERNAL_ERROR`), or a memory that changed while its state was read
 (`OVERLOADED`). The kind is then in `not_listed` with `cause: unavailable` and that code,
 and the other kinds answer.
 
-#### Conversation decisions in the worklist
+#### Decisions in the worklist
 
 The `discussion_decision` kind lists the decisions of the last 30 days that wait for a
 reviewer, as
@@ -1756,17 +1756,17 @@ writer (`loom-decisions` for a mined one), `state` the first kind it waits for
 `waiting_since` is when it was said: the item's time, the revision's statement or the
 version's. An entry carries no quote and no outcome.
 
-`total` counts every decision that waits in the 30 days, whoever took part in its item:
-it is the op's `total` with no filter, before the op's reads drop from its page a
-decision a review settled moments ago, so it can hold such a decision. The kind is
-listed to every viewer and matches no caller's items, so every caller is answered the
-same. The dashboard's Meetings and chat tab opens on the decisions from conversations
-the caller took part in when any wait, and once none of those is left says how many
-others wait. A writer confirms a decision, corrects it, marks it wrong, or accepts or
-declines its revision (`settle_op: decision.review`, `settle_role: writer`), and a person
-who took part in the item confirms it with read access. While a replica runs a build that
-reads no review record, the kind is in `not_listed` with `cause: unavailable` and
-`OVERLOADED`, as the op answers.
+`total` counts every decision that waits in the 30 days, whoever took part in its item: it
+is the op's `total` with no filter, before the op's reads drop from its page a decision a
+review settled moments ago, so it can hold such a decision. The kind is listed to every
+viewer and matches no caller's items, so every caller is answered the same. The
+dashboard's Decisions tab opens on the decisions the caller took part in, owns or
+confirmed when any wait, and once none of those is left says how many others wait. A
+writer confirms a decision, corrects it, marks it wrong, or accepts or declines its
+revision (`settle_op: decision.review`, `settle_role: writer`), and a person who took part
+in the item confirms it with read access. While a replica runs a build that reads no
+review record, the kind is in `not_listed` with `cause: unavailable` and `OVERLOADED`, as
+the op answers.
 
 #### Decisions whose owner left in the worklist
 
@@ -1782,10 +1782,12 @@ decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agen
 `label` the owner's name as its record quotes it. Besides `entity_suggestion`, no other
 kind's entry carries `open_count`. `loom worklist` names
 `loom review list --kind owner_inactive`, which lists every open decision whose owner
-left. The kind's `total` counts the entries, one per person, and `capped` says that the
-directory held more deactivated people than one read takes (10,000). Only a linked owner
-counts: an owner stored as a name alone carries no person key
-([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
+left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
+open decisions they own need a new owner.") with **Show decisions whose owner left**,
+which filters the tab to them. The kind's `total` counts the entries, one per person, and
+`capped` says that the directory held more deactivated people than one read takes
+(10,000). Only a linked owner counts: an owner stored as a name alone carries no person
+key ([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
 
 The kind is listed to a writer of the namespace, the role that settles it, so a reader
 below it is not shown who left, and it counts only the decisions the caller's labels let
