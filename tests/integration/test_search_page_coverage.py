@@ -4,8 +4,7 @@ lists the memory leg with the first answer's state, reason and namespaces, and n
 them is complete.
 
 The memory leg is partial here by a tier stop: the vector search of a scoped token's
-question ends at the first namespace of the token that holds a match, which needs a
-server that checks bearers (`LOOM_AUTH_REQUIRED=true`).
+question ends at the first namespace of the token that holds a match.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import eventually
-from tests.integration._resources import auth_on, past_rate_limit, unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -80,8 +79,6 @@ async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_le
     """Fails when a page of a search whose vector search of the question ended before a
     namespace answers its memory leg `searched`, names another reason or other namespaces
     than the first answer, or answers `complete`."""
-    if not await auth_on(control_plane_url):
-        pytest.skip("needs a server that checks bearers: a scoped token's order sets the tiers")
     org, tag = unique_org("page-tier"), uuid.uuid4().hex[:6]
     first, later = f"first-{tag}", f"later-{tag}"
     for ns, facts in ((first, _FACTS), (later, _FACTS[:1])):
