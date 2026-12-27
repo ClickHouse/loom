@@ -591,6 +591,42 @@ describe("canUpdateNamespace (namespace.register's update path)", () => {
   });
 });
 
+describe("canUpdateNamespace on a repository (a row of kind code)", () => {
+  const scope = { org: "dev", namespace: "code-app" };
+  const repository = { classification: "standard" as const, kind: "code" as const };
+  const grant = (role: MyNamespaceEntry["role"]) => listed([{ ...row("code-app", role), kind: "code" }], true);
+
+  // `authz._reach_covers`: an org or platform admin's own reach covers no repository, and
+  // namespace.register is no op that administers access.
+  it("refuses an org or platform admin's own token that holds no maintainer grant there", () => {
+    expect(canUpdateNamespace(orgAdmin, listed([], true), scope, repository)).toBe(false);
+    expect(canUpdateNamespace(orgAdmin, grant("viewer"), scope, repository)).toBe(false);
+    expect(canUpdateNamespace(platform, listed([], true), scope, repository)).toBe(false);
+    // A grant list not read yet names no maintainer.
+    expect(canUpdateNamespace(orgAdmin, null, scope, repository)).toBe(false);
+    // The same token and rows on a namespace that is no repository: the reach administers it.
+    expect(canUpdateNamespace(orgAdmin, grant("viewer"), scope, { ...repository, kind: "memory" })).toBe(true);
+  });
+
+  it("admits a maintainer by grant, a claim that covers the repository, and auth off", () => {
+    expect(canUpdateNamespace(orgAdmin, grant("admin"), scope, repository)).toBe(true);
+    expect(canUpdateNamespace(writerJwt, grant("admin"), scope, repository)).toBe(true);
+    expect(canUpdateNamespace(starAdmin, listed([], true), scope, repository)).toBe(true);
+    expect(canUpdateNamespace(authOff, null, scope, repository)).toBe(true);
+  });
+
+  it("admits the owner the server says completes the row", () => {
+    expect(canUpdateNamespace(writerJwt, [], scope, { ...repository, completes_registration: true })).toBe(true);
+  });
+
+  it("keeps a restricted repository on the restricted gate", () => {
+    const restricted = { ...repository, classification: "restricted" as const };
+    const named: WhoAmI = { ...adminJwt, namespaces: ["code-app"] };
+    expect(canUpdateNamespace(named, grant("admin"), scope, restricted)).toBe(true);
+    expect(canUpdateNamespace(starAdmin, grant("admin"), scope, restricted)).toBe(false);
+  });
+});
+
 describe("canUpdateNamespace on a restricted row (the two-factor gate)", () => {
   const restricted = { classification: "restricted" as const, completes_registration: true };
   const namedAdmin: WhoAmI = { ...adminJwt, namespaces: ["team-a"] };

@@ -565,10 +565,16 @@ def _doctor_ch_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
 
 
 _DOCTOR_PG_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+# not a setting: the share of that bound a statement may take; the rest opens the session
+_DOCTOR_PG_STATEMENT_S = 5.0
 
 
-def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
-    """`read(conn)` on a session of this deployment's Postgres, each statement bounded."""
+def _doctor_pg_read[T](
+    read: Callable[[Any], Awaitable[T]], *, statement_s: float = _DOCTOR_PG_STATEMENT_S
+) -> T:
+    """`read(conn)` on a session of this deployment's Postgres, each statement bounded by
+    `statement_s` seconds and the whole read by that and the time left to open the session
+    (`_DOCTOR_PG_READ_S` in all for the default)."""
     import asyncio
 
     from server.core import pg
@@ -580,12 +586,13 @@ def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
             await connect_declared(
                 ch, org_free=reads("loom doctor reads Postgres"), check_authority=True
             )
-            async with pg.dedicated(statement_timeout_ms=5000) as conn:
+            async with pg.dedicated(statement_timeout_ms=max(1, int(statement_s * 1000))) as conn:
                 return await read(conn)
         finally:
             await disconnect(ch)
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=_DOCTOR_PG_READ_S))
+    opening_s = _DOCTOR_PG_READ_S - _DOCTOR_PG_STATEMENT_S
+    return asyncio.run(asyncio.wait_for(go(), timeout=statement_s + opening_s))
 
 
 def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
@@ -1226,15 +1233,18 @@ _VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not
 
 
 def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
-    """The `vector_copy` doctor line: once the ledger records the migration from which a
-    document chunk's vector is stored in its coded copy alone, every copy is complete
-    (PASS). Before it, how many document namespaces' copies the previous build has
-    completed, a PASS either way: the migration's runner copies what the others lack
-    before it applies the migration. The copies counted are those of the embedder that
-    serves (`_doctor_models_served`): the environment's, or the saved configuration's
-    where that serves. A WARN marked not checked where the doctor cannot read which
-    serves, or where the saved configuration serves and does not open: the copies of no
-    model it can name are the ones searches read."""
+    """The `vector_copy` doctor line: PASS once the ledger records the migration past which,
+    once every live server process of every deployment runs it, a chunk write stores the
+    vector of every document chunk but an access mirror's and a derived shadow's in its
+    coded copy alone; every copy is then complete
+    (`server/knowledge/domain/vector_copy.py`). Before it, how many document namespaces'
+    copies the previous build has completed, a PASS either way: the migration's runner
+    completes the others before it applies the migration. The copies
+    counted are those of the embedder that serves (`_doctor_models_served`): the
+    environment's, or the saved configuration's where that serves. A WARN marked not
+    checked where the doctor cannot read which serves, or where the saved configuration
+    serves and does not open: the copies of no model it can name are the ones searches
+    read."""
     import asyncio
 
     from server.core.ch import stops_when_cut

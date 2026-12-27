@@ -5,6 +5,12 @@ caller's namespaces in one round trip. `context.pack` builds the bounded bundle 
 the per-plane searches. How each plane ranks is on its own page: [search and ask](./memory/search-and-ask.md),
 [knowledge](./knowledge.md), [conversations](./conversations-and-sessions.md).
 
+The MCP examples use the `core` toolset unless specified. The
+[recall toolset](../reference/mcp.md#the-recall-toolset) offers `loom_search`
+and `loom_memory_get` only. It defaults to three memory excerpts from the
+connection's namespace for the main search. A scoped repository can add
+decisions. Keep personal notes separate from shared findings.
+
 ## `loom_search`
 
 `loom_search` is the MCP tool for the registry op `search.query`. It is listed in every MCP toolset. Over HTTP and the
@@ -386,8 +392,9 @@ on the plain hit lines of a later page the text is on one line of at most 200 ch
 with `…`. A token narrowed to one user or session is served no dispute object and so no item, and a definition whose
 dispute was not read (`dispute: unknown`) has none. The structured result keeps the object on the hit.
 
-The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client that
-sends no session id). A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
+The `recall` toolset omits the reading rule and its pointer. On other MCP connections the
+rule precedes the first block in a session and a one-line pointer precedes later blocks.
+A client without a session id receives the rule each time. A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
 memory hit carries no reader block or instructions on any transport, so it holds no excerpt of a hit it left out; over
 MCP its text prints no rule or pointer, and the session is still due the rule. The text of a cut reply says so: each
 section's count names the hits the cut left out of it, and one line gives the hits left out and clipped, then the call
@@ -470,7 +477,7 @@ answer as in a whole one ([provenance](provenance.md#copied-text-reaching-a-mode
 
 A section's next page, and a page of a reply cut to its budget, keep the call's
 `fields` and `format`. Over MCP, `loom_search` lists the three fields, except on the
-`coding` and `tasks` listings, which serve them unlisted, and shapes its structured
+`coding`, `tasks` and `recall` listings, which serve them unlisted, and shapes its structured
 content; its text summary is rendered from the whole hits, so a reply budget holds no
 more hits than it does without `fields` and `format`, and neither its cut line nor a
 refusal offers `fields` to narrow the call. Over HTTP the budget measures the answer as it
@@ -811,9 +818,8 @@ links than the limit carries `linked_cut` with the `knowledge.get` that reads th
 and `coverage` holds a `links_expand` leg
 ([expanding hits with links](./knowledge.md#expanding-hits-with-links)). A reply budget
 takes the linked items out before it leaves out any hit of any section. `loom_search`
-lists `expand` on every toolset but `context` alone, which hides it, and those with a
-`coding` or `tasks` part, whose listings sit at their token ceilings; a call that sends
-it is served there too.
+leaves `expand` out of the `recall` and standalone `context` listings and those
+with a `coding` or `tasks` part. A call that sends it is served there too.
 
 ```bash
 loom call search.query query="rotate the signing key" expand.links.limit:=5
@@ -1098,7 +1104,7 @@ conversations, tracker`, and adds a line for each namespace the type was checked
 ranked results in or not searched in, and one when hits could not be type-checked. The
 field is listed on the `core`, `tracker`, `tasks`, `readonly` and `all` listings and a
 union of one of them with `context`, and served but not listed on `coding`, `atomic`,
-`context` alone and a union with `coding` or `atomic`.
+`recall`, `context` alone and a union with `coding` or `atomic`.
 
 Every later page carries the `type_check` of the memory search's own pass: not of the
 taken-up or private-note reads beside it, nor of the repository pass, which runs on the

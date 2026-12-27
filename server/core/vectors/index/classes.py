@@ -62,12 +62,13 @@ class ClassTables:
     # The graph index tables built from the base table, read by a scope on `hnsw`.
     graph: tuple[str, ...] = ()
     # The narrow coded copy of the base table's vectors, one row per base row version;
-    # '' for a class with none. The documents' copy holds every namespace's rows
-    # (`WHOLE_COPY_CLASSES`); memory's only those of its `ivf` scopes.
+    # '' for a class with none. The documents' copy holds the rows of every namespace but
+    # a derived shadow (`WHOLE_COPY_CLASSES`); memory's only those of its `ivf` scopes.
     copy: str = ""
 
 
-# The classes whose copy holds the vectors of every namespace, which their scans read.
+# The classes whose copy holds the vectors of every namespace but those it leaves out (a
+# derived shadow), which their scans read.
 WHOLE_COPY_CLASSES: Final[frozenset[VectorClass]] = frozenset({"documents"})
 
 
@@ -559,9 +560,9 @@ def codes_first_multiplier(cls: VectorClass) -> float:
 
 def scanned_columns(cls: VectorClass) -> list[tuple[str, str]]:
     """The (table, column) pairs a scan of the class reads, the first of which decides its
-    scan method: the copy of a class whose copy holds every namespace's vectors
-    (`WHOLE_COPY_CLASSES`: the documents' `chunk_ivf`), whose base table keeps the vectors
-    only of the namespaces the copy leaves out; else every column of the class but its
+    scan method: the copy of a class whose copy holds every namespace's vectors but those it
+    leaves out (`WHOLE_COPY_CLASSES`: the documents' `chunk_ivf`), whose base table a scan
+    reads only for the namespaces the copy leaves out; else every column of the class but its
     copies, which hold the rows of `ivf` scopes alone."""
     tables = CLASS_TABLES[cls]
     if cls in WHOLE_COPY_CLASSES:

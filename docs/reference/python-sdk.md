@@ -488,7 +488,11 @@ server), the `quote` a doc, memory or live citation ends with
 ([quotes](../architecture/assistant.md#quotes)), and for a citation of a decision
 `decision`, the server's dict ([decision
 citations](../architecture/assistant.md#decision-citations); None for any other citation
-and from an older server); `.verified` holds the verified ones), and its `support`
+and from an older server); `.verified` holds the verified ones),
+`decision_history`, the change history of each decision it cites two or more versions
+of, as the server's dicts
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`()` from an older server), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,
@@ -551,9 +555,8 @@ one that is malformed, and from an older server, which answers as usual. `screen
 says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
 withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
 with no text, citation, chart or clarification; `""` when it did not, and from an older
-server. A
-verified `live` citation names the call it verified against: `operation` (also its
-`ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
+server. A verified `live` citation names the call it verified against: `operation` (also
+its `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
 A citation of a discussion says so in `discussion` (`chat` or `meeting`) and names its
 `topic`, such as a channel, when its store names one; both are empty otherwise.
@@ -571,10 +574,11 @@ that fails its check one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
 server runs only when asked, and its `loom.text_retry` event voids the text streamed so
 far, as it does when a clarification replaces it: the pieces already yielded stay
-yielded, and `AssistantAnswer.text` holds only the text written after it. `require_quotes=True` refuses an answer whose doc, memory or
-live citation carries no verified quote, and an answer from a server that did not apply
-it, one with such a citation without a quote, raises `NotAppliedError`. Both are sent in
-the body's `loom` object when true. With `progress=True` the stream also yields an
+yielded, and `AssistantAnswer.text` holds only the text written after it.
+`require_quotes=True` refuses an answer whose doc, memory or live citation carries no
+verified quote, and an answer from a server that did not apply it, one with such a
+citation without a quote, raises `NotAppliedError`. Both are sent in the body's `loom`
+object when true. With `progress=True` the stream also yields an
 `AssistantProgress` (`steps`) at each `loom.step` and an `AssistantTextRetry` at each
 `loom.text_retry`, in stream order. Otherwise those events, `loom.text_done` and any
 other `loom.*` event, such as one a newer server sends, are skipped, and `loom.done` is
@@ -595,9 +599,10 @@ silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
 it once the answer's `completion.feedback_recorded` is True. The label is stored under the
 person the token stands for (or acts for) and replaces their earlier label on the run. A
 run the caller cannot read, of another org, past retention or with no record raises the
-404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than
-`completion.feedback_note_chars` (the server's `answer_feedback_note_chars`, 2,000 by
-default) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
+404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than the server's
+`answer_feedback_note_chars` at submit (2,000 by default; `completion.feedback_note_chars`
+is its value when the answer finished, so a later change of the setting can move the
+bound) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
 returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`),
 `recorded_at`, `drafts_opened` (the review drafts a person's `wrong` filed or found on
 the cited items) and `answer_report` (whether the label waits for the namespace's admins).
@@ -1031,16 +1036,28 @@ documents the caller may read warns once per process with `loom.LoomPerItemWarni
 reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
 store and `Session`) read back their own rows through it too, but for Haystack's get of
-a document by its URI, and warn with `loom.LoomKeptWriteWarning` of a save the answer
-kept in another namespace, or under another user, than they read. The warning names the
-first line outside the SDK that led to the save, which a `SyncAgent` raises in the thread
-that made the call once it returns, and the default `warnings` filter shows it once for
-each message and line
+a document by its URI. At `True` the LangGraph store, the OpenAI Agents session and Agno
+also read back a row kept for the token's person under any user.
+
+A store or session warns with `loom.LoomKeptWriteWarning` of a save the answer kept where
+it does not read it back: in another namespace, or under another user than it reads
+under. The LangGraph store, the OpenAI Agents session and Agno compare the user only
+below `True`. `Session` compares the session's user at every setting, since `resume()`
+packs a flush's memories under it. The warning names the first line outside the SDK that
+led to the save, which a `SyncAgent` raises in the thread that made the call once it
+returns, and the default `warnings` filter shows it once for each message and line
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
 A store of your own makes the same check with
 `loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each
 row the answer kept outside that scope, and warns as the stores do with
-`loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`.
+`loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`. Pass `user_id` for a
+store whose reads are scoped to that user. One that reads back through `memory.get`,
+`memory.list` or `memory.bulk_get` passes
+`loom.per_item.read_back_user(automatic_per_item, user_id)`, None at `True`: an automatic
+read of those ops at `True` reads the token's own kept rows whatever user it names, on a
+server of the SDK's release or later. An older server reads them only under the person's
+user, and against it such a store at `True` neither reads such a save back under another
+user nor warns of it.
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 

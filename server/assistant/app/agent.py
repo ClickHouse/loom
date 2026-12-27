@@ -222,7 +222,7 @@ class _CannotFinish(Exception):
 
 
 @dataclass(frozen=True)
-class _Turns:
+class _Setup:
     """What each model turn of one answer is sent with, fixed before its first: the
     answer's tools and route, the descriptors of the tools it offers and their names, the
     host plan's call ids, the effort and thinking each turn asks for, whether the route may
@@ -265,16 +265,22 @@ def _end(state: State, definition: service.Definition) -> Iterator[dict[str, Any
 
 
 def _restored(
-    state: State, voided: _Voided, definition: service.Definition, ended: str
+    state: State,
+    voided: _Voided,
+    definition: service.Definition,
+    ended: str,
+    cause: BaseException | None = None,
 ) -> Iterator[dict[str, Any]]:
     """The text of an answer whose correction turn cannot finish, for the reason `ended`
     (`State.correction_ended`): `loom.text_retry` again, which voids whatever the
-    correction turn streamed, then the first text, which keeps its check."""
+    correction turn streamed, then the first text, which keeps its check. Its log line
+    carries the traceback of `cause`, when given."""
     state.checked, state.correction_ended = voided.checked, ended
     log.info(
         "assistant correction turn ended on the first text: run=%s reason=%s",
         state.run_id,
         ended,
+        exc_info=cause,
     )
     yield _event("loom.text_retry", state)
     yield _content(state, definition, voided.text)
@@ -1032,7 +1038,7 @@ def _clarify_refused(tools: Tools, state: State, call_id: str, args: dict[str, A
     return record
 
 
-def _descriptors(
+def _tools_and_charting(
     tools: Tools, roster: frozenset[str], options: AskOptions
 ) -> tuple[list[dict[str, Any]], charts.Charting | None]:
     """The tools an answer offers and its charting. The tools are its roster's,
@@ -1367,7 +1373,7 @@ async def run(
     messages = _messages(system, earlier, history[-1]["content"], asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
-    descriptors, state.charting = _descriptors(tools, roster, options)
+    descriptors, state.charting = _tools_and_charting(tools, roster, options)
     offered = {t["function"]["name"] for t in descriptors}
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, system
@@ -1380,7 +1386,7 @@ async def run(
     ) as events:
         async for event in events:
             yield event
-    setup = _Turns(
+    setup = _Setup(
         tools=tools,
         definition=definition,
         descriptors=descriptors,
@@ -1408,7 +1414,7 @@ async def _check(state: State, check: Callable[[str], Awaitable[Checked]], text:
 
 
 async def _answer(
-    setup: _Turns,
+    setup: _Setup,
     state: State,
     messages: list[dict[str, Any]],
     *,
@@ -1450,7 +1456,7 @@ async def _answer(
 
 
 async def _correction(
-    setup: _Turns,
+    setup: _Setup,
     state: State,
     messages: list[dict[str, Any]],
     final: _Final,
@@ -1467,6 +1473,7 @@ async def _correction(
     any other error, such as a read refused for its rate or for the caller's access. A
     clarification it declares that fails its check, which the answer would refuse
     (`runtime._verify`), ends the answer with its first text too."""
+    cause: BaseException | None = None
     try:
         async with contextlib.aclosing(
             _turns(setup, state, messages, final, voided=voided)
@@ -1479,6 +1486,10 @@ async def _correction(
         if e.extra["reason"] in _REFUSES_CORRECTION:
             raise
         ended = e.extra["reason"]
+        # A provider frame its route cannot read may be a parsing bug of Loom's own, which
+        # only the traceback names.
+        if isinstance(e.__cause__, INVALID_FRAME):
+            cause = e.__cause__
     except httpx.HTTPError as e:
         if provider_refused(e):
             raise
@@ -1490,12 +1501,12 @@ async def _correction(
         # A clarification the answer would refuse: its first text stands.
         state.clarification = None
         ended = "unverified_citation" if checked.failures else "unknown_name"
-    for frame in _restored(state, voided, setup.definition, ended):
+    for frame in _restored(state, voided, setup.definition, ended, cause):
         yield frame
 
 
 async def _turns(
-    setup: _Turns,
+    setup: _Setup,
     state: State,
     messages: list[dict[str, Any]],
     final: _Final,
@@ -1608,7 +1619,7 @@ async def _turns(
 
 
 async def _correction_reads(
-    setup: _Turns,
+    setup: _Setup,
     state: State,
     turn: models.Turn,
     messages: list[dict[str, Any]],

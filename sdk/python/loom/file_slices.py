@@ -7,68 +7,154 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING
 
+from loom.file_intent import sentences
+
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
-_ACTION = re.compile(
+_REMOVE = re.compile(
     r"\b(?:(?:strip|drop|remove|trim)s? (?:the |an? )?([a-z]+)"
-    r"|([a-z]+) (?:stripped|dropped|removed|trimmed))"
-    r"(?: from (?:the |an? )?([a-z]+))? before (?:matching|testing|checking) "
-    r"(?:the |an? )?([a-z]+)[?.]?$"
+    r"|([a-z]+) (?:(?P<aux>is|gets|get) )?(?:stripped|dropped|removed|trimmed))"
+    r"(?: from (?:the |an? )?(?P<source>[a-z]+))?$"
 )
-_OMISSION = r"(?:omits|lacks)"
-_ABSENT = re.compile(
-    r"(?i:if|when) (?:my|our|the|an?) ([a-z]+) (pattern|template|reference|regexp?|expression) "
-    rf"{_OMISSION} (?:the |an? )?([a-z]+)"
+_MATCH = re.compile(
+    r"(?:matching|testing|checking|comparing|it (?:matches|checks|compares)) (?:the |an? )?([a-z]+)"
+    r"|(?:the |an? )?([a-z]+) (?:is|gets) (?:matched|tested|checked)"
+)
+_FIND = r"(?:find|show|locate|identify)"
+_OMISSION = r"(?:omits|lacks|has no|(?:does not|doesn't) (?:include|contain|have))"
+_REFERENCE = r"(?:pattern|template|reference|regexp?|expression)"
+_TARGET = rf"(?:my|our|the|an?) ([a-z]+) ({_REFERENCE})"
+_ABSENT = re.compile(rf"{_TARGET} (?:without|(?:that )?{_OMISSION}) (?:the |an? )?([a-z]+)")
+_LEFT_OUT = re.compile(
+    rf"{_TARGET},? (?:even though|though|but|yet) (?:i|we) left (?:the |an? )?([a-z]+) "
+    r"out of (?:my|our|the) (?:\1 )?\2"
 )
 _PRESENT = re.compile(
     r"(?:my|our|the|an?) ([a-z]+) (?:with|that (?:includes|contains|has)) "
-    r"(?:one|(?:the |an? )?([a-z]+)) (?:still )?matches"
+    r"(?:one|(?:the |an? )?([a-z]+))"
 )
 
 
-def slice_request(query: str) -> tuple[str, str, str] | None:
-    """The part removed and the value tested must both be explicit."""
-    if not (action := _ACTION.search(query)):
+def _operands(action: str) -> tuple[str, str, str] | None:
+    """Use the temporal relation, not the order in which the clauses appear."""
+    sides = re.split(r"\bbefore ", action)
+    if len(sides) != 2:
         return None
-    part, value = action[1] or action[2], action[4]
-    prefix = query[: action.start()]
-    report, _, question = prefix.rpartition(". ")
-    condition, _, result = report.partition(", ")
-    if re.match(rf"(?:if|when) .*\b{_OMISSION}\b", condition, re.I):
-        missing, present = _ABSENT.fullmatch(condition), _PRESENT.fullmatch(result)
+    removal, test = sides
+    if not removal:
+        test, _, removal = test.partition(", ")
+    cut = _REMOVE.search(removal.rstrip())
+    if not cut:
+        return None
+    part = cut[1] or cut[2]
+    subject = re.sub(rf"^{_FIND} (?=where )", "", removal[: cut.start()].rstrip())
+    location = re.fullmatch(r"where in the ([a-z]+) matcher (does|is)(?: the| an?)?", subject)
+    if matched := _MATCH.fullmatch(test):
+        value = matched[1] or matched[2]
+        if value == "it":
+            value = cut["source"]
+    elif location and test in ("the comparison", "the match"):
+        value = location[1]
+    else:
+        return None
+    if not value or part in (value, "prefix", "it") or cut["source"] not in (None, value):
+        return None
+    if location:
+        expected = "get" if location[2] == "does" else None
+        if not cut[2] or location[1] != value or cut["aux"] != expected:
+            return None
+        return value, part, subject
+    if cut[2]:
+        if cut["aux"] == "get":
+            return None
+        valid = re.fullmatch(r"where(?:'s| is)?(?: the| an?)?", subject)
+    else:
+        valid = re.fullmatch(
+            rf"(?:where (?:does )?(?:it|the (?:code|(?:{value} )?matcher))|where do we"
+            rf"|(?:which|what) file|{_FIND} the (?:file|code) that)",
+            subject,
+        )
+    return (value, part, subject) if valid else None
+
+
+def _context(report: str, value: str, part: str, subject: str) -> str | None:
+    """A missing part belongs to the reference. The incoming value must carry it."""
+    question = re.match(r"(?:how|why) (?:does|can) ", report)
+    observed = " out of " in report
+    if observed:
+        result, _, condition = report.partition(" matches ")
+        result = result.removesuffix(" still")
+    elif question:
+        result, _, condition = report[question.end() :].partition(" match ")
+    elif re.match(r"(?:if|when) ", report):
+        condition, _, result = report.partition(" ")[2].partition(", ")
+    elif ", but " in report:
+        condition, _, result = report.partition(", but ")
+    else:
+        result, _, condition = report.partition(" when ")
+    if question or observed or re.search(rf"\b{_OMISSION}\b", condition):
+        if not (question or observed):
+            if not result.endswith(" matches"):
+                return None
+            result = result.removesuffix(" matches").removesuffix(" still")
+        missing = (_LEFT_OUT if observed else _ABSENT).fullmatch(condition)
+        present = _PRESENT.fullmatch(result)
         if (
             not missing
             or not present
             or missing[1] != value
-            or missing[3] != part
+            or (observed and (present[2] != part or missing[3] != part))
+            or (missing[3] != part and not (missing[3] == "one" and present[2] == part))
             or present[1] not in (value, "input", "request", "string", "text", "value")
             or present[1] in (missing[2], part)
             or (present[2] and present[2] != part)
-            or re.search(r"\bit\b", question, re.I)
+            or "it" in subject.split()
         ):
             return None
-        # Only the missing part can supply "one". Both subjects still need source evidence.
-        report = f"{value} {missing[2]} {part} {present[1]} matches"
-        prefix = report + ". " + question
-    if (
-        part in (value, "prefix")
-        or (action[3] and action[3] != value)
-        or not re.fullmatch(
-            rf"(?:where (?:does (?:it|the (?:code|(?:{value} )?matcher))|do we|is(?: the| an?)?)"
-            r"|(?:which|what) file) ",
-            question,
-            re.I,
-        )
-        or re.search(
-            r"[^\w ,]|\d|\b(?:and|or|no|not|other|both|after|before|never|unless|one|first|last)\b",
-            report,
-            re.I,
-        )
-        or (report and not {part, value}.issubset(re.findall("[a-z]+", report.lower())))
-    ):
+        # Keep both explicit roles, even when a pronoun refers to one of them.
+        return " ".join((value, missing[2], part, present[1], "match"))
+    # A comparison named only by its matcher needs an explicit match in the report.
+    if subject.startswith("where in "):
         return None
-    return value, part, prefix
+    # A missing operand may occur only in the contrast, where matching a
+    # single contextual word such as "pattern" cannot establish its identity.
+    if contrast := re.search(r"\b(?:even though|though|whereas|but|yet) ", report):
+        primary, reference = report[: contrast.start()], report[contrast.end() :]
+        if re.search(rf"\b(?:has none|{_OMISSION})\b", reference) and not (
+            re.search(rf"\b(?:with|has|includes|contains) (?:the |an? )?{part}\b", primary)
+            and re.fullmatch(
+                rf"(?:my|our|the|an?) (?:{value} )?{_REFERENCE} "
+                rf"(?:has none|{_OMISSION} (?:the |an? )?{part})",
+                reference,
+            )
+        ):
+            return None
+    if re.search(
+        r"[^\w ,]|\d|\b(?:and|or|no|not|other|both|after|before|never|unless|one|first|last)\b",
+        report,
+    ) or (report and not {part, value}.issubset(re.findall("[a-z]+", report))):
+        return None
+    return report
+
+
+def slice_request(query: str) -> tuple[str, str, str] | None:
+    """The part removed and the value tested must both be explicit."""
+    parts = sentences(query)
+    if not 1 <= len(parts) <= 2:
+        return None
+    if len(parts) == 2 and _operands(parts[0].action.lower()):
+        parts = parts[::-1]
+    if len(parts) == 2 and parts[0].asked and not re.match(r"(?:how|why) ", parts[0].lower):
+        return None
+    if not (cut := _operands(parts[-1].action.lower())):
+        return None
+    value, part, subject = cut
+    report = _context(parts[0].lower if len(parts) == 2 else "", value, part, subject)
+    if report is None:
+        return None
+    # The action is already checked. Keep its named subject as source evidence.
+    return value, part, " ".join((report, subject.partition("the ")[2])).strip()
 
 
 _HEADER = re.compile(r"func \((\w+) \*?(\w+)\) (\w+)\(([^()]*)\) bool \{")

@@ -225,7 +225,7 @@ async def test_the_versions_a_write_or_delete_leaves_behind_are_noted_for_no_aud
         audit_label.note(doc)
 
     monkeypatch.setattr(writes, "_remove_document", removed)
-    await writes._remove_unserved(ORG, [document])
+    await writes._remove_unserved(ORG, document)
     assert bag.row_labels == {}
     assert _stored(TARGET, {"memory_key": "plan"}) == {"memory_key": "plan"}
 

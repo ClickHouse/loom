@@ -351,6 +351,43 @@ def test_evolve_folds_unfolded_ledger_rows_and_advances_watermark(
     assert out2.folded_runs == 0 and out2.run_stats == {"total": 3, "ok": 3}
 
 
+def test_evolve_folds_a_backlog_of_runs_on_one_copy_of_the_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fold of the ledger rows an evolve finds copies each node and each edge of the
+    graph once, however many runs it folds, and every run counts on that copy. Fails when
+    the fold copies the graph for every run: a backlog then costs its length times the
+    graph's size."""
+    from server.memory.app.procedure_evolve import _fold_pending
+    from server.memory.domain.procedure_graph import GraphEdge, GraphNode
+
+    copied: list[str] = []
+
+    def _count_copies_of(part: type[Any]) -> None:
+        copy_of = part.model_copy
+
+        def _copy(self: Any, **how: Any) -> Any:
+            copied.append(part.__name__)
+            return copy_of(self, **how)
+
+        monkeypatch.setattr(part, "model_copy", _copy)
+
+    _count_copies_of(GraphNode)
+    _count_copies_of(GraphEdge)
+    row = _value("ship")
+    row["steps"] = ["a", "b", "c"]
+    backlog = [
+        {"path": ["n1", "n2", "n3"], "ok": i != 2, "note": "", "ts": f"2026-09-11 10:00:0{i}.000"}
+        for i in range(5)
+    ]
+    assert _fold_pending(row, backlog) == 5
+    assert (copied.count("GraphNode"), copied.count("GraphEdge")) == (3, 2)
+    assert row["run_stats"] == {"total": 5, "ok": 4}
+    assert [n["stats"] for n in row["graph"]["nodes"]] == [{"runs": 5, "ok": 4, "fail": 1}] * 3
+    assert [e["weight"] for e in row["graph"]["edges"]] == [5.0, 5.0]
+    assert row["ledger_folded_through"] == "2026-09-11 10:00:04.000"
+
+
 # --- gated revisions ----------------------------------------
 
 

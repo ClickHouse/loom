@@ -40,6 +40,9 @@ if TYPE_CHECKING:
     from server.memory.domain.procedure_graph import ProcedureGraph
 
 MAX_REJECTED_KEPT = 8
+# not a setting: also the most revision numbers a write reads in
+# `pending_revision.same_graph_revisions` and in `baseline_revision.revisions`, so a
+# change either way needs a rolling-upgrade rule, as `MAX_RUNS_KEPT`'s does.
 MAX_REVISIONS_KEPT = 16
 
 
@@ -134,10 +137,10 @@ def _apply_gate(
             verdict = "revert"
             out["gate_reason"] = "cost"
 
-    revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
+    revisions = list(value.get("revisions") or [])
     if verdict == "accept":
         for r in revisions:
-            if int(r.get("revision", -1)) == cur_rev:
+            if r["revision"] == cur_rev:
                 r["outcome"] = "accepted"
                 r["gate"] = {"before": before.model_dump(), "after": after.model_dump()}
         value.pop("pending_revision", None)
@@ -146,7 +149,7 @@ def _apply_gate(
 
     # revert: the revision under test lost. Record it, then restore the accepted graph.
     current = ProcedureGraph.model_validate(value.get("graph") or {})
-    rejected = [r for r in (value.get("rejected") or []) if isinstance(r, dict)]
+    rejected = list(value.get("rejected") or [])
     rejected.append(
         {
             "revision": cur_rev,
@@ -164,7 +167,7 @@ def _apply_gate(
     )
     value["rejected"] = rejected[-MAX_REJECTED_KEPT:]
     for r in revisions:
-        if int(r.get("revision", -1)) == cur_rev:
+        if r["revision"] == cur_rev:
             r["outcome"] = "reverted"
             r["gate"] = {"before": before.model_dump(), "after": after.model_dump()}
     # A new revision number so runs after the revert are not attributed to
@@ -183,7 +186,7 @@ def pending_revision(value: dict[str, Any]) -> dict[str, Any] | None:
 def _baseline_revisions(pend: dict[str, Any]) -> list[int]:
     """Every revision number the accepted graph served under: `prior_revision` first
     and, when it served again after a revert or a withdrawal, the numbers before."""
-    return [int(pend["prior_revision"]), *(int(r) for r in pend.get("same_graph_revisions") or [])]
+    return [pend["prior_revision"], *(pend.get("same_graph_revisions") or [])]
 
 
 def _restore_accepted(
@@ -253,8 +256,8 @@ async def _rmw_procedure(
     and the class the row it was written over is read by, which the answer names
     beside the text `mutate` read from that row. The write declares that class where
     a request may (`_write_back_class`), so the version it writes is read by it too.
-    A row that holds a field in another shape than Loom writes is refused before
-    `mutate` reads it (`refuse_unreadable`).
+    A row that holds a field or a bookkeeping record in another shape than Loom writes
+    is refused before `mutate` reads it (`refuse_unreadable`).
     A write that loses every attempt raises the retryable 503 `ADMISSION_CONTENDED`.
     A write that gives up before its commit raises the same, at once; a contention raised
     after the commit is raised as it came.
@@ -348,14 +351,16 @@ def _fold_agent_stats(value: dict[str, Any], agents_ok: list[tuple[str, bool]]) 
 
 def _fold_runs_into_value(value: dict[str, Any], traces: list[Any]) -> dict[str, int]:
     """Fold traces into the row's graph / run_stats / runs in place with the
-    pure merge_run; returns the resulting run_stats."""
-    from server.memory.domain.procedure_graph import RunStats, RunTrace, merge_run
+    pure merge_runs, which copies the graph once for all of them; returns the
+    resulting run_stats."""
+    from server.memory.domain.procedure_graph import RunStats, RunTrace, merge_runs
 
+    # For the graph the fold walks: the read this write is conditioned on refused a row
+    # held in another shape.
     graph = refuse_unreadable(value)
     stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
-    runs = [RunTrace.model_validate(r) for r in (value.get("runs") or []) if isinstance(r, dict)]
-    for t in traces:
-        graph, stats, runs = merge_run(graph, stats, runs, t)
+    runs = [RunTrace.model_validate(r) for r in value.get("runs") or []]
+    graph, stats, runs = merge_runs(graph, stats, runs, traces)
     value["graph"] = graph.model_dump()
     value["run_stats"] = stats.model_dump()
     value["runs"] = [r.model_dump() for r in runs]
@@ -374,7 +379,10 @@ async def _evolve_ledger(
     trial — the per-revision outcome and cost stats the gate reads, with the
     baseline numbers the costs were pooled over. Fetched once, outside the RMW;
     `mutate` re-filters against the watermark it actually reads, so a concurrent
-    evolve that already folded some of them cannot double-count."""
+    evolve that already folded some of them cannot double-count. A row that holds a
+    field or a bookkeeping record in another shape than Loom writes is refused before
+    any read of the ledger (`refuse_unreadable`): the reads bind its watermark and
+    the revision numbers of its revision under test."""
     from server.memory.app import procedure_ledger
 
     by_revision: dict[int, tuple[int, int]] | None = None
@@ -390,11 +398,12 @@ async def _evolve_ledger(
             input.memory_key,
         )
     ).value
+    refuse_unreadable(probe)
     pending = await procedure_ledger.unfolded(
         org=input.org,
         namespace=input.namespace,
         memory_key=input.memory_key,
-        since=str(probe.get("ledger_folded_through") or ""),
+        since=probe.get("ledger_folded_through") or "",
     )
     pend = pending_revision(probe)
     if pend is not None:
@@ -417,7 +426,7 @@ def _fold_pending(value: dict[str, Any], pending: list[dict[str, Any]]) -> int:
     """Fold the ledger rows past the row's watermark into it; how many."""
     from server.memory.domain.procedure_graph import RunTrace
 
-    since = str(value.get("ledger_folded_through") or "")
+    since = value.get("ledger_folded_through") or ""
     fresh = [r for r in pending if r["ts"] > since]
     if fresh:
         _fold_runs_into_value(
@@ -552,6 +561,8 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
                 else input.gate_min_runs
             ),
         )
+        # Called for the graph it answers: the fold and the gate leave every record in
+        # Loom's shape.
         graph = refuse_unreadable(value)
         stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
         evolved, changed = evolve_graph(graph, stats, min_runs=input.min_runs)
@@ -560,9 +571,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
             if input.strike_limit is not None
             else int(_settings.procedure_strike_limit)
         )
-        traces = [
-            RunTrace.model_validate(r) for r in (value.get("runs") or []) if isinstance(r, dict)
-        ]
+        traces = [RunTrace.model_validate(r) for r in value.get("runs") or []]
         strikes, struck = _strike_out(value, traces, limit)
         changed = changed or struck
         is_quarantined = isinstance(value.get("quarantined"), dict)
@@ -658,12 +667,12 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
             raise ValidationError("proposed graph is identical to the current topology")
         cur_rev = served_revision(value)
         new_rev = next_revision(cur_rev)
-        revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
+        revisions = list(value.get("revisions") or [])
         if withdrawing is not None:
             _withdraw(value, current, withdrawing, revisions, cur_rev, input)
             out.update(
                 revision=new_rev,
-                prior_revision=int(withdrawing["prior_revision"]),
+                prior_revision=withdrawing["prior_revision"],
                 steps=list(value["steps"]),
                 outcome="withdrawn",
             )
@@ -674,7 +683,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
             keep = ("prior_revision", "same_graph_revisions", "graph", "steps")
             baseline: dict[str, Any] = {k: pend[k] for k in keep if k in pend}
             for r in revisions:
-                if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
+                if r["revision"] == cur_rev and r.get("outcome") == "pending":
                     r["outcome"] = "superseded"
         else:
             baseline = _fresh_baseline(value, current.model_dump(), cur_rev)
@@ -700,7 +709,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         value["template"] = False  # must re-prove itself
         value["revision"] = new_rev
         out["revision"] = new_rev
-        out["prior_revision"] = int(baseline["prior_revision"])
+        out["prior_revision"] = baseline["prior_revision"]
         out["steps"] = list(value["steps"])
         return value
 
@@ -718,7 +727,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         memory_key=input.memory_key,
         version=version,
         revision=int(out["revision"]),
-        prior_revision=int(out["prior_revision"]),
+        prior_revision=out["prior_revision"],
         digest=digest,
         steps=list(out["steps"]),
         outcome=out["outcome"],
@@ -738,7 +747,7 @@ def _withdraw(
     and judging that graph against itself would prove nothing. The accepted graph
     serves under a fresh number, as after a revert."""
     for r in revisions:
-        if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
+        if r["revision"] == cur_rev and r.get("outcome") == "pending":
             r["outcome"] = "withdrawn"
             r["withdrawn"] = {"reason": input.reason, "by": input.agent, "ts": _now_iso()}
     _restore_accepted(value, current, pend, revisions, next_revision(cur_rev))
@@ -755,7 +764,7 @@ def _fresh_baseline(value: dict[str, Any], graph: dict[str, Any], cur_rev: int) 
         "steps": served_strings(value.get("steps")),
     }
     if isinstance(restored, dict) and restored.get("serving") == cur_rev:
-        baseline["same_graph_revisions"] = [int(r) for r in restored.get("revisions") or []]
+        baseline["same_graph_revisions"] = list(restored.get("revisions") or [])
     return baseline
 
 
@@ -812,10 +821,10 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     one, the class its source's row is read by where a request may declare it
     (`_fork_class`); the answer names the class it declares, which every later read of
     the copy names, and the class its source's row is read by where it declares none. A
-    source that holds a field in another shape than Loom writes is refused
-    (`refuse_unreadable`, which answers the graph the copy is made of), and so is one
-    with a default label (`namespace_labels.refuse_labelled_source`): the copy would
-    carry no label."""
+    source that holds a field or a bookkeeping record in another shape than Loom writes
+    is refused (`refuse_unreadable`, which answers the graph the copy is made of), and so
+    is one with a default label (`namespace_labels.refuse_labelled_source`): the copy
+    would carry no label."""
     from server.auth import namespace_labels
     from server.memory.app.write import handle_memory_set
     from server.memory.domain.procedure_graph import graph_digest, reset_evidence

@@ -23,7 +23,7 @@ from loom import Agent, SyncAgent
 from loom.errors import LoomError
 from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
-from loom.per_item import warn_kept
+from loom.per_item import read_back_user, warn_kept
 from loom.session_protection import automatic_roots
 
 
@@ -157,7 +157,8 @@ class LoomMemoryDb(BaseDb):
             value=json.dumps(data),
             memory_type="episodic",
         )
-        warn_kept(self, answer, self._agent.namespace, self._user_id)
+        user = read_back_user(self._agent.transport.automatic_per_item, self._user_id)
+        warn_kept(self, answer, self._agent.namespace, user)
         return UserMemory.from_dict(data) if deserialize else data
 
     def upsert_user_memory(

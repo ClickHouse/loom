@@ -3584,9 +3584,10 @@ class KnowledgeSettings(BaseModel):
     # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
     # past it the org's own builds are held. 1.0 = no per-org share.
     vector_index_memory_org_share_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
-    # Builds of a vector index that has never been ready running at once in the
-    # deployment, 1 to 32, as each index's pass counts them when it begins; the others
-    # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
+    # Builds of a vector index that has never been ready, or of a coded copy's clusters,
+    # running at once in the deployment, 1 to 32, as each index's pass counts them when it
+    # begins; the others wait as `queued`, oldest first. A rebuild that drops copies of
+    # rows takes no slot.
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
@@ -3659,8 +3660,11 @@ class KnowledgeSettings(BaseModel):
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
     # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it;
-    # also the most rows of the coded copies one search reads whole.
+    # which its coded copy is clustered, set to `ivf` or with its graph asked for (set to
+    # `hnsw` or built by default), and a graph that did not serve when its first clusters
+    # build was queued serves only once they pass their recall check; an `ivf` read's
+    # probes are cut to it, and it is the most rows of the coded copies one search reads
+    # whole.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
@@ -3714,8 +3718,14 @@ class KnowledgeSettings(BaseModel):
     # reads no `ivf` namespace's clusters and no namespace's coded copy either.
     vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
     # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is
-    # answered by the scan, and that namespace scans for 30 seconds in this process.
+    # answered by the scan, and that namespace reads its fallback for 30 seconds in this
+    # process (`vector_graph_fallback`).
     vector_index_read_timeout_ms: Annotated[int, LIVE] = Field(default=1000, ge=100, le=5000)
+    # What ranks a document namespace whose graph is asked for, set to `hnsw` or built by
+    # default, while that graph cannot serve a search: `copy`, its coded copy (through its
+    # clusters once they are verified), or `exact`, a full-precision scan. A namespace's
+    # own choice (`knowledge.vector_search_set`) wins.
+    vector_graph_fallback: Annotated[Literal["copy", "exact"], LIVE] = "copy"
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -3984,6 +3994,10 @@ class KnowledgeSettings(BaseModel):
     document_extractor_max_artifact_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
 
     # ---- document sources ----
+    # The field changes, 10 to 5000, one issue document of a code host or tracker source
+    # keeps as History turns: the first and the latest, one line counting the others. A
+    # change applies at each issue's next write.
+    knowledge_issue_events_max: Annotated[int, LIVE] = Field(default=500, ge=10, le=5000)
     # OAuth client id for personal Drive connections; empty disables the provider.
     connect_gdrive_client_id: str = ""
     # Secret of that Drive OAuth registration; kept outside source rows.
@@ -4801,12 +4815,11 @@ class McpSettings(BaseModel):
     mcp_auth_mode: Literal["required", "discovery_only", "open"] = "required"
 
     # Which tools `tools/list` shows when a connection names no `?toolset=` (a request that
-    # names one gets that one instead). Rosters are the frozensets in
-    # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
-    # "assistant", nor where "coding" lists the code tools alone); on every toolset but
-    # "assistant" this is visibility only and every op stays callable by name over MCP and
-    # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
-    # "context" refuses a direct call of any other op too.
+    # names one gets that one instead). See server/operations/toolsets.py for the rosters.
+    # "assistant" and "recall" limit calls to their own reads. Both list loom_search
+    # from the registry and omit loom_activate and loom_op. "readonly" and "context"
+    # route reads only through loom_op. "context" also refuses direct calls to other ops.
+    # The toolset does not affect /v1/*.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).
     #   "coding"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it
@@ -4823,6 +4836,7 @@ class McpSettings(BaseModel):
     #                 only. It joins any curated roster: "core+context" and
     #                 "coding+context" keep their other part's tools and route writes by
     #                 role.
+    #   "recall"    — only loom_memory_get and loom_search. No startup memories or profile.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.
@@ -10009,6 +10023,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.set_documents": 3000,
     "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
+    # one remote read when a token is rotated, one claimed row read and write
+    "code.repo.update": 5000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
     # whole.

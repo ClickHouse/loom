@@ -17,13 +17,17 @@ if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
 # Keep the terms on either side of the character names accountable too.
+_MODE_CHANGE = re.compile(
+    r"(?:I|we) (?:turned|switched) (?:off|on) ([a-z]{3,}) (?:escaping|mode), (?:but|yet) ",
+    re.I | re.ASCII,
+)
 _QUESTION = re.compile(
     r"(?:(?:even )?with ([a-z]{3,}) (?:escaping|mode) (?:disabled|enabled), )?"
     r"(?:(?:where does (?:the )?([a-z]+) escape|which branch escapes) "
-    r"|(?:the )?([a-z]+) escapes )"
+    r"|(?:the )?([a-z]+) (still )?escapes )"
     r"(?:the )?unicode ([a-z0-9 -]+)"
-    r"(?:\. (?:where|which branch) (?:handles?|escapes?)"
-    r" (them|(?:those|these) (?:two )?characters))?\??",
+    r"(?:\. (?:where|which branch) (?:handles?|escapes?|takes care of)"
+    r" (them|both(?: characters)?|(?:those|these) (?:two )?characters))?\??",
     re.I | re.ASCII,
 )
 
@@ -83,10 +87,17 @@ class _Request(NamedTuple):
 def escape_request(query: str) -> _Request | None:
     if len(query) > 256 or "unicode " not in query.lower():
         return None
-    match = _QUESTION.fullmatch(query)
+    change = _MODE_CHANGE.match(query)
+    match = _QUESTION.fullmatch(query, change.end() if change else 0)
     if not match:
         return None
-    mode, actor, subject, names, follow = match.groups()
+    mode, actor, subject, still, names, follow = match.groups()
+    if change:
+        if mode or not subject:
+            return None
+        mode = change[1]
+    if still and not mode:
+        return None
     characters = _characters(names)
     if not characters or bool(subject) != bool(follow) or (follow and len(characters) != 2):
         return None

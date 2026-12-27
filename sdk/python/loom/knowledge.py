@@ -784,15 +784,20 @@ class KnowledgeClient:
         `machine_authored`.
 
         `fields` keeps only those answer fields, beside `found`, `source_uri`,
-        `namespace`, `source_class`, the fields that say which answer it is
-        (`replaced_by`, `your_draft`, `draft`, and with `known_as_of` or `revision`
+        `namespace`, `source_class` and the rest of the document's information-flow label
+        (`audience_label`, `machine_authored`, `_meta`), the fields that say which answer
+        it is (`replaced_by`, `your_draft`, `draft`, and with `known_as_of` or `revision`
         `as_recorded`, `since` and `history_coverage`), so a rename or a draft is still
-        told from a miss, and the fields that say which span the answer holds and how it
+        told from a miss, the fields that say which span the answer holds and how it
         continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
-        `set_changed`), a labelled document's `label`, and with `links` its `graph`. An
-        unknown name is refused (`ValidationError`, reason `unknown_field`); without
-        `content` the answer covers the whole span. A server a release behind names
-        `fields` in `ignored_args` and answers every field.
+        `set_changed`), a labelled document's `label`, with `fresh` what the source read
+        now or why it was not read (`fresh`, `fresh_unavailable`), with `links` its
+        `graph` and how it was read (`applied`, `ignored_args`, `namespaces_unread_count`;
+        a read at another time names in `ignored_args` what it does not read), and the
+        `audience` the answer was served for. An unknown name is refused
+        (`ValidationError`, reason `unknown_field`); without `content` the answer covers
+        the whole span. A server a release behind names `fields` in `ignored_args` and
+        answers every field.
 
         `fresh=True` also reads the document from its source now, through the source's
         own credential: the answer's `fresh` holds what the source holds now (`read_at`,

@@ -824,12 +824,15 @@ its copies, and **Remove** on a person asks with the same warning. Moving a coll
 under another says the same of everyone who reaches the new parent; a move to the top
 level, which lets nobody in, says nothing. The sources are read each time the dialog opens.
 When they cannot be read, the dialog says the change may open imported documents and
-offers **Retry**, and its other controls stay available.
+offers **Retry**, and its other controls stay available. For a caller who changes the
+members with no role there, as an org admin does on a repository where they hold no grant,
+the dialog sends no read: it says that the sources were not read and that the change may
+open imported documents.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which holds the default answer set;
 **Governance**, which holds the attribution opt-out, the labelling of people's writes, the
-labels and the decision categories; and **Vector search**, which holds the **Document
+decision categories and the labels; and **Vector search**, which holds the **Document
 vector search** block (a repository's namespace has the same tabs, with nothing to set
 under Governance or Vector search). Anyone else reads one pane with no tab bar: General
 with every field locked and the reason, then the vector search method and its state. A
@@ -1028,7 +1031,7 @@ own chunks and its size on disk and in memory. Under a ready graph one line adds
 embedding model and its dimensions, when the index was built and last verified, its
 parts and the share of its rows that are dead. Under a graph searches can read, one row
 for each ClickHouse replica says whether it has loaded the graph, when, and after a
-restart how long it took ([warm-up](document-vector-search.md#warm-up-after-a-restart)):
+restart how long it took ([warm-up](document-vector-search.md#warm-up-and-fallback)):
 searches read the graph only once every replica has, and a ready graph's phase reads
 **Warming** until then. Under a scope read through clusters, one line in the words
 `loom knowledge vector-search status` prints: the serving generation and its clusters or
@@ -2956,16 +2959,24 @@ place for the header's namespace, otherwise loading the Library on the namespace
 in), a help citation found in the build's
 docs linking its section on the docs site, a citation that quotes what it rests on showing
 its verified quote in quotation marks under its row
-([quotes](../architecture/assistant.md#quotes)), and any citation not found reading "not
-confirmed" with why, linking nowhere, and a label for the answer's
+([quotes](../architecture/assistant.md#quotes)), a decision found in Loom reading as the line
+the server builds for it (where it came from, who said it and when, who decided it and who
+owns it, with "(unconfirmed)" after a person no one confirmed), linking to its quote at its
+source in a new tab when it has an https link, else opening in the drawer, and any citation
+not found reading "not confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. When a citation or name fails its check, the answer
-writes its text once more
+such as a greeting or an abstention. An answer that cites two or more versions of one
+decision lists them after its sources under **Change history**, one line per version in
+the order they were said, each led by the number of the source row it rests on ("2.
+Version 1, superseded: …"); with two or more decisions, each list is named by the source
+its first version was said in. The chat app shows the same lines after its own numbers
+([sources and support lines](../architecture/chat-app.md#sources-and-support-lines)). When
+a citation or name fails its check, the answer writes its text once more
 ([the correction turn](../architecture/assistant.md#the-correction-turn)): the text
 streamed so far is cleared, the steps stay, and the text that follows replaces it: the
 corrected text, or the first one again when the correction turn cannot finish. An answer
-that wrapped up before a hard budget says
-so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
+that wrapped up before a hard budget says so next, "I stopped early; not checked:
+Searching memories." or, when no call was refused,
 "I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
 before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
@@ -3491,8 +3502,8 @@ other failure says "Not recorded:" with the server's words and the request id. Y
 is kept with the conversation in this browser, so a reload shows the pressed thumb; the
 note is not. An answer whose record the server did not keep, or from a server that records
 none, shows no thumbs ([answer feedback](../architecture/assistant.md#answer-feedback)).
-Nor does a conversation History opens while chat is not set up: it is read-only and keeps
-no label.
+A conversation that History opens while chat is not set up shows none either: it is
+read-only and keeps no label.
 
 ### A page's address and its namespace
 
@@ -4972,7 +4983,9 @@ operation.
   in the dashboard, the thumbs under an Ask AI answer and the feedback dialog
   ([answer feedback](#answer-feedback));
   `loom call assistant.feedback.submit run_id=<run id> label=wrong`. Not served over MCP:
-  only a person labels an answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
+  the person who read an answer labels it with their own credential, and a token with no
+  person behind it labels over HTTP as `automation`
+  ([answer feedback](../architecture/assistant.md#answer-feedback)).
 
 ## Operations the dashboard uses
 

@@ -95,6 +95,12 @@ class Identity(BaseModel):
     session_id: str = "-"
 
 
+def identity_of(row: Any) -> Identity:
+    """The identity tuple of `row`, an object with the five fields as attributes: a
+    `MemoryRow`, or a write's input."""
+    return Identity(**{field: getattr(row, field) for field in Identity.model_fields})
+
+
 class MemoryRow(BaseModel):
     """One row of loom.memory in its read shape.
 

@@ -290,11 +290,26 @@ entries ([labels](labels.md#per-item-entries)): under `none` items it admits no 
 the call serves no row that carries one, and a collection limit leaves out more of them
 ([collection limits](#collection-limits)).
 
-The document search of `knowledge.search`, `search.query` and `context.pack`, and the
-knowledge passages of the pack's memory stack, count what the call leaves out, and the
-answer carries one `applied` entry, `{field: "include_per_item", requested, served,
-reason: "left_out", left_out}`. `served` is `{items, rows}`, the answer's items (`none`,
-`admitted`) and rows (`none`, `own`, `admitted`). `left_out` counts the left-out copies
+A content op that serves a mirrored copy makes a per-item read of it, whatever the call
+sent and whichever client made it: the request's record takes the copy as an item read,
+so a write the reader makes after it is kept or labelled for that copy ([per-item
+reads](labels.md#per-item-reads-and-attribution)). A search hit and a knowledge passage of
+a pack or a stack name the copy by its original's namespace and address and are recorded
+by the mirror row that stores it; `knowledge.get`, `knowledge.outline` and
+`knowledge.synthesize` record the copy they read. A search records each copy it ranked
+for its page, before the page is cut, so the record holds every copy the answer serves
+and may hold one it leaves out. So an SDK's automatic read at `true`, or a previous
+release's read, records each copy it is served; a read under `"own"` or `false` serves no
+copy and records none. `GET /v1/knowledge.download` is not an op and records no read, a
+copy's or a namespace's: a write after a download is not attributed to the copy it served.
+
+The document search of `knowledge.search`, `search.query` and `context.pack`, the
+knowledge passages of the pack's memory stack and the profile render count what the call
+leaves out, and the answer carries one `applied` entry, `{field: "include_per_item",
+requested, served, reason: "left_out", left_out}`. `served` is `{items, rows}`, the
+answer's items (`none`, `admitted`) and rows (`none`, `own`, `admitted`), with
+`own_sections` when the call served profile sections the caller wrote whose labels carry
+items. `left_out` counts the left-out copies
 a search that served them would gather before the page is cut
 (`source_search.count_left_out`): on each leg, the first ones its statement ranks that
 the caller's per-item check admits and search would show, as many as a served leg takes,
@@ -351,10 +366,12 @@ Two request headers change how a call resolves:
   every row that carries per-item content under `"own"` and `false`, the rows the token
   kept or labelled included, since the check of a row's per-item entries admits no
   document there; under `true` they serve each one the check admits. A store warns of a
-  save the answer kept in another namespace, or under another user. The
-  one exception is the Haystack store's get of a document by its URI, which sends neither:
-  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
-  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
+  save the answer kept in another namespace, or under another user than its reads take:
+  under `true` a `memory.get`, `memory.list` or `memory.bulk_get` takes the token's own
+  kept rows under any user (below). The one exception is the Haystack store's get of a
+  document by its URI, which sends neither: `knowledge.get` is an op with a contract, so
+  the SDKs raise when a server a release behind names its `include_per_item` in
+  `ignored_args`. Sent with neither, a
   `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
   among them.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
@@ -380,11 +397,26 @@ TypeScript SDKs carry the server's version, which only the release pull request 
 the tag run's `check`; until that release a build from `main` names the release already
 out and is served as an earlier client, which serves less.
 
-A profile render (`profile.render`, and the profile that `context.pack`, the memory stack
-and the MCP session primer inline) reads every section the caller's per-item check
-admits, serves a section whose label carries items as the answer's rows say (under
-`"own"` only one the caller wrote, under `none` none) and counts the sections it leaves
-out in the same entry.
+A profile render (`profile.render`, the profile section of `context.pack`, the profile
+layer of `memory.stack`, and so of the pack's memory stack, and the profile the MCP
+session primer inlines) reads every section the caller's per-item check admits, serves a
+section whose label carries items as the answer's rows say (under `"own"` only one the
+caller wrote, under `none` none) and counts the sections it leaves out in the same entry,
+each once however many of the request's reads render it. Under a scope that serves no
+document and counts (`"own"`, `none`), a check under that scope would admit no item, so
+the render would read neither the caller's own sections nor the ones it counts. When the
+namespace's shadow holds a label set that carries items, the render first reads the label
+sets the namespace's profile sections carry, and checks the items of those sets alone
+under a scope bound for that (`PerItemScope.checks_rows`); when they carry more sets than
+one shadow's term binds (`SHADOW_IDS_BOUND_MAX`), it checks every set, as any read does. That scope
+serves no copy, so the answer is not marked `mirrored: true` ([session
+rule](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)), and
+the request's record of its reads takes the sets of the sections the render served, not
+every set the check admits. A `namespace.snapshot` under `"own"` or `false` checks the
+items of every row it reads under such a scope too, and is not marked either. The entry's
+`served` names the caller's own such sections it served (`own_sections`). A
+`memory.stack` answer carries no `applied`, so a direct call that sends `false` or
+`"own"` leaves such sections out without a count.
 
 The profile the MCP session primer inlines is a read the server makes on its own, in
 every surface that serves the primer (`initialize` and `server/discover` instructions, the
@@ -400,6 +432,51 @@ connection of the assistant toolset. Each call of an op that takes `include_per_
 carries the value the answer's scope was resolved from, whatever the model sent, as the
 answer's other forced arguments do (`Tools.forced`), and so does the body of each read
 the answer makes for itself, such as its catalogue.
+
+A write kept for its person is filed under the person's user, so an erasure of that user
+reaches it, and a framework store reads under the user it names, or under none. So an
+automatic `memory.get`, `memory.bulk_get` or `memory.list` at `true` by a caller that
+reads as a person (`run_reads.person_read_as`) also serves the rows of the namespace's
+derived shadow its writer actor wrote whose label holds that person's kept entry,
+whatever user it names (`per_item_scope.OwnKept`, `sql.user_sql`). A kept row's label
+carries the items it was drawn from, so only a read whose check admits them can serve
+one, and a read at `"own"` or `false` takes no such term. The term is added only where a
+label set the caller reads of that shadow holds the entry, or the shadow is capped
+(`sql.own_kept_read`, `LabelScope.kept_person_entries`), so a read with no kept row to
+find reads what it read before. A set whose items' lists admit the caller but a
+collection limit refuses it, such as `recall_per_item: off` on an automatic read, is
+read on the caller's own rows alone, and its kept rows are the caller's own, so they are
+read back too. Where it is added, the read reads every row its agent holds in that
+shadow, of every user: the term matches a row by its label, not by a sort key column, so
+its cost grows with the agent's shadow rather than with the caller's kept rows. A key
+held both by the user it names and in a kept row answers once, with that user's row:
+`memory.get` looks the kept row up only after its reads of the user's row under the
+agent and under any agent miss, and `memory.list` picks one row of each key under an
+agent and session and counts the keys (`one_per_key`, `KEYS_COUNTED`). A `memory.delete`
+of a key by such a token, automatic or not, also removes the caller's own kept row of
+the key under the same agent and session, after both rows pass the lock, ownership and
+protection checks, so a store deletes what it reads back. A delete Loom makes in
+process, such as the forget step of `memory.set_from_messages`, reaches no kept row.
+That get and that delete look the kept row up alone (`get_by_key`'s `own_kept_only`), so
+a row of the user they name never hides it. The term adds only rows the caller wrote,
+filed under its own person, inside the label scope and the token's read scope, so it
+crosses no tenant or user boundary, and it stores nothing: a build without it reads and
+deletes such a row only under the person's user. A store at `true` against such a build
+neither reads such a save back under another user nor warns of it. During a rolling
+upgrade, a store's delete that such a build serves leaves the kept row, so the store
+reads the row back from a replica that runs the term until it deletes the key again.
+
+A `memory.get`, `memory.list` or `memory.bulk_get`, of the present or of another time,
+that serves a row of a derived shadow written by another principal, whose label set
+carries items or whose label holds a person's kept entry, marks its answer `mirrored` as
+a read of a mirror does (`label_scope.foreign_per_item`, `per_item_marks.served`,
+`past_time.served_answers`), so a client's session protection stops its automatic
+capture; where no request holds the mark, those rows are left out. A read at `true` that
+checks a row's per-item entries against the mirrors that hold its items is marked by
+that check, whoever wrote the row; this rule ties the mark to the row served, and marks
+nothing for a principal's own kept or labelled rows. Each entry of those reads carries
+its row's `label`, as `memory.get` answers it ([labelled
+outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts apart from the profile they inline, a worker), a read serves no

@@ -1091,8 +1091,9 @@ reviews. A row is served, judged and kept by `origin`, `has_check_flags` and `pa
 speaks for its decision, which may be a later one than the item that lists it: its origin, its quote, its check flags
 and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. An item
 that only proposes a change to the decision lists it only when no other live source of the decision passes the list's
-`origin`, window and `source_uri`. A read that could not decide the actions, the read of that source among them,
-offers none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+`origin` and `source_uri` and, when `unconfirmed` is the row's first kind (no pending proposed revision of the list
+comes before it), has an item time inside the window or none. A read that could not decide the actions, the read of
+that source among them, offers none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Decisions** tab reads this list, with its count
 ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,
@@ -1162,8 +1163,11 @@ reads.
 decision (when `fields` is unset or names it), and each `decision.review_queue` row
 carries it, as search hits, `memory.stack` entries and `memory.for_file` rows do. Every
 read decides it with the decision's trust fields. Its `reasons` gain four values, listed
-after the rule's own reason; `people_unconfirmed` is decided where the decision's record
-is read, by `memory.get`, `memory.get_by_id` and the queue:
+after the rule's own reason; `people_unconfirmed` is decided where the read reads the
+decision's record, which it does to serve the people fields or a field of the review
+(`review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant`,
+`caller_review`, `review_kinds`, `proposed_revision`), so a `memory.get` whose `fields`
+name `use_guidance` and none of those leaves it out:
 
 | Reason                   | When                                                                                         | `next_step`                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -2403,8 +2407,8 @@ A rule's own `mode` (`inherit`, `shadow`, `enforce`) overrides the deployment's,
 Moving a rule to enforce is the owner's step, taken after reading `policy.decisions`.
 
 In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and the review draft
-of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
-that widens what agents may do also writes a `policy.widened` audit row.
+of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an
+operator can always fix a rule. A change that widens what agents may do also writes a `policy.widened` audit row.
 
 | Operation          | Role   | Does                                                                   |
 | ------------------ | ------ | ---------------------------------------------------------------------- |

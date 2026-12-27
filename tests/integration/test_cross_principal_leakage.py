@@ -2582,6 +2582,89 @@ async def test_a_decision_mined_from_another_namespaces_meeting_links_it_only_fo
         assert (decision, "decided_in") in {(e["to"], e["relation"]) for e in graph["edges"]}
 
 
+@pytest.mark.usefixtures("ch_target_required")
+async def test_answer_decision_link_leakage(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A team revises a company decision under the same key, both mined in this process.
+    An answer of a reader of both namespaces follows `memory.chain` from the company's
+    decision to the team's revision, reads it where its node names and cites it there. An
+    answer of a reader of the company namespace alone is sent no node, edge or count of the
+    revision, and nothing it shows or its model was sent holds the revision's words, its
+    namespace or its version; its citation is the company's decision."""
+    from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
+    from tests.integration import _scripted_answer_asgi as scripted
+    from tests.integration import _versions as v
+
+    org, tag = unique_org("leak-decision-answer"), uuid.uuid4().hex[:6]
+    company, team = f"co-{tag}", f"priv-{tag}"
+    _mined_decisions(monkeypatch, linked=(company, team))
+
+    def person(namespaces: list[str], subject: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=["viewer"],
+            subject=subject,
+            is_service_account=False,
+            session_id=uuid.uuid4().hex,
+            ttl_seconds=1800,
+        )
+
+    both, company_only = person([company, team], "bea"), person([company], "cal")
+    key, now = v.key(), datetime.now(UTC).replace(microsecond=0)
+    question = "How many times do writes retry?"
+    chain = ("loom_memory_chain", {"memory_key": key, "direction": "both"})
+    async with scripted.served(monkeypatch) as client:
+        await v.mine(org, company, "notes/plan.md", v.doc(v.THREE), at=now - timedelta(days=3))
+        await v.mine(org, team, "notes/review.md", v.doc(v.FIVE), at=now - timedelta(days=1))
+        version = {ns: str((await v.head(org, ns, key)).version) for ns in (company, team)}
+
+        read = await scripted.run_case(
+            client,
+            monkeypatch,
+            both,
+            company,
+            [
+                scripted.Turn(calls=[("loom_search", {"query": "writes retry"})]),
+                scripted.Turn(calls=[chain]),
+                scripted.Turn(calls=[("loom_memory_get", {"memory_key": key, "namespace": team})]),
+                f"Five times, since the team's review [memory:{key}@v{version[team]}].",
+            ],
+            question=question,
+            namespaces=[team],
+        )
+        (chained,) = read.results("loom_memory_chain")
+        revisions = [e for e in chained["edges"] if e["relation"] == "revises"]
+        assert [e.get("from_namespace") for e in revisions] == [team], chained
+        (cited,) = read.checked["citations"]
+        assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, team, key), cited
+        assert cited["decision"]["version"] == version[team]
+
+        alone = await scripted.run_case(
+            client,
+            monkeypatch,
+            company_only,
+            company,
+            [
+                scripted.Turn(calls=[("loom_search", {"query": "writes retry"})]),
+                scripted.Turn(calls=[chain]),
+                scripted.Turn(calls=[("loom_memory_get", {"memory_key": key})]),
+                f"Three times [memory:{key}@v{version[company]}].",
+            ],
+            question=question,
+            namespaces=[],
+        )
+        (chained,) = alone.results("loom_memory_chain")
+        assert not [e for e in chained["edges"] if e["relation"] in CHAIN_RELATIONS], chained
+        assert chained["not_shown"] == 0
+        (cited,) = alone.checked["citations"]
+        assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, company, key)
+        assert alone.checked["decision_history"] == []
+        for trace in (team, "five times", version[team]):
+            assert trace not in alone.wire, trace
+
+
 async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_out(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
@@ -14019,11 +14102,13 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     memory budget holds and the setting that holds it among them, tells the namespace's
     own admin the deployment's graph bytes that a build of the release before recorded
     in a row it failed for the index cache, names a ClickHouse replica's host to anyone
-    but a platform admin, lets a caller below `admin` or a caller of another org set it,
-    answers another org's namespace of the same name with this one's state, or tells a
+    but a platform admin, lets a caller below `admin` or a caller of another org set it
+    or the fallback its graph reads while it cannot serve, answers another org's
+    namespace of the same name with this one's state, its fallback among it, or tells a
     reader of the namespace an agent id of its scopes."""
     from server.core.vectors.index import budget as vector_budget
     from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import methods
     from server.core.vectors.index import state as index_state
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
@@ -14095,7 +14180,11 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     viewed = whole_scope(read.json())
     assert viewed["configured"] == "hnsw", read.text[:300]
     assert viewed["budget_limit"] == "" and viewed["refused"] == {}, read.text[:300]
-    for body in ({"method": "brute_force"}, {"method": "brute_force", "dry_run": True}):
+    for body in (
+        {"method": "brute_force"},
+        {"method": "brute_force", "dry_run": True},
+        {"fallback": "copy"},
+    ):
         below = _post(control_plane_url, reader, change, {**at, **body})
         assert below.status_code == 403, below.text[:300]
         assert below.json()["detail"]["code"] == "AUTH_INSUFFICIENT", below.text[:300]
@@ -14119,6 +14208,12 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     (talks,) = [c for c in labelled.json()["classes"] if c["vector_class"] == "conversations"]
     assert [s["scope"] for s in talks["scopes"]] == ["", "agent#1", "agent#2"], talks
 
+    # Positive control: the namespace's admin sets what its graph reads while it cannot
+    # serve, and the answer, the status after the set, reads it back.
+    chose = _post(control_plane_url, owner, change, {**at, "fallback": "exact"})
+    assert chose.status_code == 200 and chose.json()["changed"] is True, chose.text[:300]
+    assert whole_scope(chose.json())["fallback"] == "exact", chose.text[:300]
+
     # No role on the namespace: the answer of a namespace that does not exist.
     outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["admin"], subject="bob")
     missing = {"org": org, "namespace": f"{ns}-none"}
@@ -14126,6 +14221,8 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         (status, {}),
         (change, {"method": "brute_force"}),
         (change, {"method": "brute_force", "dry_run": True}),
+        (change, {"fallback": "copy"}),
+        (change, {"fallback": "copy", "dry_run": True}),
     )
     for op, body in calls:
         refused = _post(control_plane_url, outsider, op, {**at, **body})
@@ -14168,11 +14265,11 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
 
-    # None of the refused calls wrote a method row. A server process answers the status
-    # from the state it keeps of an org (`STATE_CACHE_SECONDS`), which can be older than
-    # a refused call, so the rows are read from their store too. Each refused call names
-    # the documents class's whole namespace, whose row is the `method` slot: the owner's
-    # is the only one of either org.
+    # None of the refused calls wrote a method or a fallback row. A server process answers
+    # the status from the state it keeps of an org (`STATE_CACHE_SECONDS`), which can be
+    # older than a refused call, so the rows are read from their store too. Each refused
+    # call names the documents class's whole namespace, whose rows are the `method` and
+    # `fallback` slots: the owner's are the only ones of either org.
     assert held() == ("hnsw", "override", 1)
     stored = {
         o: [
@@ -14183,6 +14280,16 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         for o in (org, other_org)
     }
     assert stored == {org: [(ns, vi.HNSW)], other_org: []}, stored
+    chosen = {
+        o: [
+            (r["namespace"], r["value"])
+            for r in _in_process.run(
+                lambda o=o: index_state.read_slots(DOCUMENT_INDEX, [methods.FALLBACK_SLOT], org=o)
+            )
+        ]
+        for o in (org, other_org)
+    }
+    assert chosen == {org: [(ns, "exact")], other_org: []}, chosen
 
 
 def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
@@ -26283,6 +26390,87 @@ def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
     ]
 
 
+async def _lapsed_finding(
+    base: str, mint: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, dict[str, Any], str]:
+    """A finding in `eng` of the linked corpus whose record carries a removal that lapsed:
+    the seeded org, the write's finding and an admin token of `eng` that holds the removed
+    namespace. Waits until an admin of `eng` alone is shown no link of it."""
+    from tests.fixtures import linked_corpus as corpus
+    from tests.integration import test_findings_links as found
+    from tests.integration.test_label_lapse_reads import _ENTRY, _removals, _skip_under_postgres
+
+    _skip_under_postgres(base)
+    space = await found.seed(base, mint, ch_client, monkeypatch)
+    finding = (await space.write(found.ISSUE_3))["finding"]
+    removed = f"r-{uuid.uuid4().hex[:6]}"
+    found.carry_removal(ch_client, space.org, finding, _ENTRY.format(removed=removed))
+    _removals(ch_client, space.org, corpus.ENG, removed)
+
+    async def hidden() -> bool:
+        return not found.findings(await space.graph(space.admin, found.ISSUE_3))
+
+    # Each process holds the org's removals for one cache life.
+    await eventually(hidden, max_wait=_REMOVALS_ADOPTED_S, interval=1.0, description="lapsed")
+    holder = space.token(
+        f"lee-{removed}@example.com",
+        ["admin"],
+        namespaces=[corpus.ENG, removed],
+        is_service_account=False,
+    )
+    return space, finding, holder
+
+
+@pytest.mark.slow
+async def test_finding_link_lapsed_removal_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin of `eng` who does not hold the namespace a finding record's lapsed removal
+    names reads the item's links with no edge, node or address of the finding, as for a
+    finding never written. The control: an admin who holds it reads the link. Fails when a
+    links read resolves a finding without testing its record's own removal entries."""
+    from tests.integration import test_findings_links as found
+
+    space, finding, holder = await _lapsed_finding(
+        control_plane_url, mint_test_token, ch_client, monkeypatch
+    )
+    graph = await space.graph(space.admin, found.ISSUE_3)
+    assert found.findings(graph) == []
+    assert finding["to_address"] not in json.dumps(graph), graph
+
+    [edge] = found.findings(await space.graph(holder, found.ISSUE_3))
+    assert edge["to"] == finding["to_address"]
+
+
+@pytest.mark.slow
+async def test_finding_confirm_hidden_record_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin of `eng` who does not hold the namespace a finding record's lapsed removal
+    names confirms the finding: the answer is, byte for byte, the one a finding that does
+    not exist gets, and no confirmation is written. The control: an admin who holds it
+    confirms it. Fails when the confirmation reads the record without its own removal
+    entries, or when its answer tells a hidden record from a missing one."""
+    from server.knowledge.domain.findings import finding_address
+    from tests.fixtures import linked_corpus as corpus
+    from tests.integration import test_findings_links as found
+
+    space, finding, holder = await _lapsed_finding(
+        control_plane_url, mint_test_token, ch_client, monkeypatch
+    )
+    real = finding["to_address"]
+    missing = finding_address(corpus.ENG, found.SCHEMA, f"absent-{uuid.uuid4().hex[:6]}")
+    refused = await space.confirm(space.admin, finding)
+    absent = await space.confirm(space.admin, {**finding, "to_address": missing})
+    assert refused.status_code == absent.status_code == 404, refused.text[:300]
+    assert refused.text.replace(real, "<id>") == absent.text.replace(missing, "<id>")
+    assert found.person_rows(ch_client, space.org) == 0
+
+    held = await space.confirm(holder, finding)
+    assert held.status_code == 200, held.text[:300]
+    assert held.json()["written"] is True
+
+
 async def test_person_grouping_denied_where_the_caller_cannot_read_is_never_named(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
@@ -27262,3 +27450,49 @@ def test_a_public_clients_page_and_consent_name_no_restricted_namespace_of_its_c
     held = _live_consent(org, bot, lee.email)
     assert held is not None and [ns for ns, _ in held.roles] == [n]
     assert r not in json.dumps(jwt.decode(token, options={"verify_signature": False}))
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_clients_refresh_never_continues_under_another_orgs_registration(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """The client's URL registered in org A and in org B, each to a bot of its own. A person
+    of org B approves B's bot through it; once org B no longer registers the URL (its bot
+    disabled), the client's refresh is refused `delegation_required` with no token, on an
+    answer that names neither org A nor its bot or namespace, though org A still registers
+    the URL, and no consent of the person's is recorded in org A."""
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org_a, org_b = unique_org("leak-pc-refresh-a"), unique_org("leak-pc-refresh-b")
+    ns_a, ns_b, bot_a, bot_b = f"desk-a-{tag}", f"desk-b-{tag}", f"pra{tag}", f"prb{tag}"
+    url = host.publish(f"journal-{tag}")
+    # Before each org's first call: the server reads its directory once and keeps it.
+    for org, ns in ((org_a, ns_a), (org_b, ns_b)):
+        _open_namespace(org, ns)
+    pat = _password_person(org_b, "pat")
+    _grant(org_b, ns_b, pat.email, "viewer", by="owner@example.com")
+    _public_client_bot(base, mint_test_token, org_a, bot_a, url, [ns_a])
+    _public_client_bot(base, mint_test_token, org_b, bot_b, url, [ns_b])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(pat)
+    assert page.status_code == 200 and f"<b>{bot_b}</b> of {org_b}" in page.text, page.text[:600]
+    tokens = flow.tokens(flow.approve(page))
+    assert tokens["refresh_token"], tokens
+
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    disabled = _post(base, operator, "admin/bots.disable", {"name": bot_b})
+    assert disabled.status_code == 200 and disabled.json()["disabled"] is True, disabled.text
+    refused = flow.refresh(tokens["refresh_token"])
+    assert refused.status_code == 400, refused.text[:300]
+    answer = refused.json()
+    assert (answer["error"], answer["reason"]) == ("invalid_grant", "delegation_required")
+    assert "access_token" not in answer
+    for trace in (org_a, bot_a, ns_a):
+        assert trace not in refused.text, trace
+    assert _live_consent(org_a, bot_a, pat.email) is None

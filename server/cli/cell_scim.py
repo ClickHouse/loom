@@ -52,7 +52,7 @@ _SOURCES = {
         "verified_email",
         "family",
         "generation",
-        "record_type = 'session_refresh' AND expires_at > toUInt32(now())",
+        f"record_type IN ({pg_oauth_store.REFRESH_TYPES_SQL}) AND expires_at > toUInt32(now())",
     ),
     "services": (
         "loom.service_accounts",

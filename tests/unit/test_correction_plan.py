@@ -1153,17 +1153,27 @@ _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
         ("metadata", ["owner"]),
         ("graph", "Ask, then refund"),
         ("graph", _COUNT_PAST),
+        ("pending_revision", {"prior_revision": 2, "graph": "Ask, then refund"}),
     ],
-    ids=["revision", "steps", "tags", "metadata", "graph_refused", "graph_count_past_the_bound"],
+    ids=[
+        "revision",
+        "steps",
+        "tags",
+        "metadata",
+        "graph_refused",
+        "graph_count_past_the_bound",
+        "pending_revision_graph_refused",
+    ],
 )
 def test_a_plan_over_a_procedure_held_in_another_shape_is_refused_when_it_is_checked(
     monkeypatch: pytest.MonkeyPatch, field: str, held: Any
 ) -> None:
     """Fails when the check of a `procedure` item admits a plan over a row that holds
-    `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom writes,
-    which its accept then refuses, or fails on the row's graph with an internal error or
-    as a moved target. The check answers the 422 `procedure.revise` answers for the row,
-    with the fields at fault and the item's name."""
+    `revision`, `steps`, `tags`, `metadata`, `graph` or a bookkeeping record in another
+    shape than Loom writes, which its accept then refuses, or fails on the row's graph or
+    on the graph its revision under test keeps with an internal error or as a moved
+    target. The check answers the 422 `procedure.revise` answers for the row, with the
+    fields at fault and the item's name."""
     item = _procedure("steps", value=_graph("Ask", "Refund", "Log"))
     item["target"]["graph_digest"] = plans.serving_digest(_procedure_row())
 
@@ -1258,8 +1268,16 @@ def test_a_plan_read_serves_a_procedure_s_graph_through_its_model(
         ({"graph": _COUNT_PAST}, {}, False),
         ({"revision": "three"}, _graph("Ask", "Refund"), False),
         ({"tags": 7}, _graph("Ask", "Refund"), False),
+        ({"pending_revision": {"prior_revision": "two"}}, _graph("Ask", "Refund"), False),
     ],
-    ids=["loom_shape", "graph_refused", "graph_count_past_the_bound", "revision", "tags"],
+    ids=[
+        "loom_shape",
+        "graph_refused",
+        "graph_count_past_the_bound",
+        "revision",
+        "tags",
+        "pending_revision",
+    ],
 )
 def test_a_procedure_held_in_another_shape_is_not_the_plan_s_own_write(
     held: dict[str, Any], proposed: dict[str, Any], own: bool
@@ -1267,8 +1285,9 @@ def test_a_procedure_held_in_another_shape_is_not_the_plan_s_own_write(
     """Fails when a row no write goes over reads as the row a plan published. A graph no
     read serves is digested as an empty one, so a plan that proposes an empty graph would
     be recorded `applied` over it with no write; a row that serves the item's graph under
-    a `revision` in another shape would be recorded under a number no read serves. The
-    first row pins the other side and passes before this change."""
+    a `revision` in another shape would be recorded under a number no read serves, and
+    one that holds a bookkeeping record in another shape is a row `procedure.revise`
+    refuses. The first row pins the other side and passes before this change."""
     from server.memory.domain.procedure_graph import graph_digest
 
     stored = _stored(_procedure("steps", value=proposed))
@@ -1276,6 +1295,26 @@ def test_a_procedure_held_in_another_shape_is_not_the_plan_s_own_write(
     # Each row serves the digest of the proposed graph: only the row's shape decides.
     assert plans.serving_digest(head) == graph_digest(plans.proposed_graph(stored))
     assert plans.own_write("c1", stored, head) is own
+
+
+def test_an_accept_records_stale_an_item_whose_row_serves_its_graph_in_another_shape() -> None:
+    """A row that serves the item's graph and holds a bookkeeping record in another
+    shape is none the plan published: the accept's resume read finds nothing published,
+    where it finds the item `applied` over the same row in Loom's shape, and its recheck
+    then reads a procedure that serves another graph than the item was written against
+    and records the item `stale`. Fails when the resume read takes the row as the plan's
+    own write."""
+    from server.knowledge.app import corrections_apply
+
+    stored = _stored(_procedure("steps", value=_graph("Ask", "Refund")))
+    row = {"correction_id": "c1"}
+    own, head = _procedure_row(), _procedure_row(pending_revision={"prior_revision": "two"})
+    own.version = head.version = 4
+    applied, _ = asyncio.run(corrections_apply._found_again(row, stored, own))
+    assert applied is not None and applied["state"] == "applied"
+    assert asyncio.run(corrections_apply._found_again(row, stored, head)) == (None, False)
+    (stale,) = corrections_apply._judged([(stored, head)], {"steps": []})
+    assert (stale["item"], stale["state"], stale["reason"]) == ("steps", "stale", "target_changed")
 
 
 def test_a_proposed_graph_this_build_refuses_is_no_row_s_graph() -> None:
