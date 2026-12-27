@@ -24,7 +24,16 @@ PAGES = (
 )
 # The `loom call` options that take a value, and those that take none.
 VALUED = frozenset(
-    {"--data", "--org", "--namespace", "--profile", "--server", "--method", "--run-id"}
+    {
+        "--data",
+        "--org",
+        "--audience",
+        "--namespace",
+        "--profile",
+        "--server",
+        "--method",
+        "--run-id",
+    }
 )
 SWITCHES = frozenset({"--show-request-id", "--list"})
 # What each file an example sends with `--data @<file>` holds, as its page describes it:
@@ -98,8 +107,11 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
     op, tokens, options = words[0], [], {}
     rest = iter(words[1:])
     for word in rest:
+        name, joined, value = word.partition("=")
         if word in VALUED:
             options[word] = next(rest)
+        elif joined and name in VALUED:
+            options[name] = value
         elif word not in SWITCHES:
             tokens.append(word)
     data = _data(options["--data"]) if "--data" in options else None
@@ -235,13 +247,20 @@ def test_a_field_read_from_standard_input_needs_no_stand_in(
     assert sent["text"] == "Rotation runs nightly."
 
 
-def test_an_option_joined_to_its_value_is_not_read_as_a_field_file() -> None:
-    """`--data=@composite.json` is no form `loom call` takes: it fails as a field named
-    `--data`, not for a stand-in."""
-    with pytest.raises(FieldError):
-        body("loom call knowledge.composite.set --data=@composite.json")
+def test_an_option_joined_to_its_value_reads_as_the_two_words_do() -> None:
+    """`--data=@composite.json` is the option `--data @composite.json`, as `loom call`
+    parses it, and no field."""
+    joined = body("loom call knowledge.composite.set --data=@composite.json")
+    assert joined == body("loom call knowledge.composite.set --data @composite.json")
+    assert body("loom call knowledge.search query=x --namespace=docs")[1]["namespace"] == "docs"
+
+
+def test_an_option_the_table_lacks_is_not_read_as_a_field_file() -> None:
+    """A word that starts with `-` fails as a field of that name, not for a stand-in."""
+    with pytest.raises(FieldError, match="--format"):
+        body("loom call knowledge.citations.check --format=@answer.md")
 
 
 def test_a_data_file_with_no_stand_in_is_refused() -> None:
-    with pytest.raises(LookupError, match="other.json"):
+    with pytest.raises(LookupError, match="other.json: add .* to DATA_FILES"):
         body("loom call knowledge.composite.set --data @other.json")
