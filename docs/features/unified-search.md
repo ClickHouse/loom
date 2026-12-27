@@ -499,7 +499,9 @@ search: one the request left out, or one skipped, cut off or failed, gets no zer
 time it counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the
 namespaces a limit left unread; when legs that left different names unread had some cut to a count, the count is
 `at least N more`. A `The vector search of the question ended before: <names>; name one to search it.` line names, the
-same way, the namespaces of a memory leg whose reason is `tier_stop` ([named namespaces](#named-namespaces)).
+same way, the namespaces that vector search ended before at a tier ([named namespaces](#named-namespaces)): those of a
+memory leg whose reason is `tier_stop`, and, of a memory leg that holds both groups under a limit's reason, the names
+the memory section lists in `namespaces_searched`. The other names of that leg are on the `Not read` line.
 
 A knowledge hit's line names its document, so an answer can cite it:
 

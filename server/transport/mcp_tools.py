@@ -1593,29 +1593,47 @@ def _held_back(payload: dict[str, Any]) -> str:
 def _not_read(payload: dict[str, Any]) -> list[str]:
     """The lines naming the readable namespaces the coverage legs name: those a limit left
     unread, then those the vector search of the question ended before (`TIER_STOP`),
-    which the search's other legs may have read; none when no leg names any."""
-    limited = _named_by_legs(payload, UNREAD_REASONS - {TIER_STOP})
-    ended = _named_by_legs(payload, {TIER_STOP})
-    lines = [f"Not read: {limited}; name one to search it."] if limited else []
-    if ended:
+    which the search's other legs may have read; none when no leg names any. The memory
+    leg names both groups under the limit's reason, the limit's first (`fanout_leg`),
+    and its section tells them apart: `namespaces_searched` lists a name the vector
+    search ended before, and `namespaces_skipped` the names the limit left unread, so it
+    says how many of the names the summary view cut to a count are the limit's. A
+    section that lists none leaves that count with the limit."""
+    memory = payload["memory"]
+    in_scope = set(memory.get("namespaces_searched") or ())
+    skipped = memory.get("namespaces_skipped") or ()
+    limited: list[tuple[tuple[str, ...], int]] = []
+    ended: list[tuple[tuple[str, ...], int]] = []
+    for leg in (payload.get("coverage") or {}).get("legs") or ():
+        reason = leg.get("reason")
+        if reason not in UNREAD_REASONS:
+            continue
+        names = tuple(leg.get("namespaces") or ())
+        cut = int(leg.get("namespaces_more") or 0)
+        if reason == TIER_STOP:
+            ended.append((names, cut))
+        elif leg.get("leg") != "memory":
+            limited.append((names, cut))
+        else:
+            # The limit's names the leg does not show, of the `cut` it counts.
+            hidden = min(cut, len([ns for ns in skipped if ns not in names])) if skipped else cut
+            limited.append((tuple(ns for ns in names if ns not in in_scope), hidden))
+            ended.append((tuple(ns for ns in names if ns in in_scope), cut - hidden))
+    lines: list[str] = []
+    if named := _named(limited):
+        lines.append(f"Not read: {named}; name one to search it.")
+    if named := _named(ended):
         lines.append(
-            f"The vector search of the question ended before: {ended}; name one to search it."
+            f"The vector search of the question ended before: {named}; name one to search it."
         )
     return lines
 
 
-def _named_by_legs(payload: dict[str, Any], reasons: Set[str]) -> str:
-    """The readable namespaces the coverage legs name for one of `reasons`, as a line
-    lists them; "" when none does."""
-    # Each distinct list of names a leg names, with the names the summary view cut from it
-    # to a count.
-    unread = list(
-        dict.fromkeys(
-            (tuple(leg.get("namespaces") or ()), int(leg.get("namespaces_more") or 0))
-            for leg in (payload.get("coverage") or {}).get("legs") or ()
-            if leg.get("reason") in reasons
-        )
-    )
+def _named(listed_by_leg: list[tuple[tuple[str, ...], int]]) -> str:
+    """The readable namespaces of `listed_by_leg`, each leg's list of names with the
+    count the summary view cut from it, as a line lists them; "" when it holds none."""
+    # Each distinct list of names, with the names the summary view cut from it to a count.
+    unread = [entry for entry in dict.fromkeys(listed_by_leg) if any(entry)]
     names = list(dict.fromkeys(ns for listed, _ in unread for ns in listed))
     total = max([len(names), *(len(listed) + cut for listed, cut in unread)])
     if not total:

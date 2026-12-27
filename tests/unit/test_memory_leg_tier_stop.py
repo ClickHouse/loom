@@ -241,9 +241,11 @@ async def test_a_private_first_pass_is_no_tier_stop(
     assert _leg(out.coverage) == ("searched", None, None)
 
 
-def _text(*legs: dict[str, Any]) -> list[str]:
-    """The lines of the `loom_search` text of an answer whose coverage holds `legs`."""
+def _text(*legs: dict[str, Any], **listed: list[str]) -> list[str]:
+    """The lines of the `loom_search` text of an answer whose coverage holds `legs` and
+    whose memory section lists `listed` (`namespaces_searched`, `namespaces_skipped`)."""
     payload = copy.deepcopy(SEARCH_PAYLOAD)
+    payload["memory"].update(listed)
     payload["coverage"] = {"complete": False, "summary": "", "legs": list(legs)}
     answer = mcp_tools.search_answer(payload, {"query": "q"}, "local")
     return str(answer["content"][0]["text"]).splitlines()
@@ -264,3 +266,33 @@ def test_the_loom_search_text_names_them_apart_from_the_unread_ones() -> None:
     assert not [line for line in _text(stopped) if line.startswith("Not read")]
     both = _text(stopped, limited)
     assert "Not read: c; name one to search it." in both and ended in both
+
+
+async def test_the_loom_search_text_splits_a_leg_that_names_both_groups(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the text says that a namespace the vector search ended before was not
+    read, because the leg that names it carries the reason of a limit, or counts the
+    names the summary view cut from that leg with the other group."""
+    monkeypatch.setattr(settings, "memory_search_fanout_max_namespaces", 1)
+    env.hits_by_ns["kb"] = [_hit("budget", CLOSE)]
+    memory, cov = await _named_search(NAMED)
+    listed = {k: memory[k] for k in ("namespaces_searched", "namespaces_skipped")}
+    assert listed == {"namespaces_searched": ["kb", "shared"], "namespaces_skipped": ["team"]}
+    (leg,) = finish_coverage(cov, empty=False, view="full").model_dump(mode="json")["legs"]
+    assert (leg["reason"], leg["namespaces"]) == ("fanout_limit", ["team", "shared"])
+    full = _text(leg, **listed)
+    assert "Not read: team; name one to search it." in full
+    ended = "The vector search of the question ended before: {}; name one to search it."
+    assert ended.format("shared") in full
+    # The summary view keeps a leg's first name and counts the rest: two of the limit's
+    # names, then two the vector search ended before.
+    wide = {"namespaces_searched": ["kb", "shared", "wiki"], "namespaces_skipped": ["team", "ops"]}
+    cut = _text({**leg, "namespaces": ["team"], "namespaces_more": 3}, **wide)
+    assert "Not read: team (+1 more); name one to search it." in cut
+    assert ended.format("2 namespaces") in cut
+    # A limit alone: the section lists every name the leg counts as one it left unread.
+    alone = {"namespaces_searched": ["kb"], "namespaces_skipped": ["team", "ops", "wiki"]}
+    cut = _text({**leg, "namespaces": ["team"], "namespaces_more": 2}, **alone)
+    assert "Not read: team (+2 more); name one to search it." in cut
+    assert not [line for line in cut if line.startswith("The vector search")]
