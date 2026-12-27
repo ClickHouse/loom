@@ -93,13 +93,15 @@ session has with the server alone and with the plugin:
 | A local read redirected to the code index                          | no                                                    | yes, by a hook                                                   |
 | The checkout's repository bound to the connection                  | by [a header you set](#bind-a-client-to-a-repository) | yes, by the plugin's header helper                               |
 
-- **Which clients.** A client must declare the MCP skills extension when it connects.
+- **Which clients.** A client must declare the MCP skills extension: at `initialize`,
+  or on `2026-07-28` in each request's `clientCapabilities`
+  ([the stateless revision](../../reference/mcp.md#the-stateless-revision)).
   The MCP Inspector command line (checked with 2.13.0) lists, reads and verifies
   both skills from Loom. Claude Code documents skills from MCP servers as a public
   beta and names a served skill `<server>:<skill>`, so `loom:loom-memory` for an
   entry named `loom`; its troubleshooting guide asks for a server on MCP revision
-  `2026-07-28`, which Loom's transport does not serve, and Loom's skills are
-  untested there. Where a client lists none, use the plugin, the
+  `2026-07-28`, which `/mcp` serves, and its loading of Loom's skills is not checked.
+  Where a client lists none, use the plugin, the
   [standalone bundles](standalone-skills.md) or the
   [agent instructions](agent-instructions.md) block.
 - **Not in headless or SDK-driven sessions.** Claude Code loads served skills in

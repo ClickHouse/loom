@@ -7,7 +7,6 @@ nothing, and a restriction turns `org_readable` off."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import pytest
@@ -491,9 +490,6 @@ async def test_an_add_and_a_branch_store_what_an_operator_entry_declares(
         )
     )
     await CodeRepo().set_state(org, added.namespace, "git_head", "b" * 40)
-    # Rows store their time to the second, and two trunks registered in one second leave
-    # the repository with none.
-    await asyncio.sleep(1.1)
     branch = await repo_admin.handle_code_repo_add_branch(
         CodeRepoAddBranchInput(
             org=org,
@@ -513,7 +509,6 @@ async def test_an_add_and_a_branch_store_what_an_operator_entry_declares(
     assert main.git_dir == cfg.git_dir
     assert (main.git_extra_branches, main.git_fetch_pr_heads) == ("release/*,hotfix/*", False)
     assert (main.trunk, main.embed_reuse_from) == (False, "")
-    # The marked entry, registered first, is the trunk, not the later one on `main`.
     trunk = repository_trunk(main, configured_repos())
     assert trunk is not None and trunk.namespace == added.namespace
 

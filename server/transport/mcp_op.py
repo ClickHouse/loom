@@ -519,8 +519,8 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation, the bot and the group",
     ),
     "assistant.feedback.submit": person_decision(
-        "over HTTP or an SDK, where the person who read an answer labels its run with "
-        "their own credential",
+        "with the thumbs under an answer in the dashboard's Ask AI, or over HTTP or an SDK, "
+        "where the person who read the answer labels its run with their own credential",
         "the CLI's `loom call` with this operation, the answer's run id and the label",
     ),
     "assistant.feedback.close": person_decision(
@@ -533,14 +533,18 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation and the namespace",
     ),
     "knowledge.suites.decision_label": person_decision(
-        "over HTTP or an SDK, where a writer of the namespace claims sampled items of its "
-        "decision sample and labels them with their own credential",
-        "the CLI's `loom call` with this operation, the namespace and the action",
+        "on the dashboard, where writers of the namespace claim and label sampled documents "
+        "of its decision sample on the Regression suites page's Decision labelling tab, and "
+        "claim sampled decisions in the Review queue's Meetings and chat tab in Sample mode, "
+        "under their own sign-in",
+        "`loom suites decisions label --namespace <namespace> --list` (the SDK CLI)",
     ),
     "knowledge.suites.decision_sample": operator_read(
-        "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
-        "sample of the namespace",
-        "the CLI's `loom call` with this operation, the namespace and the action",
+        "on the dashboard's Regression suites page, the Decision labelling tab, where a "
+        "namespace admin draws, reports on and closes a decision sample of the namespace; "
+        "in the Review queue's Meetings and chat tab in Sample mode, where the admin draws "
+        "and closes one; and on its Health page, which shows the latest report",
+        "`loom suites decisions sample --namespace <namespace> --status` (the SDK CLI)",
     ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
@@ -683,6 +687,14 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
         "the CLI's `loom call` with this operation",
+    ),
+    "content.screen_terms.set": person_decision(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms set --file` (the SDK CLI)",
+    ),
+    "content.screen_terms.list": operator_read(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms list` (the SDK CLI)",
     ),
     "admin.users": (
         f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "
@@ -932,14 +944,6 @@ _PERSON_FIELD_INSTEAD = {
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
     ),
-    "profile_digest": (
-        "A person binds a source to a worker profile by its digest: a new source in the "
-        "dashboard (Add a source → Account: A worker subject's connection), and any source "
-        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
-        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
-        "change another field of an assignment, send the digest it is already bound to. "
-        f"{_NO_WORKAROUND}"
-    ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
         "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
@@ -962,10 +966,19 @@ _PERSON_FIELD_INSTEAD = {
     ),
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
-# export's `scope_type` is refused only for a person's words and items, and a grant's
-# `subject` only for `public`.
+# export's `scope_type` is refused only for a person's words and items, a grant's
+# `subject` only for `public`, and an assignment's `profile_digest` only for a digest
+# the source is not bound to.
 _OP_FIELD_INSTEAD = {
     ("grants.create", "subject"): _PUBLIC_GRANT,
+    ("knowledge.source.worker_assign", "profile_digest"): (
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
+    ),
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "
         "items and exports them on the Erasures tab of Holds and erasures in the dashboard "
@@ -977,15 +990,20 @@ _OP_FIELD_INSTEAD = {
 }
 
 
+def person_field_instead(name: str, field: str) -> str | None:
+    """What to do instead of giving `field`, which only a person may give, to `name`;
+    None for a field no text here names."""
+    return _OP_FIELD_INSTEAD.get((name, field)) or _PERSON_FIELD_INSTEAD.get(field)
+
+
 def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
     """The refusal of a call to `name` that gives `fields`, which only a person may give:
     the op stays on MCP without them."""
-    instead = _OP_FIELD_INSTEAD.get((name, fields[0])) or _PERSON_FIELD_INSTEAD[fields[0]]
     return {
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": instead,
+        "instead": person_field_instead(name, fields[0]),
     }
 
 

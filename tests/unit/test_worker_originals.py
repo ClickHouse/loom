@@ -72,7 +72,6 @@ from server.knowledge.domain.transcript_upload import parse_transcript_json
 from server.knowledge.domain.worker_originals import (
     CLAIM_HEADER,
     ORIGINALS,
-    PUT_STATUSES,
     WORKER_ORIGINALS_MIGRATION,
     kind_of,
 )
@@ -216,6 +215,25 @@ def test_a_stored_original_beside_bytes_the_request_sends_is_refused() -> None:
         writes._fresh_original(body, stored)
     alone = writes._fresh_original(body.model_copy(update={"original_bytes_b64": None}), stored)
     assert alone == writes._Fresh(*stored, b64="")
+
+
+# Every status a put may answer. A worker that does not know one fails its turn on it, so
+# a worker sends an original only once the claim lists ORIGINALS, and only a put that
+# sent one is answered the last six.
+PUT_STATUSES = (
+    "stored",
+    "unchanged",
+    "too_large",
+    "over_cap",
+    "over_budget",
+    "access_missing",
+    "queued",
+    "upload_required",
+    "object_mismatch",
+    "no_extractor",
+    "extraction_failed",
+    "extractor_unavailable",
+)
 
 
 def test_the_status_list_names_every_status_a_put_answers() -> None:
@@ -683,6 +701,29 @@ def test_a_new_title_under_a_stricter_policy_masks_the_value_in_the_description_
     assert row["description"] == masked and CLOUD not in row["content"]
     [span] = hidden_text.spans_of(row["hidden_json"])
     assert row["content"][span.start : span.end].strip() == HIDDEN
+
+
+def test_a_first_write_of_an_extracted_original_is_screened_under_the_source_s_policy(
+    world: ops._World,
+    library: ops._Library,
+    files: _Files,
+    stricter: Callable[[], None],
+    reads: list[list[str]],
+) -> None:
+    """Fails when the first write of a document extracted from its original stores a value
+    the source's policy masks in clear, in its text or in its description."""
+    src = world.assign()
+    claim = ops._claim().claim
+    uri = assigned_uri(src.source_id, "page-1")
+    stricter()
+    keyed = f"The quay gate opens with {CLOUD} after dark."
+    files.blocks = (Block(id="b1", type="paragraph", text=keyed),)
+    files.upload(PDF)
+    assert ops._put(claim, _original(upload_id=UPLOAD_ID)).status == "stored"
+    row = library.docs[uri]
+    masked = keyed.replace(CLOUD, screen.mask("cloud_key"))
+    assert row["description"] == masked
+    assert CLOUD not in row["content"] and screen.mask("cloud_key") in row["content"]
 
 
 def test_the_same_bytes_at_another_revision_write_the_row_alone_and_keep_their_reading(

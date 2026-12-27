@@ -779,7 +779,7 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
 # compact tokens count inside them, and so do the 12 that memory.set's `pinned` field
 # description adds net on coding: the text that tells a client how to keep a standing fact,
-# the 118 of the sentence on unconfirmed meeting and chat decisions, the 44 of the
+# the 116 of the sentence on unconfirmed conversation decisions, the 44 of the
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
 # its `contains` description, the 28 of its sentence on reading a document hit without
@@ -792,8 +792,8 @@ CODING_CEILING_END = 10_682
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_680
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_700
-CORE_CODE_CEILING = 9_168
+CORE_CEILING = 5_708
+CORE_CODE_CEILING = 9_172
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -821,8 +821,9 @@ CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 CONTEXT_CEILING = 3_220
-CORE_CONTEXT_CEILING = 7_632
-CORE_CODE_CONTEXT_CEILING = 11_100
+# `core+context` carries memory.set's `per_item_outcome` field (56 tokens), as `core` does.
+CORE_CONTEXT_CEILING = 7_648
+CORE_CODE_CONTEXT_CEILING = 11_111
 CODING_CONTEXT_CEILING = 12_993
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
@@ -998,6 +999,9 @@ def test_listing_budget_chars_over_four():
     # naming one. The `recipe`, `live_deadline_ms` and `explain` descriptions are short
     # enough to leave it room under the ceilings. The coding and atomic listings,
     # `context` alone and a union with coding or atomic leave it out.
+    # memory.set's `per_item_outcome` field (56 tokens), on every listing here: a write
+    # drawn from restricted items asks to be kept in the writer's own scope or stored for
+    # the items' readers. The coding listing, at its end-state ceiling, leaves it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -1006,6 +1010,7 @@ def test_listing_budget_chars_over_four():
     # tokens each where listed): a capped reply with its note must reach the model inline.
     # `vocabulary` among `loom_context_pack`'s `only_sections` (4 tokens here).
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
+    # memory.set's `per_item_outcome` field (56 tokens), as on the listing above.
     assert _tok({"tools": _listing("core", False)}) <= CORE_CEILING
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
@@ -1035,7 +1040,13 @@ def test_listing_budget_chars_over_four():
     # `labels` on working_memory.set and working_memory.append (51 tokens each): a note
     # written from content its run did not record names where that content came from,
     # and a bot's append that declares no derivation is refused.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_259
+    # `per_item_outcome` on memory.set, working_memory.set and working_memory.append (56
+    # tokens each): a write drawn from restricted items asks to be kept in the writer's own
+    # scope or stored for the items' readers.
+    # `per_item_outcome` on run.complete (57 tokens): a final response or summary drawn
+    # from restricted items is kept in the writer's own scope or stored for the items'
+    # readers.
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_421
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1538,7 +1549,7 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `loom_decision_record` with its coding text (458 tokens): on coding, it took the
     # place of the duplicate check, which this union lists from `tracker`; its
     # `supersedes` field 18 more.
-    # The sentence on unconfirmed meeting and chat decisions (118 tokens).
+    # The sentence on unconfirmed conversation decisions (116 tokens).
     # memory.set's `proposed` and `namespace` field descriptions (44 tokens).
     # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens)
     # and on reading a document hit without `next` whole (28 tokens). The clause that

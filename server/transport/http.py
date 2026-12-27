@@ -3,13 +3,17 @@
 Each request flow:
     1. Extract + verify bearer JWT if present (required when auth_required=True)
     2. Parse body, then draw the early rate charge (the token's org and credential
-       buckets) and one of the org's in-flight slots, before any gate reads a store
-    3. On a single-user server, for a call with no token, fill the install's
-       identity (`gates.with_single_user_identity`); validate the body
-       (Pydantic via op.input_model)
-    4. Authz: role + namespace ACL check (if auth present + payload has identity),
-       then the namespace rate tier, then the audit row and first-write registration
-    5. Run handler
+       buckets) and, for a token that names an org, one of the org's in-flight
+       slots, before any gate reads a store
+    3. Session protection and the body checks; on a single-user server, for a call
+       with no token, fill the install's identity
+       (`gates.with_single_user_identity`); resolve a `<repository>@<branch>`
+       namespace and address a private save; validate the body (Pydantic via
+       op.input_model); resolve `@me`
+    4. The audience, then authz (role + namespace ACL check), the org's in-flight
+       slot for a token that names no org, the namespace rate tier, the bot's daily
+       cost, the audit row and first-write registration, then read scope and policy
+    5. Serve an idempotency replay, or run the handler
     6. Emit one row to loom.agent_events (success or failure)
     7. Return response with X-Request-Id / X-Schema-Version / Server-Timing
 
@@ -114,7 +118,12 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import ignored_block, named_argument_error, unservable_name
+from server.transport.arg_check import (
+    ignored_block,
+    named_argument_error,
+    response_notes,
+    unservable_name,
+)
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
@@ -632,10 +641,11 @@ def _hold_tenant_slot(
     op: Operation, call: _HttpCall, target: gates.Target | None, slots: ExitStack
 ) -> None:
     """One of the org's in-flight slots (`gates.tenant_slot`), held in `slots` until the
-    call ends; a 429 when the org's share is all in use."""
+    call ends; a 429 when the org's share is all in use (`RATE_LIMITED`), or when a
+    process pool's tenant reserve refuses the org what the request holds (`SERVER_BUSY`)."""
     try:
         slots.enter_context(gates.tenant_slot(call.auth, target))
-    except RateLimitedError as e:
+    except (RateLimitedError, admission.ServerBusyError) as e:
         wait = int(e.extra.get("retry_after_s") or 1)
         raise _refuse(
             op,
@@ -1136,7 +1146,17 @@ async def _handled_within_budget(
     """The handler and its answer under the call's reply budget, which binds the handler,
     the fit and the receipts, which wait for the fitted reply. Returns the response body,
     noted served for the bound reach (`reach.note_served`) once it is built."""
-    budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
+
+    # Optional declarations must fit beside the notes before any file can carry them.
+    def added(answer: dict[str, Any]) -> dict[str, Any]:
+        return response_notes(answer, ignored_block(op, call.raw_body))
+
+    budget = reply_budget(
+        getattr(payload, "reply_chars", None),
+        None,
+        mcp=False,
+        sent_adds=added if getattr(payload, "include_declarations", False) else None,
+    )
     with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
         _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
@@ -1150,13 +1170,14 @@ async def _handled_within_budget(
 def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any]]:
     async def endpoint(request: Request, response: Response) -> Any:
         # The phases run in this order and each refusal raises its own HTTP
-        # error: token, body parse, early rate charge and the org's in-flight slot,
-        # session protection, body checks, validation, audience, authorization, namespace rate
-        # tier, what an admitted call leaves, read scope and policy, idempotency replay,
-        # then the handler. Nothing after a gate runs when it refuses; a replay is served
-        # only to an admitted caller who holds each role its stored answer records, and
-        # that of a call by a row's id only to one who also holds the op's role on the
-        # namespace it records.
+        # error: token, body parse, early rate charge and an org token's in-flight slot,
+        # session protection, body checks, single-user identity, branch and private-save
+        # addressing, validation, `@me`, audience, authorization, the slot of a token that
+        # names no org, namespace rate tier, the bot's daily cost, what an admitted call
+        # leaves, read scope and policy, idempotency replay, then the handler. Nothing
+        # after a gate runs when it refuses; a replay is served only to an admitted caller
+        # who holds each role its stored answer records, and that of a call by a row's id
+        # only to one who also holds the op's role on the namespace it records.
         call = _HttpCall(request_id=_begin_request(op, request, response))
         request_id = call.request_id
 

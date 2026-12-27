@@ -375,12 +375,22 @@ def _journal(
     return st
 
 
+# When a run of these cases starts: an hour after its point, so the age of an erasure's
+# request is counted from the dates of the records, never from the clock.
+STARTED = T0 + timedelta(hours=1)
+
+
 def _run(
-    st: journal_store.JournalStore | None, *, read_only: bool = False, apply: bool = True
+    st: journal_store.JournalStore | None,
+    *,
+    read_only: bool = False,
+    apply: bool = True,
+    started_at: datetime = STARTED,
 ) -> JournalRun:
     points = parse_points([T0.isoformat()])
     kind = st.kind if st is not None else ""
     report = journal_replay.new_report("clickhouse", points, apply=apply, store=kind)
+    report.started_at = started_at
     return JournalRun(points, report, st, read_only=read_only)
 
 
@@ -1274,6 +1284,189 @@ def test_an_erasure_the_reconcile_names_for_a_new_request_is_skipped(
 
 
 @pytest.mark.parametrize("apply", [False, True])
+def test_an_erasure_the_reconcile_runs_from_the_ledger_and_names_is_skipped_as_run_from_the_ledger(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """The reconcile hands the id of an erasure both of its lists hold as one run from the
+    erasure ledger and as one named for a new request. Its record is skipped as run from
+    the ledger, in a dry run and an apply alike: the replay queues it for nobody, counts
+    it in neither list of the run, and the recovery target is met."""
+    census = _Census(monkeypatch)
+    run = _run(_journal(ring, [_erasure("user_id", "ada")]), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    replay = run.replay(
+        "clickhouse", apply=apply, ch=None, from_ledger=["e-1"], to_request_again=["e-1"]
+    )
+    assert asyncio.run(replay) == 0
+    assert [(r.kind, r.status, r.detail) for r in run.report.restrictive] == [
+        ("erasure.request", "skipped", "run from the erasure ledger")
+    ]
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert run.report.recovery_target_met
+
+
+def _past_recovery(scope_type: str) -> str:
+    """The detail of an erasure with no receipt the replay lists for re-issue by its age."""
+    return f"erasure e-1 ({scope_type}): {journal_replay.PAST_RECOVERY}"
+
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value", "age", "left"),
+    [
+        ("session", SESSION, timedelta(days=5) - timedelta(seconds=1), True),
+        ("session", SESSION, timedelta(days=5), False),
+        ("user_id", "u1", timedelta(days=5), True),
+        ("user_id", "u1", timedelta(days=88) - timedelta(seconds=1), True),
+        ("user_id", "u1", timedelta(days=88), False),
+        ("namespace", "a", timedelta(days=300), False),
+    ],
+)
+def test_an_erasure_with_no_receipt_is_left_to_the_recovery_worker_only_within_the_days_the_worker_resumes(
+    ring: AuditKeyRing,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    apply: bool,
+    scope_type: str,
+    scope_value: str,
+    age: timedelta,
+    left: bool,
+) -> None:
+    """The request record of an erasure with no receipt is judged by its commit time
+    against the run's start, in a dry run and an apply alike: committed less than 88 days
+    before it, five for a session erasure, the erasure is left to the recovery worker; from
+    the bound on its record is listed for re-issue, queued for nobody and counted in
+    neither list of the run, and the recovery target is not met."""
+    census = _Census(monkeypatch)
+    store = _journal(ring, [_erasure(scope_type, scope_value)])
+    run = _run(store, apply=apply, started_at=AT + age)
+    statuses = _replayed(run, apply=apply)
+    (out,) = run.report.restrictive
+    if left:
+        assert statuses == [("erasure.request", "applied" if apply else "would apply")]
+        assert out.detail == f"erasure e-1 ({scope_type}): no receipt, left to the recovery worker"
+        assert census.requeued == ([("e-1", "clickhouse")] if apply else [])
+        assert run.counts() == {"erasures": 0, "open_erasures": 1, "redactions": 0}
+        assert run.report.recovery_target_met and run.exit_code(0) == 0
+        return
+    assert statuses == [("erasure.request", "re-issue")]
+    assert out.detail == _past_recovery(scope_type)
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert not run.report.recovery_target_met and run.exit_code(0) == 3
+    assert f"  erasure.request {out.record_id} seq {out.seq}: re-issue" in capsys.readouterr().out
+    assert "  2. Make again each change listed re-issue below." in run.report.checklist
+    assert f"  erasure.request {out.record_id}: {out.detail}" in run.report.checklist
+
+
+def test_the_checks_before_the_days_keep_their_answer_for_an_erasure_requested_before_them(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The age of a request is read last. The record of an erasure requested before the
+    days the recovery worker resumes is skipped when the reconcile runs the erasure from
+    the erasure ledger or names it for a new request, that of an org whose legal hold
+    the run did not make again names the hold to place first, and that of a speaker
+    erasure whose preview record is lost says so; one that passes every such check is
+    listed by its age."""
+    started = AT + timedelta(days=300)
+    for from_ledger, named, detail in (
+        (["e-1"], [], "run from the erasure ledger"),
+        ([], ["e-1"], "named by the reconcile for a new request"),
+    ):
+        census = _Census(monkeypatch)
+        run = _run(_journal(ring, [_erasure("user_id", "u1")]), started_at=started)
+        assert asyncio.run(run.prepare("clickhouse")) == 0
+        replay = run.replay(
+            "clickhouse", apply=True, ch=None, from_ledger=from_ledger, to_request_again=named
+        )
+        assert asyncio.run(replay) == 0
+        assert [(r.status, r.detail) for r in run.report.restrictive] == [("skipped", detail)]
+        assert census.requeued == [] and run.report.recovery_target_met
+    for lost in (True, False):
+        census = _Census(monkeypatch)
+        census.lost = {"e-1"} if lost else set()
+        run = _run(_journal(ring, [_erasure("speaker", SPEAKER)]), started_at=started)
+        assert _replayed(run) == [("erasure.request", "re-issue")]
+        detail = journal_replay.PREVIEW_LOST if lost else _past_recovery("speaker")
+        assert run.report.restrictive[0].detail == detail
+        assert census.asked == ["e-1"] and census.requeued == []
+        assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    census = _Census(monkeypatch)
+    _Heads(monkeypatch)
+    at = T0 + timedelta(minutes=2)
+    rows = [_hold(at), _erase(at + timedelta(minutes=1), "e-1")]
+    run = _run(_journal(ring, rows), started_at=started)
+    assert _replayed(run) == [("legal_holds", "re-issue"), ("erasure.request", "re-issue")]
+    assert run.report.restrictive[1].detail == journal_replay.held_back(run.unplaced, "acme", None)
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+
+
+def test_an_erasure_with_a_receipt_runs_again_whatever_its_age(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A receipt says the erasure completed: it runs again however long before the run it
+    was requested, since nothing of it is left to the recovery worker."""
+    census = _Census(monkeypatch)
+    rows = [_erasure("user_id", "u1"), _receipt("e-1", AT + timedelta(minutes=1))]
+    run = _run(_journal(ring, rows), started_at=AT + timedelta(days=300))
+    assert _replayed(run) == [("erasure.request", "applied")]
+    assert census.replayed == [("e-1", "clickhouse")] and census.requeued == []
+    assert run.counts() == {"erasures": 1, "open_erasures": 0, "redactions": 0}
+    assert run.report.recovery_target_met
+
+
+def test_the_hours_an_erasure_is_left_to_the_recovery_worker_within_have_one_definition() -> None:
+    """The Postgres ledger's lists and the replay of a governance journal read one pair of
+    bounds: the days the recovery worker resumes less the margin day, as elapsed hours. A
+    request at a bound is outside it, and one after the run's start is inside."""
+    from server.erasure.domain import ledger_sql
+    from server.erasure.store import pg_ledger
+
+    margin = ledger_sql.RECOVERY_MARGIN_DAYS
+    assert ledger_sql.RESUMED_HOURS == (ledger_sql.LIVE_LEDGER_DAYS - margin) * 24 == 2112
+    session_hours = (ledger_sql.SESSION_ROW_LIVE_DAYS - margin) * 24
+    assert ledger_sql.SESSION_RESUMED_HOURS == session_hours == 120
+    assert "'2112 hours'" in pg_ledger._RESUMED and "'120 hours'" in pg_ledger._RESUMED
+    for scope_type, hours in (("session", 120), ("user_id", 2112), ("namespace", 2112)):
+        bound = STARTED - timedelta(hours=hours)
+        assert ledger_sql.resumed(scope_type, bound + timedelta(microseconds=1), STARTED)
+        assert not ledger_sql.resumed(scope_type, bound, STARTED)
+        assert ledger_sql.resumed(scope_type, STARTED + timedelta(hours=1), STARTED)
+
+
+@pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(("age", "left"), [(timedelta(days=4), True), (timedelta(days=30), False)])
+def test_the_days_hold_under_the_postgres_authority_after_a_restore_of_either_store(
+    ring: AuditKeyRing,
+    monkeypatch: pytest.MonkeyPatch,
+    restored: Literal["clickhouse", "postgres"],
+    age: timedelta,
+    left: bool,
+) -> None:
+    """Under the Postgres authority the record of a session erasure with no receipt that
+    the reconcile's lists do not name is judged by its age too, after a restore of either
+    store: left to the recovery worker inside the days, listed for re-issue past them."""
+    census = _Census(monkeypatch)
+    store = _journal(ring, [_erasure("session", SESSION)])
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    run = _run(store, started_at=AT + age)
+    assert asyncio.run(run.prepare(restored)) == 0
+    assert asyncio.run(run.replay(restored, apply=True, ch=None)) == 0
+    (out,) = run.report.restrictive
+    if left:
+        assert (out.status, census.requeued) == ("applied", [("e-1", restored)])
+        assert run.counts() == {"erasures": 0, "open_erasures": 1, "redactions": 0}
+        assert run.exit_code(0) == 0
+        return
+    assert out.status == "re-issue" and out.detail == _past_recovery("session")
+    assert census.requeued == [] and census.replayed == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert run.exit_code(0) == 3
+
+
+@pytest.mark.parametrize("apply", [False, True])
 def test_a_named_erasure_whose_record_holds_its_scope_by_digest_is_listed_for_re_issue(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
 ) -> None:
@@ -1394,7 +1587,6 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
         cleared.append(kw)
         return counts
 
-    _live_head_at(monkeypatch, 9)
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
     monkeypatch.setattr(repo_registry, "read_registry", read_registry)
     monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", bulk_tombstone_scope)
@@ -1482,18 +1674,21 @@ def test_a_redaction_of_the_restored_live_head_is_listed_with_no_postgres_author
     """With no Postgres authority the restored store holds the key's only head: a version
     the restore made the head again (the write that replaced it was lost) is one a
     redaction refuses and no other store holds redacted. A dry run and an apply list it,
-    run no redaction, and leave the recovery target not met."""
-    from server.memory.app import restore_reconcile
+    scrub nothing and leave the recovery target not met, each reading the head once: a
+    dry run itself, an apply through the redaction replay, which refuses it."""
+    from server.code.app.index import repo_registry
+    from server.memory.app import curation
 
     looked_up = _live_head_at(monkeypatch, 3)
-    replay_redaction = AsyncMock(return_value="covered")
-    monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    scrub = AsyncMock(side_effect=AssertionError("a refused head is scrubbed"))
+    monkeypatch.setattr(curation, "_scrub_version", scrub)
     redact = outbox_row(AT, body={"ids": ["m-1"], "version": 3}, kind="memory.redact")
     run = _run(_journal(ring, [redact]), apply=apply)
     assert _replayed(run, apply=apply) == [("memory.redact", "re-issue")]
     assert run.report.restrictive[0].detail == journal_replay.REDACTED_HEAD
     assert looked_up == [("acme", "m-1", 3)]
-    replay_redaction.assert_not_called()
+    assert run.counts()["redactions"] == 0
     assert run.exit_code(0) == 3
 
 
@@ -1510,7 +1705,9 @@ def test_under_the_postgres_authority_a_restored_head_is_left_to_the_redaction_r
     replay_redaction = AsyncMock(return_value="redacted")
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-    run = journal_replay._Run("postgres", parse_points([T0.isoformat()]), apply=True, ch=None)
+    run = journal_replay._Run(
+        "postgres", parse_points([T0.isoformat()]), apply=True, ch=None, started_at=STARTED
+    )
     doc = {"body": {"ids": ["m-1"], "version": 3}, "actor": "alice@example.com"}
     record = journal_replay.Opened(1, "r-1", "memory.redact", "acme", "team", AT, doc)
     assert asyncio.run(run.redaction(record)) == ("applied", "memory m-1 v3: redacted")
@@ -1550,7 +1747,9 @@ def test_a_removal_with_no_replay_is_skipped_only_where_nothing_is_lost(
     status: str,
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: authority)
-    run = journal_replay._Run(restored, parse_points([T0.isoformat()]), apply=True, ch=None)
+    run = journal_replay._Run(
+        restored, parse_points([T0.isoformat()]), apply=True, ch=None, started_at=STARTED
+    )
     record = journal_replay.Opened(1, "r-1", kind, "acme", "team", AT, {})
     assert run.unreplayed(record)[0] == status
 
@@ -1729,6 +1928,33 @@ def test_a_hold_the_run_makes_again_holds_nothing_back(
     assert _replayed(run) == [("legal_holds", "held"), ("erasure.request", "applied")]
     assert census.replayed == [("e-after", "clickhouse")]
     assert run.unplaced == [] and run.hold_back([{"id": "l-1", "org": "acme"}])
+
+
+def test_a_legal_hold_record_after_a_postgres_restore_holds_back_no_erasure(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After a Postgres restore the holds' head is in ClickHouse, which was not restored:
+    the hold's record is skipped, the run counts no hold as not made again, and an open
+    erasure of the hold's org is kept, with nothing printed for it."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    store = _journal(ring, [_hold(T0 + timedelta(minutes=2))])
+    points = parse_points([T0.isoformat()])
+    report = journal_replay.new_report("postgres", points, apply=True, store=store.kind)
+    run = JournalRun(points, report, store)
+    assert asyncio.run(run.prepare("postgres")) == 0
+    assert asyncio.run(run.replay("postgres", apply=True, ch=None)) == 0
+    (hold,) = run.report.restrictive
+    assert (hold.kind, hold.status, hold.detail) == (
+        "legal_holds",
+        "skipped",
+        "its head is in clickhouse, which was not restored",
+    )
+    assert run.unplaced == []
+    capsys.readouterr()
+    entry = {"id": "e2", "org": "acme", "scope_type": "user_id", "completed_at": None}
+    assert run.hold_back([entry]) == [entry]
+    assert capsys.readouterr().out == ""
+    assert run.exit_code(0) == 0
 
 
 @pytest.mark.parametrize("kind", ["bucket", "postgres"])

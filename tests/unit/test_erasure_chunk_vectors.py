@@ -26,7 +26,7 @@ import pytest
 
 from server.core import leases
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
+from server.core.vectors.index import methods, vector_centroids
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
@@ -37,8 +37,8 @@ from server.erasure.store.predicates import UID
 from server.erasure.workers.recovery import RecoveryConfig
 from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_copy as copy_repo
+from server.knowledge.store import vector_recentre
 from server.workers import registry
 
 S = index_state.sql(DOCUMENT_INDEX)
@@ -52,8 +52,11 @@ class _StubCH:
         self.reads: list[tuple[str, dict[str, Any]]] = []
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None
+    ) -> list[dict[str, Any]]:
         self.reads.append((sql, params or {}))
+        assert settings == {"use_query_condition_cache": 0}  # it decides the drop
         return [{"partition_id": pid, "n": n} for pid, n in self.partitions]
 
     async def execute(self, sql: str, params: Any = None) -> None:
@@ -118,8 +121,11 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     namespace's index leaves, not only the user's rows."""
 
     class _Namespaces(_StubCH):
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(
+            self, sql: str, params: Any = None, settings: Any = None
+        ) -> list[dict[str, Any]]:
             self.reads.append((sql, params or {}))
+            assert settings == {"use_query_condition_cache": 0}  # it decides the drop
             if "chunk_vectors_staging" in sql:
                 return [{"namespace": "building"}, {"namespace": "shared"}]
             return [{"namespace": "shared"}, {"namespace": "alices"}]

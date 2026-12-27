@@ -188,6 +188,15 @@ def ch_target_required() -> None:
     ch_target()
 
 
+@pytest_asyncio.fixture
+async def erasure_history(ch_target_required: None) -> AsyncIterator[None]:
+    """A user erasure under Postgres reads names from ClickHouse history too."""
+    from tests.integration._in_process import stores
+
+    async with stores():
+        yield
+
+
 @pytest.fixture
 def require_real_llm(control_plane_url: str) -> None:
     """Skip unless the server under test runs a real LLM (its /v1/health says
@@ -446,6 +455,21 @@ def _no_dependency_held() -> Iterator[None]:
 
     yield
     dependency_holds._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _label_scope_loader_put_back() -> Iterator[None]:
+    """An in-process lifespan installs the label scope loader and its bot resolver
+    (`boot.start_token_state`) and leaves them set. A search leg a later test calls with a
+    query no search loaded a scope for is refused while a loader is installed
+    (`search_sql.label_of`), and read with the plain filter without one: each test ends
+    with the pair it started with."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+
+    loader, bot_of = label_scope._loader, namespace_labels._bot_of
+    yield
+    label_scope._loader, namespace_labels._bot_of = loader, bot_of
 
 
 @pytest.fixture(autouse=True)

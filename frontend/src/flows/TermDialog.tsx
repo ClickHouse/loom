@@ -23,6 +23,8 @@ import {
   type TermMoved,
   type TryTerm,
   type VocabularyDelivery,
+  isOrgScope,
+  scopeWords,
 } from "../api/structure";
 import { docsText, type DocsTextKey } from "../lib/docsText";
 import { firstFieldError, humanizeError, refusalLine } from "../lib/errorWords";
@@ -31,9 +33,11 @@ import { fmtInt } from "../lib/format";
 import { isRecord } from "../lib/guards";
 import { useMounted } from "../lib/hooks";
 import { NotAppliedError } from "../lib/notApplied";
+import { entriesMax } from "../lib/ontologyRefusals";
 import { isOpAbsent } from "../lib/opAbsent";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { confirmAction } from "../components/ConfirmDialog";
+import { confirmReach } from "../views/structure/ReachConfirm";
 import { toast } from "../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -44,6 +48,7 @@ import { CodeRefField, type RefRepo, refRepos } from "../views/structure/CodeRef
 import { LinePreview, type PreviewAsk, useLinePreview, whyWords } from "../views/structure/LinePreview";
 import { MovedNotice } from "../views/structure/MovedNotice";
 import { NOTE_MAX, NoteCount } from "../views/structure/NoteCount";
+import { liveChildren } from "../views/structure/SubtypesDialog";
 import { subtreeOf, treeOrder } from "../views/structure/treeOrder";
 
 const t = docsText;
@@ -51,6 +56,19 @@ const t = docsText;
 /** A kind as a label ("Entity type") and as a word in a sentence ("entity type"). */
 export const kindLabel = (kind: OntologyKind) => t(`ui.structure.kind.${kind}`);
 const kindWord = (kind: OntologyKind) => kindLabel(kind).toLowerCase();
+
+/** The term dialog's line on a term the org layer bears on, in a namespace: a former copy
+ *  of a term the org retired, a term off at the org, pending at the org, a copy of an org
+ *  term, or a followed one. Null otherwise, and at the org scope. */
+export function orgLineOf(e: OntologyEntry, scope: { org: string; namespace: string }): string | null {
+  if (isOrgScope(scope)) return null;
+  const words = { name: e.name, org: scope.org, namespace: scope.namespace };
+  if (e.origin === "namespace" && e.copy_of === "org") return t("ui.structure.former_copy_line", words);
+  if (e.origin !== "org") return null;
+  if (e.off_at_org) return t(`ui.structure.org_off_line.${e.off_at_org}`, words);
+  if (e.copy_of === "org") return t("ui.structure.org_copy_line", words);
+  return t(e.status === "pending" ? "ui.structure.org_pending_line" : "ui.structure.org_follows_line", words);
+}
 
 /** The status a term's badge and messages name: a hidden seed term reads Hidden, a
  *  tombstoned term never accepted Rejected, any other Retired. */
@@ -62,6 +80,12 @@ export function statusWord(e: Pick<OntologyEntry, "status" | "rejected" | "hidde
 
 /** A term's key in the page: `<kind>/<name>`. */
 export const termKey = (e: Pick<OntologyEntry, "kind" | "name">) => `${e.kind}/${e.name}`;
+
+/** The live subtypes a `type_has_children` refusal names; none for any other failure. */
+const refusedChildren = (e: unknown): string[] =>
+  e instanceof ApiError && e.detail.reason === "type_has_children" && Array.isArray(e.detail.children)
+    ? (e.detail.children as string[])
+    : [];
 
 /** The register's limits (server/identity/domain/vocabulary.py, models_namespace_catalog.py). */
 const DESCRIPTION_MAX = 4000;
@@ -356,6 +380,7 @@ export function TermDialog({
   onClose,
   onSaved,
   onOpenOther,
+  onSubtypes,
   onCloseAutoFocus,
 }: {
   scope: { org: string; namespace: string };
@@ -374,11 +399,18 @@ export function TermDialog({
   /** Opens the term a new name already belongs to, or this term as read again after a
    *  change, in place of this dialog. */
   onOpenOther: (other: OntologyEntry) => void;
+  /** Retired on an entity type with live subtypes, by the list or by the server's refusal:
+   *  the page asks what becomes of them (`SubtypesDialog`) in place of this dialog, which
+   *  saves nothing. */
+  onSubtypes: (entry: OntologyEntry, children: string[]) => void;
   onCloseAutoFocus?: (e: Event) => void;
 }) {
   const id = useId();
   const mounted = useMounted();
   const creating = entry === null;
+  const orgScope = isOrgScope(scope);
+  // How a sentence names the scope: the org at the org scope, never its reserved namespace.
+  const where = scopeWords(scope);
   // The term as loaded, which a save compares the form against.
   const [loaded] = useState<TermForm>(() => formOf(entry, verb));
   const [form, setForm] = useState(loaded);
@@ -404,6 +436,9 @@ export function TermDialog({
   // The digest a save sends: the term's as listed, `absent` for a new term; Save mine over
   // it takes the one the term holds now.
   const sha = useRef(entry ? entry.sha256 : "absent");
+  // The org layer's digest of the term as read, sent with each save so an org change after
+  // the dialog opened is refused rather than made into a copy.
+  const inheritedSha = useRef(entry?.inherited_sha256 ?? null);
   // A save refused because the term changed after the dialog opened, and the term as read
   // again: undefined while that read runs, null when it failed.
   const [moved, setMoved] = useState<{ by: TermMoved; now: OntologyEntry | null | undefined } | null>(null);
@@ -419,9 +454,20 @@ export function TermDialog({
   const parentChanged = kind === "entity_type" && form.parent_type !== loaded.parent_type;
   // A seed term: register keeps its status (it is hidden or shown from its row), except a
   // pending copy's, which it accepts; a copy follows the seed again through its own action.
+  // An org term in a namespace takes its status from the org, so the dialog says where it
+  // comes from instead; one pending or off at the org is shown read-only.
   const seed = entry?.origin === "seed";
-  const statusShown = !seed || entry.status === "pending";
-  const followsSeed = seed && entry.copy_of === "seed" && entry.status === "accepted";
+  const fromOrg = entry?.origin === "org" && !orgScope;
+  const statusShown = !fromOrg && (!seed || entry.status === "pending");
+  const orgLine = entry ? orgLineOf(entry, scope) : null;
+  const readOnly = fromOrg && (!!entry.off_at_org || (!entry.copy_of && entry.status === "pending")) ? orgLine : null;
+  // Follow the seed, or the org on a copy of an org term; a copy of a seed relation the org
+  // hides keeps applying, with nothing to follow.
+  const followsLayer =
+    entry?.status === "accepted" &&
+    !entry.org_hidden &&
+    ((seed && entry.copy_of === "seed") || (fromOrg && entry.copy_of === "org"));
+  const followKey = fromOrg ? "ui.structure.inherited.follow_org" : "ui.structure.relation_follow_seed";
   const edit = (patch: Partial<TermForm>) => setForm((f) => ({ ...f, ...patch }));
   const editAttribute = (i: number, patch: Partial<RelationAttribute>) =>
     edit({ attributes: form.attributes.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
@@ -533,7 +579,7 @@ export function TermDialog({
               : "ui.structure.taken_reason",
             {
               other: taken.other.name,
-              namespace: scope.namespace,
+              namespace: where,
             },
           )
         : null;
@@ -591,10 +637,13 @@ export function TermDialog({
     const otherKind = KINDS.find((k) => k === d.other_kind);
     if (d.reason === "description_too_long")
       return { description: t("ui.structure.description_long", { n: str(d.count) }) };
-    // The server's words name the chain or the subtypes the parent type checks read.
+    // The server's words name the chain, or the subtypes a move to pending leaves above
+    // accepted ones (a retire asks what becomes of them instead).
     if (d.field === "parent_type") return { parent: refusalLine(e) };
     if (d.reason === "type_has_children") return { status: refusalLine(e) };
     if (d.reason === "code_refs_max") return { refs: refsMax(Number(d.hidden) || 0) };
+    const full = entriesMax(e, where);
+    if (full) return { line: full };
     if (d.reason === "relation_fields_on_kind" && kind === "entity_type" && sent.aliases)
       return { aliases: t("ui.structure.aliases_older_server") };
     if ((d.reason === "alias_taken" || d.reason === "name_taken") && other && otherKind) {
@@ -643,7 +692,9 @@ export function TermDialog({
   // The line an agent reads, asked of the fields of a save its checks read. Its refusal of a
   // field is placed as a save's would be; one that names no field is the line's own failure.
   // A taken name is not asked of: the server would render the term that holds it.
-  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...checkedChanges() }, refKeys } : null;
+  // The line agents read is a namespace's: the org scope previews none.
+  const ask: PreviewAsk | null =
+    name && !taken && !orgScope ? { entry: { kind, name, ...checkedChanges() }, refKeys } : null;
   const typing = kind === "relation_verb" && beingTyped(relationFields());
   const preview = useLinePreview(
     scope,
@@ -666,7 +717,7 @@ export function TermDialog({
   const layerWords =
     seed && preview.layerEffect && !(tryOld && form.cardinality !== loaded.cardinality)
       ? t(preview.layerEffect === "follows" ? "ui.structure.layer_follows" : "ui.structure.layer_copies", {
-          namespace: scope.namespace,
+          namespace: where,
         })
       : null;
   const checked: Refused = preview.refused ?? {};
@@ -702,12 +753,34 @@ export function TermDialog({
         if (mounted.current) setMoved((m) => m && { ...m, now });
       });
   };
+  // A retire of a type, which the page asks about when live types name it as their parent.
+  const retiring =
+    !creating && kind === "entity_type" && form.status === "tombstoned" && loaded.status !== "tombstoned";
+  const askSubtypes = (children: string[]) => {
+    if (!entry) return;
+    onSubtypes(entry, children);
+    onClose();
+  };
   const save = async (sent: TermChanges) => {
     setBusy(true);
     setRefused({});
     setMoved(null);
-    const term = { ...loaded, kind, name: creating ? name : loaded.name, sha256: sha.current, origin: entry?.origin };
+    const term = {
+      ...loaded,
+      kind,
+      name: creating ? name : loaded.name,
+      sha256: sha.current,
+      inherited_sha256: inheritedSha.current,
+      origin: entry?.origin,
+    };
     try {
+      // An org change reaches every namespace that follows the term: its dry run says where,
+      // and the save waits for the person's yes.
+      if (isOrgScope(scope)) {
+        const preview = await registerOntologyTerm(scope, term, sent, { dryRun: true });
+        if (!mounted.current) return;
+        if (!(await confirmReach(term.name, preview.reach))) return setBusy(false);
+      }
       const answer = await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
       // A server a release behind saves without comparing the digest, so the save may have
@@ -732,35 +805,49 @@ export function TermDialog({
         if (creating) setOwnKey(termKey(term));
         onSaved();
         setRefused({ line: e.message });
+      } else if (retiring && refusedChildren(e).length > 0) {
+        // a list read before a subtype was added
+        askSubtypes(refusedChildren(e));
       } else refuse(refusalOf(e, sent, refKeys));
     } finally {
       if (mounted.current) setBusy(false);
     }
   };
   const submit = () => {
-    if (busy || blocked || descriptionLong || missing >= 0) return;
+    if (busy || readOnly || blocked || descriptionLong || missing >= 0) return;
+    const children = retiring ? liveChildren(entries, loaded.name) : [];
+    if (children.length > 0) return askSubtypes(children);
     const sent = changes();
     const blank = refs.find((r) => !r.text.trim());
     if (blank) return refuse({ ref: { [blank.key]: t("ui.structure.ref.empty") } });
     if ((sent.aliases?.length ?? 0) > ALIASES_MAX) return refuse({ aliases: t("ui.structure.aliases_max") });
     void save(sent);
   };
-  const followSeed = async () => {
+  const followLayer = async () => {
     const confirmed = await confirmAction({
-      title: `${t("ui.structure.relation_follow_seed")}?`,
-      message: t("ui.structure.relation_follow_seed_confirm", { name: loaded.name }),
-      confirmLabel: t("ui.structure.relation_follow_seed"),
+      title: `${t(followKey)}?`,
+      message: fromOrg
+        ? t("ui.structure.follow_org_confirm", { name: loaded.name, namespace: where })
+        : t("ui.structure.relation_follow_seed_confirm", { name: loaded.name }),
+      confirmLabel: t(followKey),
     });
     if (!confirmed || !entry) return;
     setBusy(true);
     setRefused({});
     setMoved(null);
     try {
-      const answer = await setInherited(scope, { ...entry, sha256: sha.current }, "follow");
+      const answer = await setInherited(
+        scope,
+        { ...entry, sha256: sha.current, inherited_sha256: inheritedSha.current },
+        "follow",
+      );
       if (!mounted.current) return;
       toast(
         answer.written
-          ? t("ui.structure.inherited_done.follow", { name: entry.name, namespace: scope.namespace })
+          ? t(fromOrg ? "ui.structure.inherited_done.follow_org" : "ui.structure.inherited_done.follow", {
+              name: entry.name,
+              namespace: where,
+            })
           : t("ui.structure.unchanged", { name: entry.name }),
         answer.written ? "ok" : "info",
       );
@@ -1002,68 +1089,71 @@ export function TermDialog({
                 </p>
               </div>
             )}
-            <fieldset className="space-y-2">
-              <legend className="mb-1 text-sm text-text">{t("ui.structure.refs")}</legend>
-              {/* No ref fields: a save would send only the refs shown, and drop the rest. */}
-              {entry?.code_refs_unread ? (
-                <p className="m-0 text-xs text-text-muted">{t("ui.structure.refs_unread")}</p>
-              ) : (
-                <>
-                  {refs.map((r, i) => {
-                    const followed = followedOf(r);
-                    return (
-                      <CodeRefField
-                        key={r.key}
-                        id={refId(r)}
-                        n={i + 1}
-                        value={r.text}
-                        error={
-                          refused.ref?.[r.key] ??
-                          (followed?.state === "missing" ? missingWords(i) : undefined) ??
-                          checked.ref?.[r.key]
-                        }
-                        note={followed && refNote(followed)}
-                        action={
-                          followed?.state === "renamed" &&
-                          followed.now && (
-                            <Button
-                              type="secondary"
-                              htmlType="button"
-                              aria-label={t("ui.structure.ref_use_now_named", { n: String(i + 1) })}
-                              onClick={() => moveRef(r, followed.now)}
-                            >
-                              {t("ui.structure.ref_use_now")}
-                            </Button>
-                          )
-                        }
-                        org={scope.org}
-                        repos={repos}
-                        onChange={(text) => editRef(r.key, text)}
-                        onRemove={() => removeRef(i)}
-                      />
-                    );
-                  })}
-                  {refsError && (
-                    <p id={`${id}refs-error`} className="m-0 text-xs text-danger">
-                      {refsError}
-                    </p>
-                  )}
-                  {/* A refusal of the list takes the focus here, and its words are read with it. */}
-                  <Unavailable reason={refsFull ? refsMax(hidden) : null}>
-                    <Button
-                      type="secondary"
-                      htmlType="button"
-                      id={`${id}ref-add`}
-                      iconLeft="plus"
-                      aria-describedby={refsError ? `${id}refs-error` : undefined}
-                      onClick={addRef}
-                    >
-                      {t("ui.structure.ref_add")}
-                    </Button>
-                  </Unavailable>
-                </>
-              )}
-            </fieldset>
+            {/* Code refs are set per namespace: the org's terms hold none. */}
+            {!orgScope && (
+              <fieldset className="space-y-2">
+                <legend className="mb-1 text-sm text-text">{t("ui.structure.refs")}</legend>
+                {/* No ref fields: a save would send only the refs shown, and drop the rest. */}
+                {entry?.code_refs_unread ? (
+                  <p className="m-0 text-xs text-text-muted">{t("ui.structure.refs_unread")}</p>
+                ) : (
+                  <>
+                    {refs.map((r, i) => {
+                      const followed = followedOf(r);
+                      return (
+                        <CodeRefField
+                          key={r.key}
+                          id={refId(r)}
+                          n={i + 1}
+                          value={r.text}
+                          error={
+                            refused.ref?.[r.key] ??
+                            (followed?.state === "missing" ? missingWords(i) : undefined) ??
+                            checked.ref?.[r.key]
+                          }
+                          note={followed && refNote(followed)}
+                          action={
+                            followed?.state === "renamed" &&
+                            followed.now && (
+                              <Button
+                                type="secondary"
+                                htmlType="button"
+                                aria-label={t("ui.structure.ref_use_now_named", { n: String(i + 1) })}
+                                onClick={() => moveRef(r, followed.now)}
+                              >
+                                {t("ui.structure.ref_use_now")}
+                              </Button>
+                            )
+                          }
+                          org={scope.org}
+                          repos={repos}
+                          onChange={(text) => editRef(r.key, text)}
+                          onRemove={() => removeRef(i)}
+                        />
+                      );
+                    })}
+                    {refsError && (
+                      <p id={`${id}refs-error`} className="m-0 text-xs text-danger">
+                        {refsError}
+                      </p>
+                    )}
+                    {/* A refusal of the list takes the focus here, and its words are read with it. */}
+                    <Unavailable reason={refsFull ? refsMax(hidden) : null}>
+                      <Button
+                        type="secondary"
+                        htmlType="button"
+                        id={`${id}ref-add`}
+                        iconLeft="plus"
+                        aria-describedby={refsError ? `${id}refs-error` : undefined}
+                        onClick={addRef}
+                      >
+                        {t("ui.structure.ref_add")}
+                      </Button>
+                    </Unavailable>
+                  </>
+                )}
+              </fieldset>
+            )}
           </section>
           {statusShown ? (
             <div className="w-56">
@@ -1089,8 +1179,11 @@ export function TermDialog({
               </Select>
             </div>
           ) : (
-            <p className="m-0 text-sm text-text-muted">{t("ui.structure.seed_line", { namespace: scope.namespace })}</p>
+            <p className="m-0 text-sm text-text-muted">
+              {orgLine ?? t("ui.structure.seed_line", { namespace: where })}
+            </p>
           )}
+          {statusShown && orgLine && <p className="m-0 text-sm text-text-muted">{orgLine}</p>}
           {kind === "relation_verb" && (
             <section className="space-y-4">
               <SectionHeading label={t("ui.structure.graph_rules")} level={3} />
@@ -1266,7 +1359,9 @@ export function TermDialog({
               </fieldset>
               {seed && (
                 <p className="text-sm text-text-muted">
-                  {t("ui.structure.relation_seed_copy", { namespace: scope.namespace })}
+                  {orgScope
+                    ? t("ui.structure.relation_seed_copy_org", { org: scope.org })
+                    : t("ui.structure.relation_seed_copy", { namespace: where })}
                 </p>
               )}
             </section>
@@ -1287,7 +1382,8 @@ export function TermDialog({
               status={statusWord}
               busy={busy}
               onSaveMine={() => {
-                sha.current = moved.by.sha256;
+                if (moved.by.inherited) inheritedSha.current = moved.by.sha256;
+                else sha.current = moved.by.sha256;
                 submit();
               }}
               onReload={() => (moved.now ? onOpenOther(moved.now) : readMoved(moved.by))}
@@ -1296,9 +1392,9 @@ export function TermDialog({
           {refused.line && <Alert role="alert" state="danger" text={refused.line} />}
         </div>
         <ModalFooter>
-          {followsSeed && (
-            <Button type="secondary" htmlType="button" onClick={() => void followSeed()} disabled={busy}>
-              {t("ui.structure.relation_follow_seed")}
+          {followsLayer && (
+            <Button type="secondary" htmlType="button" onClick={() => void followLayer()} disabled={busy}>
+              {t(followKey)}
             </Button>
           )}
           <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
@@ -1310,7 +1406,12 @@ export function TermDialog({
             </p>
           )}
           <Unavailable
-            reason={blocked ?? (descriptionLong ? longWords : null) ?? (missing >= 0 ? missingWords(missing) : null)}
+            reason={
+              readOnly ??
+              blocked ??
+              (descriptionLong ? longWords : null) ??
+              (missing >= 0 ? missingWords(missing) : null)
+            }
           >
             <BusyButton
               type="primary"

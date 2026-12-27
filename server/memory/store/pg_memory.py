@@ -36,7 +36,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 from uuid import UUID
 
 import numpy as np
@@ -514,6 +514,12 @@ class AdmissionContendedError(LoomServerError):
 
     def __init__(self, message: str = "") -> None:
         super().__init__(message, retry_after_s=1)
+
+
+class SourceDeletedError(AdmissionContendedError):
+    """503 — on ClickHouse, a copy of a memory deleted since the copy read it (a status mark,
+    a touch, an unpin). Nothing was written; one that reads its heads again finds none
+    there."""
 
 
 class ContendedBeforeCommitError(AdmissionContendedError):
@@ -3232,7 +3238,9 @@ async def head_by_key(
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
     label = label_scope.every_row(ns) if for_write else await label_scope.scope(org, [ns])
-    where += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    where += " AND " + label_scope.pg_namespaces(
+        label, label_scope.binder(args), table="loom.memory"
+    )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(
@@ -3293,7 +3301,8 @@ async def heads_for_identity(
     agent so does a user or session of '-'. Where several identities hold a key, a
     served head answers first, then the newest (`WILDCARD_KEY_ORDER`); `retained_only`
     leaves out a 'high' head past its retention window first, as ClickHouse's bulk read
-    does."""
+    does. A head of a set read on the reader's own rows alone (`LabelScope.own_only`)
+    answers only to the reader who wrote it, as `head_by_key` answers it."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(identity):
         return {}  # Postgres holds no such text, so no such key
@@ -3305,7 +3314,7 @@ async def heads_for_identity(
             continue
         args.append(value)
         where += f" AND {column} = ${len(args)}"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns])
+    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns], table="loom.memory")
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     if exclude_high_sensitivity:
         where += " AND row->>'sensitivity' IS DISTINCT FROM 'high'"
@@ -3372,18 +3381,25 @@ async def heads_by_keys(
 
 
 async def served_key_heads(
-    org: str, ids: Sequence[KeyInNamespace], *, label: LabelScope, scope: ReadFilters
+    org: str,
+    ids: Sequence[KeyInNamespace],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+    include_tombstoned: bool,
+    include_expired: bool = True,
 ) -> dict[KeyInNamespace, dict[str, Any]]:
-    """The head a read by key judges of each of `ids`, an exact `(agent, user_id,
-    session_id, memory_key)`: of its heads in the namespaces `label` reads (the targets and
-    the shadows it reads, `label_scope.pg_namespaces`) inside `scope`, a deleted one too,
-    the first in `WILDCARD_KEY_ORDER`, as `head_by_key` picks among them. A key with none
-    is absent."""
+    """The first head of each exact key in the readable namespaces and shadows
+    inside `scope`, in `WILDCARD_KEY_ORDER`. History includes deleted heads.
+    Filter deletion and expiry before choosing the head, as `head_by_key` does."""
     ids = [i for i in ids if not pg.unstorable(i)]
     if not ids:
         return {}
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
-    where = "c.org = $1 AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    where = "c.org = $1 AND " + label_scope.pg_namespaces(
+        label, label_scope.binder(args), table="loom.memory"
+    )
+    where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (
         "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
         "FROM loom.memory_current c "
@@ -3403,12 +3419,12 @@ async def label_heads_by_identity_keys(
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces` and label
     columns alone, opening no sealed content; with `include_tombstoned` a deleted head
-    too, with its `tombstoned_at`. A key with none is absent."""
+    too, with its `tombstoned_at` and expiry flag. A key with none is absent."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
     tail = (
-        ", row->>'tombstoned_at' AS tombstoned_at " + _EXACT_KEYS
+        f", row->>'tombstoned_at' AS tombstoned_at, {_EXPIRED} AS expired " + _EXACT_KEYS
         if include_tombstoned
         else f" {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL"
     )
@@ -3418,6 +3434,20 @@ async def label_heads_by_identity_keys(
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}
+
+
+async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:
+    """`reads.live_ids_by_identity_keys` from the authority: the memory id of the live head
+    of each exact key, expired ones included; a key with none is absent."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.memory_id::text AS mid {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): str(r["mid"]) for r in rows}
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
@@ -4266,6 +4296,20 @@ def _mark_sql() -> str:
     )
 
 
+# What `history_target` and `history_targets` read of a journal revision.
+_HISTORY_TARGET_SELECT: Final = (
+    "SELECT org, memory_id::text AS memory_id, namespace, agent, user_id, session_id, "
+    f"memory_key, version, content_sha256, {_PAYLOAD_ROW}->>'redacted_at' AS redacted_at, "
+    f"{_PAYLOAD_ROW}->>'expires_at' AS expires_at, {_PAYLOAD_ROW}->'tags' AS tags, "
+    f"{_PAYLOAD_ROW}->>'source_trace' AS source_trace, "
+    f"{_PAYLOAD_ROW}->>'memory_type' AS memory_type, "
+    f"{_PAYLOAD_ROW}->'input_namespaces' AS input_namespaces, "
+    f"{_PAYLOAD_ROW}->'reach_removed' AS reach_removed, "
+    f"({_PAYLOAD_ROW}->>'label_set_id')::numeric AS label_set_id "
+    "FROM loom.memory_journal WHERE org = $1 "
+)
+
+
 async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any] | None:
     """The journal's revision `(memory_id, version)`, or None when the journal does not
     hold it (`history.find_history_target` then reads ClickHouse's): the key a redaction of
@@ -4279,15 +4323,7 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
     if pg.unstorable(org):
         return None
     r = await pg.fetchrow(
-        "SELECT org, memory_id::text AS memory_id, namespace, agent, user_id, session_id, "
-        f"memory_key, version, content_sha256, {_PAYLOAD_ROW}->>'redacted_at' AS redacted_at, "
-        f"{_PAYLOAD_ROW}->>'expires_at' AS expires_at, {_PAYLOAD_ROW}->'tags' AS tags, "
-        f"{_PAYLOAD_ROW}->>'source_trace' AS source_trace, "
-        f"{_PAYLOAD_ROW}->>'memory_type' AS memory_type, "
-        f"{_PAYLOAD_ROW}->'input_namespaces' AS input_namespaces, "
-        f"{_PAYLOAD_ROW}->'reach_removed' AS reach_removed, "
-        f"({_PAYLOAD_ROW}->>'label_set_id')::numeric AS label_set_id "
-        "FROM loom.memory_journal WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
+        _HISTORY_TARGET_SELECT + "AND memory_id = $2 AND version = $3 LIMIT 1",
         org,
         mid,
         version,
@@ -4295,6 +4331,26 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
     if r is None:
         return None
     return dict(r)
+
+
+async def history_targets(org: str, spans: Sequence[tuple[str, int, int]]) -> list[dict[str, Any]]:
+    """`history_target` of every journal revision each span `(memory_id, first, last)`
+    names (each id a UUID): the revisions of the memory from version `first` to `last`,
+    delivered to ClickHouse or not. The ids narrow the read by `memory_journal_by_id`: a
+    semi-join on a range cannot be driven from its spans, so without them the org's whole
+    journal would be scanned."""
+    if pg.unstorable(org) or not spans:
+        return []
+    rows = await pg.fetch(
+        _HISTORY_TARGET_SELECT + "AND memory_id = ANY($2::uuid[]) AND EXISTS (SELECT 1 FROM"
+        " unnest($2::uuid[], $3::bigint[], $4::bigint[]) AS s(id, lo, hi)"
+        " WHERE s.id = memory_id AND version BETWEEN s.lo AND s.hi)",
+        org,
+        [UUID(m) for m, _, _ in spans],
+        [int(lo) for _, lo, _ in spans],
+        [int(hi) for _, _, hi in spans],
+    )
+    return [dict(r) for r in rows]
 
 
 async def copy_traces(key: IdentityKey, memory_id: str, first: int, last: int) -> set[str]:
@@ -4881,6 +4937,27 @@ async def live_heads_in(
     return [_counted(r) for r in rows]
 
 
+async def kept_head_count(org: str, shadow: str) -> int:
+    """How many live heads of the derived shadow `shadow` carry a person's kept entry
+    (`label_scope.is_kept_entry`), with no read scope: `reads.kept_row_count` on the
+    authority, for a snapshot whose caller reads none of the shadow's rows."""
+    if pg.unstorable((org, shadow)):
+        return 0  # no head holds what Postgres cannot store
+    return int(
+        await pg.fetchval(
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND row->>'tombstoned_at' IS NULL AND EXISTS (SELECT 1 FROM "
+            "jsonb_array_elements_text(row->'input_namespaces') AS e(entry) "
+            "WHERE starts_with(e.entry, $3) AND right(e.entry, $5) = $4)",
+            org,
+            shadow,
+            label_scope.PERSON_ENTRY_PREFIX,
+            label_scope.KEPT_SUFFIX,
+            len(label_scope.KEPT_SUFFIX),
+        )
+    )
+
+
 async def held_in(
     org: str,
     namespace: str,
@@ -4944,24 +5021,30 @@ async def unpublished_keepers(
 
 
 async def live_keys(
-    org: str, namespaces: Sequence[str], keys: Sequence[str], *, deleted: bool = False
+    org: str,
+    namespaces: Sequence[str],
+    keys: Sequence[str],
+    *,
+    deleted: bool = False,
+    label: LabelScope | None = None,
 ) -> set[str]:
     """Which of `keys` have a live head in any of `namespaces`, in any identity; with
     `deleted`, a head of any kind, a deleted one too. Each key is one probe that ends at
     its first such head, so a key every identity of the namespaces holds reads one of
-    them."""
+    them. A report supplies its label scope so an unreadable head cannot keep a sample."""
     wanted = [k for k in keys if not pg.unstorable(k)]  # no head holds one Postgres cannot store
     if not wanted or pg.unstorable((org, *namespaces)):
         return set()
     live = "" if deleted else " AND c.row->>'tombstoned_at' IS NULL"
+    args: list[Any] = [org, list(namespaces), wanted]
+    if label is not None:
+        live += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args), alias="c")
     rows = await pg.fetch(
         "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
         "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
         "AND c.namespace = ANY($2::text[]) "
         f"AND c.memory_key = w.memory_key{live})",
-        org,
-        list(namespaces),
-        wanted,
+        *args,
     )
     return {str(r["memory_key"]) for r in rows}
 

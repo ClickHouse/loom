@@ -31,13 +31,12 @@ import numpy as np
 import pytest
 
 from server.core.ch import get_client
-from server.core.vectors.index import budget, build, ivf, methods
+from server.core.vectors.index import budget, build, copy_routers, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.knowledge.app import ivf_routers, search, vector_index_read, vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
 from server.settings import settings
 from tests.integration import _in_process, _mirrored_copy, _vector_index
@@ -86,10 +85,10 @@ def _small_clusters(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "vector_ivf_probes", PROBES)
     monkeypatch.setattr(vi, "SEARCH_HOLD_SECONDS", 0)
     monkeypatch.setattr(vector_ivf_maintenance, "MAINTENANCE_INTERVAL_SECONDS", 0)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
     vector_index_read.reset_skips()
     yield
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
 
 def _subject(uri: str) -> str:
@@ -178,7 +177,7 @@ async def _found(org: str, *, routed_by: int = 0) -> tuple[list[str], dict[str, 
         top_k=DOCS[LARGE],
     )
     index_state.forget(DOCUMENT_INDEX, org)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
     vector_index_read.reset_skips()
 
     async def before(org: str, namespace: str) -> str:

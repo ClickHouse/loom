@@ -2,12 +2,15 @@
 // decision an answer recorded, read as its memory.chain seed. Mirrors DecisionRow and
 // DecisionPrecedentsInput in server/memory/api/models_decision.py; imported by path, so it
 // rides in the Tasks chunk.
-import { post, type DecisionOrigin } from "../api";
+import { post, type DecisionOrigin, type DecisionPeople } from "../api";
 import { ApiError } from "../lib/errors";
+import { isOpAbsent } from "../lib/opAbsent";
 import { readChain } from "./chain";
 import type { Caller } from "./tasks";
 
-export interface DecisionRow {
+/** A decision as `DecisionRow` serves it; its people fields beside `decision_maker` are
+ *  absent when the record holds none, and from a server a release behind. */
+export interface DecisionRow extends DecisionPeople {
   memory_key: string;
   namespace?: string;
   scenario: string;
@@ -54,17 +57,15 @@ export async function listPrecedents(
 
 /** memory.chain's answer for a key with no served row the caller can read. */
 const missing = (e: unknown) => e instanceof ApiError && e.code === "NOT_FOUND";
-/** A replica a release behind serves no memory.chain: its 404 carries no Loom code. */
-const notServed = (e: unknown) => e instanceof ApiError && e.status === 404 && e.code === "";
 
 /** The decision recorded under `memoryKey`, as it reads now: the seed of its chain one edge
  *  deep. Null when the key holds no served decision row the caller can read, or no record. */
 export async function readDecision(id: Caller, memoryKey: string): Promise<DecisionRow | null> {
   const read = () => readChain(id, memoryKey, { direction: "why", depth: 1 });
-  // Sent again, a read an older replica refused may reach one that serves the op. A key the
-  // caller cannot read answers as a missing one.
+  // A replica that serves no memory.chain refuses the read (`isOpAbsent`); sent again, it
+  // may reach one that serves the op. A key the caller cannot read answers as a missing one.
   const out = await read()
-    .catch((e: unknown) => (notServed(e) ? read() : Promise.reject(e)))
+    .catch((e: unknown) => (isOpAbsent(e) ? read() : Promise.reject(e)))
     .catch((e: unknown) => (missing(e) ? null : Promise.reject(e)));
   return out?.seed_decision ?? null;
 }

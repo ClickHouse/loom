@@ -110,7 +110,8 @@ async def test_missing_and_denied_mirror_have_the_complete_missing_reply(world, 
 
 async def test_ordinary_helper_cannot_prepare_or_read_mirrors(world):
     input, _row, _plan, phases = world
-    result = await app.ordinary_get(input)
+    result, head = await app.ordinary_read(input)
+    assert head is None
     assert not result.found
     source_access.prepare.assert_not_awaited()
     source_documents.get.assert_not_awaited()

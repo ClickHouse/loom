@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, NoReturn
 
 from server.auth import context as auth_context
@@ -41,7 +41,9 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain import ontology_layers, relation_map, relations
 from server.identity.domain.ontology_layers import (
     MEMORY_FACTS_ACTIONS,
+    ORG_LAYER,
     SEED_BY_NAME,
+    Layer,
     Moved,
     Refused,
     Term,
@@ -49,7 +51,6 @@ from server.identity.domain.ontology_layers import (
     term_of,
 )
 from server.identity.domain.relations import RelationDef
-from server.identity.domain.vocabulary import DESCRIPTION_CHARS
 from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import namespace_tune
 from server.identity.store import ontology as store
@@ -59,13 +60,8 @@ from server.observability import degradations
 log = logging.getLogger(__name__)
 
 _TEXT = {
-    "own_hide": (
-        "Not changed: {name} is {namespace}'s own term; retire it with namespace.register_ontology."
-    ),
-    "own_show": (
-        "Not changed: {name} is {namespace}'s own term; restore it with "
-        "namespace.register_ontology."
-    ),
+    "own_hide": ("Not changed: {name} is {namespace}'s own term; retire it with {register}."),
+    "own_show": ("Not changed: {name} is {namespace}'s own term; restore it with {register}."),
     "own_follow": "Not changed: {name} is {namespace}'s own term; it follows nothing.",
     "none": "Not changed: {namespace} inherits no term {name}.",
     "memory_facts_seed_only": (
@@ -82,6 +78,12 @@ _TEXT = {
     "not_copied_hidden": (
         "Not changed: {name} is hidden in {namespace}; show it first, then follow the seed."
     ),
+    "not_copied_org": (
+        "Not changed: {namespace} does not keep a copy of {name}; it already follows the org."
+    ),
+    "not_copied_hidden_org": (
+        "Not changed: {name} is hidden in {namespace}; show it first, then follow the org."
+    ),
     "not_hidden": "Not changed: {name} is not hidden in {namespace}.",
     "relation_reserved": (
         "Not changed: {name} is a decision relation that Loom writes from decision lineage, "
@@ -89,14 +91,12 @@ _TEXT = {
         "choose its memory-facts use."
     ),
     "pending_copy": (
-        "Not changed: {name} is pending in {namespace}; accept it with "
-        "namespace.register_ontology, or drop the copy with follow, then choose its "
-        "memory-facts use."
+        "Not changed: {name} is pending in {namespace}; accept it with {register}, or drop "
+        "the copy with follow, then choose its memory-facts use."
     ),
     "pending_copy_hidden": (
         "Not changed: {name} is a hidden pending copy in {namespace}; show it, accept it "
-        "with namespace.register_ontology or drop the copy with follow, then choose its "
-        "memory-facts use."
+        "with {register} or drop the copy with follow, then choose its memory-facts use."
     ),
     "spelling_stored": (
         "Not changed: {name} would store its {role} {spelling} as {namespace}'s {other} does; "
@@ -107,6 +107,10 @@ _TEXT = {
         "Not changed: {name} would store its {role} {spelling} as {other} does, which memory "
         "facts use in {namespace}; stop using {other} for memory facts first, or keep {name} "
         "{kept}."
+    ),
+    "spelling_stored_org": (
+        "Not changed: {name} would store its {role} {spelling} as the org relation {other} "
+        "does in {namespace}; hide {other} first, or keep {name} {kept}."
     ),
     "spelling_stored_pending": (
         "Not changed: {name} would store its {role} {spelling} as {other} does, a pending "
@@ -124,6 +128,10 @@ _TEXT = {
         "Not changed: {name} would match the same words ({spelling}) as the seed relation "
         "{other} in {namespace}; hide {other} first, or keep {name} {kept}."
     ),
+    "spelling_words_org": (
+        "Not changed: {name} would match the same words ({spelling}) as the org {kind_word} "
+        "{other} in {namespace}; hide {other} first, or keep {name} {kept}."
+    ),
     "spelling_words_reserved": (
         "Not changed: {name} would match the same words ({spelling}) as the decision "
         "relation {other} in {namespace}, which is never hidden; keep {name} {kept}."
@@ -135,14 +143,21 @@ _TEXT = {
         "or follow the seed to apply it."
     ),
     "follow": "{name}: the seed's fields apply in {namespace}; memory-facts use does not change.",
+    "follow_org": (
+        "{name}: the org's fields apply in {namespace}, with its own code refs and aliases."
+    ),
+    "retired_org": (
+        "Not changed: the org retired {name}, so {namespace} cannot follow it; hide it, or "
+        "register it as {namespace}'s own term."
+    ),
     "use": "{name} is used for memory facts in {namespace}",
     "stop": "{name} is no longer used for memory facts in {namespace}",
     "stays": (
-        "{namespace} takes {name}'s memory-facts use from the seed again; it stays not used here."
+        "{namespace} takes {name}'s memory-facts use from {chooser} again; it stays {used} here."
     ),
     "stays_own": (
-        "{name} stays not used for memory facts in {namespace}, now chosen here; "
-        "inherit_memory_facts gives the choice back to the seed."
+        "{name} stays {used} for memory facts in {namespace}, now chosen here; "
+        "inherit_memory_facts gives the choice back to {chooser}."
     ),
     "unchanged": "Nothing to change: {name} already has that state in {namespace}.",
     "hidden_use": (
@@ -163,17 +178,34 @@ _SECOND = timedelta(seconds=1)
 async def handle_namespace_set_inherited_ontology(
     input: NamespaceSetInheritedOntologyInput,
 ) -> NamespaceSetInheritedOntologyOutput:
-    if not onto.seed_name(input.kind, input.name):
+    onto.refuse_org_layer(input.namespace)
+    return await set_inherited(input)
+
+
+async def set_inherited(
+    input: NamespaceSetInheritedOntologyInput,
+) -> NamespaceSetInheritedOntologyOutput:
+    """The change of `input` in its scope, a namespace or the org layer
+    (`org.set_inherited_ontology`)."""
+    seed = onto.seed_name(input.kind, input.name)
+    if not seed and input.namespace == ORG_LAYER:
+        # The org layer inherits only the seed: its own terms are retired and restored
+        # with org.register_ontology.
         await _refuse_own(input)
     if relations.is_reserved(input.name) and input.action == "hide":
         # Links read a decision relation as the seed's whatever the namespace stores. Show
         # stays open: a row of the name an earlier build retired reads hidden, and show is
         # how its memory-facts use comes back.
-        words = {"name": input.name, "namespace": input.namespace}
+        words = {"name": input.name, "namespace": onto.scope_words(input.org, input.namespace)}
         text = _TEXT["relation_reserved"].format(**words)
         raise ValidationError(text, reason="relation_reserved", field="action")
-    # Every action may store a status an older build reads as not accepted.
-    await onto.require_layer_fleet()
+    # Every action on a seed relation may store a status an older build reads as not
+    # accepted; one on an org term is gated on the org migration (`_change`), which an
+    # own term is refused before.
+    if seed:
+        await onto.require_layer_fleet()
+    if input.namespace == ORG_LAYER:
+        await onto.require_org_fleet()
     if input.dry_run:
         changed = await _change(input)
     else:
@@ -198,6 +230,7 @@ class _Written:
     stored: dict[str, Any] | None  # the row before the action
     refs: onto.Refs  # the refs the row keeps, and how the caller sees them
     live: list[RefRow]  # the live ref rows read before the action
+    org: Mapping[str, Any] | None  # the org layer's row of the term
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,15 +244,19 @@ class _Changed:
     written: _Written | None = None
 
 
-async def _refuse_own(input: NamespaceSetInheritedOntologyInput) -> NoReturn:
+async def _refuse_own(
+    input: NamespaceSetInheritedOntologyInput, stored: Mapping[str, Any] | None = None
+) -> NoReturn:
     """The refusal of an action on a term the namespace does not inherit: its own term,
     which the register retires and restores, or none."""
-    with sequential_reads():
-        stored = await store.read_entry(input.org, input.namespace, input.kind, input.name)
+    if stored is None:
+        with sequential_reads():
+            stored = await store.read_entry(input.org, input.namespace, input.kind, input.name)
     words = {
         "name": input.name,
-        "namespace": input.namespace,
+        "namespace": onto.scope_words(input.org, input.namespace),
         "kind_word": onto.KIND_WORD[input.kind],
+        "register": onto.scope_op(input.namespace, "register_ontology"),
     }
     if input.action in MEMORY_FACTS_ACTIONS and stored is not None:
         key = "memory_facts_seed_only" if input.kind == "relation_verb" else "memory_facts_kind"
@@ -236,33 +273,45 @@ async def _change(input: NamespaceSetInheritedOntologyInput) -> _Changed:
     org, ns, key = input.org, input.namespace, (input.kind, input.name)
     with sequential_reads():
         with query_step_tag("ontology.layers"):
-            rows = await store.read_layers(org, ns, keys=[key], chars=DESCRIPTION_CHARS)
-        layers = onto.LayersView(rows)
+            layers = await onto.layers_view(org, ns, [key])
         stored = layers.stored(*key)
         live = await onto.live_rows(org, ns, stored)
     term = layers.terms.get(*key)
-    assert term is not None  # every seed relation is a term
+    if term is None or term.origin == "namespace":
+        # no inherited term of the key: the namespace's own, or a former copy of a term
+        # the org retired
+        await _refuse_own(input, stored)
+    org_row = layers.org_row(*key)
+    if term.origin == "org" and term.off_at_org is not None and input.action == "follow":
+        words = {"name": input.name, "namespace": onto.scope_words(org, ns)}
+        raise ValidationError(
+            _TEXT["retired_org"].format(**words), reason="not_inherited", field="name"
+        )
     refs = list((stored or {}).get("code_refs") or ())
     view = await onto.ref_view(org, refs, admin=True)
-    previous = _entry(stored, view, live, input.name)
-    moved = ontology_layers.transition(term, input.action)
+    previous = _entry(stored, view, live, input.name, term)
+    moved = ontology_layers.transition(term, input.action, layer=layers.layer)
     if moved is None:
         return _Changed(_answer(input, previous, previous, term, term, written=False))
     # As a register's: a change sent over a term changed since it was read is told who
     # changed it (409) before it is refused for a state the caller did not see.
     onto.check_precondition(input.name, input.if_match_sha256, stored, view)
+    onto.check_inherited_precondition(input.name, org, input.if_match_inherited_sha256, org_row)
     if isinstance(moved, Refused):
         raise _refusal(input, moved, term)
-    row = _row(input, stored, moved)
-    after = term_of(row)
-    _check_spellings(input, layers, term, after)
-    onto.check_count(stored, moved.status, layers.rows)
+    if term.origin == "org":
+        await onto.require_org_fleet()
+    row = _row(input, stored, moved, org_row if term.origin == "org" else None)
+    after = term_of(row, org_row, layer=layers.layer)
+    check_moved_spellings(input, layers, term, after)
+    onto.check_count(stored, moved.status, layers)
+    onto.check_entries(onto.scope_words(org, ns), stored, moved.status, layers)
     written: _Written | None = None
     if not input.dry_run:
         await store.insert_entry(row)
         onto.forget(org, ns)
-        written = _Written(row, stored, onto.Refs(refs, view), live)
-    entry = _entry(row, view, live, input.name)
+        written = _Written(row, stored, onto.Refs(refs, view), live, org_row)
+    entry = _entry(row, view, live, input.name, after)
     out = _answer(input, entry, previous, term, after, written=not input.dry_run)
     return _Changed(out, (term, after), written)
 
@@ -285,7 +334,9 @@ async def _follow_refs(
         return out
     with sequential_reads():
         live = await onto.live_rows(org, ns, row)
-    return out.model_copy(update={"entry": _entry(row, written.refs.view, live, input.name)})
+    layer: Layer = "org" if ns == ORG_LAYER else "namespace"
+    entry = _entry(row, written.refs.view, live, input.name, term_of(row, written.org, layer=layer))
+    return out.model_copy(update={"entry": entry})
 
 
 def _actor() -> str:
@@ -294,12 +345,19 @@ def _actor() -> str:
 
 
 def _row(
-    input: NamespaceSetInheritedOntologyInput, stored: Mapping[str, Any] | None, moved: Moved
+    input: NamespaceSetInheritedOntologyInput,
+    stored: Mapping[str, Any] | None,
+    moved: Moved,
+    org: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The row the action stores: the stored one at the new status, its relation fields
-    cleared on a follow; a new one holds no field of its own, so it follows the seed."""
+    cleared on a follow; a new one holds no field of its own, so it follows the seed. Over
+    an org term (`org`, its org row), a follow keeps the namespace's own fields alone
+    (`ontology_layers.as_follow`), and any other action the row as stored."""
     now = naive_utc_now_seconds()
     held = dict(stored or {})
+    if org is not None:
+        return _org_term_row(input, held, moved, org, now)
     fields = onto.relation_columns(RelationDef(input.name))
     if stored is not None and not moved.follow:
         fields = {k: held[k] for k in fields}
@@ -329,7 +387,43 @@ def _row(
     }
 
 
-def _check_spellings(
+def _org_term_row(
+    input: NamespaceSetInheritedOntologyInput,
+    held: dict[str, Any],
+    moved: Moved,
+    org: Mapping[str, Any],
+    now: datetime,
+) -> dict[str, Any]:
+    """`_row` over an org term: a new row holds no field of its own, so it follows."""
+    base: dict[str, Any] = {
+        "description": "",
+        "cardinality": "",
+        **onto.relation_columns(RelationDef(input.name)),
+        "usage_notes": "",
+        "code_refs": [],
+        "transitive": 0,
+        "entity_spec": "",
+        "parent_type": "",
+        "source": "",
+        **{k: v for k, v in held.items() if k in store.ROW_COLUMNS},
+    }
+    if moved.follow:
+        base = ontology_layers.as_follow(base, org)
+    return {
+        **base,
+        "org": input.org,
+        "namespace": input.namespace,
+        "kind": input.kind,
+        "name": input.name,
+        "status": moved.status,
+        "created_by": _actor(),
+        "created_at": held.get("created_at") or now,
+        "updated_at": now if not held else max(now, to_naive_utc(held["updated_at"]) + _SECOND),
+        "ever_accepted": 1,
+    }
+
+
+def check_moved_spellings(
     input: NamespaceSetInheritedOntologyInput, layers: onto.LayersView, term: Term, after: Term
 ) -> None:
     """A change that makes the relation's spellings count again is refused when one of
@@ -346,26 +440,22 @@ def _check_spellings(
         known = (
             {s for s, _ in relations.inherited(before).spellings()} if before and claimed else set()
         )
-        others = (d for d in layers.memory_fact_defs if d.name != input.name)
-        hit = relation_map.spelling_claims(others).collides(served, known=known)
+        hit = layers.spelling_claims.collides(served, known=known)
         if hit is not None and hit.reason == "relation_spelling_taken":
             role = _ROLE.get(hit.field, "alias")
-            origin = "seed" if hit.other in SEED_BY_NAME else "namespace"
-            key = "spelling_stored"
-            if origin == "seed":
+            holder = layers.terms.get("relation_verb", hit.other)
+            # who frees the spelling: the scope retires its own verb, and hides an org one
+            origin = holder.origin if holder is not None else "namespace"
+            key = "spelling_stored" if origin == "namespace" else f"spelling_stored_{origin}"
+            if origin == "seed" and holder is not None and holder.status == "pending":
                 # a seed relation is never retired: one memory facts use is stopped, and a
                 # pending copy, which Stop using refuses, is hidden, or dropped with follow
                 # when it is a decision relation's, which no hide takes
-                holder = layers.terms.get("relation_verb", hit.other)
-                if holder is None or holder.status != "pending":
-                    key = "spelling_stored_seed"
-                elif relations.is_reserved(hit.other):
-                    key = "spelling_stored_pending_reserved"
-                else:
-                    key = "spelling_stored_pending"
+                reserved = relations.is_reserved(hit.other)
+                key = "spelling_stored_pending_reserved" if reserved else "spelling_stored_pending"
             text = _TEXT[key].format(
                 name=input.name,
-                namespace=input.namespace,
+                namespace=onto.scope_words(input.org, input.namespace),
                 role=role,
                 spelling=hit.spelling,
                 other=hit.other,
@@ -383,34 +473,41 @@ def _check_spellings(
     if input.action not in ("show", "follow"):
         return
     words = {key_text(w): w for w in (input.name, *served.aliases)}
-    for r in layers.holders:
-        if (r["kind"], r["name"]) == (input.kind, input.name):
-            continue
-        for w in (r["name"], *onto.row_aliases(r)):
-            if (spelling := words.get(key_text(w))) is not None:
-                # a seed relation is hidden, never retired, and a decision relation neither
-                origin = "seed" if r.get("seed") else "namespace"
-                key = "spelling_words"
-                if origin == "seed":
-                    reserved = relations.is_reserved(r["name"])
-                    key = "spelling_words_reserved" if reserved else "spelling_words_seed"
-                text = _TEXT[key].format(
-                    name=input.name,
-                    namespace=input.namespace,
-                    spelling=spelling,
-                    kind_word=onto.KIND_WORD.get(r["kind"], r["kind"]),
-                    other=r["name"],
-                    kept=_KEPT.get(input.action, "as it is"),
-                )
-                raise ValidationError(
-                    text,
-                    reason="relation_spelling_taken",
-                    field="action",
-                    spelling=spelling,
-                    other=r["name"],
-                    other_kind=r["kind"],
-                    other_origin=origin,
-                )
+    # the other terms holding one of the words, looked up in the view's index of every
+    # held word (`words_held`); the first by (kind, name) is named, with its first word
+    # that is one of them
+    held = layers.words_held.by_word
+    holders = {
+        k: h for w in words for k, h in held.get(w, {}).items() if k != (input.kind, input.name)
+    }
+    if not holders:
+        return
+    taken = holders[min(holders)]
+    r = taken.row
+    spelling = next(words[w] for w in taken.words if w in words)
+    # an org term and a seed relation are hidden, never retired, and a decision relation
+    # neither (`namespace_ontology.holder_row` marks an org term `seed` too)
+    origin = "org" if r.get("org_term") else "seed" if r.get("seed") else "namespace"
+    key = "spelling_words" if origin == "namespace" else f"spelling_words_{origin}"
+    if origin == "seed" and relations.is_reserved(r["name"]):
+        key = "spelling_words_reserved"
+    text = _TEXT[key].format(
+        name=input.name,
+        namespace=onto.scope_words(input.org, input.namespace),
+        spelling=spelling,
+        kind_word=onto.KIND_WORD.get(r["kind"], r["kind"]),
+        other=r["name"],
+        kept=_KEPT.get(input.action, "as it is"),
+    )
+    raise ValidationError(
+        text,
+        reason="relation_spelling_taken",
+        field="action",
+        spelling=spelling,
+        other=r["name"],
+        other_kind=r["kind"],
+        other_origin=origin,
+    )
 
 
 def _claims(term: Term) -> bool:
@@ -423,9 +520,23 @@ def _refusal(
     input: NamespaceSetInheritedOntologyInput, why: Refused, term: Term
 ) -> ValidationError:
     key: str = why.reason
+    scope = input.namespace
     if key in ("not_copied", "pending_copy") and term.hidden:
         key += "_hidden"
-    text = _TEXT[key].format(name=input.name, namespace=input.namespace)
+    if key in ("not_copied", "not_copied_hidden") and term.origin == "org":
+        key += "_org"
+    if key == "memory_facts_seed_only":
+        # only an org term refuses it here (`_refuse_own` refuses an own term first): the
+        # org registered it, and only a relation is used for memory facts at all
+        scope = ORG_LAYER
+        if input.kind != "relation_verb":
+            key = "memory_facts_kind"
+    text = _TEXT[key].format(
+        name=input.name,
+        namespace=onto.scope_words(input.org, scope),
+        register=onto.scope_op(input.namespace, "register_ontology"),
+        kind_word=onto.KIND_WORD[input.kind],
+    )
     return ValidationError(text, reason=why.reason, field="action")
 
 
@@ -433,17 +544,26 @@ async def _consequence(input: NamespaceSetInheritedOntologyInput, term: Term, af
     """What the change does here, in one sentence. A change of memory-facts use names the
     spellings that start or stop reading as the relation, with how many stored facts each
     holds when they can be counted (one read; a failure drops the counts)."""
-    words = {"name": input.name, "namespace": input.namespace}
+    words = {"name": input.name, "namespace": onto.scope_words(input.org, input.namespace)}
     if input.action == "show" and after.status == "pending":
         return _TEXT["show_pending"].format(**words)
     if input.action not in MEMORY_FACTS_ACTIONS:
-        return _TEXT[input.action].format(**words)
+        key = (
+            f"{input.action}_org"
+            if after.origin == "org" and input.action == "follow"
+            else input.action
+        )
+        return _TEXT[key].format(**words)
     if after.hidden:
         return _TEXT["hidden_use"].format(
             **words, used="used" if after.memory_facts else "not used"
         )
     if bool(term.memory_facts) == bool(after.memory_facts):
-        return _TEXT["stays_own" if after.memory_facts_own else "stays"].format(**words)
+        # the org layer's row of a seed relation chooses its use, the seed where it holds none
+        chooser = "the seed" if after.inherited is None else f"org {input.org}"
+        used = "used" if after.memory_facts else "not used"
+        key = "stays_own" if after.memory_facts_own else "stays"
+        return _TEXT[key].format(**words, chooser=chooser, used=used)
     rel = relations.inherited(after.relation or SEED_BY_NAME[input.name])
     spelled = _folded(rel)
     counts = await _counts(input, [form for _, _, form in spelled])
@@ -497,13 +617,20 @@ async def _counts(
 
 
 def _entry(
-    row: Mapping[str, Any] | None, view: onto.RefView, live: Sequence[Any], name: str
+    row: Mapping[str, Any] | None,
+    view: onto.RefView,
+    live: Sequence[Any],
+    name: str,
+    term: Term | None = None,
 ) -> Any:
-    """The term as the list serves it: the namespace's row, or the seed relation itself."""
-    if row is None:
+    """The term as the list serves it (`term`, its state in the merged view): the
+    namespace's row over what it inherits, or the seed relation itself."""
+    shown = row if term is None or term.inherited is None else (term.fields or row)
+    if shown is None:
         return onto.seed_served(SEED_BY_NAME[name])
-    delivery = onto.delivery_for([row], unfiltered=False)
-    return onto.served_entry(row, view, delivery, live if refs_live(str(row["status"])) else ())
+    delivery = onto.delivery_for([shown], unfiltered=False)
+    live = live if refs_live(str(shown["status"])) else ()
+    return onto.served_entry(shown, view, delivery, live, term=term)
 
 
 def _answer(
@@ -525,7 +652,9 @@ def _answer(
     ):
         rel = relations.inherited(after.relation or term.relation or SEED_BY_NAME[input.name])
         folds = [s for s, _, _ in _folded(rel)]
-    consequence = _TEXT["unchanged"].format(name=input.name, namespace=input.namespace)
+    consequence = _TEXT["unchanged"].format(
+        name=input.name, namespace=onto.scope_words(input.org, input.namespace)
+    )
     return NamespaceSetInheritedOntologyOutput(
         org=input.org,
         namespace=input.namespace,
@@ -546,6 +675,7 @@ def set_inherited_audit_subject(
 ) -> dict[str, Any]:
     """The action and the term before and after it, as a register's subject holds them
     (`namespace_ontology.audited_entry`): no free text. A dry run is recorded too."""
+    after = response.get("entry") or {}
     return {
         "kind": input.kind,
         "name": input.name,
@@ -553,8 +683,12 @@ def set_inherited_audit_subject(
         "namespace": input.namespace,
         "action": input.action,
         "dry_run": input.dry_run,
-        # the layer the action changes; only a namespace's yet, so readers never infer it
-        "layer": "namespace",
+        # the layer the action changes, so readers never infer it from the namespace
+        "layer": "org" if input.namespace == ORG_LAYER else "namespace",
+        # who the term inherits from after the action, and so who chooses a seed relation's
+        # memory-facts use: the org layer where it holds a row of the term (the entry then
+        # carries its digest), else the seed
+        "inherited_from": "org" if after.get("inherited_sha256") else "seed",
         "before": onto.audited_entry(response.get("previous")),
         "after": onto.audited_entry(response.get("entry")),
         "written": bool(response.get("written")),
@@ -568,6 +702,7 @@ async def handle_namespace_ontology_verbs(
     vocabulary holds in no form: no relation memory facts use resolves them, and no seed
     relation or row of the namespace spells them. Each on at least two memories, most
     memories first; `limit` 0 reads nothing."""
+    onto.refuse_org_layer(input.namespace)
     forms = {s: relation_map.stored_form(s) for s in input.stored_form_of}
     out = NamespaceOntologyVerbsOutput(org=input.org, namespace=input.namespace, stored_forms=forms)
     if input.limit == 0:

@@ -7,9 +7,10 @@
 // recorded.
 //
 //   node run-ledger-session.mjs --plugin claude-code|codex --server <url>
-//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels
+//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels|per-item
 //     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>] [--end <reason>]
-//     [--toolset <listing>] --report <file>
+//     [--toolset <listing>] [--toolresult <file>] [--peritem <value>] [--prompt <text>]
+//     [--lineage on] --report <file>
 //
 // LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1),
 // and Claude Code's MCP entry mounts `--toolset` (default coding).
@@ -50,6 +51,26 @@
 // (working_memory.set, memory.set) with the `status` and `answer` the server gave.
 // Each request carries the `status` the server answered, and one it refused, or a
 // hook write, its `answer`, in `requests`.
+//
+// Scenario `per-item`: the hooks run with LOOM_AUTOMATIC_PER_ITEM set to
+// `--peritem`. A session start; a prompt; the agent's `loom_search`, whose
+// MCP result (`--toolresult`, a JSON file the caller asked the server for) its
+// PreToolUse and PostToolUse hooks read; a reply; a second prompt and reply.
+// `--prompt` is the first prompt. The report's `read_at` is the index in
+// `requests` of the first request made from that PostToolUse on, and `prompts`
+// what each prompt's hooks printed. Every request carries its X-Loom-Read
+// header as `read`, and each `context.pack`, `memory.get`, `session.brief_list`
+// and `run.begin` its `answer`. With `--lineage on` (Claude Code only), the
+// session's shell file is CLAUDE_ENV_FILE, and the sessions that descend from
+// it follow, each played as Claude Code starts it: a subagent the agent starts
+// for a task, the session resumed, a `claude -p` started from its shell (a
+// session of its own whose hooks run with what the shell file exports) and a
+// fork (a new id, started as a resume, whose transcript begins with the rows it
+// copied), each but the subagent with a prompt and a reply. The report's
+// `lineage` holds, for each of them, the indexes in `requests` of its first
+// request (`from`) and of the first after it (`to`), and what its hooks printed
+// (`printed`), and for the fork its own run (`run_id`); `run_id` is the
+// session's run.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -68,13 +89,24 @@ const CX = path.join(CC, "..", "codex-plugin");
 export const ORIGIN = "https://github.com/loom-e2e/app.git";
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:record-\w+|flush)-\d+-\d+\.json$/;
-const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels"];
+const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels", "per-item"];
 // The hook writes whose answers the `labels` report keeps.
 const HOOK_WRITES = new Set(["/v1/working_memory.set", "/v1/memory.set"]);
+// The requests whose answers the report keeps, whatever their status: the hook writes,
+// the packs, repository rows and brief lists the hooks read, and the run's begin, which
+// names the run it continues.
+const ANSWERED = new Set([
+  ...HOOK_WRITES,
+  "/v1/context.pack",
+  "/v1/memory.get",
+  "/v1/session.brief_list",
+  "/v1/run.begin",
+]);
 const USAGE =
   "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
-  "--scenario ledger|overlap-a|overlap-b|questions|labels [--branch <name>] [--readns <ns> --readkey <key>] " +
-  "[--said <text>] [--end <reason>] [--toolset <listing>] --report <file>";
+  "--scenario ledger|overlap-a|overlap-b|questions|labels|per-item [--branch <name>] " +
+  "[--readns <ns> --readkey <key>] [--said <text>] [--end <reason>] [--toolset <listing>] " +
+  "[--toolresult <file>] [--peritem <value>] [--prompt <text>] [--lineage on] --report <file>";
 // The question of the `questions` scenario and the label the person picks.
 const ASKED = {
   question: "Which retry policy should the export job use?",
@@ -95,7 +127,11 @@ function parseArgs(argv) {
     out[key] = argv[i + 1];
   }
   const known = ["claude-code", "codex"].includes(out.plugin) && SCENARIOS.includes(out.scenario);
-  if (!known || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
+  const read = out.scenario !== "per-item" || out.toolresult;
+  // The sessions that descend from a `per-item` session of Claude Code alone.
+  const descent =
+    out.lineage === undefined || (out.lineage === "on" && out.plugin === "claude-code" && out.scenario === "per-item");
+  if (!known || !read || !descent || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
   return { branch: "fix/f1", toolset: "coding", ...out };
 }
 
@@ -105,7 +141,7 @@ async function recorder(target) {
   let inFlight = 0;
   const server = http.createServer((req, res) => {
     inFlight += 1;
-    const entry = { at_ms: Date.now(), path: req.url, body: "" };
+    const entry = { at_ms: Date.now(), path: req.url, body: "", read: req.headers["x-loom-read"] ?? "" };
     requests.push(entry);
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -122,7 +158,7 @@ async function recorder(target) {
         });
         const answer = Buffer.from(await r.arrayBuffer());
         entry.status = r.status;
-        if (r.status >= 400 || HOOK_WRITES.has(new URL(req.url, target).pathname)) {
+        if (r.status >= 400 || ANSWERED.has(new URL(req.url, target).pathname)) {
           entry.answer = answer.toString("utf8");
         }
         res.writeHead(r.status, { "content-type": r.headers.get("content-type") || "application/json" });
@@ -209,6 +245,8 @@ async function main() {
     LOOM_AUTO_SIGNUP: "off",
     LOOM_HOOK_TIMEOUT_MS: "5000",
     LOOM_CONV_SETTLE_MS: "0",
+    ...(opts.peritem ? { LOOM_AUTOMATIC_PER_ITEM: opts.peritem } : {}),
+    ...(opts.lineage ? { CLAUDE_ENV_FILE: path.join(box.dir, "session-env.sh") } : {}),
     ...(cx
       ? {}
       : {
@@ -217,30 +255,35 @@ async function main() {
         }),
   });
   const outputs = {};
-  // What each hook of the last event printed.
+  // What each hook of the last event printed, and of every event so far.
   let printed = [];
+  const heard = [];
+  // The session the hooks serve: its id, its transcript and its hooks' environment. A
+  // session that descends from it is named the same way (`as`).
+  const self = { session_id: sid, transcript_path: box.transcript, env };
   // Claude Code's transcript rows; Codex hands the hooks none, and they read the turn journal.
-  const row = (type, message) => {
+  const row = (type, message, as = self) => {
     const at = new Date().toISOString();
     fs.appendFileSync(
-      box.transcript,
-      `${JSON.stringify({ uuid: randomUUID(), timestamp: at, sessionId: sid, type, message })}\n`,
+      as.transcript_path,
+      `${JSON.stringify({ uuid: randomUUID(), timestamp: at, sessionId: as.session_id, type, message })}\n`,
     );
   };
-  const fire = async (event, payload = {}, tool = "") => {
+  const fire = async (event, payload = {}, tool = "", as = self) => {
     const stdin = JSON.stringify({
       hook_event_name: event,
-      session_id: sid,
-      transcript_path: cx ? null : box.transcript,
+      session_id: as.session_id,
+      transcript_path: cx ? null : as.transcript_path,
       cwd: box.cwd,
       ...payload,
     });
     const hooks = wired(manifest, event, event === "SessionStart" ? payload.source : tool, payload.tool_input);
-    const done = await Promise.all(hooks.map((h) => runHook(h, plugin, env, box.cwd, stdin)));
+    const done = await Promise.all(hooks.map((h) => runHook(h, plugin, as.env, box.cwd, stdin)));
     for (const d of done) {
       if (d.code !== 0 || d.stderr.trim()) throw new Error(`${d.script} ${event}: exit ${d.code} ${d.stderr}`);
     }
     printed = done.map((d) => ({ script: d.script, stdout: d.stdout }));
+    heard.push(...printed.map((p) => ({ event, ...p })));
     const stdout = done.map((d) => d.stdout).join("");
     outputs[event] = (outputs[event] || "") + stdout;
     return stdout;
@@ -255,6 +298,8 @@ async function main() {
   let served = null;
   let active = null;
   let runId = "";
+  let readAt = null;
+  const lineage = {};
   // An op asked of the server straight, not through the session's recorder.
   const ask = async (op, body, headers = {}) => {
     const r = await fetch(new URL(`/v1/${op}`, opts.server), {
@@ -345,6 +390,42 @@ async function main() {
   };
 
   try {
+    if (opts.scenario === "per-item") {
+      const turn = async (prompt, text, agent = async () => {}) => {
+        await fire("UserPromptSubmit", { prompt });
+        prompts.push(printed);
+        if (!cx) row("user", { role: "user", content: prompt });
+        await drained(box, rec);
+        await agent();
+        if (!cx)
+          row("assistant", {
+            id: randomUUID(),
+            model: "claude-e2e",
+            role: "assistant",
+            content: [{ type: "text", text }],
+          });
+        await fire("Stop", { stop_hook_active: false, last_assistant_message: text });
+        await drained(box, rec);
+      };
+      // The Loom tool's name as each host gives it to the hooks.
+      const tool = cx ? "mcp__loom__loom_search" : "mcp__plugin_clickhouse-loom_loom__loom_search";
+      const id = `${cx ? "call" : "toolu"}_e2e_search`;
+      const call = { tool_name: tool, tool_input: { query: "archive note" }, tool_use_id: id };
+      const response = JSON.parse(fs.readFileSync(opts.toolresult, "utf8"));
+      await fire("SessionStart", { source: "startup" });
+      await drained(box, rec);
+      await turn(opts.prompt ?? "summarise the archive note", "The archive note is summarised.", async () => {
+        await fire("PreToolUse", call, tool);
+        await drained(box, rec);
+        readAt = rec.requests.length;
+        await fire("PostToolUse", { ...call, tool_response: response }, tool);
+        await drained(box, rec);
+      });
+      await turn("and what comes next", "Next comes the review.");
+      if (opts.lineage) await descend(self, box, rec, { fire, row, heard, lineage });
+      runId = readRunState(sid, box.tmp).run_id || "";
+      return;
+    }
     if (opts.scenario === "labels") {
       await fire("SessionStart", { source: "startup" });
       if (!cx) {
@@ -489,10 +570,75 @@ async function main() {
         notes: rec.requests
           .filter((r) => HOOK_WRITES.has(new URL(r.path, rec.url).pathname))
           .map(({ path: at, status, answer }) => ({ path: at, status, answer })),
+        read_at: readAt,
+        lineage,
       }),
     );
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+}
+
+/** The sessions that descend from the session `self` names, played after it as Claude
+ *  Code starts each, into `lineage` ({<name>: {from, to, printed}}, the fork's with its
+ *  `run_id`): a subagent, the session resumed, a `claude -p` started from its shell and
+ *  a fork. */
+async function descend(self, box, rec, { fire, row, heard, lineage }) {
+  const { session_id: sid, env } = self;
+  // One prompt and its reply in the session `as` names.
+  const exchange = async (as, prompt, text) => {
+    await fire("UserPromptSubmit", { prompt }, "", as);
+    row("user", { role: "user", content: prompt }, as);
+    await drained(box, rec);
+    row(
+      "assistant",
+      { id: randomUUID(), model: "claude-e2e", role: "assistant", content: [{ type: "text", text }] },
+      as,
+    );
+    await fire("Stop", { stop_hook_active: false, last_assistant_message: text }, "", as);
+  };
+  const step = async (name, play) => {
+    const from = rec.requests.length;
+    const said = heard.length;
+    await play();
+    await drained(box, rec);
+    lineage[name] = { from, to: rec.requests.length, printed: heard.slice(said) };
+  };
+  // The agent's task for a subagent, then the subagent's start, whose hooks name the session.
+  await step("subagent", async () => {
+    const task = { subagent_type: "general-purpose", prompt: "Find the archive note again and summarise it." };
+    const call = { type: "tool_use", id: "toolu_e2e_agent", name: "Agent", input: task };
+    row("assistant", { id: randomUUID(), model: "claude-e2e", role: "assistant", content: [call] });
+    await fire("SubagentStart", { agent_id: "agent-e2e", agent_type: task.subagent_type });
+  });
+  await step("resume", async () => {
+    await fire("SessionStart", { source: "resume" });
+    await exchange(self, "pick up where we left off", "Picked up where we left off.");
+  });
+  // What the session's shell file exports, which a `claude -p` started there inherits.
+  const exported = fs.readFileSync(env.CLAUDE_ENV_FILE, "utf8").matchAll(/^export (\w+)='([^']*)'/gm);
+  const shell = Object.fromEntries([...exported].map(([, name, value]) => [name, value]));
+  const child = {
+    session_id: `${sid}-child`,
+    transcript_path: path.join(box.dir, "child.jsonl"),
+    env: { ...env, ...shell, CLAUDE_ENV_FILE: path.join(box.dir, "child-env.sh") },
+  };
+  await step("child", async () => {
+    await fire("SessionStart", { source: "startup" }, "", child);
+    await exchange(child, "summarise the notes", "The notes are summarised.");
+  });
+  // Claude Code starts a fork as a resume, with a shell file of its own, and its transcript
+  // names the session it copied.
+  const fork = {
+    session_id: `${sid}-fork`,
+    transcript_path: path.join(box.dir, "fork.jsonl"),
+    env: { ...env, CLAUDE_ENV_FILE: path.join(box.dir, "fork-env.sh") },
+  };
+  fs.copyFileSync(box.transcript, fork.transcript_path);
+  await step("fork", async () => {
+    await fire("SessionStart", { source: "resume" }, "", fork);
+    await exchange(fork, "carry on from here", "Carried on from here.");
+  });
+  lineage.fork.run_id = readRunState(fork.session_id, box.tmp).run_id || "";
 }
 
 main().catch((e) => {

@@ -55,18 +55,21 @@ neither key, and a server that predates them returns neither
 ([chat app identity](../architecture/security.md#chat-app-identity)).
 
 `GET /v1/whoami` also returns `bot_flags`, whether every replica enforces bot flags
-(`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim of
-the same name, and `write_labels`, whether a write is labelled with the namespaces its
+(`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim
+of the same name. `write_labels` says whether a write is labelled with the namespaces its
 caller read ([labels](../architecture/labels.md); `pending` or `enforced`, as
-`ops.capabilities` reports it). A bot's token (an `sa:` subject) gets `flags` too, the
-flags the token carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
-`grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
-`require_audience`, `companion_writer`, `declares_derivation`, `isolates_contexts` and
-`unknown`. A bot token with a flag this server does not enforce, or
-a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with
-`reason: bot_flags_pending` and `Retry-After: 30`, here and on every route, so `unknown` is
-always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a 503 whose
-`detail` names the flags, with the same `Retry-After`.
+`ops.capabilities` reports it). `declassifies` says whether the token's own subject has
+labelled outputs to review: it holds the declassify role of a label namespace in use, or
+answers for a target with a derived shadow or `declassify_review`
+([labelled outputs](../architecture/labels.md#labelled-outputs)). A bot's token (an `sa:`
+subject) gets `flags` too, the flags the token carries in the shape `/v1/admin/bots.list`
+lists them: `read_only`, `grants_only`, `grants_only_max_role` (`viewer` or `writer`),
+`acting_for` (`attribution` or `strict`), `require_audience`, `companion_writer`,
+`declares_derivation`, `isolates_contexts` and `unknown`. A bot token with a flag this
+server does not enforce, or a flag name or value it cannot read, is answered 503
+`AUTH_UNAVAILABLE` with `reason: bot_flags_pending` and `Retry-After: 30`, here and on
+every route, so `unknown` is always empty in a whoami answer. A SCIM route answers it in
+SCIM's error form, a 503 whose `detail` names the flags, with the same `Retry-After`.
 `act` and `acting_for_mode` say who acts in a call sent with this request and how, as the
 op endpoint resolves the token and `X-Loom-On-Behalf-Of`: `""` and `own` for a caller
 reading as itself; for a delegation token the bot that holds it and reads as the person in
@@ -78,7 +81,9 @@ strictly that carries namespace roles, lists those roles, which bound every call
 says whether that subject holds a grant of its own (not through a group, `everyone` or a
 public grant) of at least viewer on a namespace of the caller's token, or on a collection
 above one; null when it cannot be read. A delegation token also gets `delegation_id`, the consent it
-reads under, and `consent_expires_at`, when that consent ends (null for a token minted
+reads under, `client_kind`, `public` when its bot is a client on the person's device that
+holds no key and `confidential` otherwise, read from the bot's row (503 when it cannot be
+read), and `consent_expires_at`, when that consent ends (null for a token minted
 without it). From `auth_delegation_renew_notice_days` before that end it also gets
 `renewal_link`, a page where the person extends the consent
 ([bots that read as a person](../architecture/delegation.md#renewal)).
@@ -136,8 +141,8 @@ See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 `POST /v1/assistant/chat/completions` is a [stable route](./operations.md#stable-contracts)
 at contract 1. Its contract pins the body keys it reads (`messages`, `stream` and the
 `loom` options), the whole answer, and the `{"mirrored": true}` head frame and the
-`loom.step`, `loom.text_done`, `loom.chart`, `loom.citations` and `loom.done` events of a
-streamed one.
+`loom.step`, `loom.text_retry`, `loom.text_done`, `loom.chart`, `loom.citations` and
+`loom.done` events of a streamed one.
 Only `user` and `assistant` messages are read: any other role (`system`, `developer`,
 `tool`) is accepted and its message dropped. A message's `content` is text or a list of
 parts, whose `text` parts are read. Any other key of a chat-completions body is accepted
@@ -145,6 +150,9 @@ and not read, and the traffic-class hint (`traffic_class`, `tags`, `consumer`) i
 on every op, outside the contract. `mirrored`, `audience`, `live` and `ignored_args` are
 sent only when set. A client skips a `loom.*` event it does not know, so a new event is
 an additive change ([assistant surfaces](../architecture/assistant.md#surfaces)).
+`loom.text_retry` voids the text streamed before it, which a client that skips it would
+keep, so it is sent only to a request that sets `loom.citation_retry` to true
+([the correction turn](../architecture/assistant.md#the-correction-turn)).
 
 `GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
 `403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
@@ -897,7 +905,7 @@ however often it is sent with its key:
   holds the full list, and the admissions a handler decides itself and records.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
-  `decision.review`) records the namespace that held the row. A retry gets it once
+  `decision.review`, `assistant.feedback.close`) records the namespace that held the row. A retry gets it once
   its caller holds the op's role on that namespace, wherever the row is by then.
   Otherwise the call runs as one sent with no key: the handler answers, as for an
   id no namespace holds where the caller does not reach the row, with no
@@ -912,12 +920,12 @@ however often it is sent with its key:
   a mirrored document before it is sent stores no answer either and runs again when
   repeated: a list of held values (`knowledge.source.held`) that holds such a document is
   one.
-- A call of an op that is not a content write stores no answer when it served an item
-  whose namespace could not be read: the stored answer would record less than the call
-  served, so a call repeated with the key runs again and marks its run incomplete again
-  ([run reads](../features/runs.md#run-reads-and-parent-runs)). A content write
-  (`memory.set`, `task.create`) stores its answer all the same, since running it again
-  would apply the write a second time.
+- A call that does not write, a content write's dry run included, stores no answer when
+  it served an item whose namespace could not be read: the stored answer would record less
+  than the call served, so a call repeated with the key runs again and marks its run
+  incomplete again ([run reads](../features/runs.md#run-reads-and-parent-runs)). A content
+  write (`memory.set`, `task.create`) stores its answer all the same, since running it
+  again would apply the write a second time.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a
@@ -973,9 +981,10 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
 `skill.delete`,
 `source.worker.poll` (`knowledge.source.worker.claim`, `knowledge.source.worker.stored`
 and `knowledge.source.worker.renew`), `source.worker.write`
-(`knowledge.source.worker.commit`, `knowledge.source.worker.put` and
-`knowledge.source.worker.put_identities`), `run.progress` and `default` (`server/core/ratelimit.py`,
-`DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
+(`knowledge.source.worker.commit`, `knowledge.source.worker.put`,
+`knowledge.source.worker.put_batch` and `knowledge.source.worker.put_identities`),
+`run.progress` and `default` (`server/core/ratelimit.py`, `DEFAULT_LIMITS`). Every tier
+that applies to the call must admit it:
 
 | Tier         | Key                                                         | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

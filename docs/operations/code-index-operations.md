@@ -970,7 +970,12 @@ DELETE FROM loom.code_index_state
 WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
 ```
 
-Until that run applies, Python files are read against `scip_commit`, the C++ tier's
+A pass indexing the entry at that moment writes the watermark back, so check the worker's
+log and repeat. The first run logs `code_scip_py_delta: <namespace> full..<commit> applied`.
+A line for the entry after the DELETE with a base commit in place of `full`, or with
+`no Python changes in window`, is a pass that wrote the watermark back: delete it again.
+
+Until the first run applies, Python files are read against `scip_commit`, the C++ tier's
 watermark. On an entry with no C++ tier every Python file reads stale. On an entry with a
 C++ tier, a Python file changed since the Python tier last ran reads as current once the C++
 tier has run after the change, though its compiler rows are still the old ones.
@@ -2726,7 +2731,7 @@ as a reconciliation does, so a run stopped between a heal and that step, or whos
 fails, leaves them for the next `--heal` or reconciliation, which runs the step even with
 nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
 `dependents_pending` for the drain of the worker's next passes, up to
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths a pass.
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` paths a pass.
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
 (`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the index's
@@ -2740,8 +2745,8 @@ chunks or embedding for a file unchanged since its last ingest, before the stamp
 `code.index_status` shows progress in its `extractor_stamp*` state keys. On a large index
 this takes hours. The walk waits while a dependents step is owed (`dependents_owed`), since
 the step's retries read their lookups from the rows it rewrites: `code.index_status` then
-warns that the re-chunk is paused behind the step, with how many of the step's lookups its
-checkpoint has saved, and a step that fails still fails the ingest tier with its own kind.
+warns that the re-chunk is paused behind the step, and a step that fails still fails the
+ingest tier with its own kind.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the
@@ -3038,19 +3043,22 @@ that is held whole builds nothing and writes the hold's record the same way. A `
 record written beside a hold keeps the refusal's own line, so the next record's fix still
 names the cap.
 
-A commit whose dependents step finds its record full (`dependents_scans`) lands with the
-step owed, and the next commit waits for the drain to free room: its pass fails the ingest
-tier with kind `dependents_backlog`, whose fix names `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
-(the files a drain re-extracts), and `code.index_status` warns that indexing waits. A first
-index waits the same way when a slice finds the record full: it runs that slice again on
-every pass, re-ingesting its files, and lands it once the drain has freed room. The tier's
-record clears once the drain makes room and the owed step runs. The pass's errors and the
-worker log name the lookup the step stopped at and how many it has
-(`dependents scan queue full at lookup 20 of 57`), so the step's progress can be followed
-from pass to pass. A drain whose own write would pass the record's limit fails, and the
-worker log names it: `dependents scan record write passes its size limit`. The drain then
-cannot write the record, no setting clears it and the entry stays stalled: report it as a
-defect with that log line.
+A dependents step whose lookups do not fit their record (`dependents_scans`) starts a lap
+instead: a cursor in `dependents_rederive` that re-derives the edges of every live file,
+while the step completes and the commit walk goes on. `code.index_status` warns while a lap
+runs and says how far it has read. Until it ends, caller and impact answers stay lower
+bounds, and `code.search` keeps its baseline order where it would rank by call-graph
+connectivity (`connectivity_gap: repair pending`), as it does while any repair is queued. A
+lap costs one re-extraction per live file, at most
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` files a pass within the drain's share of the
+pass: a repository of 70,000 files at 700 files a pass takes about 100 passes, and raising
+the setting shortens that while passes have time left. During a rolling upgrade a worker of
+the previous version waits instead: its pass fails the ingest tier with kind
+`dependents_backlog`, which clears once a worker of this version runs the step. A drain
+whose own write would pass the record's limit fails, and the worker log names it:
+`dependents scan record write passes its size limit`. The drain then cannot write the
+record, no setting clears it and the entry stays stalled: report it as a defect with that
+log line.
 
 A tier's record is read where each reader already looks:
 

@@ -184,6 +184,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
         "server/auth/machines.py:verify_any_workload": "pg:server.auth.pg_machines.of_issuer",
+        "server/auth/machines.py:by_client_id_url": "pg:server.auth.pg_machines.by_client_id_url",
+        "server/auth/machines.py:client_id_url_registered": (
+            "pg:server.auth.pg_machines.client_id_url_registered"
+        ),
         "server/auth/machines.py:_copy_page": "copy",
         "server/auth/machines.py:orgs_of": "pg:server.auth.pg_machines.orgs_of",
         # The admin listing's bot orgs, read from the registry under Postgres.
@@ -265,7 +269,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/revocation.py:_copy_page": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
-        # REVOKED, which `revoked_among` reads under ClickHouse-only.
+        # REVOKED, which `revoked_among` and `org_revoked` read under ClickHouse-only.
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_revocation.outright_among",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
@@ -404,7 +408,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/sso_links.py:copy_step": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
-        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
+        # The readers' ClickHouse-only statements (`_READER_SQL`, `_READERS_SQL`), and their
+        # Postgres forms (`reader_rows`, `reader_rows_many`), which `resolve_reader` and
+        # `resolve_readers` send instead.
+        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim_people.py:_Decision.linked_since": (
@@ -443,7 +450,7 @@ MOVED: dict[str, dict[str, str]] = {
         # The ties of several keys and addresses at once, and their Postgres form beside them.
         "server/auth/aliases.py:_ties_in_clickhouse": "pg:server.auth.aliases._ties_in_postgres",
         "server/auth/aliases.py:_ties_in_postgres": "pg:server.auth.aliases._ties_in_postgres",
-        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
+        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
         # The grant map's ClickHouse-only statement (`_TIES_AND_RANKS`), and its Postgres
         # form, which `_read_in_postgres` sends instead.
         "server/core/grant_cache.py:<module>": "pg:server.core.grant_cache._read_in_postgres",

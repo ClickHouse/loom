@@ -34,10 +34,10 @@ def test_each_chat_answer_row_carries_its_trail(
     assert b"Nothing stored in Loom answers this." in response.content
     (row,) = rows
     assert row["success"] and row["op_name"] == "assistant.ask"
-    assert {k: row["args"].get(k) for k in TRAIL_KEYS} == {
-        "out_support": "none",
-        "out_abstain": "true",
-        "out_check_failed": "false",
-        "out_words": "6",
-        "out_long_sentences": "0",
+    assert {k: row["args"].get(f"out_{k}") for k in TRAIL_KEYS} == {
+        "support": "none",
+        "abstain": "true",
+        "check_failed": "false",
+        "words": "6",
+        "long_sentences": "0",
     }

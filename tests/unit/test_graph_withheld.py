@@ -201,9 +201,35 @@ async def test_a_search_neither_walks_matches_nor_boosts_a_withheld_namespace(
         agent="a",
         user_id=None,
         query_entities=["alice"],
-        embedder=None,
+        # the read of one namespace asks the class index under the query's model
+        embedder=SimpleNamespace(model_name="m"),
     )
     assert scopes == [["plain"]]
+
+
+@pytest.mark.usefixtures("hiding")
+async def test_a_search_of_withheld_namespaces_alone_makes_no_triple_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when graph mode asks the model for the query's triples or their verbs'
+    synonyms when every namespace it reads is withheld, where nothing can match."""
+    from server.memory.app import search_llm
+
+    async def never(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("a model call for a search that can match nothing")
+
+    monkeypatch.setattr(search_llm, "extract_query_triples_llm", never)
+    monkeypatch.setattr(search_llm, "expand_verb_synonyms", never)
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(org="o", namespace="n", query="q", search_mode="graph"),
+        actual_work={},
+        llm_free=False,
+        namespaces=["n"],
+        query_triples=[],
+        triple_matched_by_ns={},
+    )
+    await graph._run_triple_matching(ctx)  # type: ignore[arg-type]
+    assert (ctx.actual_work, ctx.query_triples, ctx.triple_matched_by_ns) == ({}, [], {})
 
 
 @pytest.mark.usefixtures("hiding")
@@ -223,3 +249,44 @@ async def test_a_withheld_namespaces_identity_answers_names_as_written(
     assert plain.matching("tom") == ("tom", "thomas")
     with pytest.raises(identity_app.IdentityUnavailable):
         await identity_app.resolve_stored("o", "n", ["tom"], strict=True, op="test.read", ch=ch)
+
+
+@pytest.mark.usefixtures("hiding")
+async def test_a_withheld_namespace_answers_no_entity_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `entity.history` reads the alias map, the joins or the decisions of a
+    namespace whose graph the request reads none of: by name and for the whole namespace,
+    it answers as an empty namespace does."""
+    from server.memory.api.models_entity import EntityHistoryInput, EntityHistoryOutput
+    from server.memory.app import entity_history
+
+    monkeypatch.setattr(entity_history, "get_client", lambda: _NoReads())
+    for by_name in ({"entity": "tom"}, {}):
+        body = EntityHistoryInput(org="o", namespace="n", **by_name)
+        assert await entity_history.handle_entity_history(body) == EntityHistoryOutput()
+
+
+@pytest.mark.usefixtures("hiding")
+async def test_a_decision_in_a_withheld_namespace_answers_identity_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `entity.decide` decides on the empty view a withheld namespace's
+    identity leaves, where every check passes, instead of answering 503
+    `identity_unavailable` with nothing read or written."""
+    from server.core.errors import BackendUnavailableError
+    from server.memory.api.models_entity import EntityDecideInput
+    from server.memory.app import entity_decide
+
+    async def made(*_a: Any, **_kw: Any) -> list[Any]:
+        return []
+
+    identity_has_time(monkeypatch)
+    ch = _ch({"tom": "thomas"})
+    monkeypatch.setattr(entity_decide, "get_client", lambda: ch)
+    monkeypatch.setattr(entity_decide, "_made", made)
+    body = EntityDecideInput(org="o", namespace="n", decision="same", entity="tom", other="ann")
+    with pytest.raises(BackendUnavailableError) as e:
+        await entity_decide.handle_entity_decide(body)
+    assert e.value.to_detail()["reason"] == "identity_unavailable"
+    assert ch.calls == []

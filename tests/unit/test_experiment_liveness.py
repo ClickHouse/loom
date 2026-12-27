@@ -650,10 +650,10 @@ def test_memory_set_hears_its_row_once_it_landed(
     async def resolve(inp: Any) -> tuple[Any, str, str]:
         return inp, "experiment", ""
 
-    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None, Any, None]:
+    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None, Any, None, None]:
         from server.memory.domain.labels import Pair
 
-        return None, planned, None, Pair(served=planned, hidden=(), live=(planned,)), None
+        return None, planned, None, Pair(served=planned, hidden=(), live=(planned,)), None, None
 
     async def unguarded(*_a: Any) -> tuple[bool, None]:
         return False, None

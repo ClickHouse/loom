@@ -85,7 +85,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -273,7 +274,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -463,7 +465,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -655,7 +658,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -847,7 +851,8 @@
         "source_uri": "loom://runbooks/freeze",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1044,7 +1049,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1233,7 +1239,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1453,7 +1460,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1869,7 +1877,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -2059,7 +2068,8 @@
         "tags": [
          "kind:runbook"
         ],
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -2271,7 +2281,8 @@
         "tags": [
          "kind:runbook"
         ],
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },

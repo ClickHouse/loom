@@ -103,8 +103,10 @@ _resting: TtlCache[tuple[str, str], bool] = TtlCache(
 
 @dataclass(slots=True)
 class _Sweep:
-    """The count of every review org's backlog under way in this process: when it began
-    (monotonic seconds), the last org counted, and the items and the oldest wait so far."""
+    """The count of every review org's backlog under way in this process: when it was
+    started (monotonic seconds: at process start, or when the previous sweep ended or
+    failed, a pass before its first org is counted), the last org counted, and the items
+    and the oldest wait so far."""
 
     began: float = field(default_factory=time.monotonic)
     last: str = ""
@@ -150,18 +152,24 @@ async def backlog_pass() -> tuple[int | None, bool]:
     backlog cannot be read (`_org_backlog`) is a failed leg of the pass, so an org that
     keeps failing shows in the worker's failures, and it ends the sweep, which publishes
     nothing, as it would read as a smaller backlog: the next pass starts a new sweep that
-    reads the org again. A shut cell gate counts nothing, and one that shuts during the
-    sweep holds it where it is. Returns the items it published (None when it published
-    none), and whether orgs were left for the next pass."""
+    reads the org again. The orgs to count are read once more when their read fails, and a
+    second failure is a failed leg too (`_read_orgs_twice`). A shut cell gate counts
+    nothing, and one that shuts during the sweep holds it where it is. The orgs read stop
+    at `declassify.REVIEW_ORGS_MAX`, which is logged when reached. Returns the items it
+    published (None when it published none), and whether orgs were left for the next
+    pass."""
     set_query_tag("label_upkeep.backlog")
-    try:
-        refused = await org_registry.work_refused()
-        if refused is None:
-            return None, False
-        orgs = sorted(await declassify.review_orgs(refused=refused))
-    except Exception as e:  # noqa: BLE001 — the recount stands; the gauges wait for the next pass
-        log.warning("labelled backlog: the orgs could not be read: %s", error_summary(e))
+    read = await _read_orgs_twice()
+    if read is None:
         return None, False
+    refused, orgs = read
+    if len(orgs) >= declassify.REVIEW_ORGS_MAX:
+        # The read stops at its bound: the gauges leave out the orgs past it.
+        log.warning(
+            "labelled backlog: the orgs read reached their bound of %d; orgs past it are not "
+            "counted",
+            declassify.REVIEW_ORGS_MAX,
+        )
     sweep = _sweep
     if time.monotonic() - sweep.began > _SWEEP_FRESH_SECONDS:
         sweep.restart()
@@ -193,6 +201,28 @@ async def backlog_pass() -> tuple[int | None, bool]:
     age = 0.0 if oldest is None else max(0.0, (naive_utc_now() - oldest).total_seconds())
     metrics_gauges.set_labelled_backlog(items, age)
     return items, False
+
+
+async def _read_orgs() -> tuple[list[str], list[str]] | None:
+    """The orgs a pass's picks refuse and the review orgs among the rest, sorted; None
+    under a shut cell gate."""
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return None
+    return refused, sorted(await declassify.review_orgs(refused=refused))
+
+
+async def _read_orgs_twice() -> tuple[list[str], list[str]] | None:
+    """`_read_orgs`, read once more when the first read fails, as a transient failure
+    clears; None, noted as a failed leg of the pass, when neither read answers."""
+    for _ in range(2):
+        try:
+            return await _read_orgs()
+        except Exception as e:  # noqa: BLE001 — the recount stands; the gauges wait
+            failed = e
+    log.warning("labelled backlog: the orgs could not be read: %s", error_summary(failed))
+    pass_context.note_failure(failed, "labelled backlog")
+    return None
 
 
 async def _org_backlog(org: str, stop_at: float) -> tuple[int, datetime | None] | None:
@@ -284,7 +314,8 @@ async def _recount_targets(
 ) -> None:
     """`recount_pass`'s count of each target's due entries, in name order, into `out`,
     then one move of the org's removal watermark for the clears no added entry's move
-    covered (`_unannounced`), also when the pass stops in it."""
+    covered (`_unannounced`), also when the pass stops in it. A move that fails is noted as
+    a failed leg of the pass."""
     day_ago = naive_utc_now() - _DAY
     unannounced = 0
     try:
@@ -319,6 +350,7 @@ async def _recount_targets(
                 log_value(org),
                 error_summary(e),
             )
+            pass_context.note_failure(e, "label summary clears")
 
 
 async def rebuild_target(org: str, target: str) -> Counter[str]:

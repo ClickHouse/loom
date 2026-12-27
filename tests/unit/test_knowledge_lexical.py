@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
+from server.core import bm25
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
-from server.knowledge.store.lexical import TOKEN_GUARD
+from server.knowledge.store.lexical import TOKEN_GUARD, WORDS
 from tests.unit.fusion_fake import fuse
 
 
@@ -109,11 +110,10 @@ async def test_lexical_search_sql_shape_and_cold_corpus_short_circuit() -> None:
     [(copy_sql, copy_params)] = [c for c in reads if "FROM loom.chunk_ivf " in c[0]]
     # token-based tf, as df is; the context and the text are split once and dl is
     # their word count
-    assert sql.startswith(
-        "WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words SELECT"
-    )
-    assert sql.count("splitByNonAlpha") == 2
-    assert "arrayMap(tok -> countEqual(words, tok), {toks:Array(String)})" in sql
+    assert sql.startswith(f"WITH {WORDS} AS words SELECT")
+    assert sql.count("splitByNonAlpha") == WORDS.count("splitByNonAlpha")
+    assert bm25.token_counts_sql("words", "{toks:Array(String)}") in sql
+    assert "countEqual" not in sql
     assert "* length(words) / {avgdl:Float32}" in sql and "length(content)" not in sql
     assert "PREWHERE" not in sql
     # a candidate holds a query token among the words the score counts; the token guard

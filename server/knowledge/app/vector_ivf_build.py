@@ -17,8 +17,9 @@ the build:
   serving generation keeps finding its rows. A namespace with no band asks for one
   within the part budget (`budget.allocate_band`) and records the answer in its
   `table/documents` row.
-- `fill` goes on once the copy holds every row: a chunk write takes its copy row first
-  (`chunk_writes`), so it always does. A namespace left as one cluster is then `ready`.
+- `fill` goes on once the copy is complete (`vector_copy`): a chunk write takes its copy
+  row first (`chunk_writes`), so it always is. A namespace left as one cluster is then
+  `ready`.
 - `rewrite` moves the copy rows of no cluster of the generation (the fresh tier, and the
   ids of a generation that failed) into their cluster, in key order, a batch at a time.
   The moved rows of consecutive batches are deleted together, by deletes ClickHouse
@@ -61,6 +62,25 @@ batch writes back a row it deleted. The re-centre deletes the generation of a bu
 under way, which may have sampled an erased vector, and the build trains again
 (`GenerationGone`).
 
+A namespace whose graph is asked for (`IndexState.asks_graph`: its `method` row says
+`hnsw`, or it follows the class default and the build's discovery or a set of the
+default asked for its graph) has its copy clustered by the same build: past the scan
+threshold, as its copy's `copy/documents` row counts it, its graph waits for a verified
+generation (`methods.clustered_enough`), which a search its graph cannot serve then
+reads in place of the whole copy. A graph that serves when the first such build is
+queued keeps serving meanwhile, through every later reset: that build's row says so
+(`vi.GRAPH_KEPT`, `_clusters_state`) and every begin keeps it (`_carried`). The build
+begins once that same count reaches the threshold (`ivf.wants_clusters`,
+`_clustered_graphs`) and trains on whatever rows the copy holds then
+(`_Turn.trains_from`), so no namespace the gate holds waits for a build that never
+begins or that ends with no generation. Its `build` row is the graph build's, so this
+build keeps its progress in the namespace's `clusters` row (`methods.CLUSTERS_SLOT`),
+with the states, detail and stamps it would write on a `build` row, and stops once the
+namespace's graph is no longer asked for. It takes a slot of the builds in flight like
+an `ivf` build, which every build pass counts from the `clusters` rows
+(`build.pass_flights`), and an erasure waits out its fill starts on that row as on a
+`build` row (`vi.FILL_SLOTS`).
+
 Nothing runs while a process below the centroids' migration is live, or with every
 index turned off for the deployment (the memory budget at 0).
 """
@@ -73,7 +93,7 @@ import logging
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -84,14 +104,13 @@ from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.vectors.index import budget, build, ivf, methods, thresholds
+from server.core.vectors.index import budget, build, ivf, methods, thresholds, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.embedding import get_embedder
-from server.knowledge.app import ivf_routers, vector_ivf_maintenance
+from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
 from server.settings import settings
 from server.workers import pass_context
@@ -103,7 +122,7 @@ _CLASS: Final = "documents"
 # The copy table's name without its database: the table its bands' parts are counted in,
 # and the one the build's failures are counted under (`build.failed_builds`), so the
 # alert names the clustered copy, not the graph's table.
-_COPY_TABLE_NAME: Final = split_table(copy_repo.COPY_TABLE)[1]
+COPY_TABLE_NAME: Final = split_table(copy_repo.COPY_TABLE)[1]
 # What a build fails for, each counted from 0 at every pass.
 _FAIL_REASONS: Final = (vi.RECALL_CHECK_FAILED, vi.DELETES_UNAPPLIED)
 ONE_CLUSTER: Final = "one_cluster"
@@ -153,15 +172,19 @@ _NUMBERED: Final = "numbered"
 WAITING: Final = "unapplied_deletes"
 
 
+# The rows of `_PASS_SLOTS` of the deployment, by (org, namespace, slot).
+_Slots = dict[tuple[str, str, str], dict[str, Any]]
+
+
 @dataclass
 class Pass:
     """What one pass read once, for every namespace's turn."""
 
     model: str
     dim: int
-    # The `generation` and `table/documents` rows of the deployment, by (org, namespace,
-    # slot) (`methods.GENERATION_SLOT`, `methods.TABLE_SLOT`).
-    slots: dict[tuple[str, str, str], dict[str, Any]]
+    # The `generation`, `table/documents` and `clusters` rows of the deployment
+    # (`_PASS_SLOTS`).
+    slots: _Slots
     # The band every `table/documents` row holds.
     bands: set[int]
     flights: budget.Flights
@@ -182,8 +205,51 @@ class Pass:
 
     def slot(self, org: str, namespace: str, slot: str) -> tuple[str, dict[str, Any]]:
         """The value and detail of one of the namespace's rows; ('', {}) with none."""
-        row = self.slots.get((org, namespace, slot)) or {}
-        return str(row.get("value") or ""), dict(row.get("detail") or {})
+        return _slot_of(self.slots, org, namespace, slot)
+
+
+def _slot_of(slots: _Slots, org: str, namespace: str, slot: str) -> tuple[str, dict[str, Any]]:
+    row = slots.get((org, namespace, slot)) or {}
+    return str(row.get("value") or ""), dict(row.get("detail") or {})
+
+
+def _clusters_state(slots: _Slots, state: IndexState) -> IndexState:
+    """The state of the clusters build of a namespace whose graph is asked for, as a turn
+    reads it: its `clusters` row in place of the `build` row, which is the graph
+    build's. Its stamps stay in its detail, which orders a queued build (`_turn_order`).
+    With no `clusters` row yet, the first build of a graph that serves now keeps it
+    serving until the clusters verify (`vi.GRAPH_KEPT`, `methods.clustered_enough`)."""
+    row = slots.get((state.org, state.namespace, methods.CLUSTERS_SLOT)) or {}
+    detail = dict(row.get("detail") or {})
+    if not row and _graph_serves(state):
+        detail[vi.GRAPH_KEPT] = True
+    return state._replace(
+        build=str(row.get("value") or ""),
+        build_age_ms=int(row.get("age_ms") or 0),
+        detail=detail,
+        ages_ms={},
+    )
+
+
+def _graph_serves(state: IndexState) -> bool:
+    """Whether the namespace's graph serves as its `build` row says: ready, or kept
+    serving beside a build, of the newest reset with no erasure's drop to come."""
+    return (
+        not state.reset_pending
+        and state.detail.get("reset") == state.reset
+        and (state.build == vi.READY or state.serving_graph() is not None)
+    )
+
+
+def _carried(detail: Mapping[str, Any]) -> dict[str, Any]:
+    """What a build begun again keeps of its row's `detail`: the number above every
+    generation it used, and, of a graph namespace's clusters, the graph they keep serving
+    (`vi.GRAPH_KEPT`), through every reset."""
+    numbered = max(int(detail.get(k) or 0) for k in ("generation", _NUMBERED))
+    carried: dict[str, Any] = {_NUMBERED: numbered} if numbered else {}
+    if vi.GRAPH_KEPT in detail:
+        carried[vi.GRAPH_KEPT] = True
+    return carried
 
 
 class GenerationGone(LookupError):
@@ -193,10 +259,11 @@ class GenerationGone(LookupError):
 
 
 class _Turn:
-    """One namespace's turn: the build row's `detail` it is changing."""
+    """One namespace's turn: the build row's `detail` it is changing, or the `clusters`
+    row's of a namespace whose graph is asked for (`slot`)."""
 
-    def __init__(self, state: IndexState, env: Pass) -> None:
-        self.state, self.env = state, env
+    def __init__(self, state: IndexState, env: Pass, slot: str = "") -> None:
+        self.state, self.env, self.slot = state, env, slot
         self.org, self.namespace = state.org, state.namespace
         self.detail: dict[str, Any] = {k: v for k, v in state.detail.items() if k not in _TIMES}
 
@@ -218,32 +285,63 @@ class _Turn:
         return (int(ids[0]), int(ids[1])) if ids else None
 
     async def write(self, value: str, *stamp: str) -> str:
-        """Write the build row; `value` back. A stopped pass writes none."""
+        """Write the build row, or the `clusters` row; `value` back. A stopped pass
+        writes none."""
         pass_context.check_stop()
+        detail = json.dumps(self.detail, sort_keys=True)
+        if self.slot:
+            await index_state.write_slot(
+                DOCUMENT_INDEX,
+                self.org,
+                self.namespace,
+                self.slot,
+                value,
+                detail=detail,
+                keep=_TIMES,
+                stamp=stamp,
+                actor=DOCUMENT_INDEX.actor,
+            )
+            return value
         await index_state.write_build(
             DOCUMENT_INDEX,
             self.org,
             self.namespace,
             value,
-            detail=json.dumps(self.detail, sort_keys=True),
+            detail=detail,
             keep=_TIMES,
             stamp=stamp,
             actor=DOCUMENT_INDEX.actor,
         )
         return value
 
+    def holds_slot(self) -> bool:
+        """Whether the build holds a slot of the builds in flight: an `ivf` build's as
+        `budget.in_flight` says, a graph namespace's clusters as
+        `budget.clusters_in_flight` says."""
+        if self.slot:
+            return budget.clusters_in_flight(self.state.build)
+        return budget.in_flight(self.state)
+
+    def trains_from(self) -> int:
+        """The live copy rows from which the build trains, below which it reads the copy
+        as one cluster: the class's scan threshold for an `ivf` build; one row for a graph
+        namespace's clusters, which the copy's count began and the graph waits for
+        (`methods.clustered_enough`), so the deletes since that count cannot leave the
+        build ready with no generation while the count still holds the graph."""
+        return 1 if self.slot else thresholds.scan_rows(_CLASS)
+
     async def stamp_start(self, value: str = vi.CLUSTERING) -> bool:
         """Stamp a start on the build row, left as `value`, where an erasure waits it
         out, then read the state now: False when a newer reset, or another method, asks
-        for no more of this build. Every batch, write of another of the namespace's rows
-        and write that settles the build begins so: an erasure deletes the state rows
-        once every start inside the fill limit is waited out."""
+        for no more of this build: of a graph namespace's clusters, once its graph is no
+        longer asked for (`IndexState.asks_graph`). Every batch, write of another of the
+        namespace's rows and write that settles the build begins so: an erasure deletes
+        the state rows once every start inside the fill limit is waited out."""
         await self.write(value, vi.FILL_STARTED_AT)
         with own_write_reads():
             now = await index_state.build_state(DOCUMENT_INDEX, self.org, self.namespace)
-        return (
-            now.method == vi.IVF and now.reset == self.detail.get("reset") and not now.reset_pending
-        )
+        asked = now.asks_graph() if self.slot else now.method == vi.IVF
+        return asked and now.reset == self.detail.get("reset") and not now.reset_pending
 
     async def generation(self, *, fresh_rows: int = 0) -> ivf.Centroids:
         """The centroids of the generation the build trained, as a read will route by
@@ -257,7 +355,9 @@ class _Turn:
             )
         if held is None:
             raise GenerationGone(f"generation {g} of the build is gone")
-        return ivf_routers.centroids_of(held, g, {**self.detail, "fresh_rows": fresh_rows})
+        return vector_centroids.centroids_of(
+            held, g, {**self.detail, vector_ivf_maintenance.FRESH_ROWS: fresh_rows}
+        )
 
     async def still_stored(self) -> None:
         """GenerationGone when an erasure deleted the build's generation since the turn
@@ -276,12 +376,13 @@ class _Turn:
         )
 
 
-async def turn(state: IndexState, env: Pass) -> str:
-    """One turn of a namespace whose method is `ivf`: what it left the build as, or
-    `waiting` when it wrote nothing."""
+async def turn(state: IndexState, env: Pass, slot: str = "") -> str:
+    """One turn of a namespace whose method is `ivf`, or of the clusters of one whose
+    graph is asked for (`slot`, with `state` as `_clusters_state` reads it): what it
+    left the build as, or `waiting` when it wrote nothing."""
     if state.reset_pending:
         return "waiting"
-    t = _Turn(state, env)
+    t = _Turn(state, env, slot)
     d = state.detail
     current = (d.get("method"), d.get("reset"), d.get("model")) == (vi.IVF, state.reset, env.model)
     if not current or state.build in ("", vi.QUEUED):
@@ -296,9 +397,8 @@ async def _begin(t: _Turn) -> str:
     the setting whose slots are taken; then the first phase in this turn. A build
     under way, begun again for a newer reset, keeps the slot it holds."""
     env, state = t.env, t.state
-    numbered = max(int(state.detail.get(k) or 0) for k in ("generation", _NUMBERED))
-    carried = {_NUMBERED: numbered} if numbered else {}
-    if not budget.in_flight(state):
+    carried = _carried(state.detail)
+    if not t.holds_slot():
         wait = env.flights.wait(t.org)
         if wait:
             if state.build == vi.QUEUED and state.detail.get(vi.LIMIT) == wait:
@@ -308,7 +408,7 @@ async def _begin(t: _Turn) -> str:
             return await t.write(vi.QUEUED, *stamp)
         env.flights.take(t.org)
     rows = await copy_repo.chunk_rows(t.org, t.namespace, model=env.model)
-    train = t.filed is not None or rows >= thresholds.scan_rows(_CLASS)
+    train = t.filed is not None or rows >= t.trains_from()
     t.detail = {
         "method": vi.IVF,
         "reset": state.reset,
@@ -335,7 +435,7 @@ async def _advance(t: _Turn) -> str:
 async def _again(t: _Turn) -> None:
     """Begin the build's phases again in this turn, in the slot it holds, numbered above
     every generation it used."""
-    numbered = max(int(t.detail.get(k) or 0) for k in ("generation", _NUMBERED))
+    carried = _carried(t.detail)
     rows = await copy_repo.chunk_rows(t.org, t.namespace, model=t.env.model)
     t.detail = {
         "method": vi.IVF,
@@ -343,7 +443,7 @@ async def _again(t: _Turn) -> None:
         "model": t.env.model,
         "rows": rows,
         "phase": vi.PHASE_TRAIN,
-        **({_NUMBERED: numbered} if numbered else {}),
+        **carried,
     }
     t.log("begins again: its generation was deleted", rows=rows)
     await t.write(vi.CLUSTERING, vi.STARTED_AT)
@@ -612,7 +712,7 @@ async def band_of(env: Pass, org: str, namespace: str) -> tuple[int, str]:
     _value, held = env.slot(org, namespace, methods.TABLE_SLOT)
     if int(held.get("band") or 0):
         return int(held["band"]), ""
-    band, limit = await budget.allocate_band(_COPY_TABLE_NAME, held=env.bands)
+    band, limit = await budget.allocate_band(COPY_TABLE_NAME, held=env.bands)
     detail = {"band": band, "band_held_by": limit or ""}
     await index_state.write_slot(
         DOCUMENT_INDEX,
@@ -633,7 +733,7 @@ async def band_of(env: Pass, org: str, namespace: str) -> tuple[int, str]:
 
 
 async def _fill(t: _Turn) -> str | None:
-    """Go on past the copy, which holds every row of the namespace (`chunk_writes`): a
+    """Go on past the copy, which is complete (`vector_copy`, `chunk_writes`): a
     namespace left as one cluster is `ready`, and a trained one rewrites its rows into
     their clusters. None once the build went on."""
     d = t.detail
@@ -850,7 +950,7 @@ async def check_recall(
     (`RECALL_REFERENCE`), so a check that `spent()` cut goes on with them."""
     probes = max(settings.vector_ivf_probes, int(detail.get("probes") or 0))
     multiplier = max(settings.vector_ivf_codes_multiplier, int(detail.get("codes_multiplier") or 0))
-    reference = await _reference(
+    reference = await recall_reference(
         org,
         namespace,
         model=model,
@@ -883,7 +983,7 @@ async def check_recall(
 Reference = tuple[list[tuple[copy_repo.Key, list[float]]], list[dict[copy_repo.Key, float]]]
 
 
-async def _reference(
+async def recall_reference(
     org: str,
     namespace: str,
     *,
@@ -893,12 +993,12 @@ async def _reference(
     seed: int,
     spent: Callable[[], bool],
 ) -> Reference | None:
-    """The check's sampled stored vectors and the exact neighbours of each, of the
+    """A recall check's sampled stored vectors and the exact neighbours of each, of the
     namespace's `rows` copy rows, sampled under `seed`. The keys and the neighbours
-    scanned so far are kept in `detail`, so a check the pass's budget cut goes on with
-    them while the copy still holds every sampled row live and shown; else it samples
-    again. At least one exact scan a turn once sampled; None when the budget ran out
-    first."""
+    scanned so far are kept in `detail` (`RECALL_REFERENCE`), so a check the pass's
+    budget cut goes on with them while the copy still holds every sampled row live and
+    shown; else it samples again. At least one exact scan a turn once sampled; None when
+    the budget ran out first."""
     keys, exact = _kept_reference(detail.get(RECALL_REFERENCE))
     vectors = await copy_repo.recall_vectors(org, namespace, model=model, keys=keys) if keys else {}
     if keys and len(vectors) == len(keys):
@@ -968,11 +1068,10 @@ async def _recall(
     *,
     model: str,
 ) -> tuple[float, float]:
-    """Recall@10 of the clustered read on the sampled stored vectors, each one's own
-    row left out: with ties (`vi.neighbours_found`), and strictly by key. Each read asks
-    for the candidates a search of the default page asks for (`vi.CANDIDATE_COUNT`,
-    as the `hnsw` check does), since its codes shortlist is a multiple of them, and is
-    scored on its nearest RECALL_NEIGHBOURS."""
+    """Recall@10 of the clustered read on the sampled stored vectors, with ties and
+    strictly by key (`neighbours_read`). Each read asks for the candidates a search of
+    the default page asks for (`vi.CANDIDATE_COUNT`, as the `hnsw` check does), since
+    its codes shortlist is a multiple of them."""
     hits = strict = wanted = 0
     for (own, vec), reference in zip(sample, exact, strict=True):
         found = await read_candidates(
@@ -985,16 +1084,26 @@ async def _recall(
             probes=probes,
             multiplier=multiplier,
         )
-        top = {
-            (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
-            for r in found
-        }
-        top.pop(own, None)
-        top = dict(list(top.items())[: vi.RECALL_NEIGHBOURS])
-        got, of = vi.neighbours_found(top, reference)
-        hits, wanted = hits + got, wanted + of
-        strict += len(top.keys() & reference.keys())
+        got, by_key, of = neighbours_read(own, reference, found)
+        hits, strict, wanted = hits + got, strict + by_key, wanted + of
     return vi.recall(hits, wanted), vi.recall(strict, wanted)
+
+
+def neighbours_read(
+    own: copy_repo.Key, reference: Mapping[copy_repo.Key, float], found: Sequence[Mapping[str, Any]]
+) -> tuple[int, int, int]:
+    """What a copy read of the sampled stored vector `own`, `found`, holds of its exact
+    neighbours `reference`, on its nearest RECALL_NEIGHBOURS with `own` left out: the
+    neighbours found with ties (`vi.neighbours_found`), those found by key, and of how
+    many."""
+    top = {
+        (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
+        for r in found
+    }
+    top.pop(own, None)
+    top = dict(list(top.items())[: vi.RECALL_NEIGHBOURS])
+    got, of = vi.neighbours_found(top, reference)
+    return got, len(top.keys() & reference.keys()), of
 
 
 async def read_candidates(
@@ -1051,7 +1160,7 @@ async def serve_generation(
     `facts` and the fresh tier's rows (`sizes`): reads of an `ivf` namespace route by
     it, and its writers assign by it, from then on."""
     record = {key: facts.get(key) for key in SERVED_FACTS}
-    record["fresh_rows"] = sizes.get(0, 0)
+    record[vector_ivf_maintenance.FRESH_ROWS] = sizes.get(0, 0)
     await index_state.write_slot(
         DOCUMENT_INDEX,
         org,
@@ -1096,7 +1205,7 @@ async def _fail(t: _Turn, reason: str, value: str) -> str:
     d["reason"] = reason
     t.log("failed", reason=reason, recall=d.get("recall"), probes=d.get("probes"))
     written = await t.write(vi.FAILED)
-    build.record_failed(_COPY_TABLE_NAME, reason)
+    build.record_failed(COPY_TABLE_NAME, reason)
     return written
 
 
@@ -1104,8 +1213,9 @@ async def _settled(t: _Turn) -> str:
     """A ready or failed build: delete the generations below the one it served, or
     the one it failed, but the serving one, once no read can route by them; begin a
     failed build again FAILED_RETRY_SECONDS after its last write, and hourly look again
-    at a namespace read as one cluster, which begins to train once it has grown past
-    the threshold."""
+    at a namespace read as one cluster, and so at a graph namespace's clusters that serve
+    no generation, which begins to train once its copy holds the rows it trains from
+    (`_Turn.trains_from`)."""
     state, d = t.state, t.detail
     if _PRUNE in d and state.build_age_ms >= build.unread_after_ms():
         with governance_journal.not_journalled("vector_index.ivf_build"):
@@ -1118,39 +1228,64 @@ async def _settled(t: _Turn) -> str:
             return vi.FAILED
         t.log("begins again after its failure")
         return await _begin(t)
-    if t.serving or d.get("reason") != ONE_CLUSTER:
+    if t.serving or (d.get("reason") != ONE_CLUSTER and not t.slot):
         return vi.READY
     if state.build_age_ms < vi.AUDIT_SECONDS * 1000:
         return vi.READY
     rows = sum((await copy_repo.cluster_sizes(t.org, t.namespace, model=t.env.model)).values())
-    if rows >= thresholds.scan_rows(_CLASS):
+    if rows >= t.trains_from():
         return await _begin(t)
     return await t.write(vi.READY)
 
 
+def _owns(state: IndexState) -> bool:
+    """Whether the namespace's `build` row is the `ivf` build's to take: none, `off`, or
+    one that names `ivf` and is no move. A move's row is the move check's
+    (`vector_method_move`) and then the graph build's, which drops the graph it moved
+    from and writes `off` once the move passed; any other row is one a graph turn wrote
+    over a move's, which the graph build queues again (`build.lost_move`)."""
+    if state.build in ("", vi.OFF):
+        return True
+    return state.detail.get("method") == vi.IVF and state.move() is None
+
+
+# The queue place of a queued build whose row holds no time it was queued: last.
+_UNSTAMPED: Final = 2**63
+
+
 def _turn_order(state: IndexState) -> tuple[int, int]:
-    """Builds under way first, then the settled ones, then the queued oldest first."""
+    """Builds under way first, then the settled ones, then the queued oldest first: by
+    the time each was queued, which an `ivf` build's `build` row and a graph namespace's
+    `clusters` row both stamp in their detail on the state store's clock."""
     if state.build in (vi.CLUSTERING, vi.VERIFYING):
         return (0, 0)
     if state.build in (vi.READY, vi.FAILED):
         return (1, 0)
     if state.build == vi.QUEUED:
-        return (2, -state.ages_ms.get(vi.QUEUED_AT, 0))
+        return (2, vi.stamp_ms(state.detail.get(vi.QUEUED_AT)) or _UNSTAMPED)
     return (3, 0)
 
 
-async def read_pass(after: build.AfterPass) -> Pass:
-    """The pass's own reads: the serving model, and the namespaces' `generation` and
-    table rows with the bands they hold. Its builds in flight are the pass's
-    (`build.AfterPass.flights`): the budget and the slots are shared with the `hnsw`
-    turns and every later build."""
-    rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [methods.GENERATION_SLOT, methods.TABLE_SLOT]
-    )
-    slots = {(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows}
-    bands = {int(r["detail"].get("band") or 0) for r in rows if r["slot"] == methods.TABLE_SLOT} - {
-        0
-    }
+# The rows a pass reads of every namespace (`Pass.slots`): its own, and the `clusters`
+# rows, which the `hnsw` turns' flight count read where they ran (`build.AfterPass`). The
+# copy's count, by which a graph namespace's clusters build begins, is read of those graph
+# namespaces alone (`_clustered_graphs`).
+_OWN_SLOTS: Final = [methods.GENERATION_SLOT, methods.TABLE_SLOT]
+_PASS_SLOTS: Final = [*_OWN_SLOTS, methods.CLUSTERS_SLOT]
+
+
+async def read_pass(after: build.AfterPass, slots: _Slots | None = None) -> Pass:
+    """The pass's own reads: the serving model, and the namespaces' rows of `_PASS_SLOTS`
+    (`slots`, where the caller read them), with the bands their table rows hold. Its
+    builds in flight are the pass's (`build.AfterPass.flights`): the budget and the slots
+    are shared with the `hnsw` turns and every later build."""
+    if slots is None:
+        slots = await _read_slots(after.clusters)
+    bands = {
+        int(row["detail"].get("band") or 0)
+        for (_, _, slot), row in slots.items()
+        if slot == methods.TABLE_SLOT
+    } - {0}
     embedder = get_embedder()
     return Pass(
         model=embedder.model_name,
@@ -1162,28 +1297,95 @@ async def read_pass(after: build.AfterPass) -> Pass:
     )
 
 
+async def _read_slots(clusters: Sequence[dict[str, Any]] | None) -> _Slots:
+    """The deployment's rows of `_PASS_SLOTS`, its `clusters` rows those of `clusters`
+    where the pass read them already."""
+    kinds = _PASS_SLOTS if clusters is None else _OWN_SLOTS
+    rows = [*await index_state.read_slots(DOCUMENT_INDEX, kinds), *(clusters or ())]
+    return {(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows}
+
+
+async def _clustered_graphs(graphs: Sequence[IndexState], slots: _Slots) -> list[IndexState]:
+    """The clusters builds of the namespaces of `graphs`, whose graph is asked for, as
+    their turns read them (`_clusters_state`): each whose `clusters` row a build wrote, which
+    goes on, looks again at a copy that serves no generation and prunes the generations
+    below the one it serves; and each that serves no generation and whose copy, as its
+    `copy/documents` row counts it, holds the scan threshold's rows (`ivf.wants_clusters`):
+    the count by which its graph waits for verified clusters (`methods.clustered_enough`).
+    Only these last namespaces' copy rows are read. A generation served with no such row,
+    as after a move from `ivf`, is its upkeep's (`vector_ivf_maintenance`)."""
+
+    def value(s: IndexState, slot: str) -> str:
+        return _slot_of(slots, s.org, s.namespace, slot)[0]
+
+    unbuilt = [
+        s
+        for s in graphs
+        if not value(s, methods.CLUSTERS_SLOT)
+        and not methods.generation_of(value(s, methods.GENERATION_SLOT))
+    ]
+    counted = await _copy_counts(unbuilt)
+    scan_rows = thresholds.scan_rows(_CLASS)
+    large = {
+        (s.org, s.namespace)
+        for s in unbuilt
+        if ivf.wants_clusters(counted.get((s.org, s.namespace), 0), scan_rows=scan_rows)
+    }
+    return [
+        _clusters_state(slots, s)
+        for s in graphs
+        if value(s, methods.CLUSTERS_SLOT) or (s.org, s.namespace) in large
+    ]
+
+
+async def _copy_counts(states: Sequence[IndexState]) -> dict[tuple[str, str], int]:
+    """The live rows each namespace of `states` holds in its coded copy, as its
+    `copy/documents` row last counted them; nothing is read for none."""
+    if not states:
+        return {}
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.COPY_SLOT], pairs=[(s.org, s.namespace) for s in states]
+    )
+    return {(str(r["org"]), str(r["namespace"])): int(r["detail"].get("total") or 0) for r in rows}
+
+
 async def run_once(after: build.AfterPass) -> dict[str, int]:
-    """One pass over every namespace whose method is `ivf`, over the state, the orgs
-    that take work and the builds in flight the `hnsw` pass read (`build.AfterPass`),
-    inside the budget of the worker's pass: none with every index turned off for the
-    deployment, and none while a process below the centroids' migration is live. Its
-    outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing."""
-    build.seed_reasons(_COPY_TABLE_NAME, _FAIL_REASONS)
-    asked = [s for s in after.states if s.method == vi.IVF]
-    if not asked or budget.switched_off():
+    """One pass over every namespace whose method is `ivf`, and over the clusters of every
+    one whose graph is asked for (`IndexState.asks_graph`) and whose copy is large or
+    clustered (`_clustered_graphs`), over the state, the orgs that take work and the
+    builds in flight the `hnsw` pass read (`build.AfterPass`), inside the budget of the
+    worker's pass: none with every index turned off for the deployment, and none while a
+    process below the centroids' migration is live. Its outcomes are named
+    `ivf.<outcome>`; with no such namespace it reads nothing, and with graph namespaces
+    whose clusters want no turn the rows of `_PASS_SLOTS`, of which the `clusters` rows
+    are those the `hnsw` turns read where they ran (`build.AfterPass.clusters`), and the
+    copy counts of those with no clusters build alone. The build takes a namespace whose
+    `build` row is none, `off` or its own (`_owns`)."""
+    build.seed_reasons(COPY_TABLE_NAME, _FAIL_REASONS)
+    asked = [s for s in after.states if s.method == vi.IVF and _owns(s)]
+    graphs = [s for s in after.states if s.asks_graph()]
+    if not (asked or graphs) or budget.switched_off():
         return {}
     set_query_tag(QUERY_TAG)
     scopes = [s for s in asked if org_registry.takes_work(s.org, after.refused)]
-    if not scopes:
+    graphs = [s for s in graphs if org_registry.takes_work(s.org, after.refused)]
+    if not (scopes or graphs):
+        return {}
+    # With no graph namespace to take, no `clusters` row is needed: none is read.
+    slots = await _read_slots(after.clusters if graphs else ())
+    turns = [(s, "") for s in scopes] + [
+        (s, methods.CLUSTERS_SLOT) for s in await _clustered_graphs(graphs, slots)
+    ]
+    if not turns:
         return {}
     _age_ms, below_live = await instances.read_below(get_client(), ivf.CENTROIDS_MIGRATION)
     if below_live:
-        return {"ivf.waiting": len(scopes)}
-    env = await read_pass(after)
+        return {"ivf.waiting": len(turns)}
+    env = await read_pass(after, slots)
     outcome: Counter[str] = Counter()
-    for state in sorted(scopes, key=_turn_order):
+    for state, slot in sorted(turns, key=lambda pair: _turn_order(pair[0])):
         try:
-            outcome[f"ivf.{await turn(state, env)}"] += 1
+            outcome[f"ivf.{await turn(state, env, slot)}"] += 1
         except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their turn
             pass_context.note_failure(e, "ivf build")
             log.warning(

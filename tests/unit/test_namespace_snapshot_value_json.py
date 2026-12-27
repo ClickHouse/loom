@@ -21,6 +21,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json
 from server.identity.api.models import (
     NamespaceRestoreInput,
@@ -229,7 +230,7 @@ async def test_a_namespace_with_rows_snapshots(
         m = by_key[f"k{i + 1}"]
         assert m.value == stored  # the raw column: the stored bytes verbatim
         assert isinstance(m.value_json, str) and json.loads(m.value_json) == obj
-    (memory_sql,) = [s for s in ch.sqls if "FROM loom.memory FINAL" in s]
+    (memory_sql,) = [s for s in ch.sqls if "FROM loom.memory FINAL" in s and "value_json" in s]
     assert "toString(value_json) AS value_json" in memory_sql
     # the payload serialises: value_json is text on the wire
     wire = json.loads(out.model_dump_json())
@@ -279,7 +280,7 @@ def test_an_older_payload_with_a_parsed_value_json_restores() -> None:
     payload["value_json"] = obj  # the parsed form an older writer produced
     row = _SnapshotMemoryRow(**payload)
     (restored,) = snapshot_rows.restore_rows(
-        [row],
+        [snapshot_rows.RestoredRow.as_sent(row)],
         org="o",
         target_namespace="n",
         rebind_agent=None,
@@ -305,7 +306,12 @@ def _restored(**over: Any) -> dict[str, Any]:
         pinned=False,
     )
     (built,) = snapshot_rows.restore_rows(
-        [row], org="o", target_namespace="n", rebind_agent=None, version_base=1, actor="t"
+        [snapshot_rows.RestoredRow.as_sent(row)],
+        org="o",
+        target_namespace="n",
+        rebind_agent=None,
+        version_base=1,
+        actor="t",
     )
     return {**built, **over}
 
@@ -338,7 +344,6 @@ def test_a_restore_refuses_what_a_column_cannot_hold_before_it_writes(
     anything, ids stored canonical; under Postgres, text and floats the authority cannot
     store are refused as well."""
     from server.core import pg
-    from server.core.errors import ValidationError
 
     mid = "33333333-3333-3333-3333-33333333abcd"
     (row,) = snapshot_rows.checked_rows(
@@ -381,6 +386,32 @@ _TOO_DEEP = {
 }
 
 
+@pytest.mark.parametrize(
+    ("value", "column"),
+    [
+        ('{"a.b": 1, "a": {"b": 2}}', '{"a.b": 1, "a": {"b": 2}}'),
+        # As ClickHouse renders the object, and as its client parses that text.
+        ('{"a": 1, "a.b": 2}', '{"a":1,"a":{"b":2}}'),
+        ('{"a": 1, "a.b": 2}', '{"a":{"b":2}}'),
+        ('{"a": 2}', '{"a": 1, "a": 2}'),
+    ],
+)
+def test_a_restored_object_that_repeats_a_path_is_served_from_its_text(
+    value: str, column: str
+) -> None:
+    """Fails when a restore gives the JSON column an object it refuses, which fails the
+    insert after earlier batches were written, or one it serves with a value missing."""
+    (row,) = snapshot_rows.checked_rows([_restored(value=value, value_json=column)])
+    assert (row["value"], row["value_json"]) == (value, "{}")
+
+
+@pytest.mark.parametrize("column", ['{"a.b": 1, "a": {"b": 2}}', '{"a": 1, "a": 2}'])
+def test_a_restored_column_that_repeats_a_path_beside_a_text_is_refused(column: str) -> None:
+    """Fails when the restore drops an object that the row's text does not hold."""
+    with pytest.raises(ValidationError, match=r"memory .* \('k'\): .* one path two values"):
+        snapshot_rows.checked_rows([_restored(value="plain text", value_json=column)])
+
+
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 @pytest.mark.parametrize("value_json", ["{}", '{"a":1}'])
 @pytest.mark.parametrize("shape", sorted(_TOO_DEEP))
@@ -391,7 +422,6 @@ def test_a_restore_refuses_a_value_nested_deeper_than_a_read_parses(
     depth, beside either JSON column, under either authority: the refusal names the
     memory by id and key."""
     from server.core import pg
-    from server.core.errors import ValidationError
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     with pytest.raises(ValidationError) as refused:
@@ -408,7 +438,6 @@ def test_a_restore_refuses_a_value_within_the_headroom_of_the_parser_s_depth() -
     the parser finds that it is not JSON. Unterminated texts 10 and 60 levels below that
     depth are refused; one 80 levels below is stored as given and read as the text. A
     closed text at any of those depths is JSON nested past the bound, and is refused."""
-    from server.core.errors import ValidationError
     from server.memory.store import rows
 
     accepted = _deepest_parsed()
@@ -498,7 +527,6 @@ def test_a_restore_refuses_a_value_nested_deeper_than_a_write_accepts(
     `memory.set` accepts, under either authority: the same row nested to the bound is
     kept as given."""
     from server.core import pg
-    from server.core.errors import ValidationError
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     over, message = _PAST_THE_BOUND[column]
@@ -524,7 +552,6 @@ async def test_a_restore_holding_a_value_nested_too_deep_writes_nothing(
     """Fails when the depth check runs after a write: a restore refused for one memory's
     value among good ones leaves no namespace row, grant, memory or audit row, where the
     same payload without that value writes each of them."""
-    from server.core.errors import ValidationError
     from server.observability import audit
 
     rows = [_ch_row(name, raw_json_column=False) for name in sorted(_CASES)]
@@ -571,7 +598,6 @@ async def test_a_restore_holding_a_value_nested_past_the_bound_writes_nothing(
 ) -> None:
     """Fails when the bound is checked after a write: a restore refused for one memory's
     value or JSON column leaves no namespace row, grant, memory or audit row."""
-    from server.core.errors import ValidationError
     from server.observability import audit
 
     rows = [_ch_row(name, raw_json_column=False) for name in sorted(_CASES)]
@@ -661,7 +687,12 @@ def test_a_restored_memory_without_its_times_lands_created_at_or_the_restore_tim
         created_at=created,
     )
     (built,) = snapshot_rows.restore_rows(
-        [row], org="o", target_namespace="n", rebind_agent=None, version_base=1, actor="t"
+        [snapshot_rows.RestoredRow.as_sent(row)],
+        org="o",
+        target_namespace="n",
+        rebind_agent=None,
+        version_base=1,
+        actor="t",
     )
     assert built["created_at"] == built["updated_at"] == built["last_reinforced_at"] == created
 

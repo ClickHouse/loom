@@ -28,7 +28,7 @@ from server.auth import (
     namespace_rows,
     working,
 )
-from server.auth.aliases import lowered, subject_aliases, verified_owner
+from server.auth.aliases import grant_spellings, lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
@@ -65,6 +65,7 @@ from server.core.naming import (
     reserved_for_sso,
 )
 from server.core.numbers import float32_shown
+from server.core.per_item_scope import LIMIT_NAMES
 from server.core.principals import COLLECTION_PREFIX, is_public
 from server.core.retention_stamps import EPOCH
 from server.core.ttl_cache import MISS, TtlCache
@@ -93,6 +94,7 @@ from server.identity.app import (
     namespace_classification,
     namespace_kinds,
     namespace_lifecycle,
+    per_item_limits,
     registration,
     retention_stamp,
     reviewers,
@@ -612,9 +614,10 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     """Refuse turning `existing` restricted unless it is a registered namespace whose
     classification this op writes (not a repository's or a tracker's), a person on a server that
     requires sign-in sends it, and that person would pass the restricted gate at admin
-    once it is restricted: a token that names the namespace and a live direct admin grant
-    of their own. Answers the person's actor, which the change's audit row names. The
-    caller has passed `require_admin_of_existing`. Nothing is written on a refusal."""
+    once it is restricted: a live direct admin grant of their own, and a token that names
+    the namespace or their own sign-in. Answers the person's actor, which the change's
+    audit row names. The caller has passed `require_admin_of_existing`. Nothing is written
+    on a refusal."""
     from server.auth.authz import (
         UnwieldedRefusal,
         note_admitted,
@@ -653,8 +656,9 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     refused = await restricted_refusal(person, Role.ADMIN, input.org, input.namespace)
     if refused is not None:
         refusal = (
-            f"restricting {quoted_name(input.namespace)} needs a token that names it and a "
-            "direct admin grant of your own there; with this token you would lose access"
+            f"restricting {quoted_name(input.namespace)} needs a direct admin grant of your "
+            "own there, and your sign-in or a token that names it; with this token you would "
+            "lose access"
         )
         # Where wielding a held platform_admin would pass, the gate says so.
         noted = isinstance(refused, UnwieldedRefusal)
@@ -832,9 +836,10 @@ async def owners_complete(org: str, rows: dict[str, dict[str, Any]], caller: str
     ]
     if not asked:
         return set()
-    held = await grants_repo.held_by_others(
-        org, asked, await subject_aliases(org, caller), ch=get_client()
-    )
+    # A row under `public` is the public principal's: another holder to every caller but
+    # one named `public`, a name only a server with sign-in off takes from a request.
+    own = grant_spellings(caller, await subject_aliases(org, caller))
+    held = await grants_repo.held_by_others(org, asked, own, ch=get_client())
     return set(asked) - held
 
 
@@ -1745,6 +1750,7 @@ _GET_COLUMNS = (
     "facet_person_grouping",
     "assistant_default_namespaces",
     "decision_categories",
+    *LIMIT_NAMES,
     "created_at",
     "updated_at",
 )
@@ -1791,6 +1797,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                facet_person_grouping,
                assistant_default_namespaces,
                decision_categories,
+               recall_per_item, bulk_per_item,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1920,6 +1927,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         facet_person_grouping=facet_grouping.policy_of(row),
         label_person_writes=await _labels_people_writes(input.org, input.namespace),
         label_settings=await _label_settings_read(input.org, input.namespace),
+        **per_item_limits.stored_of(row),
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
@@ -2272,7 +2280,7 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     their spellings, the rows `namespace.join` counts as theirs (`holds_live_row`; under
     their own spelling alone when the directory cannot be read, `subject_aliases`):
     `member` with the highest role for an active grant, `pending` for a request alone."""
-    subjects = lowered(await subject_aliases(org, subject))
+    subjects = lowered(grant_spellings(subject, await subject_aliases(org, subject)))
     if pg.enabled():
         rows = await pg.fetch_rows(_PG_STANDING, org, subjects)
     else:
@@ -2337,8 +2345,8 @@ def _guide_shown(row: dict[str, Any], role: str, hidden: set[str] | None) -> boo
     """Whether a directory row shows its guide's summary: a public row's to the
     org, a private code row's (listed to everyone) to a caller listed with a role
     there (`my_role`, a delegated token's as its gate admits it), and never a
-    restricted row's, whose reads take a token naming it. Unknown restrictions
-    (`hidden` None) show none."""
+    restricted row's, whose reads take a live grant and a token naming it or the
+    person's own sign-in. Unknown restrictions (`hidden` None) show none."""
     if hidden is None or str(row["namespace"]) in hidden:
         return False
     return row.get("visibility") == "public" or bool(role)

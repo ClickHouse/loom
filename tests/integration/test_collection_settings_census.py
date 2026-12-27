@@ -3,11 +3,14 @@ and cleared on a namespace through `namespace.register` and on a collection thro
 `collection.settings_set`, and read back where the settings dialogs read it, `namespace.get`
 for both and the collection's `collection.list` item too. Person grouping starts at
 `allow`, is set to `deny` and then to `allow` again, and `label_person_writes` starts off,
-is turned on and off again and read back each time. The attribution opt-out goes
-through its dry run, which writes nothing, and its confirm, which files one audit row of
-counts; the counts name only the people the list gains or loses, so removing someone not
-on the list counts no one. The default answer set, which the dialogs do not show, is set,
-cleared and read back the same way, and a viewer is served only the members it reads.
+is turned on and off again and read back each time. A collection's own per-item limits,
+`recall_per_item` and `bulk_per_item`, start at '' (the deployment default), take each
+value and '' again and are read back each time; `namespace.register` names them in
+`ignored_args` and the namespace keeps ''. The attribution opt-out goes through its dry
+run, which writes nothing, and its confirm, which files one audit row of counts; the
+counts name only the people the list gains or loses, so removing someone not on the list
+counts no one. The default answer set, which the dialogs do not show, is set, cleared and
+read back the same way, and a viewer is served only the members it reads.
 
 Under the Postgres authority a registration the registry refuses for text it cannot store
 leaves `label_person_writes` off.
@@ -19,10 +22,11 @@ end-to-end test sends, is the body `loom call collection.settings_set` builds fr
 tokens a person types, and the two calls answer the same preview.
 
 A defect these fail on: a field one subject takes and the other ignores, a read-back that
-drops a field, a cleared field that keeps its value, a dry run that writes or files an
-audit row, a count of the request rather than of the list, a namespace write that reaches
-a collection, an answer that tells an outsider the collection exists, a label setting a
-refused registration stores, and a CLI body that differs from the dashboard's.
+drops a field, a cleared field that keeps its value, a limit a namespace stores, a dry run
+that writes or files an audit row, a count of the request rather than of the list, a
+namespace write that reaches a collection, an answer that tells an outsider the collection
+exists, a label setting a refused registration stores, and a CLI body that differs from the
+dashboard's.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -192,6 +196,33 @@ def test_label_person_writes_is_turned_on_and_off_and_read_back_on_a_namespace_a
             assert r.json()["label_person_writes"] is value, (subject.op, r.json())
             for read in subject.reads():
                 assert read["label_person_writes"] is value, (subject.op, read)
+
+
+def test_each_per_item_limit_is_set_and_cleared_on_a_collection_and_never_on_a_namespace(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _admin, _replacement, [ns, col] = _subjects(
+        control_plane_url, mint_test_token, "settings-per-item"
+    )
+    limits = ("recall_per_item", "bulk_per_item")
+    assert all(read[name] == "" for read in col.reads() for name in limits)
+    # Each value on its own limit first, so a write that swaps or drops one shows.
+    for set_to in (
+        {"recall_per_item": "off", "bulk_per_item": "people"},
+        {"recall_per_item": "people", "bulk_per_item": "any"},
+        {"recall_per_item": "any", "bulk_per_item": "off"},
+        {"recall_per_item": "", "bulk_per_item": ""},
+    ):
+        r = col.set(set_to)
+        assert r.status_code == 200, f"{col.op}: {r.status_code} {r.text[:500]}"
+        assert {name: r.json()[name] for name in limits} == set_to, r.json()
+        for read in col.reads():
+            assert {name: read[name] for name in limits} == set_to, read
+
+    r = ns.set(dict.fromkeys(limits, "off"))
+    assert r.status_code == 200, f"{ns.op}: {r.status_code} {r.text[:500]}"
+    assert set(limits) <= set(r.json().get("ignored_args") or []), r.json()
+    assert {name: ns.got()[name] for name in limits} == dict.fromkeys(limits, "")
 
 
 @pytest.mark.skipif(not pg.enabled(), reason="the Postgres registry's refusal of unstorable text")

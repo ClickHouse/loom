@@ -32,7 +32,7 @@ from server.memory.domain.procedure_graph import (
     evolve_graph,
     gate_revision,
     gate_revision_sprt,
-    merge_run,
+    merge_runs,
     normalize_graph,
     utility_from_stats,
 )
@@ -105,13 +105,12 @@ def simulate(
     p_bad_ok: float,
     rng: random.Random,
 ) -> tuple[ProcedureGraph, RunStats]:
-    stats = RunStats()
-    log: list[RunTrace] = []
+    traces: list[RunTrace] = []
     for _ in range(runs):
         via = "bad" if rng.random() < p_bad_branch else "good"
         ok = rng.random() < (p_bad_ok if via == "bad" else p_good_ok)
-        trace = RunTrace(path=["start", via, "finish"], ok=ok)
-        graph, stats, log = merge_run(graph, stats, log, trace)
+        traces.append(RunTrace(path=["start", via, "finish"], ok=ok))
+    graph, stats, _ = merge_runs(graph, RunStats(), [], traces)
     return graph, stats
 
 

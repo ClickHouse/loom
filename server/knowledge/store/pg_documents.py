@@ -76,9 +76,34 @@ class HeadMoved(PreconditionFailedError):
     """409 — the source's head is no longer the version this write read: another write
     of the source committed first. The write starts over from a fresh read."""
 
-    def __init__(self, source_uri: str) -> None:
-        super().__init__(f"{source_uri!r} was written by another request after this one read it")
+    def __init__(self, source_uri: str, message: str = "", **extra: Any) -> None:
+        super().__init__(
+            message or f"{source_uri!r} was written by another request after this one read it",
+            **extra,
+        )
         self.source_uri = source_uri
+
+
+class HeadUnpublished(HeadMoved):
+    """409 `reason: "head_unpublished"` — the source's head is a version ClickHouse does
+    not hold, which a read of the document does not serve: a write or a delete of the
+    source is refused while it stays so, and neither a fresh read nor a repeat changes
+    that. The reconcile after a ClickHouse restore publishes the head, or moves or drops
+    one past the restore horizon; the reconcile after a Postgres restore deletes one the
+    first leaves."""
+
+    def __init__(self, source_uri: str) -> None:
+        super().__init__(
+            source_uri,
+            f"{source_uri!r} has a newest version that ClickHouse does not hold: a read of "
+            "the document does not serve it, and a write or a delete of the address is "
+            "refused while it stays so. `loom reconcile --restored clickhouse --point "
+            "<time> --apply` publishes it, or moves or drops one whose text is past the "
+            "restore horizon; where that command leaves it, `loom reconcile --restored "
+            "postgres --point <time> --apply` deletes it. A fresh read or the same request "
+            "sent again changes nothing.",
+            reason="head_unpublished",
+        )
 
 
 class DocumentErased(NotFoundError):
@@ -478,28 +503,32 @@ async def head_revisions(
 
 class HeadHash(NamedTuple):
     """A head's version, the user it belongs to, the revision its text was last
-    written as and, when it was read, the `content_sha256` its row stores."""
+    written as and, when it was read, the `content_sha256` its row stores and the
+    removals it carries."""
 
     version: int
     deleted: bool
     content_sha256: str
     user_id: str
     revision: int
+    reach_removed: tuple[str, ...] = ()
 
 
 async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict[str, HeadHash]:
     """The version, the user and the revision of each head among the sources of `held`
     (deleted ones included). `held` gives the version ClickHouse holds of each source (0
     for none):
-    the stored content hash is read only for a head newer than that, and is '' otherwise.
-    Postgres reads a head's whole row, title and text included, to answer one key of it."""
+    the stored content hash and the removals are read only for a head newer than that, and
+    are '' and () otherwise, since ClickHouse's copy answers for the others. Postgres reads
+    a head's whole row, title and text included, to answer one key of it."""
     uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
     got = await pg.fetch(
         "SELECT h.source_uri, h.version, h.deleted, h.user_id, h.revision, "
-        "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END "
-        "AS content_sha256 FROM loom.knowledge_heads h "
+        "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END AS content_sha256, "
+        "CASE WHEN h.version > s.version THEN h.row->'reach_removed' END AS reach_removed "
+        "FROM loom.knowledge_heads h "
         "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
         "ON h.source_uri = s.source_uri WHERE h.org = $1 AND h.namespace = $2",
         org,
@@ -514,6 +543,7 @@ async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict
             str(r["content_sha256"] or ""),
             str(r["user_id"]),
             int(r["revision"]),
+            tuple(str(e) for e in r["reach_removed"] or ()),
         )
         for r in got
     }
@@ -543,6 +573,16 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
         )
         for r in got
     }
+
+
+async def heads_answer(org: str) -> None:
+    """One read of the org's heads, whose row is not used: it raises the store's error,
+    503 POSTGRES_UNAVAILABLE when Postgres does not answer. A search, grep or covering
+    page that names no source asks it in place of `serving`, as its answer rests on the
+    heads all the same."""
+    if pg.unstorable(org):
+        return
+    await pg.fetchval("SELECT 1 FROM loom.knowledge_heads WHERE org = $1 LIMIT 1", org)
 
 
 async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> bool:

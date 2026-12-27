@@ -315,6 +315,16 @@ module ClickHouse
       CODE = "CLIENT_DISCONNECTED"
     end
 
+    # `CLIENT_ID_URL_TAKEN`: HTTP 409. 409 — another active bot of the org registers the public client's client ID URL: the message names that bot, and nothing was saved.
+    class ClientIdUrlTaken < Error
+      CODE = "CLIENT_ID_URL_TAKEN"
+    end
+
+    # `CLIENT_METADATA_REFUSED`: HTTP 422. 422 — a public client's metadata document was refused, and a registration saves nothing: `reason` names why and the message how to fix it.
+    class ClientMetadataRefused < Error
+      CODE = "CLIENT_METADATA_REFUSED"
+    end
+
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
     class CodedWidthMismatch < Error
       CODE = "CODED_WIDTH_MISMATCH"
@@ -1145,7 +1155,7 @@ module ClickHouse
       CODE = "PUSH_UNVERIFIED"
     end
 
-    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
+    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`, empty when none was recorded.
     class QuestionAnswered < Error
       CODE = "QUESTION_ANSWERED"
     end
@@ -1625,7 +1635,7 @@ module ClickHouse
       CODE = "UNKNOWN_ARGUMENT"
     end
 
-    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
+    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status` named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
     class UnknownBranch < Error
       CODE = "UNKNOWN_BRANCH"
     end
@@ -1754,6 +1764,8 @@ module ClickHouse
       "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
       "CLIENT_DISCONNECTED" => ClientDisconnected,
+      "CLIENT_ID_URL_TAKEN" => ClientIdUrlTaken,
+      "CLIENT_METADATA_REFUSED" => ClientMetadataRefused,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -2040,6 +2052,7 @@ module ClickHouse
       "derivation_unknown" => "LabelRefused",
       "derived_from_mirror" => "LabelRefused",
       "label_too_wide" => "LabelRefused",
+      "per_item_label_over_limit" => "LabelRefused",
     }.freeze
   end
 end

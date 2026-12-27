@@ -12,7 +12,7 @@ once its moved-row deletes began, which leaves a key with no row; a moved-row de
 that runs past the pass's budget, or that starts over each pass; a split cluster left at
 a mean an erasure took with the rows it copied out, or a split ended before its
 moved-row deletes are applied; a split under way left once the namespace's method moved
-off the clusters; a cluster a purge took rows from left at a mean with them, or a
+off the clusters, or clusters a move away from them keeps serving left without upkeep; a cluster a purge took rows from left at a mean with them, or a
 re-centre of every cluster that a pass's budget cuts starting over each pass or settling
 the record before it ends; a row a purge took while a split or an assignment copied it
 written back under another cluster; a fresh tier left unassigned past the target; an
@@ -817,6 +817,31 @@ async def test_a_pass_counts_each_settled_namespace_into_its_row_and_the_gauge(
     assert budget.fresh_rows() == {"documents": 7}
 
 
+async def test_a_move_away_from_ivf_keeps_the_clusters_it_serves_upkept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move from `ivf` to a scan keeps the clusters serving until its check passes, and
+    until the next set once it failed, while the writers file rows into them: the upkeep
+    counts and splits them, though no `ivf` build owns the namespace. Once the move is
+    ready no search reads them, and the upkeep passes the namespace over."""
+    w = _namespace(monkeypatch)
+    monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
+    monkeypatch.setattr(org_registry, "work_refused", _nothing_refused)
+    monkeypatch.setattr(budget, "switched_off", lambda: False)
+
+    def moved(build: str, serving: str) -> IndexState:
+        row = {"org": ORG, "namespace": NS, "method": vi.CODES_FIRST, "build": build}
+        detail = {"method": vi.CODES_FIRST, vi.SERVING: serving}
+        return vi.index_state({**row, "build_detail": json.dumps(detail)})
+
+    w.state = moved(vi.READY, vi.CODES_FIRST)
+    assert await _run_once([w.state], time.monotonic()) == {}
+    assert methods.MAINTENANCE_SLOT not in w.slots
+
+    w.state = moved(vi.FAILED, vi.IVF)
+    assert await _run_once([w.state], time.monotonic()) == {"maintenance.split": 1}
+
+
 async def test_a_build_begun_again_earlier_in_the_pass_keeps_its_clusters_from_a_split(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1101,3 +1126,46 @@ async def test_small_namespaces_share_the_64_buckets_and_a_band_keeps_its_8_part
         "WHERE database = 'loom' AND table = 'chunk_ivf' AND active"
     )
     assert parts["n"] == len(shared[1]) + ivf.BAND_PARTITIONS
+
+
+@pytest.mark.parametrize(
+    ("clusters", "owned"),
+    [
+        ("", True),
+        (vi.READY, True),
+        (vi.FAILED, True),
+        (vi.CLUSTERING, False),
+        (vi.VERIFYING, False),
+    ],
+)
+def test_a_graph_namespace_s_clusters_are_the_upkeep_s_only_between_their_builds(
+    clusters: str, owned: bool
+) -> None:
+    """A namespace whose graph is asked for, by its `method` row or by the class default,
+    keeps the clusters build in its `clusters` row:
+    while that build trains, fills or checks, it owns the clusters, as an `ivf` build
+    does through its `build` row, which a graph namespace's graph build holds."""
+    rows = {
+        methods.GENERATION_SLOT: {"value": "3:t"},
+        methods.CLUSTERS_SLOT: {"value": clusters} if clusters else {},
+    }
+    graph = IndexState(
+        org=ORG,
+        namespace=NS,
+        method=vi.HNSW,
+        method_age_ms=0,
+        reset=1,
+        reset_pending=False,
+        build=vi.BUILDING,
+        build_age_ms=0,
+        detail={},
+        ages_ms={},
+    )
+    assert upkeep.settled(graph, lambda slot: rows.get(slot, {})) is owned
+    # With no generation served there is nothing to keep.
+    assert not upkeep.settled(graph, lambda slot: {})
+    # A namespace that follows the class default is the same once its graph is asked for
+    # (a reset and a graph's build row); with none asked for, the clusters are no one's.
+    asked = graph._replace(method="", detail={"method": vi.HNSW})
+    assert upkeep.settled(asked, lambda slot: rows.get(slot, {})) is owned
+    assert not upkeep.settled(graph._replace(method=""), lambda slot: rows.get(slot, {}))

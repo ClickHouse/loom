@@ -6,13 +6,21 @@ Postgres authority); and the build's turns for that one namespace, run in the te
 process against the test's stores. Each is called inside `tests.integration._in_process`,
 which connects the client and closes the Postgres pool. `build_until_ready` runs the
 build's turns until the index is `ready`, `build_until` until the state is as a test
-needs it. `audit_due` makes the ready index's hourly audit due at its next turn, and
-`restarted` makes its graphs read as every replica reads them after a restart.
-`ivf_until_ready` runs the `ivf` build's turns for a namespace until it is `ready`: as one
-cluster below the scan threshold, past it once its clusters pass their recall check.
+needs it, and `turn` runs one. `audit_due` makes the ready index's hourly audit due at
+its next turn, and `restarted` makes its graphs read as every replica reads them after a
+restart.
+`memory_ivf_until_ready` runs the memory `ivf` build's turns for a namespace's memories
+or chunks until it is `ready`, `memory_ivf_audited` runs one with its hourly audit due,
+and `memory_dead_deleted` deletes the copy rows of versions a revision replaced, by key,
+as the build does. `ivf_until_ready` runs the `ivf` build's turns for a namespace until
+it is `ready`: as one cluster below the scan threshold, past it once its clusters pass
+their recall check.
 `ivf_turn` runs one more, and `fills_aged` makes the build's last fill batch two hours
-old, so an erasure waits out none. `copy_counted` writes a namespace's `copy/documents`
-row as the daily count does. `delete_user_copies` deletes a user's copy rows as the user
+old, so an erasure waits out none. `ivf_pass` runs one pass of the `ivf` builds over the
+namespaces it names, as the worker runs it after the `hnsw` turns, and
+`clusters_until_ready` its passes until a namespace set to `hnsw` has its copy clustered
+and checked. `copy_counted` writes a namespace's `copy/documents` row as the daily count
+does. `delete_user_copies` deletes a user's copy rows as the user
 step does, without the re-centre around the deletes.
 """
 
@@ -21,22 +29,26 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
-from server.core import instances, pg
+from server.core import governance_journal, pg
 from server.core.ch import get_client
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.embedding import get_embedder
 from server.erasure.store import steps_memory
 from server.knowledge.app import vector_copy_state, vector_ivf_build, vector_ivf_maintenance
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.chunk_terms import TERMS, TERMS_RESET
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_copy as copy_repo
+from server.memory.app import vector_ivf_build as memory_ivf_build
+from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import vector_copy as memory_copy
 
 _SLOTS = (vi.METHOD, vi.RESET, vi.BUILD, vi.PURGE, vi.PURGE_DUE, TERMS, TERMS_RESET)
 _ROWS = (
@@ -105,22 +117,17 @@ def _no_waits() -> Iterator[None]:
         vi.MERGE_SETTLE_SECONDS = settle
 
 
-async def _turn(
+async def turn(
     org: str, namespace: str, *, model: str, plane: engine.Plane = build.DOCUMENTS
 ) -> str:
     """One turn of the namespace's build of `plane`, as a pass gives it; what it left the
     build as."""
-    ch, spec = get_client(), plane.spec
-    below_age_ms, below_live, staging_live = await instances.read_below_both(
-        ch, spec.migration, spec.staging_migration
-    )
+    spec = plane.spec
     env = engine.Pass(
         plane=plane,
         model=model,
         width=await index_state.declared_width(spec),
-        below_age_ms=below_age_ms,
-        below_live=below_live,
-        staging_live=staging_live,
+        fleet=await engine.read_fleet(spec),
         limit=await budget.limit_bytes(),
     )
     state = await index_state.build_state(spec, org, namespace)
@@ -138,20 +145,25 @@ async def build_until_ready(
         while vi.READY not in outcomes[-1:] and len(outcomes) < 120:
             if outcomes:
                 await asyncio.sleep(0.5)
-            outcomes.append(await _turn(org, namespace, model=model, plane=plane))
+            outcomes.append(await turn(org, namespace, model=model, plane=plane))
     assert outcomes[-1] == vi.READY, outcomes[-10:]
     return await index_state.build_state(plane.spec, org, namespace)
 
 
 async def build_until(
-    org: str, namespace: str, *, model: str, done: Callable[[vi.IndexState], bool]
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    done: Callable[[vi.IndexState], bool],
+    plane: engine.Plane = build.DOCUMENTS,
 ) -> vi.IndexState:
     """The build's turns for the namespace, as `build_until_ready` runs them, until the
     state after one is `done`."""
     with _no_waits():
         for _ in range(120):
-            await _turn(org, namespace, model=model)
-            state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+            await turn(org, namespace, model=model, plane=plane)
+            state = await index_state.build_state(plane.spec, org, namespace)
             if done(state):
                 return state
             await asyncio.sleep(0.5)
@@ -174,15 +186,102 @@ async def audit_due(org: str, namespace: str) -> None:
     )
 
 
+async def memory_ivf_until_ready(
+    org: str,
+    namespace: str,
+    *,
+    kind: memory_ivf_build.Kind = memory_ivf_build.FACTS,
+    turns: int = 8,
+) -> list[str]:
+    """The memory `ivf` build's turns for a namespace's copy of `kind` (`loom.memory_ivf`
+    for its memories, `loom.memory_chunk_ivf` for their chunks), each in a pass of its
+    own, until it is `ready`: below the scan threshold its fill copies every head and it
+    is `ready` as one cluster; past it a training, the rewrite into the clusters and the
+    recall check first. Neither the begin nor a fill waits (`_no_waits`)."""
+    outcomes: list[str] = []
+    with _no_waits():
+        while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
+            outcomes.append(await _memory_ivf_turn(org, namespace, kind))
+    assert outcomes[-1] == vi.READY, outcomes
+    return outcomes
+
+
+async def memory_ivf_audited(org: str, namespace: str) -> str:
+    """One turn of the namespace's ready memory `ivf` build, its build row written again
+    as its last audit ran two hours ago: the audit copies every head a write left out and
+    deletes the dead rows once they pass their share. What it left the build as."""
+    state = await index_state.build_state(MEMORY_INDEX, org, namespace)
+    assert (state.build, state.detail.get("method")) == (vi.READY, vi.IVF), state.detail
+    old = stamp(await store_now_ms() - 2 * 3600 * 1000)
+    await index_state.write_build(
+        MEMORY_INDEX,
+        org,
+        namespace,
+        vi.READY,
+        detail=json.dumps({**state.detail, vi.AUDITED_AT: old}),
+        actor="test",
+    )
+    return await _memory_ivf_turn(org, namespace, memory_ivf_build.FACTS)
+
+
+async def _memory_ivf_turn(org: str, namespace: str, kind: memory_ivf_build.Kind) -> str:
+    """One turn of the memory `ivf` build of the namespace's copy of `kind`, in a pass of
+    its own that holds no other build's slot and reads the copy's bands, as a pass does."""
+    embedder = get_embedder()
+    env = memory_ivf_build.Pass(
+        kind,
+        model=embedder.model_name,
+        dim=int(embedder.dim),
+        flights=budget.Flights(),
+        bands=await memory_ivf_build.read_bands(kind),
+    )
+    state = await index_state.build_state(kind.spec, org, namespace)
+    return await memory_ivf_build.turn(state, env)
+
+
+async def memory_dead_deleted(org: str, namespace: str) -> int:
+    """Delete the dead rows of the namespace's `loom.memory_ivf` by key, a scope at a time,
+    each delete applied before it returns, as the build's fill does
+    (`memory_ivf_build.delete_dead`): the rows of versions that are no longer their key's
+    servable head. The keys deleted."""
+    model, deleted = get_embedder().model_name, 0
+    for scope in ("private", "shared"):
+        keys = await memory_copy.dead_keys(
+            memory_copy.FACTS, org, namespace, model=model, scope=scope
+        )
+        with governance_journal.not_journalled("vector_index.ivf_build"):
+            await memory_copy.delete_dead(
+                memory_copy.FACTS, org, namespace, model=model, scope=scope, keys=keys, wait=True
+            )
+        deleted += len(keys)
+    return deleted
+
+
+# How long the helper waits for ClickHouse to apply the deletes of a rewrite's moved rows.
+REWRITES_APPLIED_S = 120.0
+
+
 async def ivf_until_ready(org: str, namespace: str, *, turns: int = 8) -> list[str]:
     """The `ivf` build's turns for a namespace until it is `ready`: below the scan
     threshold `ready` as one cluster; past it a training, the rewrite into the clusters
-    and the recall check first."""
+    and the recall check first. The check begins once ClickHouse applied the rewrite's
+    deletes, which a pass's interval gives it time for: the turns here follow one another
+    at once, so each waits for them first."""
     outcomes: list[str] = []
     while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
+        await _rewrites_applied(org, namespace)
         outcomes.append(await ivf_turn(org, namespace))
     assert outcomes[-1] == vi.READY, outcomes
     return outcomes
+
+
+async def _rewrites_applied(org: str, namespace: str) -> None:
+    """Wait until ClickHouse applied every delete of the rows the namespace's rewrite
+    moved into their clusters."""
+    deadline = time.monotonic() + REWRITES_APPLIED_S
+    while unapplied := await copy_repo.rewrites_unapplied(org, namespace):
+        assert time.monotonic() < deadline, unapplied
+        await asyncio.sleep(0.5)
 
 
 async def ivf_turn(org: str, namespace: str) -> str:
@@ -197,6 +296,34 @@ async def ivf_turn(org: str, namespace: str) -> str:
 
     env = await vector_ivf_build.read_pass(engine.AfterPass([state], time.monotonic(), [], held))
     return await vector_ivf_build.turn(state, env)
+
+
+async def ivf_pass(*scopes: tuple[str, str]) -> dict[str, int]:
+    """One pass of the `ivf` builds over the (org, namespace) `scopes`, as the worker runs
+    it after the `hnsw` turns (`vector_ivf_build.run_once`): the clusters of an `ivf`
+    namespace, and of one set to `hnsw` whose copy's count reaches the scan threshold.
+    No other org's build holds a slot of the builds in flight."""
+    states = [await index_state.build_state(DOCUMENT_INDEX, o, n) for o, n in scopes]
+    flights = budget.Flights()
+
+    async def held() -> budget.Flights:
+        return flights
+
+    return await vector_ivf_build.run_once(engine.AfterPass(states, time.monotonic(), [], held))
+
+
+async def clusters_until_ready(
+    org: str, namespace: str, *, also: Sequence[tuple[str, str]] = (), passes: int = 8
+) -> int:
+    """The `ivf` passes over a namespace set to `hnsw`, and the namespaces `also` names,
+    until its clusters build is `ready`: how many passes that took. Each first waits for
+    ClickHouse to apply the deletes of the rows the build's rewrite moved, as
+    `ivf_until_ready` does."""
+    for done in range(1, passes + 1):
+        await _rewrites_applied(org, namespace)
+        if await ivf_pass((org, namespace), *also) == {"ivf.ready": 1}:
+            return done
+    raise AssertionError(f"the clusters build is not ready after {passes} passes")
 
 
 async def fills_aged(org: str, namespace: str) -> None:

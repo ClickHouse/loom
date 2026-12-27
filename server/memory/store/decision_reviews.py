@@ -25,6 +25,7 @@ from server.memory.domain.review_state import (
     AS_ADMIN,
     AS_AGENT,
     CORRECTABLE_FIELDS,
+    PEOPLE_FIELDS,
     ReviewRecord,
 )
 from server.memory.store.sql import attested_sql
@@ -77,7 +78,7 @@ class RecordsRead(NamedTuple):
 
 # The `fields` values a record of each action may hold; none for any other action.
 _RECORD_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
-    "confirm": (AS_AGENT,),
+    "confirm": (*PEOPLE_FIELDS, AS_AGENT),
     "correct": (*CORRECTABLE_FIELDS, AS_AGENT),
     "withdraw": (AS_ADMIN,),
 }
@@ -183,32 +184,33 @@ def _uuid_text(memory_id: str) -> str:
 async def records_of(
     org: str, pairs: Sequence[Pair], *, ch: _CHClient | None = None
 ) -> RecordsRead:
-    """The records of each decision of `pairs`. A decision past
-    MAX_RECORDS_PER_DECISION is named in `over_cap` with no records. An answer past
-    MAX_RECORDS_READ was cut inside its last pair: the pairs before it are complete, and
-    that pair and the later ones are read again."""
+    """The records of each decision of `pairs`, the pairs bound a slice at a time
+    (`ch_params.chunks`). A decision past MAX_RECORDS_PER_DECISION is named in `over_cap`
+    with no records. An answer past MAX_RECORDS_READ was cut inside its last pair: the
+    pairs before it are complete, and that pair and the later ones of its slice are read
+    again."""
     client = ch or _default_client()
-    todo = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
+    wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
     rows_by: dict[Pair, list[dict[str, Any]]] = {}
-    while todo:
-        rows = await client.query_all(
-            _RECORDS_SQL,
-            {
-                "org": org,
-                "pairs": todo,
-                "per_decision_plus_one": MAX_RECORDS_PER_DECISION + 1,
-                "read_plus_one": MAX_RECORDS_READ + 1,
-            },
-        )
-        cut = len(rows) > MAX_RECORDS_READ
-        if cut:
-            last: Pair = (str(rows[-1]["namespace"]), str(rows[-1]["mid"]))
-            rows = [r for r in rows if (str(r["namespace"]), str(r["mid"])) < last]
-            todo = todo[todo.index(last) :] if last in todo else []
-        else:
-            todo = []
-        for r in rows:
-            rows_by.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
+    for todo in ch_params.chunks(wanted):
+        while todo:
+            rows = await client.query_all(
+                _RECORDS_SQL,
+                {
+                    "org": org,
+                    "pairs": todo,
+                    "per_decision_plus_one": MAX_RECORDS_PER_DECISION + 1,
+                    "read_plus_one": MAX_RECORDS_READ + 1,
+                },
+            )
+            if len(rows) > MAX_RECORDS_READ:
+                last: Pair = (str(rows[-1]["namespace"]), str(rows[-1]["mid"]))
+                rows = [r for r in rows if (str(r["namespace"]), str(r["mid"])) < last]
+                todo = todo[todo.index(last) :] if last in todo else []
+            else:
+                todo = []
+            for r in rows:
+                rows_by.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
     by_id: dict[str, list[ReviewRecord]] = {}
     over: set[str] = set()
     for (_ns, mid), rows in rows_by.items():

@@ -4,13 +4,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const post = vi.hoisted(() => vi.fn());
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post }));
 import {
+  ORG_LAYER,
   RELATION_DEFAULTS,
+  applyOntology,
   confirmOntology,
   decisionSpellings,
   listOntology,
   listOntologyNames,
   listRecordSchemas,
+  listStarters,
   ontologyVerbs,
+  planOntology,
   previewOntologyEntry,
   queryRecords,
   recordConflicts,
@@ -351,9 +355,48 @@ describe("structure client", () => {
       sha256: "c".repeat(64),
       changed_by: "ann@example.com",
       changed_at: "2026-05-01T12:00:00.000Z",
+      inherited: false,
     });
+    expect(termMoved(refused({ ...moved, reason: "inherited_entry_moved" }))).toMatchObject({ inherited: true });
     expect(termMoved(refused({ ...moved, reason: "ontology_changed_since_seen" }))).toBeNull();
     expect(termMoved(new Error("down"))).toBeNull();
+  });
+
+  // Fails if the org scope's reads and writes reach a namespace op, or name the reserved
+  // namespace the org's vocabulary lives under.
+  it("lists, registers and changes the org's terms through the org ops, naming the org alone", async () => {
+    const org = { org: "acme", namespace: ORG_LAYER };
+    const term = { kind: "entity_type" as const, name: "customer", status: "accepted" as const };
+    post.mockResolvedValueOnce({ entries: [] });
+    await listOntology(org);
+    expect(post).toHaveBeenLastCalledWith("/v1/org.list_ontology", { org: "acme", status: null }, undefined);
+    post.mockResolvedValueOnce({ entries: [], shadow_checked: false });
+    expect((await listOntology(org, { withReach: true })).shadowChecked).toBe(false);
+    expect(post).toHaveBeenLastCalledWith(
+      "/v1/org.list_ontology",
+      { org: "acme", status: null, with_reach: true },
+      undefined,
+    );
+    // a namespace's list counts no reach: the namespace op takes none
+    post.mockResolvedValueOnce({ entries: [] });
+    await listOntology(id, { withReach: true });
+    expect(post.mock.lastCall?.[1]).not.toHaveProperty("with_reach");
+    post.mockResolvedValueOnce({ entries: [] });
+    await listOntologyNames(org, ["client"]);
+    expect(post).toHaveBeenLastCalledWith(
+      "/v1/org.list_ontology",
+      { org: "acme", status: null, names: ["client"] },
+      undefined,
+    );
+    post.mockResolvedValueOnce({ registered: true, entry: term });
+    await registerOntologyTerm(org, { ...term, description: "", cardinality: "", origin: "org" });
+    expect(post.mock.lastCall?.[0]).toBe("/v1/org.register_ontology");
+    expect(post.mock.lastCall?.[1]).not.toHaveProperty("namespace");
+    post.mockResolvedValueOnce({ entry: term, previous: term, written: true, consequence: "", folds: [] });
+    await setInherited(org, { kind: "relation_verb", name: "caused_by" }, "hide");
+    expect(post.mock.lastCall?.[0]).toBe("/v1/org.set_inherited_ontology");
+    expect(post.mock.lastCall?.[1]).toMatchObject({ org: "acme", action: "hide" });
+    expect(post.mock.lastCall?.[1]).not.toHaveProperty("namespace");
   });
 
   // Fails if a seed term's change lands over a term changed since it was read, or if a
@@ -372,6 +415,8 @@ describe("structure client", () => {
       action: "use_for_memory_facts",
       dry_run: true,
       if_match_sha256: "a".repeat(64),
+      // the org layer holds no row of it, as the list read it
+      if_match_inherited_sha256: "absent",
     });
     vi.useFakeTimers();
     try {
@@ -512,6 +557,23 @@ describe("structure client", () => {
     post.mockRejectedValueOnce(new ApiError({ status: 409, detail: { reason: "ontology_ref_missing" } }));
     await expect(confirmOntology(id, term, ["3f2a9c1e0b7d"], "")).rejects.toMatchObject({ status: 409 });
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if a starter's plan or apply sends `document` or `format` beside `starter`, which the
+  // ops refuse, or if the starter list sends more than the org.
+  it("plans and applies a starter by name alone, and lists the starters for the org", async () => {
+    const only = [{ kind: "entity_type", name: "team" }] as const;
+    const digests = [{ kind: "entity_type", name: "team", sha256: "a".repeat(64) }] as const;
+    post.mockResolvedValue({ starters: [] });
+    await planOntology(id, { starter: "engineering@1", status: "pending", only: [...only] });
+    await applyOntology(id, { starter: "engineering@1", status: "pending", only: [...only] }, [...digests]);
+    expect(await listStarters("acme")).toEqual([]);
+    const sent = { ...id, starter: "engineering@1", only, status: "pending" };
+    expect(post.mock.calls.map((c) => [c[0], c[1]])).toStrictEqual([
+      ["/v1/namespace.plan_ontology", sent],
+      ["/v1/namespace.apply_ontology", { ...sent, expect: digests }],
+      ["/v1/namespace.list_ontology_starters", { org: "acme" }],
+    ]);
   });
 
   // Fails if a person who backs out during the wait has the term confirmed anyway.

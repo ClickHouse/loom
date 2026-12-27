@@ -41,7 +41,6 @@ from server.knowledge.store import connected_accounts
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._pg_plans import Statement, plan_nodes, record_statements
-from tests.integration.test_soft_deleted_reach import ROWS
 
 pytestmark = pytest.mark.asyncio
 
@@ -172,7 +171,7 @@ def _reads(person: str) -> dict[str, Read]:
             lambda: account_admin._verified_elsewhere(ORG, "other", person),
             {contact},
         ),
-        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person), {owner, contact}),
+        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person, 129), {owner, contact}),
         "account handle": (lambda: namespaces.account_handle(ORG, person), {owner}),
         "account held": (lambda: namespaces.holds_account(ORG, person), {owner}),
         "owned memberships": (
@@ -189,11 +188,11 @@ def _reads(person: str) -> dict[str, Read]:
         "sign-up email": (lambda: self_signup.email_in_use(None, ORG, person), {contact}),
         "sign-up names": (lambda: pg.fetchval(self_signup._HEADS_HELD, ORG, person), {owner}),
         "delegation account": (
-            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person]),
+            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person], [person]),
             {owner, grants},
         ),
         "connected account": (
-            lambda: connected_accounts.account_active(ORG, [person]),
+            lambda: connected_accounts.account_active(ORG, [person], [person]),
             {owner, grants},
         ),
         "refresh": (lambda: login.refreshed_roles(person, ORG, ["writer"]), {owner}),
@@ -201,10 +200,6 @@ def _reads(person: str) -> dict[str, Read]:
         "grant map": (
             lambda: grant_cache._read(ORG, person),
             {owner, contact, "namespaces_released", grants},
-        ),
-        "restricted grants": (
-            lambda: login.widen_with_restricted_grants(person, ORG, []),
-            {grants},
         ),
         "my grants": (lambda: pg.fetch(me_routes._PG_MY_GRANTS, ORG, [person]), {grants}),
         "namespace standing": (lambda: namespace._my_standing(ORG, person), {grants}),
@@ -215,7 +210,7 @@ def _reads(person: str) -> dict[str, Read]:
         ),
         "granted namespaces": (lambda: pg_grants.granted_namespaces(ORG, [person]), {grants}),
         "administered tokens": (
-            lambda: pg_service_accounts.listed_for(ORG, [person], 50),
+            lambda: pg_service_accounts.listed_for(ORG, [person], [person], 50),
             {grants},
         ),
         "JIT accounts": (lambda: jit.accounts_naming(ORG, person), {contact}),
@@ -333,44 +328,6 @@ async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_k
     # The folded reads match in any case, as ClickHouse's lower() does.
     rows = await aliases._rows(ORG, shouted, None)
     assert [(r["owner_email"], r["contact_email"]) for r in rows] == [(person, person)]
-
-
-async def test_the_widening_names_the_orgs_live_restricted_grants_and_deleted_ones_at_admin(
-    admin: Any,
-) -> None:
-    """The widening reads the person's grants in every org and keeps ORG's: a live
-    restricted namespace at any role, a soft-deleted one at admin, in any case of the
-    subject; never a revoked grant, a standard namespace, a namespace with no row or another
-    org's grant. The rows are the ClickHouse-only case's (`test_soft_deleted_reach.py`)."""
-    classes, active, roles, revoked = map(list, zip(*ROWS.values(), strict=True))
-    for org in (ORG, "acme"):
-        await admin.execute(
-            "INSERT INTO loom.namespaces (org, namespace, classification, active)"
-            " SELECT $1, ns, c, a FROM unnest($2::text[], $3::text[], $4::bool[]) AS t(ns, c, a)",
-            org,
-            list(ROWS),
-            classes,
-            active,
-        )
-    await admin.execute(
-        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, revoked_at)"
-        " SELECT $1, ns, 'Ann', r, CASE WHEN gone THEN now() END"
-        " FROM unnest($2::text[], $3::text[], $4::bool[]) AS t(ns, r, gone)",
-        ORG,
-        list(ROWS),
-        roles,
-        revoked,
-    )
-    await admin.execute(
-        "INSERT INTO loom.namespace_grants (org, namespace, subject, role)"
-        " VALUES ('acme', 'r-gone-writer', 'ann', 'admin'), ($1, 'r-no-row', 'ann', 'admin')",
-        ORG,
-    )
-    assert await login.widen_with_restricted_grants("ann", ORG, ["ann"]) == [
-        "ann",
-        "r-gone-admin",
-        "r-live-viewer",
-    ]
 
 
 async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admin: Any) -> None:

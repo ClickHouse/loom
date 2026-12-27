@@ -2,7 +2,7 @@
 reviews (docs/architecture/labels.md, "Declassify").
 
 A declassification rewrites rows of the labelled tables a write stores labelled rows in
-(`TABLES`); the other labelled tables hold no such row, each for its reason
+(`TABLES`); the other labelled tables are not rewritten, each for its reason
 (`NOT_REWRITTEN`), and a census test keeps the two equal to `label_scope.LABELLED_TABLES`.
 Every selection is one decision statement per table over a target and its derived shadow,
 read with sequential consistency: what a confirm hashes and rewrites is what every replica
@@ -145,10 +145,21 @@ _NO_LABELLED_WRITE = (
     "no write path stores a labelled row here: its rows keep the default label columns, so "
     "no selection finds one"
 )
+# A record's versions carry the label of its writer's memory row (every version a write, a
+# close or a reconcile publishes under the Postgres authority, where a restamp keeps the
+# label of the version it rewrites; a decision's removals in both modes), and a
+# declassification rewrites the row alone.
+_RECORD_VERSIONS = (
+    "a record's versions carry the label of its writer's memory row, which a "
+    "declassification rewrites (memory_current under the Postgres authority, whose head "
+    "reads then serve the record); memory.record.query and memory.record.history leave its "
+    "published versions out until the record is written again, so the record stays hidden "
+    "and is never served sooner than its row"
+)
 NOT_REWRITTEN: Final[Mapping[str, str]] = MappingProxyType(
-    dict.fromkeys(
+    {"loom.memory_records": _RECORD_VERSIONS}
+    | dict.fromkeys(
         (
-            "loom.memory_records",
             "loom.conversations",
             "loom.session_briefs",
             "loom.skills",
@@ -252,7 +263,7 @@ def select_sql(t: Table, condition: str) -> str:
     carry a dropped entry, under `condition`."""
     key = ", ".join(t.key)
     return f"""
-SELECT {key}, {t.id_column} AS item_id, substring({t.title_sql}, 1, {TITLE_MAX}) AS title,
+SELECT {key}, {t.id_column} AS item_id, substringUTF8({t.title_sql}, 1, {TITLE_MAX}) AS title,
        version, {t.revision_sql} AS revision, input_namespaces, reach_removed, label_set_id,
        derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at,
        {t.first_written_sql} AS first_written_at
@@ -692,14 +703,14 @@ _HEAD_OF: Final = {
         table="loom.memory",
         key="memory_key",
         columns="namespace, memory_key AS item_key, toString(memory_id) AS item_id,"
-        f" substring(memory_key, 1, {TITLE_MAX}) AS title, version, 0 AS revision,"
+        f" substringUTF8(memory_key, 1, {TITLE_MAX}) AS title, version, 0 AS revision,"
         " label_set_id, input_namespaces, reach_removed",
     ),
     "knowledge": _HeadOf(
         table="loom.documents",
         key="source_uri",
         columns="namespace, source_uri AS item_key, source_uri AS item_id,"
-        f" substring(if(title != '', title, source_uri), 1, {TITLE_MAX}) AS title, version,"
+        f" substringUTF8(if(title != '', title, source_uri), 1, {TITLE_MAX}) AS title, version,"
         " revision, label_set_id, input_namespaces, reach_removed",
     ),
 }
@@ -895,7 +906,7 @@ def _in_clickhouse(t: Table) -> bool:
 def _page_sql(t: Table, where: str) -> str:
     return f"""
 SELECT {", ".join(t.key)}, {t.id_column} AS item_id,
-       substring({t.title_sql}, 1, {TITLE_MAX}) AS title, version,
+       substringUTF8({t.title_sql}, 1, {TITLE_MAX}) AS title, version,
        {t.revision_sql} AS revision, input_namespaces, reach_removed, label_set_id,
        derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at,
        {t.first_written_sql} AS first_written_at

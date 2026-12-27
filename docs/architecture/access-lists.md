@@ -213,10 +213,10 @@ there too. No count moves with a copy it leaves out: a hidden copy is not counte
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
 catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
 document) asks only the read check, so a reader who holds the link still opens the
-document. A source profile's dry run (`knowledge.source.update` with `dry_run`) draws
-copies its caller did not name, so it keeps a mirrored copy of its sample under the same
-filter, once, at the check that admits the copy: the proof it retains renews the read
-check before the answer is sent, not this filter.
+document. A source profile's dry run (`knowledge.source.update` with `dry_run`) takes its
+sample of a mirrored source from the listing's selection, which applies this filter where
+it admits each copy: the proof the dry run retains renews the read check before the
+answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
@@ -233,6 +233,27 @@ assignment. A source worker's own registration refuses it
 [governance journal](governance-journal.md) records turning it on as a widening and off
 as a restriction. The class holds no content, and the key is no row of its own, so
 erasure is unchanged.
+
+A links read finds by address only the items it starts from: the item `knowledge.get`
+served and, through `item_links_read.seed_refs`, the items it names, the item a search's
+`linked_to` names and the items a tracker read names by ref. Every other mirrored copy it
+checks is one it draws: the other end of a link, the item that asserts a link or an alias,
+a search hit that `expand.links` reads and a candidate of `not_linked`. It keeps such a
+copy under the same filter, once, at the check that admits the copy
+(`item_links_read.visible`), after the read check and before any source is asked about the
+copy, so no `recheck_unavailable` is counted for a copy it leaves out. The candidate bound
+of `not_linked` counts the copies that check keeps. That check is the one behind
+`knowledge.get` with `links`, the links a derived rule computes, a search's
+`expand.links`, `linked_to` and `not_linked`, a tracker read's edges, the code plane's
+closure, the bisect's read of an issue's causes, an entity suggestion's example, the dry
+run of an entity decision and a link audit's sample. A link whose asserter or other end
+the filter leaves out is not read at that node: no `degree`, `cut`, `remaining` or cursor
+of the node counts it, and a walk does not go on through the copy. A copy the call names
+is under the filter too where it is another item's other end: that link is not read at the
+other item's node, and the copy's own node reads it only where the read's `direction`
+covers the copy's end and the link names the copy by its address or by an alias the copy
+asserts. The proof an answer retains renews the read check before the answer is sent, not
+this filter.
 
 A report names the address of the copy it is about. `knowledge.reports.list` and
 `knowledge.reports.get` show that address to a caller whom the copy's list admits now,
@@ -263,15 +284,31 @@ read scope, from the op's class, the field, the client's build and the automatic
 and binds the answer for the request (`server/core/per_item_scope.py`); every read takes
 it from there and never reads the field. A mirrored copy follows the answer's items in
 the read plan (`source_access.prepare`), on every document read and in the knowledge
-section and the memory stack of `context.pack`. The resolved `rows` say which
-rows carrying per-item entries a read serves; no stored row carries any yet, so none is
-left out.
+section and the memory stack of `context.pack`. So does the check of a row's per-item
+entries ([labels](labels.md#per-item-entries)): under `none` items it admits no item, so
+the call serves no row that carries one, and a collection limit leaves out more of them
+([collection limits](#collection-limits)).
 
-The document search of `knowledge.search`, `search.query` and `context.pack`, and the
-knowledge passages of the pack's memory stack, count what the call leaves out, and the
-answer carries one `applied` entry, `{field: "include_per_item", requested, served,
-reason: "left_out", left_out}`. `served` is `{items, rows}`, the answer's items (`none`,
-`admitted`) and rows (`none`, `own`, `admitted`). `left_out` counts the left-out copies
+A content op that serves a mirrored copy makes a per-item read of it, whatever the call
+sent and whichever client made it: the request's record takes the copy as an item read,
+so a write the reader makes after it is kept or labelled for that copy ([per-item
+reads](labels.md#per-item-reads-and-attribution)). A search hit and a knowledge passage of
+a pack or a stack name the copy by its original's namespace and address and are recorded
+by the mirror row that stores it; `knowledge.get`, `knowledge.outline` and
+`knowledge.synthesize` record the copy they read. A search records each copy it ranked
+for its page, before the page is cut, so the record holds every copy the answer serves
+and may hold one it leaves out. So an SDK's automatic read at `true`, or a previous
+release's read, records each copy it is served; a read under `"own"` or `false` serves no
+copy and records none. `GET /v1/knowledge.download` is not an op and records no read, a
+copy's or a namespace's: a write after a download is not attributed to the copy it served.
+
+The document search of `knowledge.search`, `search.query` and `context.pack`, the
+knowledge passages of the pack's memory stack and the profile render count what the call
+leaves out, and the answer carries one `applied` entry, `{field: "include_per_item",
+requested, served, reason: "left_out", left_out}`. `served` is `{items, rows}`, the
+answer's items (`none`, `admitted`) and rows (`none`, `own`, `admitted`), with
+`own_sections` when the call served profile sections the caller wrote whose labels carry
+items. `left_out` counts the left-out copies
 a search that served them would gather before the page is cut
 (`source_search.count_left_out`): on each leg, the first ones its statement ranks that
 the caller's per-item check admits and search would show, as many as a served leg takes,
@@ -315,7 +352,25 @@ Two request headers change how a call resolves:
 
 - `X-Loom-Read: automatic` marks a read a client makes on its own, as a plugin hook or
   an SDK recall callback does. A marked call that sends `true` takes the `recall`
-  collection limit and counts, as a `recall` call does.
+  collection limit and counts, as a `recall` call does. The SDKs send it from
+  `automatic_read` (`automaticRead` in TypeScript and Java), with `include_per_item` set
+  to the client's `automatic_per_item`, `"own"` by default. The recall callbacks and
+  knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy, CrewAI, AutoGen, AG2,
+  Microsoft Agent Framework, Google ADK and Pipecat adapters read through it ([the
+  list](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)),
+  which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. So does every
+  read a framework store, session or chat memory makes of its own rows, which
+  `tests/unit/test_store_own_scope_reads.py` checks in the sources and
+  `tests/integration/test_framework_stores_per_item.py` over HTTP. Those reads leave out
+  every row that carries per-item content under `"own"` and `false`, the rows the token
+  kept or labelled included, since the check of a row's per-item entries admits no
+  document there; under `true` they serve each one the check admits. A store warns of a
+  save the answer kept in another namespace, or under another user. The
+  one exception is the Haystack store's get of a document by its URI, which sends neither:
+  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
+  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
+  `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
+  among them.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or
@@ -339,8 +394,45 @@ TypeScript SDKs carry the server's version, which only the release pull request 
 the tag run's `check`; until that release a build from `main` names the release already
 out and is served as an earlier client, which serves less.
 
+A profile render (`profile.render`, the profile section of `context.pack`, the profile
+layer of `memory.stack`, and so of the pack's memory stack, and the profile the MCP
+session primer inlines) reads every section the caller's per-item check admits, serves a
+section whose label carries items as the answer's rows say (under `"own"` only one the
+caller wrote, under `none` none) and counts the sections it leaves out in the same entry,
+each once however many of the request's reads render it. Under a scope that serves no
+document and counts (`"own"`, `none`), a check under that scope would admit no item, so
+the render would read neither the caller's own sections nor the ones it counts. When the
+namespace's shadow holds a label set that carries items, the render first reads the label
+sets the namespace's profile sections carry, and checks the items of those sets alone
+under a scope bound for that (`PerItemScope.checks_rows`); when they carry more sets than
+one shadow's term binds (`SHADOW_IDS_BOUND_MAX`), it checks every set, as any read does. That scope
+serves no copy, so the answer is not marked `mirrored: true` ([session
+rule](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)), and
+the request's record of its reads takes the sets of the sections the render served, not
+every set the check admits. A `namespace.snapshot` under `"own"` or `false` checks the
+items of every row it reads under such a scope too, and is not marked either. The entry's
+`served` names the caller's own such sections it served (`own_sections`). A
+`memory.stack` answer carries no `applied`, so a direct call that sends `false` or
+`"own"` leaves such sections out without a count.
+
+The profile the MCP session primer inlines is a read the server makes on its own, in
+every surface that serves the primer (`initialize` and `server/discover` instructions, the
+`loom` prompt, `loom://primer` and `loom_activate`). Its render binds its own scope
+(`per_item_scope.primer_scope`): a `recall` read under the connection's
+`?include_per_item=` (`per_item_scope.connection`), or under `"own"` when the URL names
+none. So `true` takes the `recall_per_item` limit, and the sections the scope left out
+are counted in one line that ends the profile, which points at `profile.render`. A tool
+call on the connection reads its own field.
+
+An `assistant.ask` answer's tool calls are requests of their own on the in-process MCP
+connection of the assistant toolset. Each call of an op that takes `include_per_item`
+carries the value the answer's scope was resolved from, whatever the model sent, as the
+answer's other forced arguments do (`Tools.forced`), and so does the body of each read
+the answer makes for itself, such as its catalogue.
+
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
-resources and prompts, a worker), a read serves no per-item content and counts nothing.
+resources and prompts apart from the profile they inline, a worker), a read serves no
+per-item content and counts nothing.
 `GET /v1/knowledge.download` binds the `read` class beside its read scope, from the same
 caller facts the op endpoint resolves, so a mirrored copy is downloaded under its list,
 as `knowledge.get` reads it.
@@ -352,6 +444,55 @@ token minted from another does not inherit it. The claim says how a token was mi
 which program holds it: a program given such a token, or a person's password to mint one,
 reads as that person's dashboard. A token without it, from a CLI login, a service account,
 an agent, a delegation or an earlier server, is no dashboard session.
+
+### Collection limits
+
+A call that sends `true` takes a clamp: the `recall_per_item` limit on a `recall` op or
+an automatic read, and the `bulk_per_item` limit on a `bulk` op, both on an automatic
+`bulk` read. A dashboard session and a person's export take none. Each collection sets
+its own in its directory row (`loom.namespaces`, under the Postgres authority its head),
+and '' reads the deployment's `knowledge_recall_per_item_default` or
+`knowledge_bulk_per_item_default` (`per_item_limits.limits_for`). `any` admits every
+caller, `people` a caller with a person behind its credential (`person_behind`: a
+sign-in, a token that reads as its creator, even one an agent holds, or a root token that
+is no service account and acts for nobody else), and `off` none; a value the build does
+not know reads as `off` (`per_item_scope.served_limit`). A `read` op called without the
+automatic mark, such as an agent's own `knowledge.search`, takes neither limit. No `bulk`
+op plans mirrored sources, so `bulk_per_item` binds only the rows that carry per-item
+entries a bulk read serves, which only a bulk call that sends `true` serves.
+
+The read plan applies the clamp after it maps the sources (`source_access._clamp`): each
+source whose registering collection sets a limit that refuses the caller is served to no
+one, and a stale one is dropped. A read that counts what it leaves out (`counts_left_out`)
+binds those sources to `left_out_sources` and notes the limit
+(`per_item_scope.note_clamped`), and its entry then answers `reason: "clamped"` with the
+limit in `setting`, the recall limit first. Any other read, such as `memory.stack` or a
+repository's document search, drops them and notes nothing, so it counts nothing and
+answers no entry whether or not a limit refused a collection. It is decided by the sources
+the plan binds, never by a copy, so the answer is the same whether or not a copy matched;
+the count of the left-out sources is the same count as above, of copies the caller's own
+check admits. The limits are read once a request, from a replica that has every change
+of the row, and every plan of the request takes that read (`per_item_scope.limits_read`);
+nothing keeps it past the request, so a narrowed limit binds from the next one. A failed
+read serves no copy, notes `mirror_unread` and names no count. The memory stack of
+`context.pack` counts the left-out copies of a plan it serves from, as the document search
+does. A failed count answers `left_out: null` and fails only a plan that serves no copy:
+a plan that serves the admitted collections' copies keeps serving them, each checked by
+the served pass's own reads, which fail closed.
+
+A row whose label carries per-item entries takes the clamp through the check of its items
+([labels](labels.md#per-item-entries)): `item_check.check` checks the items' lists through
+a plan that takes no limit (`source_access.prepare` with `clamps=False`), then answers
+apart each admitted item whose collection sets a limit that refuses the caller
+(`source_access.refused_collections`). A row that carries such an item is left out of the
+read unless the caller wrote it: its set is read on the reader's own rows alone
+(`LabelScope.own_only`), on the reads whose statement names the memory table's writer
+column, `memory.get`, `memory.bulk_get`, `memory.list` with its count, and `memory.keys`.
+A search leg reads embeddings or chunks, which name no writer, so it serves no such row,
+the caller's own neither. Nothing counts such a row in `left_out` or names the limit for
+it, so a call that reads under a scope holding such a set answers `left_out: null`
+(`namespace_labels._note_taken`). A failed read of the limits admits no item and marks the
+answer the server's, as an unverified item check does.
 
 ## The fleet gate
 
@@ -406,6 +547,18 @@ names it in `ignored_args` and answers no `include_per_item` entry. No row carri
 per-item entries yet, so a mixed fleet serves no more per-item content than either build.
 From the deploy on, neither the knowledge section nor the memory stack of `context.pack`
 serves a mirrored passage to a call that does not send `include_per_item: true`.
+
+A previous build reads no collection limit, so it serves per-item content to a clamped
+call as `any` would. A collection's limit changes only once every live process runs
+`per_item_scope.LIMITS_MIGRATION` (503 `OVERLOADED`, `reason: rollout_incomplete`, retry
+after 30 s), and a deployment default narrower than `any` is refused at save until then
+(409 `fleet_not_ready`, `setting_gates.FLEET_GATED`). A previous build names either limit
+in `ignored_args` of `collection.settings_set`, which the SDKs and the dashboard report as
+not applied; a call that sends only the limits sends no setting it knows, so it refuses
+the call with a 422 and stores nothing. A rollback leaves the columns, which the
+previous build neither reads nor enforces; its writes of a collection's row keep them,
+since each rewrites the whole row it read, so the stored limits bind again once the
+current build serves, with no step for an administrator.
 
 Search and listing hide `org` and `link` copies from the deploy on, without waiting for
 the gate, since the class of a list stored without one is derived on read; a previous

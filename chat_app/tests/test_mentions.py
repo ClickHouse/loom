@@ -1,14 +1,15 @@
-"""Mentions in an answer's text, as synced chat documents can carry them, post as plain
-names: no broadcast, group, person or conversation mention survives into the post, and
-the platform is asked to add none."""
+"""Mentions in an answer's text, as synced chat documents can carry them, post as the
+plain text a thread message reads as: no broadcast, group, person or conversation mention
+survives into the post, and the platform is asked to add none."""
 
 from __future__ import annotations
 
 import json
 
 from adapters.test_slack_adapter import Api, adapter, ok
-from adapters.test_slack_text import INSTALL
+from adapters.test_slack_text import INSTALL, NAMES
 from loom_chat_app import inventory
+from loom_chat_app.adapters.slack import text
 from loom_chat_app.config import UiConfig
 from loom_chat_app.loom_client import AnswerResult
 from loom_chat_app.renderer import compose
@@ -22,14 +23,29 @@ def _api() -> Api:
     def person(request: object) -> object:
         return ok(user={"id": "U2", "profile": {"display_name": "Grace"}})
 
-    return Api(**{"auth.test": [ok(**INSTALL)], "users.info": person})
+    def conversation(request: object) -> object:
+        return ok(channel={"id": "C9", "name": "secret-plans", "is_private": True})
+
+    return Api(
+        **{"auth.test": [ok(**INSTALL)], "users.info": person, "conversations.info": conversation}
+    )
 
 
-async def test_each_mention_reads_as_a_plain_name() -> None:
+async def test_each_mention_reads_as_a_thread_message_reads_it() -> None:
     platform = adapter(_api())
     assert await platform.plain_mentions(SAID) == (
-        "Ask @channel, @here, @ops, @Grace, @Grace and @everyone in #deploys."
+        "Ask @channel, @here, @ops, Grace, Grace and @everyone in #deploys (id C1)."
     )
+    # The same syntax reads the same in a thread's history.
+    assert await text.mentions(SAID, NAMES) == await text.plain(SAID, NAMES)
+
+
+async def test_the_app_s_own_mention_is_removed() -> None:
+    assert await adapter(_api()).plain_mentions("<@U-app> Ask <@U2>.") == " Ask Grace."
+
+
+async def test_a_private_conversation_with_no_label_reads_by_its_id_alone() -> None:
+    assert await adapter(_api()).plain_mentions("See <#C9>.") == "See #(id C9)."
 
 
 async def test_markup_that_is_no_mention_keeps_its_text() -> None:
@@ -51,4 +67,4 @@ async def test_an_answer_with_mentions_posts_none() -> None:
     dumped = json.dumps(rendered.body)
     assert not any(token in dumped for token in ("<!", "<@", "<#"))
     assert rendered.body["link_names"] is False and rendered.body["parse"] == "none"
-    assert "@Grace" in rendered.text and "@everyone" in rendered.text
+    assert "Grace" in rendered.text and "@everyone" in rendered.text

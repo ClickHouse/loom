@@ -24,7 +24,7 @@ op, an HTTP route, a background worker or a CLI command.
 | `context_offload.reconcile` | housekeeping | cli |  | `pg:loom.context_offloads` | deletes the offload heads whose bytes a restore left in no store; no reader is served them, run by `loom reconcile` once the erasures ran again |
 | `conversation.state_retention` | housekeeping | worker |  | `loom.conversation_states`, `loom.conversations`, `pg:loom.conversation_states` | removes message heads whose message has no row left; no reader is served them |
 | `decision.cascade` | housekeeping | worker |  | `loom.procedure_runs` | deletes the run ledger of a procedure stored under a mined decision's key, once the cascade tombstoned that row because the documents its lineage names were removed; a restore brings the row and its ledger back, and the cascade tombstones the row again when it reads those documents gone |
-| `decision.purge` | housekeeping | worker |  | `loom.code_answers`, `loom.decision_proposals`, `loom.decision_reviews`, `loom.derived_facts`, `loom.entity_canonical_map`, `loom.entity_decisions`, `loom.entity_degree`, `loom.entity_edge_memories`, `loom.entity_edge_rows`, `loom.entity_edges`, `loom.entity_name_keys`, `loom.entity_triple_memories`, `loom.entity_triple_rows`, `loom.entity_triples`, `loom.entity_type_rows`, `loom.entity_vectors`, `loom.learnings_queue`, `loom.memory`, `loom.memory_ask_precedents`, `loom.memory_belief_sources`, `loom.memory_categories`, `loom.memory_change_requests`, `loom.memory_chunk_sources`, `loom.memory_chunks`, `loom.memory_code_links`, `loom.memory_doc_stats`, `loom.memory_embeddings`, `loom.memory_event_refs`, `loom.memory_instruction_refs`, `loom.memory_record_conflicts`, `loom.memory_record_fields`, `loom.memory_record_versions`, `loom.memory_records`, `loom.memory_reinforcement`, `loom.memory_suggestion_rejections`, `loom.memory_suggestions`, `loom.memory_user_corrections`, `loom.memory_vectors`, `loom.memory_vectors_staging`, `loom.memory_versions`, `loom.procedure_runs`, `loom.shared`, `loom.shared_versions`, `pg:loom.memory_current`, `pg:loom.memory_journal`, `pg:loom.memory_redactions`, `pg:loom.memory_unconfirmed`, `pg:loom.memory_vector_stage`, `pg:loom.records`, `pg:loom.shared_current` | removes the decisions mined from a document a recorded removal or erasure took out, and for a provider's terms the rows derived from them, as that removal's cascade |
+| `decision.purge` | housekeeping | worker |  | `loom.code_answers`, `loom.decision_proposals`, `loom.decision_reviews`, `loom.derived_facts`, `loom.entity_canonical_map`, `loom.entity_decisions`, `loom.entity_degree`, `loom.entity_edge_memories`, `loom.entity_edge_rows`, `loom.entity_edges`, `loom.entity_name_keys`, `loom.entity_triple_memories`, `loom.entity_triple_rows`, `loom.entity_triples`, `loom.entity_type_rows`, `loom.entity_vectors`, `loom.learnings_queue`, `loom.memory`, `loom.memory_ask_precedents`, `loom.memory_belief_sources`, `loom.memory_categories`, `loom.memory_change_requests`, `loom.memory_chunk_ivf`, `loom.memory_chunk_sources`, `loom.memory_chunk_vectors`, `loom.memory_chunk_vectors_staging`, `loom.memory_chunks`, `loom.memory_code_links`, `loom.memory_doc_stats`, `loom.memory_embeddings`, `loom.memory_event_refs`, `loom.memory_instruction_refs`, `loom.memory_ivf`, `loom.memory_record_conflicts`, `loom.memory_record_fields`, `loom.memory_record_versions`, `loom.memory_records`, `loom.memory_reinforcement`, `loom.memory_suggestion_rejections`, `loom.memory_suggestions`, `loom.memory_user_corrections`, `loom.memory_vectors`, `loom.memory_vectors_staging`, `loom.memory_versions`, `loom.procedure_runs`, `loom.shared`, `loom.shared_versions`, `pg:loom.memory_current`, `pg:loom.memory_journal`, `pg:loom.memory_redactions`, `pg:loom.memory_unconfirmed`, `pg:loom.memory_vector_stage`, `pg:loom.records`, `pg:loom.shared_current` | removes the decisions mined from a document a recorded removal or erasure took out, and for a provider's terms the rows derived from them, as that removal's cascade |
 | `entity.record_expiry` | housekeeping | worker |  | `loom.entity_records` | deletes each entity catalogue record retired before the history window, every version up to the retired one, which no read serves; a version written after the retirement stays. A restored retired version keeps its past retirement time, so reads skip it, and a live one restored from before the retirement serves until the catalogue's next run or removal retires it again |
 | `entity.suggestion_expiry` | housekeeping | worker |  | `loom.entity_pairs` | drops expired suggestions up to the dropped version of each pair, leaving decisions and newer suggestions intact. Restored dropped suggestions remain eligible for expiry |
 | `erasure.fence` | housekeeping | op |  | every content table | deletes a row a running or recent erasure raced or left, which the erasure recorded; where an erasure is only presumed (its ledger or directory could not be read), the row the same call just wrote; and the index copies of a namespace with no index, which no search reads |
@@ -46,8 +46,8 @@ op, an HTTP route, a background worker or a CLI command.
 | `schema_check.detach` | housekeeping | op |  | `pg:loom.knowledge_schema_checks` | ends a target's schema check: the definition serves no memory, and a restore keeps the check as the recovery point held it |
 | `store.settled` | housekeeping | worker |  | `loom.agent_run_claims`, `loom.code_coverage_watches`, `loom.code_index_state`, `loom.code_paths_parts`, `loom.erasure_hold_waits`, `loom.idempotency`, `loom.instance_transfer_parts`, `loom.instance_transfers`, `loom.knowledge_uploads`, `loom.learnings_queue`, `loom.memory_extraction_queue`, `loom.memory_projection_failures`, `loom.memory_webhook_outbox`, `pg:loom.conversation_states`, `pg:loom.idempotency`, `pg:loom.jobs`, `pg:loom.knowledge_deliveries`, `pg:loom.learning_candidates`, `pg:loom.mcp_worker_accounts`, `pg:loom.mcp_worker_enrollment_challenges`, `pg:loom.memory_unconfirmed`, `pg:loom.memory_vector_stage`, `pg:loom.task_outbox` | drops queue, outbox, delivery, staging, claim and challenge rows once their work is done, a worker's cursors and owed items, and an account link nothing activated, or a row the authority holds a copy of; no reader is served them |
 | `tasks.reminder_posted` | housekeeping | worker |  | `loom.task_events`, `loom.tasks`, `pg:loom.task_outbox`, `pg:loom.tasks` | removes a reminder once it is posted, the end of its life |
-| `vector_index.build` | housekeeping | worker |  | `loom.chunk_vector_state`, `loom.chunk_vectors`, `loom.chunk_vectors_staging`, `loom.memory_vector_state`, `loom.memory_vectors`, `loom.memory_vectors_staging` | drops index and staging partitions no search reads, before the build copies them again, once its staging rows are moved in or no longer needed, once the index is turned off and for a namespace with no method row: their rows are copies of vectors their source tables hold, or of rows already deleted from those tables on a path of their own; and deletes the build row of a namespace with no method row, which a build wrote behind an erasure that deleted the namespace's index state |
-| `vector_index.ivf_build` | housekeeping | worker |  | `loom.chunk_ivf`, `loom.vector_centroids` | deletes the coded copy rows an `ivf` build's rewrite inserted again under their cluster, which serve in their place; the centroid generations below the one the namespace serves, once no read routes by them; both are copies or means of chunk vectors, and a removal of chunk rows deletes their copy rows on its own path |
+| `vector_index.build` | housekeeping | worker |  | `loom.chunk_vector_state`, `loom.chunk_vectors`, `loom.chunk_vectors_staging`, `loom.code_hnsw`, `loom.code_hnsw_staging`, `loom.code_vector_state`, `loom.conversations_hnsw`, `loom.conversations_hnsw_staging`, `loom.conversations_vector_state`, `loom.entities_hnsw`, `loom.entities_hnsw_staging`, `loom.entities_vector_state`, `loom.memory_chunk_vectors`, `loom.memory_chunk_vectors_staging`, `loom.memory_vector_state`, `loom.memory_vectors`, `loom.memory_vectors_staging`, `loom.other_hnsw`, `loom.other_hnsw_staging`, `loom.other_vector_state`, `loom.tracker_hnsw`, `loom.tracker_hnsw_staging`, `loom.tracker_vector_state` | drops index and staging partitions no search reads, before the build copies them again, once its staging rows are moved in or no longer needed, once the index is turned off and for a namespace with no method row: their rows are copies of vectors their source tables hold, or of rows already deleted from those tables on a path of their own; and deletes the build row of a namespace with no method row, which a build wrote behind an erasure that deleted the namespace's index state |
+| `vector_index.ivf_build` | housekeeping | worker |  | `loom.chunk_ivf`, `loom.memory_chunk_ivf`, `loom.memory_ivf`, `loom.vector_centroids` | deletes the coded copy rows an `ivf` build's rewrite inserted again under their cluster, which serve in their place; the centroid generations below the one the namespace serves, once no read routes by them; and a memory copy's rows of versions no longer their key's head and of namespaces no longer `ivf`, which no read serves; all are copies or means of vectors, and a removal of their source rows deletes those on its own path |
 | `blacklist.sweep` | removal | op | `blacklist.sweep` | `loom.memory`, `pg:loom.memory_current` |  |
 | `code.repo.remove` | removal | op | `code.repo.remove` | every content table |  |
 | `code.repo.remove_all` | removal | op | `code.repo.remove_all` | every content table |  |
@@ -88,7 +88,7 @@ op, an HTTP route, a background worker or a CLI command.
 | `memory.move_to_team` | replace | op |  | `loom.memory`, `loom.memory_embeddings`, `loom.memory_vectors`, `loom.procedure_runs`, `pg:loom.memory_current` | the team's memory is the row a restore lacks; the private note stays live in a restore, as the recovery point left it |
 | `memory.promote` | replace | op |  | `pg:loom.shared_sources` | a new shared version's source list replaces the last version's |
 | `pg.boot_copy` | replace | worker |  | `pg:loom.knowledge_schema_checks` | the boot's copy of ClickHouse rows into Postgres drops a row whose ClickHouse copy is detached; ClickHouse's state serves in its place |
-| `provider.index_reset` | replace | worker |  | `loom.chunk_vectors`, `loom.chunk_vectors_staging`, `loom.knowledge_catalog_index`, `loom.memory_vectors`, `loom.memory_vectors_staging` | clears the old model's indexes at publication. The new indexes are built from the published vectors and catalogue cards |
+| `provider.index_reset` | replace | worker |  | `loom.chunk_vectors`, `loom.chunk_vectors_staging`, `loom.code_hnsw`, `loom.code_hnsw_staging`, `loom.conversations_hnsw`, `loom.conversations_hnsw_staging`, `loom.entities_hnsw`, `loom.entities_hnsw_staging`, `loom.knowledge_catalog_index`, `loom.memory_chunk_vectors`, `loom.memory_chunk_vectors_staging`, `loom.memory_vectors`, `loom.memory_vectors_staging`, `loom.other_hnsw`, `loom.other_hnsw_staging`, `loom.tracker_hnsw`, `loom.tracker_hnsw_staging` | clears the old model's indexes at publication. The new indexes are built from the published vectors and catalogue cards |
 | `record.supersede` | replace | op |  | `pg:loom.records` | closes the record heads of the decisions a `decision.record` supersedes, publishing each one's closed version in its place; the new decision serves |
 | `record.write` | replace | op |  | `pg:loom.records` | a record write replaces its key's head (its writer's own, for a requirement, hypothesis or experiment) with the new version, which serves in its place |
 | `shared.reconcile` | replace | cli |  | `loom.memory_embeddings`, `loom.shared` | brings the shared copies and their search vectors back to their Postgres heads after a restore, run by `loom reconcile` once the erasures ran again |
@@ -133,7 +133,7 @@ burst raised with the rate cut records both.
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-24 governance tables, 106 governed fields, 7 override kinds, 7 governed settings and 305 ordinary columns.
+24 governance tables, 108 governed fields, 7 override kinds, 11 governed settings and 305 ordinary columns.
 
 | Table | Field | Rule | Filed on | Made again by | Since migration |
 | --- | --- | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ burst raised with the rate cut records both.
 | `loom.code_repos` | `classification` | `per_value` (restricted restrictive, standard widening; another value unclassified) | namespace | `code.repo.set_access` | 279 |
 | `loom.code_repos` | `inherits_trunk_access` | `per_value` (0 restrictive, 1 widening, 2 nothing; another value unclassified) | namespace | `code.repo.set_access` | 339 |
 | `loom.code_repos` | `join_policy` | `per_value` (approval restrictive, closed restrictive, open widening; another value unclassified) | namespace | `code.repo.set_access` | 279 |
-| `loom.code_repos` | `org_readable` | `per_value` (0 restrictive, 1 widening; another value unclassified) | namespace | `code.repo.update` | 453 |
+| `loom.code_repos` | `org_readable` | `per_value` (0 restrictive, 1 widening; another value unclassified) | namespace | `code.repo.update` | 479 |
 | `loom.collections` | `deleted` | `flag_on_restrictive` | namespace | `collection.create` | 279 |
 | `loom.collections` | `owner` | `any_restrictive` | namespace | never widens | 279 |
 | `loom.collections` | `parent` | `parent_reach` | namespace | `collection.move` | 279 |
@@ -211,6 +211,7 @@ burst raised with the rate cut records both.
 | `loom.namespace_label_settings` | `label_person_writes` | `flag_on_restrictive` | namespace | `namespace.register` | 350 |
 | `loom.namespace_label_settings` | `working_for` | `set_diff` (an added item widens) | namespace | `namespace.register` | 350 |
 | `loom.namespaces` | `active` | `flag_off_restrictive` | namespace | `namespace.register` | 279 |
+| `loom.namespaces` | `bulk_per_item` | `rank` (off < people < any; a change to or from '' records both) | namespace | `collection.settings_set` | 467 |
 | `loom.namespaces` | `capture_generation_io` | `flag_off_restrictive` | namespace | `namespace.register` | 279 |
 | `loom.namespaces` | `classification` | `per_value` (restricted restrictive, standard widening; another value unclassified) | namespace | `namespace.register` | 279 |
 | `loom.namespaces` | `conversation_logging_enabled` | `flag_off_restrictive` | namespace | `namespace.register` | 279 |
@@ -220,6 +221,7 @@ burst raised with the rate cut records both.
 | `loom.namespaces` | `memory_protection` | `per_value` ('' widening, people restrictive; another value unclassified) | namespace | `namespace.register` | 364 |
 | `loom.namespaces` | `owner_email` | `any_restrictive` | namespace | never widens | 279 |
 | `loom.namespaces` | `password_hash` | `presence` (set restricts) | namespace | `namespace.register` | 279 |
+| `loom.namespaces` | `recall_per_item` | `rank` (off < people < any; a change to or from '' records both) | namespace | `collection.settings_set` | 467 |
 | `loom.namespaces` | `released_aliases` | `set_diff` (an added item widens) | namespace | `namespace.register` | 279 |
 | `loom.namespaces` | `requires_approval` | `flag_on_restrictive` | namespace | `namespace.register` | 279 |
 | `loom.namespaces` | `retention_days` | `limit` (lower restricts; 0 is no limit) | namespace | `namespace.register` | 279 |
@@ -253,6 +255,9 @@ burst raised with the rate cut records both.
 | `loom.runtime_overrides` | `value.per_process` of `tenant.inflight` | `limit` (lower restricts; 0 is no limit) | org | `/v1/admin/tenant_inflight.set` | 279 |
 | `loom.runtime_overrides` | `value.limit` of `tenant.quota` | `limit` (lower restricts; 0 is no limit) | org | `/v1/admin/tenant_quota.set` | 279 |
 | `loom.runtime_overrides` | `value.limit` of `tenant.quota` in `code_repos` | `limit` (lower restricts) | org | `/v1/admin/tenant_quota.set` | 279 |
+| setting | `kept_label_max_items` | `limit` (lower restricts) | deployment | `/v1/admin/settings.set` | 279 |
+| setting | `knowledge_bulk_per_item_default` | `rank` (off < people < any) | deployment | `/v1/admin/settings.set` | 279 |
+| setting | `knowledge_recall_per_item_default` | `rank` (off < people < any) | deployment | `/v1/admin/settings.set` | 279 |
 | setting | `knowledge_source_permission_lag_max_seconds` | `limit` (lower restricts) | deployment | `/v1/admin/settings.set` | 279 |
 | setting | `knowledge_source_self_service_enabled` | `flag_off_restrictive` | deployment | `/v1/admin/settings.set` | 279 |
 | setting | `labels_token_run_window_s` | `limit` (higher restricts) | deployment | `/v1/admin/settings.set` | 279 |
@@ -260,6 +265,7 @@ burst raised with the rate cut records both.
 | setting | `self_signup_new_org` | `flag_off_restrictive` | deployment | `/v1/admin/settings.set` | 279 |
 | setting | `self_signup_orgs_per_domain` | `limit` (lower restricts; 0 is no limit) | deployment | `/v1/admin/settings.set` | 279 |
 | setting | `self_signup_orgs_per_identity` | `limit` (lower restricts; 0 is no limit) | deployment | `/v1/admin/settings.set` | 279 |
+| setting | `write_label_max_items` | `limit` (lower restricts) | deployment | `/v1/admin/settings.set` | 279 |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: journalled_fields -->
 
@@ -276,7 +282,8 @@ restored store lacks ([widening changes after a restore](../operations/backup-an
 naming the change and how to make it again. **Kind** is the record's kind, a runtime
 override's own kind, or `delegation_consents.admin_group` for a group consent, which an org
 admin sets. **Control** is the dashboard page, then its tab, that makes the change again,
-`—` where none does. A **self-service** change is made again by the person it served.
+`—` where no page of the sidebar does. A **self-service** change is made again by the
+person it served.
 
 <!-- BEGIN GENERATED: widening_redo -->
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
@@ -300,7 +307,8 @@ admin sets. **Control** is the dashboard page, then its tab, that makes the chan
 | `machine_identities` | bot widened | — | a platform admin runs `loom bot create --replace` with the bot's settings (`/v1/admin/bots.create`) | no |
 | `namespace_grants` | access granted | — | a namespace admin grants it again from the namespace's members (`grants.create`) | no |
 | `namespace_invites` | invitation opened | — | a namespace admin invites again (`grants.invite`) | no |
-| `namespaces` | namespace opened, or a limit of it raised | — | a namespace admin sets it again in the namespace's settings (`namespace.register`) | no |
+| `namespace_label_settings` | label settings widened | — | a namespace admin sets them again on the Governance tab of the namespace's settings (`namespace.register`), a collection admin on the Governance tab of the collection's settings (`collection.settings_set`); a change of `default_label` or `working_for` takes an org admin and answers a dry run first | no |
+| `namespaces` | namespace opened, or a limit of it raised | — | a namespace admin sets it again in the namespace's settings (`namespace.register`), a collection admin a per-item limit in the collection's settings (`collection.settings_set`) | no |
 | `org_admins` | org admin added | — | an org admin adds the admin again (`org.admin.add`) | no |
 | `org_retention` | org retention lengthened | — | an org admin sets it again (`org.set_retention`) | no |
 | `principal_groups` | directory group member added | — | the org admin runs a full re-provisioning from the identity provider (`/scim/v2/Groups`) | no |

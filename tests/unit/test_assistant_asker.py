@@ -41,19 +41,17 @@ class _Directory:
 def _gate(
     monkeypatch: pytest.MonkeyPatch, highest: Role | None, *, unverified: bool = False
 ) -> None:
-    """A gate that admits up to `highest`; past it a refusal, after a failed read when
-    `unverified`."""
+    """A gate that admits up to `highest`; past it a refusal, one that could not be
+    verified when `unverified`. It has no `admits`, which marks."""
 
     class Gate:
         def __init__(self, auth: Any, org: str) -> None:
             pass
 
-        async def admits(self, ns: str, role: Role) -> bool:
+        async def verdict(self, ns: str, role: Role) -> bool | None:
             if highest is not None and role <= highest:
                 return True
-            if unverified:
-                fail_closed.note_unreadable()
-            return False
+            return None if unverified else False
 
     monkeypatch.setattr(runtime, "CachedGate", Gate)
 
@@ -107,11 +105,37 @@ def test_a_refusal_for_a_failed_read_or_a_failing_check_gives_unknown(
         def __init__(self, *_a: Any) -> None:
             pass
 
-        async def admits(self, *_a: Any) -> bool:
+        async def verdict(self, *_a: Any) -> bool | None:
             raise RuntimeError("the grant table is down")
 
     monkeypatch.setattr(runtime, "CachedGate", Broken)
     assert _line(_caller()).endswith("whose role in this namespace is unknown.")
+
+
+def test_a_refusal_for_the_role_after_an_earlier_failed_read_gives_the_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that failed earlier in the request, before the gate asks, leaves a refusal the
+    gate made for the role verified: the line names the role, never `unknown`, and the
+    request stays the caller's."""
+    from server.auth import authz
+    from server.core import request_work
+
+    async def _check(self: Any, auth: Any, ns: str, role: Role, administers: bool) -> None:
+        if role >= Role.ADMIN:
+            raise PermissionError("not an admin")
+
+    monkeypatch.setattr(authz.CachedGate, "_check", fail_closed.marks_unverified(_check))
+
+    async def _run() -> tuple[str, bool]:
+        request_work.begin()
+        fail_closed.note_unreadable()  # a read earlier in the request failed
+        line = await runtime.asker_line(_caller(), ORG, NS)
+        return line, fail_closed.answered_unverified()
+
+    line, marked = asyncio.run(_run())
+    assert line.endswith("whose role in this namespace is writer.")
+    assert not marked
 
 
 @pytest.mark.parametrize(

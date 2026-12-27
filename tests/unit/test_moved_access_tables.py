@@ -146,7 +146,6 @@ SITES = {
     "server/auth/login.py::_refreshed_account": "pg: the heads joined",
     "server/auth/login.py::refreshed_roles": "ch_only: _refreshed_account joins the heads under Postgres",
     "server/auth/login.py::resolve_identity_for_email": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
-    "server/auth/login.py::widen_with_restricted_grants": "ch_only: _PG_RESTRICTED_GRANTS reads the heads under Postgres",
     "server/auth/machines.py::active_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/namespace_rows.py::_journalled": (
         "mention: the table its governed write classifies, in the head's transaction"
@@ -156,6 +155,7 @@ SITES = {
     "server/auth/namespace_rows.py::write": "mention: the table its governed write classifies",
     "server/auth/personal_namespace.py::namespace_owner": "ch_only: the head's writer or reader under Postgres",
     "server/auth/reader_identity.py::resolve_reader": "ch_only: pg_sso_links.reader_rows joins the heads under Postgres",
+    "server/auth/reader_identity.py::resolve_readers": "ch_only: pg_sso_links.reader_rows_many joins the heads under Postgres",
     "server/auth/pg_scim.py::inactive_reaching": "pg: the heads joined",
     "server/auth/scim.py::_held_by_another_inactive": "ch_only: pg_scim.inactive_reaching joins the heads under Postgres",
     "server/auth/scim.py::_orgs_beyond": "ch_only: _PG_ORGS_BEYOND reads the heads under Postgres",
@@ -172,6 +172,7 @@ SITES = {
     "server/auth/pg_sso_links.py::reached": "pg: the heads joined",
     "server/auth/pg_sso_links.py::reaching": "pg: the heads joined",
     "server/auth/pg_sso_links.py::reader_rows": "pg: the heads joined",
+    "server/auth/pg_sso_links.py::reader_rows_many": "pg: the heads joined",
     "server/auth/pg_sso_links.py::unlinked": "pg: the heads joined",
     "server/auth/pg_sso_links.py::unlinked_at": "pg: the heads joined",
     "server/auth/sso_links.py::reached_by_sso": "ch_only: pg_sso_links.reached joins the heads under Postgres",
@@ -186,6 +187,7 @@ SITES = {
     "server/cli/consolidate_pg.py::own_retention": (
         "pg: an absorb's read of the source's head, its namespaces with retention of their own"
     ),
+    "server/cli/doctor.py::_doctor_org_layer_name_check": "ch_only: pg_registry.orgs_holding reads the head under Postgres",
     "server/cli/hygiene.py::_gc_candidates": "orgs: the command fails; beside memory",
     "server/cli/hygiene.py::_gc_memoryless_explicit": "ch_only: the head's writer or reader under Postgres",
     "server/cli/instance_export.py::_export": "ch_only: the head's writer or reader under Postgres",
@@ -196,6 +198,9 @@ SITES = {
     "server/cli/journal_replay.py::rebuild_mirrors": "pg: the restore's rebuild of the mirror from the head a replay wrote (pg_registry.rebuild_mirror)",
     "server/code/app/index/ingest_pass.py::_inactive_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/code/app/repos.py::_policy_rows": "ch_only: the head's writer or reader under Postgres",
+    "server/core/content_directory.py::_read_org": (
+        "pg: the head, whether a name with no content directory row was created"
+    ),
     "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
@@ -209,6 +214,7 @@ SITES = {
     "server/core/pg_registry.py::fetch": "pg: the head's own statements",
     "server/core/pg_registry.py::matches": "pg: the head's own statements",
     "server/core/pg_registry.py::orgs": "pg: the head's own statements",
+    "server/core/pg_registry.py::orgs_holding": "pg: the head's own statements",
     "server/core/pg_registry.py::page": "copy: the boot copy",
     "server/core/pg_registry.py::patching": "builder: patching sites",
     "server/core/pg_registry.py::put": "pg: the head's own statements",
@@ -267,7 +273,6 @@ SITES = {
     "server/identity/store/namespace_census.py::unregistered_live": "patch: the command fails; beside memory",
     "server/identity/store/namespaces.py::account_handle": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::active_kind": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/store/namespaces.py::answer_defaults": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::classifications": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::directory_columns": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::fetch_row": "ch_only: the head's writer or reader under Postgres",
@@ -329,6 +334,7 @@ SITES = {
     "server/memory/store/conflicts.py::namespace_write_row": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/curator.py::opted_in": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/curator.py::pass_mode": "ch_only: the head's writer or reader under Postgres",
+    "server/memory/store/decision_owners.py::directory_orgs": "ch_only: pg_registry.orgs reads the head under Postgres",
     "server/memory/store/past_time.py::bounds_and_heads": "ch_only: no memory window under Postgres",
     "server/memory/store/private_notes.py::owned_namespaces": "ch_only: pg_registry.select reads the head under Postgres",
     "server/memory/store/protected_reads.py::namespaces_with_rule": "ch_only: pg_registry.select reads the head under Postgres",
@@ -371,7 +377,6 @@ GRANT_SITES = {
     "server/auth/delegation.py::_creator_account": "pg: the heads joined (_PG_ACCOUNT)",
     "server/auth/jit.py::_admission": "ch_only: the head under Postgres",
     "server/auth/jit.py::_ever_granted": "ch_only: the head under Postgres",
-    "server/auth/login.py::widen_with_restricted_grants": "ch_only: the head under Postgres",
     "server/auth/personal_namespace.py::ensure_personal_namespace_cached": "ch_only: the head under Postgres",
     "server/auth/scim.py::_orgs_beyond": "ch_only: the head under Postgres",
     "server/auth/self_signup.py::_write_grant": "mention: the table its governed write classifies",

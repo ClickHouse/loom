@@ -73,7 +73,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (path === "/v1/namespace.get") return answer({ found: true, ...stored });
   // The dialog's SQL read access line, from a server without the operation: no line.
   if (path === "/v1/insights.sql_access")
-    return answer({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
+    return answer({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   if (path === "/v1/memory.clean_up")
     return answer({ groups: [], rows: [], may_expire: whyNot === "", why_not: whyNot });
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);

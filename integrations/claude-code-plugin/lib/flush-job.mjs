@@ -47,8 +47,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { automaticPerItemSetting } from "./automatic-reads.mjs";
 import { releaseLease } from "./cursor-lease.mjs";
-import { redactSecrets } from "./loom-client.mjs";
+import { loomConfig, redactSecrets } from "./loom-client.mjs";
 import { sendCited } from "./run-citation.mjs";
 import {
   LIST_POLL_MS,
@@ -57,6 +58,8 @@ import {
   REPORT_REQUEST_MS,
   STATUS_POLL_MS,
   appendNotice,
+  asideKeys,
+  keptHomes,
   keptOf,
   queuedSince,
   readNoticeFile,
@@ -177,10 +180,10 @@ export async function appendCited(appends, post, derivation, startBy = Infinity)
 
 /** Failure codes of a request that never reached the server: a connect that
  *  failed (refused, or a host or network unreachable or down), a failed name
- *  lookup, a send the off-record gate held, no token, a post that threw
- *  before sending (an invalid endpoint), or a server URL or header Node
- *  refused before opening a connection (a base URL with no scheme, a header
- *  value with a newline or none). */
+ *  lookup, a send the off-record gate or the session rule held, no token, a
+ *  post that threw before sending (an invalid endpoint), or a server URL or
+ *  header Node refused before opening a connection (a base URL with no scheme,
+ *  a header value with a newline or none). */
 export const UNREACHED_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -190,6 +193,7 @@ export const UNREACHED_CODES = new Set([
   "ENETDOWN",
   "EHOSTDOWN",
   "OFF_RECORD",
+  "SESSION_PROTECTED",
   "NO_TOKEN",
   "CLIENT_ERROR",
   "ERR_INVALID_URL",
@@ -245,6 +249,7 @@ export function reasonOf(res) {
   const code = String(res?.code ?? "");
   if (code === "NO_TOKEN") return "no Loom token";
   if (code === "OFF_RECORD") return "off the record";
+  if (code === "SESSION_PROTECTED") return "this session keeps nothing automatically";
   if (outcomeOf(res) === "unreached") return "could not reach the server";
   const status = Number(res?.status) || 0;
   if (status === 429) return "too many requests";
@@ -360,13 +365,19 @@ export async function queueStatus(post, report, queueIds, headers) {
   };
 }
 
-/** One memory.list of the rows a save inserted, the only rows its tag is on:
- *  keptOf's {n, proposed, titles, keys}, or null when the call failed. It
- *  reads the window's own identity, never "*": extracted rows carry the
- *  capture's session id, and a user_id the window did not send reads as the
- *  same default on both. Held rows are included, or the review line would
- *  never show. */
-export async function listSaved(post, report, headers) {
+// The user_id the server reads for a body that sends none.
+const NO_USER = "-";
+
+/** Lists the rows a save inserted, the only rows its `save:<id>` tag is on,
+ *  under the window's identity and, in parallel, under each other namespace and
+ *  user_id the write's `answer` names in `withheld.kept_in` (keptHomes).
+ *  Returns keptOf's fields with the answer's kept keys (asideKeys) counted, or
+ *  null when any list fails. The window's list never reads "*": extracted rows
+ *  carry the capture's session id, and a user_id the window did not send reads
+ *  as the same default on both. The server stores a kept row under its
+ *  person's user_id, and only a list sent with that user_id returns it. Held
+ *  rows are included, or the review line would never show. */
+export async function listSaved(post, report, headers, answer = null) {
   const body = {
     org: report.org,
     namespace: report.namespace,
@@ -378,8 +389,18 @@ export async function listSaved(post, report, headers) {
     limit: 50,
     preview_chars: 120,
   };
-  const out = bodyOf(await post("memory.list", body, headers, REPORT_REQUEST_MS).catch(() => null));
-  return Array.isArray(out?.entries) ? keptOf(out.entries) : null;
+  const user = report.user_id ?? NO_USER;
+  const homes = keptHomes(answer).filter((h) => h.namespace !== report.namespace || h.user_id !== user);
+  const outs = await Promise.all(
+    [body, ...homes.map((home) => ({ ...body, ...home }))].map(async (b) =>
+      bodyOf(await post("memory.list", b, headers, REPORT_REQUEST_MS).catch(() => null)),
+    ),
+  );
+  if (!outs.every((out) => Array.isArray(out?.entries))) return null;
+  return keptOf(
+    outs.flatMap((out) => out.entries),
+    asideKeys(answer),
+  );
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -405,9 +426,16 @@ async function pollUntil(everyMs, deadline, { now, sleep }, poll) {
  *            since the inline write lands as one bulk write
  *   unknown  none of that by `deadline`, a list that failed, or a failed batch, whose
  *            turns are in the queue, not after the cursor; a queue id the server lists
- *            as unknown ends the polling at once, since asking again changes nothing
+ *            as unknown ends the polling at once, since asking again changes nothing;
+ *            and a done batch whose list finds nothing while the lists read no per-item
+ *            row (`perItem` false): no write's answer names the rows that batch kept in
+ *            the person's own memories alone, which such a list leaves out
  */
-export async function runReport(job, result, { post, now = Date.now, sleep = delay, deadline }) {
+export async function runReport(
+  job,
+  result,
+  { post, now = Date.now, sleep = delay, deadline, perItem = automaticPerItemSetting(process.env, loomConfig()).value },
+) {
   const { report, notice } = job ?? {};
   if (!isPathId(notice) || typeof report?.id !== "string") return;
   const headers = job.posts?.[0]?.headers;
@@ -434,6 +462,12 @@ export async function runReport(job, result, { post, now = Date.now, sleep = del
         return s?.done.length ? "done" : s?.failed.length || s?.unknown.length ? "failed" : undefined;
       }));
     if (status === "done") listed = await listSaved(post, report, headers);
-  } else listed = await listSaved(post, report, headers);
+    if (perItem === false && listed && !listed.n && !listed.proposed) listed = null;
+  } else {
+    // Rows kept in the person's own memories alone are named by the write's answer,
+    // which says where: the lists read per-item rows as the setting says, so they
+    // may leave them out.
+    listed = await listSaved(post, report, headers, result.body);
+  }
   write(listed ? { e: "done", ...listed } : { e: "unknown" });
 }

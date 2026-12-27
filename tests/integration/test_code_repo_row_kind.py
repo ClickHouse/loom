@@ -191,6 +191,7 @@ async def test_an_operator_entry_over_an_inactive_access_row_writes_a_fresh_one(
         "git_fetch_pr_heads": 1,
         "trunk": 0,
         "name_stem": "",
+        "inherits_trunk_access": 2,
     }
 
 
@@ -249,6 +250,7 @@ async def test_an_external_entry_reads_back_whole_as_an_entry_no_worker_clones(o
         "git_fetch_pr_heads": 1,
         "trunk": 0,
         "name_stem": "",
+        "inherits_trunk_access": 2,
         **columns,
     }
     assert await reg.read_registry()

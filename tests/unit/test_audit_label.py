@@ -225,7 +225,7 @@ async def test_the_versions_a_write_or_delete_leaves_behind_are_noted_for_no_aud
         audit_label.note(doc)
 
     monkeypatch.setattr(writes, "_remove_document", removed)
-    await writes._remove_unserved(ORG, [document])
+    await writes._remove_unserved(ORG, document)
     assert bag.row_labels == {}
     assert _stored(TARGET, {"memory_key": "plan"}) == {"memory_key": "plan"}
 
@@ -547,3 +547,24 @@ async def test_an_export_serves_and_counts_only_the_audit_rows_the_scope_admits(
         _scope(monkeypatch, scope)
         _, audit_rows = await handlers._as_the_caller_reads(ORG, [], rows)
         assert [json.loads(str(r["subject"])) for r in audit_rows] == served
+
+
+def test_a_snapshot_tail_withholds_the_documents_a_write_cited() -> None:
+    """The tail leaves the server in a file no per-item check reads: a `knowledge:`
+    reference names a document, which may be a mirrored item, in a single write's fields
+    and in each entry of a bulk write's. A memory key stays, and a subject that cites no
+    document is served byte for byte."""
+    cited = {
+        "memory_key": "plan",
+        "derived_from": ["knowledge:docs/https://docs.example.com/plan", "notes/a"],
+        "labels": {"b": {"derived_from": ["knowledge:docs/https://docs.example.com/b"]}},
+    }
+    subject = json.dumps(cited)
+    served = json.loads(caller_audit_subject("memory.set", subject, withhold_items=True))
+    assert served["derived_from"] == ["notes/a"]
+    assert served["labels"] == {"b": {"derived_from": []}}
+    # Only the snapshot's tail withholds them: `audit.list` checks each row it serves.
+    assert caller_audit_subject("memory.set", subject) == subject
+    plain = '{"memory_key":"plan","derived_from":["notes/a"]}'
+    assert audit_label.without_items(plain) == plain
+    assert audit_label.without_items('"knowledge:"') == '"knowledge:"'

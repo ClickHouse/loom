@@ -32,10 +32,11 @@ is removed. A selected record is made again in the store that was restored:
 - an erasure through `erasure_replay.replay` under its `erasure.receipt`'s requester and
   times, then its residue census on a deployment with no Postgres authority, where a
   speaker erasure finds its decisions again (`discover`) from its preview record; one with
-  no receipt did not complete, and is left to the recovery worker (`erasure_replay.requeue`),
-  but for one the reconcile names for a new request, which is skipped; a redaction through
-  `replay_redaction`; a `memory.clear` through `bulk_tombstone_scope` bounded by the
-  clear's time;
+  no receipt did not complete, and is left to the recovery worker (`erasure_replay.requeue`)
+  when its request record was committed less than 88 days before the run's start, five
+  for a session erasure (`ledger_sql.resumed`), but for one the reconcile names for a new
+  request, which is skipped; a redaction through `replay_redaction`; a `memory.clear`
+  through `bulk_tombstone_scope` bounded by the clear's time;
 - under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
   are all projections the republication rewrites from their Postgres heads (`REPUBLISHED`)
   is carried by it;
@@ -43,15 +44,18 @@ is removed. A selected record is made again in the store that was restored:
   or a document retires what was derived from it, which only its own path does), a row
   created with its key alone, a Postgres head keyed apart from its record or holding no
   version, with no Postgres authority a redaction of a version that is the restored live
-  head again, which a redaction refuses, and a speaker erasure whose preview record is gone
-  or too old to copy (`speaker_saga.preview_lost`). The operator makes it again before
-  serving, and the recovery target is not met (exit 3).
+  head again, which a redaction refuses, a speaker erasure whose preview record is gone
+  or too old to copy (`speaker_saga.preview_lost`), and an erasure with no receipt whose
+  request record was committed 88 days or more before the run's start, five for a session
+  erasure: a day after the run the recovery worker resumes no request that old. The
+  operator makes it again before serving, and the recovery target is not met (exit 3).
 
 A legal hold this run does not make again is not in the restored store, and an erasure's
 steps keep only the documents the holds they read name: every erasure of the hold's org
 that completed after the hold, by its receipt or the erasure ledger's entry, or that holds
-no completion time, is listed for the operator instead of run. A hold covers documents
-alone, so a redaction or a clear runs.
+no completion time, one with no receipt or one the reconcile counts as still open, is
+listed for the operator instead of run or requeued. A hold covers documents alone, so a
+redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
 Then every widening change the restored store lacks is listed as an audit event
@@ -116,6 +120,9 @@ JOURNAL_BROKEN: Final = "the governance journal does not verify: no record was r
 PREVIEW_LOST: Final = (
     "the preview record the speaker erasure erases by is gone or too old to copy, and the "
     "saga holds no copy of it: preview the person again and erase again"
+)
+PAST_RECOVERY: Final = (
+    "no receipt, requested before the days the recovery worker resumes: request it again"
 )
 # What a drain that stopped once its append began wrote, by the report's `drain`. The next
 # run reads the rows the journal took back as journal records.
@@ -546,6 +553,7 @@ class JournalRun:
             self.points,
             apply=apply,
             ch=ch,
+            started_at=self.report.started_at,
             from_ledger=frozenset(from_ledger),
             to_request_again=frozenset(to_request_again),
             ledger_redactions=frozenset(ledger_redactions),
@@ -571,10 +579,12 @@ class JournalRun:
         )
 
     def hold_back[E: Mapping[str, Any]](self, erasures: Iterable[E]) -> list[E]:
-        """The erasure ledger's `erasures` this run may run again: one of an org whose
-        legal hold, placed before the erasure completed, this run did not make again would
-        delete what the hold keeps, and is listed for the operator instead, as is the
-        journal's record of it, which the replay left to the ledger's entry."""
+        """The erasure ledger's `erasures` this run may run again or requeue: one of an
+        org whose legal hold, placed before the erasure completed (for an open one, any
+        hold of the org placed by the time the run reads the entry), this run did not
+        make again would delete what the hold keeps, and is listed for the operator
+        instead, as is the journal's record of it, which the replay left to the ledger's
+        entry."""
         kept: list[E] = []
         replayed = {out.record_id: out for out in self.report.restrictive}
         for entry in erasures:
@@ -1069,6 +1079,8 @@ class _Run:
     points: list[GroupPoint]
     apply: bool
     ch: Any
+    # The run's start, which an erasure with no receipt is judged from (`erasure`).
+    started_at: datetime
     from_ledger: frozenset[str] = frozenset()
     to_request_again: frozenset[str] = frozenset()
     ledger_redactions: frozenset[tuple[str, int]] = frozenset()
@@ -1214,15 +1226,17 @@ class _Run:
     async def erasure(self, record: Opened) -> RecordOutcome:
         """An erasure's record, with its receipt when the journal holds one: run again as
         completed under the receipt's requester and times; with none, the saga did not
-        complete, and its entry is left to the recovery worker, but for one the reconcile
-        names for a new request, which is skipped. On a deployment with no Postgres
-        authority, a speaker erasure finds its decisions again: the restore took back the
-        items its saga recorded, which no other store holds. Its saga erases by the
-        preview record, so one whose record is gone or too old to copy, with no copy of
-        the saga's, is listed for re-issue rather than run or left to the recovery
-        worker."""
+        complete, and its entry is left to the recovery worker when its request record
+        was committed within the hours of `ledger_sql.resumed` before the run's start,
+        and listed for re-issue otherwise, but for one the reconcile names for a new
+        request, which is skipped. On a deployment with no Postgres authority, a speaker
+        erasure finds its decisions again: the restore took back the items its saga
+        recorded, which no other store holds. Its saga erases by the preview record, so
+        one whose record is gone or too old to copy, with no copy of the saga's, is
+        listed for re-issue rather than run or left to the recovery worker."""
         from server.erasure.app import replay as erasure_replay
         from server.erasure.app import speaker_saga
+        from server.erasure.domain.ledger_sql import resumed
         from server.erasure.store.steps_pg import threads_copy_unchecked
 
         body = record.body
@@ -1248,6 +1262,8 @@ class _Run:
             record.org, erasure_id, entry["scope_value"]
         ):
             return "re-issue", PREVIEW_LOST
+        if completed is None and not resumed(scope_type, entry["requested_at"], self.started_at):
+            return "re-issue", f"erasure {erasure_id} ({scope_type}): {PAST_RECOVERY}"
         self.tallied["erasures" if completed is not None else "open_erasures"] += 1
         point = earliest(self.points)
         if completed is None:
@@ -1277,10 +1293,12 @@ class _Run:
             return "skipped", "run from the redaction records"
         if self.memory_store != self.restored:
             return "skipped", f"memory is in {self.memory_store}, which was not restored"
-        if self.memory_store == "clickhouse" and await _live_head(record.org, memory_id, version):
-            return "re-issue", REDACTED_HEAD
-        self.tallied["redactions"] += 1
         if not self.apply:
+            if self.memory_store == "clickhouse" and await _live_head(
+                record.org, memory_id, version
+            ):
+                return "re-issue", REDACTED_HEAD
+            self.tallied["redactions"] += 1
             return "would apply", f"memory {memory_id} v{version}"
         await self._read_registry()
         actor = str(record.doc.get("actor") or "")
@@ -1291,6 +1309,9 @@ class _Run:
             "redaction_reason": f"|{actor}",
         }
         state = await restore_reconcile.replay_redaction(entry, self.memory_store)
+        if state == "refused":
+            return "re-issue", REDACTED_HEAD
+        self.tallied["redactions"] += 1
         return "applied", f"memory {memory_id} v{version}: {state}"
 
     async def clear(self, record: Opened) -> RecordOutcome:
@@ -1346,7 +1367,8 @@ _REPLAYS: Final[Mapping[str, Callable[[_Run, Opened], Awaitable[RecordOutcome]]]
 
 async def _live_head(org: str, memory_id: str, version: int) -> bool:
     """Whether `version` of `memory_id` is its key's live head, which `memory.redact`
-    refuses (`curation.refuses_head`)."""
+    refuses (`curation.refuses_head`): a dry run's check, which an apply leaves to the
+    redaction replay's own."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
 

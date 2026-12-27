@@ -858,6 +858,7 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
         ],
         max_chars_per_memory=500,
         max_chars_total=2000,
+        held_out=True,
         ch=ch,
     )
     assert len(ch.query_all_calls) == 2, "links by key, then evidence by id"
@@ -1590,13 +1591,14 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         ledger_steps.delete_context_blobs_by_user,
         ledger_steps.delete_memory_exposures_by_user,
         ledger_steps.delete_events_by_user,
-        ledger_steps.delete_agent_runs_by_user,
         ledger_steps.delete_learnings_queue_by_user,
         ledger_steps.delete_consolidation_runs_by_user,
     ):
         await fn("o", "alice", ch=ch)  # type: ignore[arg-type]
     # The trace and outcome rows filed under the user id or made with the user's token.
     await ledger_steps.delete_code_search_trace_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
+    # The runs filed under the user id, and the lines kept for the user on other runs.
+    await ledger_steps.delete_agent_runs_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "namespace", ns, ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census(
         "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]

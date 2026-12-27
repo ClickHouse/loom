@@ -18,8 +18,8 @@ from typing import Any
 import httpx
 import pytest
 
-from server.assistant.app import agent, ledger_facts, prompt_cache, routes, runtime, service, tools
-from server.assistant.domain import context, corpus_context
+from server.assistant.app import agent, ledger_facts, prompt_cache, routes, runtime, tools
+from server.assistant.domain import context, corpus_context, instructions
 from server.core import request_work, ttl_cache
 from server.llm import agent as model
 from server.llm import agent_bedrock, agent_http, traits
@@ -29,7 +29,7 @@ from server.observability import cost_accumulator
 from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, unlabelled
+from tests.unit._assistant_script import ScriptedModel, Turn, passing_check, run_answer, unlabelled
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_assistant_authorization import HEADERS, ROUTE
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -238,6 +238,7 @@ async def _answer(question: str = QUESTION, *, asker: str = "viewer") -> agent.S
         [{"role": "user", "content": question}],
         state,
         reader_digest="reader",
+        check=passing_check,
     ):
         pass
     return state
@@ -299,6 +300,41 @@ def test_the_anthropic_route_marks_the_system_block_and_the_last_message(
         # Two breakpoints: the tools are cached with the system block, never marked.
         assert "cache_control" not in json.dumps(body["tools"])
         assert json.dumps(body).count('"cache_control"') == 2
+
+
+@pytest.mark.parametrize("route", ["anthropic", "bedrock"])
+def test_a_request_asks_for_the_lifetime_its_turn_was_reserved_at(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """The lifetime setting changes while the first turn is being sent: its request still
+    asks for the five minutes its cost reservation priced, and the turns made after the
+    change ask for the hour."""
+    if route == "bedrock":
+        monkeypatch.setattr(settings, "assistant_provider", "bedrock")
+        monkeypatch.setattr(settings, "assistant_model", "bedrock:explicit.profile")
+    monkeypatch.setattr(settings, "assistant_prompt_cache_ttl", "5m")
+    sending = agent_http.customer.require
+
+    async def changed() -> Customer:
+        monkeypatch.setattr(settings, "assistant_prompt_cache_ttl", "1h")
+        return await sending()
+
+    # Both routes ask for the customer before they build the request's body.
+    monkeypatch.setattr(agent_http.customer, "require", changed)
+    provider = Provider(_three_turns(route))
+    _answers(monkeypatch, provider, QUESTION)
+    five: dict[str, Any] | None = {"type": "ephemeral"}
+    hour: dict[str, Any] | None = {"type": "ephemeral", "ttl": "1h"}
+    if route == "bedrock":
+        five, hour = agent_bedrock.cache_point(five), agent_bedrock.cache_point(hour)
+    sent = []
+    for body in provider.bodies:
+        system, last = body["system"], body["messages"][-1]["content"][-1]
+        if route == "anthropic":
+            sent.append((system[0]["cache_control"], last["cache_control"]))
+        else:
+            sent.append((system[-1], last))
+    assert sent == [(five, five), (hour, hour), (hour, hour)]
 
 
 def test_the_bedrock_route_ends_the_system_block_and_the_last_message_with_a_cache_point(
@@ -389,7 +425,9 @@ def test_the_asker_line_opens_the_question_and_leaves_the_system_block(
     ((v,), (a,)) = (viewer.bodies, admin.bodies)
     assert v["system"] == a["system"]
     # No catalogue is served here, so the block says it could not be read.
-    instructed = service.current_definition().instructions
+    offered = {t["name"] for t in v["tools"]}
+    named = {op: OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER}
+    instructed = instructions.for_tools({op: n for op, n in named.items() if n in offered})
     assert v["system"][0]["text"] == f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}"
     question, now = v["messages"][0]["content"][0]["text"].rsplit("\n\n", 1)
     assert question == f"Caller context: Loom: a token whose role is viewer.\n\n{QUESTION}"
@@ -604,6 +642,33 @@ def test_the_gate_keeps_a_prefix_as_long_as_its_route_asks_the_provider_to(
     assert not one_waits()  # both read, which restarts the lifetime
     kept.advance(kept_s + 1)
     assert one_waits()
+
+
+def test_the_gate_keeps_the_prefix_for_the_lifetime_the_first_request_asks_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lifetime setting changes during the host's reads, before the first model turn is
+    made: the gate keeps the prefix for the hour that turn's request asks the provider for,
+    not the five minutes set when the answer began."""
+    monkeypatch.setattr(settings, "assistant_prompt_cache_ttl", "5m")
+
+    async def changed(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        monkeypatch.setattr(settings, "assistant_prompt_cache_ttl", "1h")
+        return {"results": []}
+
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(changed))
+    gate = prompt_cache.turn
+    kept: list[float] = []
+
+    def recorded(digest: str, kept_s: float) -> Any:
+        kept.append(kept_s)
+        return gate(digest, kept_s)
+
+    monkeypatch.setattr(prompt_cache, "turn", recorded)
+    provider = Provider(_three_turns("anthropic"))
+    _answers(monkeypatch, provider, QUESTION)
+    assert provider.bodies[0]["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert kept == [3_600]
 
 
 # ---- the ledger

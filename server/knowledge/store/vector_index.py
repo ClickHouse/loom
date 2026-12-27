@@ -41,12 +41,14 @@ from server.core.vectors.index.domain import (
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     FILTER_COUNT_SECONDS,
+    INDEX_INSERT_SETTINGS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
     SEARCH_READ_MARGIN_SECONDS,
     UNEXPIRED_SQL,
     count_columns,
     expiry_params,
+    graph_read_settings,
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
@@ -74,14 +76,6 @@ class _SearchReader(Protocol):
     ) -> list[dict[str, Any]]: ...
 
 
-# Every insert into the index table: the write waits for its rows, and the graph is
-# left to a merge.
-INDEX_INSERT_SETTINGS: dict[str, Any] = {
-    "async_insert": 0,
-    "wait_for_async_insert": 1,
-    "materialize_skip_indexes_on_insert": 0,
-}
-
 # The columns a statement that copies chunk rows writes: the index columns, `created_at`
 # last, and the retention stamps. A copy within one (org, namespace) copies the chunks'
 # time and stamps; a revision copy gives its rows the time and the target's stamps it
@@ -96,9 +90,9 @@ _OF_MODEL = "embedding_model = {model:String} AND embedding_dim = {dim:UInt16}"
 _INDEXABLE = f"{_OF_MODEL} AND hidden = 0"
 # Every statement that writes index rows inside ClickHouse picks their chunk rows on
 # `loom.chunks` and takes each one's vector from its copy row (`vector_copy.keyed_copy_sql`):
-# a chunk stores none of its own once its copy holds it. These are the chunk columns the
-# pick reads, and what an index row takes of them. A copy within one (org, namespace)
-# also picks the chunks' time and stamps, which its rows copy (`_TAKEN`).
+# a chunk may store none of its own (`vector_copy.drops_vector`). These are the chunk
+# columns the pick reads, and what an index row takes of them. A copy within one (org,
+# namespace) also picks the chunks' time and stamps, which its rows copy (`_TAKEN`).
 _PICKED = (
     "org, namespace, embedding_model, embedding_dim, source_uri, chunk_idx, doc_version, "
     "agent, user_id, session_id"
@@ -303,6 +297,18 @@ WRITTEN_7D = (
 )
 
 
+# The namespace's searches of the last day, and those whose vector leg a graph could not
+# serve and its fallback answered (`out_vector_fallback`, `request_work.note_vector_fallback`):
+# what a dry run of a fallback weighs.
+FALLBACK_SEARCHES = (
+    "SELECT count() AS searches, countIf(args['out_vector_fallback'] != '') AS fell_back "
+    "FROM loom.agent_events "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND ts > now64(3) - INTERVAL 1 DAY "
+    "AND operation IN ('knowledge.search', 'search.query')"
+)
+
+
 def _sample(table: str) -> str:
     return f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX}"
 
@@ -435,12 +441,12 @@ def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
 
 
 # The namespaces that hold a row of the index table, read from the table's partition
-# metadata, and of those the ones that hold no `method` row.
+# metadata, and each with whether it holds a `method` row.
 INDEXED = "SELECT org, namespace FROM loom.chunk_vectors GROUP BY org, namespace"
-ORPHANS = (
-    f"SELECT org, namespace FROM ({INDEXED}) "
-    "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.chunk_vector_state FINAL "
-    f"WHERE slot = '{METHOD}') ORDER BY org, namespace"
+INDEXED_NAMED = (
+    "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
+    f"loom.chunk_vector_state FINAL WHERE slot = '{METHOD}') AS named FROM ({INDEXED}) "
+    "ORDER BY org, namespace"
 )
 
 
@@ -723,6 +729,16 @@ async def written_7d(org: str, namespace: str, *, model: str, ch: _CHClient | No
     return int((row or {}).get("n") or 0)
 
 
+async def fallback_searches(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """The namespace's searches of the last day, and of them those its fallback answered."""
+    row = await (ch or _default_client()).query_one(
+        FALLBACK_SEARCHES, {"org": org, "ns": namespace}
+    )
+    return int((row or {}).get("searches") or 0), int((row or {}).get("fell_back") or 0)
+
+
 async def stored_key(
     org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
 ) -> tuple[str, int, int] | None:
@@ -770,20 +786,6 @@ def _distances(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-def _search_settings(count: int, candidate_list: int, seconds: float) -> dict[str, Any]:
-    """What a read through the index's graph of `count` candidates, its `LIMIT`, is sent
-    with. ClickHouse reads no graph for a `LIMIT` above
-    `max_limit_for_vector_search_queries` and scans instead, without saying so: each
-    read allows its own."""
-    return {
-        "vector_search_with_rescoring": 1,
-        "hnsw_candidate_list_size_for_search": candidate_list,
-        "max_limit_for_vector_search_queries": count,
-        "max_execution_time": seconds,
-        "timeout_overflow_mode": "throw",
-    }
-
-
 def _stored_params(
     org: str, namespace: str, model: str, of: tuple[str, int, int], count: int
 ) -> dict[str, Any]:
@@ -825,7 +827,7 @@ async def candidates(
                 "q": list(vector),
                 "c": count,
             },
-            settings=_search_settings(count, candidate_list, seconds),
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
 
 
@@ -872,7 +874,7 @@ async def warm(
             ch or _default_client(),
             WARM_EACH,
             _stored_params(org, namespace, model, of, count),
-            read_settings=_search_settings(count, candidate_list, seconds),
+            read_settings=graph_read_settings(count, candidate_list, seconds),
         )
 
 
@@ -893,7 +895,7 @@ async def staging_load_probe(
         rows = await (ch or _default_client()).query_all(
             LOAD_PROBE_STAGING,
             params=_stored_params(org, namespace, model, of, count),
-            settings=_search_settings(count, candidate_list, seconds),
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
     return str(rows[0]["replica"]) if rows else ""
 
@@ -917,7 +919,7 @@ async def staging_nearest_keys(
         rows = await (ch or _default_client()).query_all(
             NEAREST_KEYS_STAGING,
             params={**_stored_params(org, namespace, model, of, count), "k": keys},
-            settings=_search_settings(count, candidate_list, seconds),
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
     return _distances(rows)
 
@@ -951,20 +953,21 @@ async def staging_exact_neighbours(
     return _distances(rows)
 
 
-async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """Every (org, namespace) that holds a row of the index table and no `method` row.
-    Under the Postgres authority the partitions are read first, then the method rows:
-    a method written before the second read keeps its namespace's partitions, as one
-    written before the joined statement does. A name Postgres cannot store holds no
+async def indexed(*, ch: _CHClient | None = None) -> dict[tuple[str, str], bool]:
+    """Every (org, namespace) that holds a row of the index table, in order, and whether
+    it holds a `method` row. Under the Postgres authority the partitions are read first,
+    then the method rows: a method written before the second read is found, as one
+    written before the joined statement is. A name Postgres cannot store holds no
     method row there."""
     client = ch or _default_client()
     if not pg.enabled():
-        rows = await client.query_all(ORPHANS)
-        return [(str(r["org"]), str(r["namespace"])) for r in rows]
-    indexed = await client.query_all(INDEXED)
+        rows = await client.query_all(INDEXED_NAMED)
+        return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}
+    rows = await client.query_all(INDEXED)
     methods, _now_ms = await pg_state.read_slots((METHOD,))
     held = {(r["org"], r["namespace"]) for r in methods}
-    return sorted(key for r in indexed if (key := (str(r["org"]), str(r["namespace"]))) not in held)
+    keys = sorted((str(r["org"]), str(r["namespace"])) for r in rows)
+    return {key: key in held for key in keys}
 
 
 # --- The upgrade (`server/knowledge/app/vector_index_upgrade.py`) ---
@@ -989,15 +992,16 @@ NAMESPACES_BEFORE: Final = (
     "WHERE org = {org:String} AND created_at < toDateTime({cutoff:UInt32}) "
     f"AND {not_reserved_sql()} ORDER BY namespace"
 )
-# How many of the listed namespaces hold at least `min` live chunks of the model, each
-# counted as `LIVE_CHUNKS` counts one namespace's.
-COUNT_PAST: Final = (
-    "SELECT count() AS n FROM (SELECT namespace FROM loom.chunks "
+# The listed namespaces that hold at least `min` live chunks of the model, each with
+# that count as `LIVE_CHUNKS` counts one namespace's, and how many of them there are.
+NAMESPACES_PAST: Final = (
+    "SELECT namespace, count() AS live FROM loom.chunks "
     "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
     "AND embedding_model = {model:String} "
     f"AND {live_chunk_sql(namespaces='ns', model='model')} AND hidden = 0 "
-    "GROUP BY namespace HAVING count() >= {min:UInt64})"
+    "GROUP BY namespace HAVING count() >= {min:UInt64}"
 )
+COUNT_PAST: Final = f"SELECT count() AS n FROM ({NAMESPACES_PAST})"
 
 
 async def staging_applied_at(*, ch: _CHClient | None = None) -> int | None:
@@ -1023,6 +1027,19 @@ async def namespaces_before(org: str, cutoff: int, *, ch: _CHClient | None = Non
     return [str(r["namespace"]) for r in rows]
 
 
+async def namespaces_past(
+    org: str, namespaces: Sequence[str], *, model: str, rows: int, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Those of `namespaces` that hold at least `rows` live chunks of `model`, in order,
+    each with its live chunks."""
+    if not namespaces:
+        return {}
+    found = await (ch or _default_client()).query_all(
+        NAMESPACES_PAST, {"org": org, "ns": list(namespaces), "model": model, "min": rows}
+    )
+    return dict(sorted((str(r["namespace"]), int(r["live"])) for r in found))
+
+
 async def count_past(
     org: str, namespaces: Sequence[str], *, model: str, rows: int, ch: _CHClient | None = None
 ) -> int:
@@ -1033,3 +1050,38 @@ async def count_past(
         COUNT_PAST, {"org": org, "ns": list(namespaces), "model": model, "min": rows}
     )
     return int((row or {}).get("n") or 0)
+
+
+# --- The discovery (`server/knowledge/app/vector_index_discovery.py`) ---
+
+# The org's namespaces, but mirrors, code stores and derived shadows, that hold at least
+# `min` chunk rows of the model, superseded and hidden ones counted too: a superset of
+# those the discovery's live count (`NAMESPACES_PAST`) then finds. It groups along the
+# table's sort key, `(org, namespace, embedding_model, ...)`.
+NAMESPACE_SIZES: Final = (
+    "SELECT namespace, count() AS n FROM loom.chunks "
+    "WHERE org = {org:String} AND embedding_model = {model:String} "
+    f"AND {not_reserved_sql()} GROUP BY namespace HAVING n >= {{min:UInt64}} ORDER BY namespace"
+)
+# The time limit of that read. The discovery begins no org's turn past its budget, so the
+# count of a pass's last turn may run this long past it (`build.BEFORE_BUILD_SECONDS`).
+# not a setting: it bounds one org's hourly read, which a later pass reads again
+NAMESPACE_SIZES_SECONDS: Final = 30
+NAMESPACE_SIZES_SETTINGS: dict[str, Any] = {
+    "max_execution_time": NAMESPACE_SIZES_SECONDS,
+    "optimize_aggregation_in_order": 1,
+}
+
+
+async def namespace_sizes(
+    org: str, *, model: str, rows: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The org's namespaces, but mirrors, code stores and derived shadows, with at least
+    `rows` chunk rows of `model`, live or not, in order."""
+    with statement_timeout(NAMESPACE_SIZES_SECONDS):
+        found = await (ch or _default_client()).query_all(
+            NAMESPACE_SIZES,
+            {"org": org, "model": model, "min": rows},
+            settings=NAMESPACE_SIZES_SETTINGS,
+        )
+    return [str(r["namespace"]) for r in found]

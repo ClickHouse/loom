@@ -61,6 +61,24 @@ async def _hook(path: str = PATH, budget: int = 300, client: str = "") -> HookDo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", [PATH, "docs/specs/auth.md"])
+async def test_a_file_no_anchor_names_reads_the_heads_once_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when the documents part of a file no anchor names reads no head under the
+    Postgres authority (with Postgres down, it would print as a file no document covers),
+    or reads them twice, one read after the other inside its deadline: a Markdown file's
+    part reads the head of its repository document, any other file's one row of the
+    org's heads."""
+    world = hook_world(monkeypatch, anchors=[], postgres=True)
+    got = await _hook(path=path)
+    assert got.rows == []
+    markdown = path.endswith(".md")
+    assert len(world.asked("serving")) == (1 if markdown else 0)
+    assert world.asked("heads_answer") == ([] if markdown else [ORG])
+
+
+@pytest.mark.asyncio
 async def test_marked_nearest_row_gets_no_text(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the nearest row's section, marked possibly stale, shows its text, when
     it loses its pointer or note, or when the unmarked row whose text is shown in its

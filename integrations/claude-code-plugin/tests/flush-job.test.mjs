@@ -547,6 +547,54 @@ test("an inline ok lists by the save tag and writes done", async () => {
   ]);
 });
 
+test("rows the write kept in the person's own memories are listed where its answer says, and counted by key", async () => {
+  const home = { namespace: "coding", user_id: "u" };
+  const kept = (memory_key) => ({ memory_key, withheld: { reason: "derived_from_mirror", kept_in: home } });
+  const answer200 = answer(200, { written: [kept("k9"), { memory_key: "k1" }, kept("k8")] });
+  // The server holds k1 under the window's identity and the kept rows under the person's user_id alone.
+  const atHome = (b) => b.namespace === home.namespace && b.user_id === home.user_id;
+  const server = (keptRows) => fakePost({ "memory.list": (b) => (atHome(b) ? keptRows : listed(row("k1", "B"))) });
+  // The home's list returned the kept rows: they are among the kept rows, not more of them.
+  let { job, events } = saveJob();
+  const { calls, post } = server(listed(row("k9", "A"), row("k8", "C")));
+  await report(job, answer200, post);
+  const titles = ["B", "A", "C"].map((t) => ({ t, scope: "" }));
+  assert.deepEqual(events(), [
+    { e: "done", id: SAVE_ID, n: 3, proposed: 0, titles, keys: ["k1", "k9", "k8"], aside: 2, at: T0 },
+  ]);
+  const own = calls[0].body;
+  assert.deepEqual(
+    calls.map((c) => c.body),
+    [own, { ...own, ...home }],
+  );
+  assert.equal("user_id" in own, false);
+  // A list that reads no per-item row returned none of them: they are counted apart.
+  ({ job, events } = saveJob());
+  await report(job, answer200, server(listed()).post);
+  assert.deepEqual(events(), [
+    { e: "done", id: SAVE_ID, n: 1, proposed: 0, titles: [titles[0]], keys: ["k1"], unlisted: 2, at: T0 },
+  ]);
+  // A failed list of the home leaves the save's outcome unknown.
+  ({ job, events } = saveJob());
+  await report(job, answer200, server(answer(503, null)).post);
+  assert.deepEqual(
+    events().map((e) => e.e),
+    ["unknown"],
+  );
+});
+
+test("a write that kept its rows in the window's own identity is listed once", async () => {
+  for (const [saveReport, kept_in] of [
+    [reportFor(SAVE_ID, window), { namespace: "coding", user_id: "-" }],
+    [reportFor(SAVE_ID, { ...window, user_id: "u" }), { namespace: "coding", user_id: "u" }],
+  ]) {
+    const { calls, post } = fakePost({ "memory.list": () => listed(row("k9", "A")) });
+    const writeAnswer = { written: [{ memory_key: "k9", withheld: { reason: "derived_from_mirror", kept_in } }] };
+    const found = await listSaved(post, saveReport, SAVE_HEADERS, writeAnswer);
+    assert.deepEqual([found.n, found.aside, calls.length], [1, 1, 1], JSON.stringify(kept_in));
+  }
+});
+
 test("the list body carries the window's identity and finds rows written under the capture's session_id", async () => {
   const { job, events } = saveJob();
   // The server holds the save's row under the capture's identity: a list
@@ -612,6 +660,31 @@ test("a deferred reply writes queued, polls status every 15 s, then lists", asyn
       ["done", 1],
     ],
   );
+});
+
+test("a done batch whose list reads no per-item row and finds nothing writes unknown", async () => {
+  const done = () => answer(200, { batches: [{ queue_id: "q1", status: "done" }] });
+  for (const [perItem, entries, outcome] of [
+    [false, [], ["unknown", undefined]],
+    [false, [row("k1", "Kept")], ["done", 1]],
+    ["own", [], ["done", 0]],
+  ]) {
+    const { job, events } = saveJob();
+    const { post } = fakePost({ "memory.extraction_status_mine": done, "memory.list": () => listed(...entries) });
+    const clock = fakeClock();
+    await runReport(job, answer(200, { deferred: true, queue_id: "q1" }), {
+      post,
+      now: clock.now,
+      sleep: clock.sleep,
+      deadline: T0 + 600_000,
+      perItem,
+    });
+    assert.deepEqual(
+      events().map((e) => [e.e, e.n]),
+      [outcome],
+      String(perItem),
+    );
+  }
 });
 
 test("a failed batch, or a queue id the server does not know for the token, writes unknown at once", async () => {

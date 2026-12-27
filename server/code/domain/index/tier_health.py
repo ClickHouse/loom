@@ -369,7 +369,8 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("harness", re.compile(r"^(?:\w+: )?harness exit", re.IGNORECASE | re.MULTILINE)),
-    # the dependents step found its scan record full (`dependents.ScanQueueFull`)
+    # a dependents step of the previous version found its scan record full and raised
+    # `ScanQueueFull`, during a rolling upgrade; this version starts a lap instead
     ("dependents_backlog", re.compile(r"\bScanQueueFull\b")),
 )
 
@@ -816,14 +817,18 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         return "The indexer failed: the error holds the tail of its output."
     if kind == "dependents_backlog":
         return (
-            "The dependents repair queue is full, so the next commit waits until the drain "
-            "frees room, and a first index runs its slice again each pass until then. A "
-            "drain re-extracts up to LOOM_CODE_RECONCILE_HEAL_PER_PASS queued files within "
-            "the pass budget; raising it catches up sooner. If the worker log reads "
-            "'dependents scan record write passes its size limit', the drain itself cannot "
-            "write the record: no setting clears it and the entry stays stalled, so report "
-            "it as a defect with that log line. code.index_status shows the queue's size "
-            "in its state (dependents_pending, dependents_scans)."
+            "A worker of the previous version found the dependents repair queue full, so "
+            "the next commit waits until the drain frees room, and a first index runs its "
+            "slice again each pass until then. A worker of this version completes the "
+            "step, as a lap that re-derives every file's links when its lookups do not fit, "
+            "which clears this record; until the upgrade completes, a drain re-extracts up to "
+            "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS queued files within the pass "
+            "budget, and raising it catches up sooner. If the worker log reads 'dependents "
+            "scan record write passes its size limit', the drain itself cannot write the "
+            "record: no setting clears it and the entry stays stalled, so report it as a "
+            "defect with that log line. code.index_status shows the queue's size and where "
+            "a lap is in its state (dependents_pending, dependents_scans, "
+            "dependents_rederive)."
         )
     if kind == "shipment":
         return (

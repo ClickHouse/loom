@@ -54,7 +54,7 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import remove_turns
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import entity_key, speaker_decisions
+from server.memory.app import decision_purge, entity_key, speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.decision_people import People
 from server.memory.domain.decision_verdicts import Judged, Kept, judged_versions, version_texts
@@ -983,9 +983,10 @@ class World:
                 w.kept_changes.append(("scrub", key, {r: list(v) for r, v in scrub.items()}))
             return w.stamp_left
 
-        async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> None:
+        async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> int:
             if ids:
                 w.kept_changes.append(("proposals", key, list(ids)))
+            return 0
 
         async def clear_people(org: str, key: MemoryKey, person_keys: Any) -> int:
             w.kept_changes.append(("clear", key, sorted(person_keys)))
@@ -1136,6 +1137,8 @@ class World:
         async def record_waits(*a: Any, **kw: Any) -> None:
             w.calls.append("waits")
             w.waits.append({"namespace": a[1], "scope_type": a[3], "docs": a[4], **kw})
+            # A row for every address given, as the store keeps one.
+            w.rows(list(a[4]), kw.get("suppression_entry", ""))
             for uri, keys in (kw.get("decision_keys") or {}).items():
                 [row] = w.rows([uri], kw["suppression_entry"])
                 row["decision_keys"] = sorted({*row["decision_keys"], *keys})
@@ -1279,7 +1282,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "restamp_kept", restamp_kept)
         monkeypatch.setattr(speaker_decisions, "scrub_versions", scrub_versions)
         monkeypatch.setattr(speaker_decisions, "delete_proposals", delete_proposals)
-        monkeypatch.setattr(speaker_decisions, "clear_people", clear_people)
+        monkeypatch.setattr(decision_purge, "clear_people", clear_people)
         monkeypatch.setattr(speaker_decisions, "kept_residue", kept_residue)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
