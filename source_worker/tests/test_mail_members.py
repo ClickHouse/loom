@@ -183,15 +183,16 @@ async def test_a_thread_of_a_mailbox_with_no_report_yet_is_written_on_the_next_p
     assert sorted(server.copies) == ["t1"]
 
 
-async def test_a_listing_that_was_not_complete_writes_no_thread() -> None:
-    """Fails when a thread of a mailbox whose members were not all read is put with a
-    list, or the commit reports that listing with a hash."""
+async def test_a_listing_that_was_not_complete_sends_no_thread() -> None:
+    """Fails when a thread of a mailbox whose members were not all read is uploaded, with
+    or without a list, is counted other than `mailbox_members_unknown`, or the commit
+    reports that listing with a hash."""
     server, upstream = _Checking(None), _Mailbox(complete=False)
 
     report = await _turn(server, upstream)
 
-    assert "access" not in server.sent("put")[0]
-    assert report.counts == {**_NO_COUNTS, "listed": 1, "access_missing": 1}
+    assert report.outcome == "done" and server.uploaded() == []
+    assert report.counts == {**_NO_COUNTS, "listed": 1, email_thread.MEMBERS_UNKNOWN: 1}
     assert server.commits[-1]["mailbox_members"] == [email_thread.member_report(HELP, None)]
 
 

@@ -250,7 +250,7 @@ def worker_window(terms: Terms) -> Rolling | None:
     purged and the next put of it is written anew (`rederive` on). None for other terms."""
     if terms.storage != "bounded":
         return None
-    return Rolling(max(1, terms.bounded_days), True)
+    return Rolling(terms.bounded_days, True)
 
 
 def rung_of(src: KnowledgeSource) -> Rung | None:

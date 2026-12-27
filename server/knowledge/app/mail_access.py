@@ -80,15 +80,16 @@ _domains: TtlCache[str, frozenset[str] | None] = TtlCache(
 
 async def mail_terms_state() -> bool | None:
     """Whether every live process runs `MAIL_TERMS_MIGRATION`, read at most once per
-    `instances.FLEET_CACHE_S` per process; None while the processes cannot be read."""
+    `instances.FLEET_CACHE_S` per process; None while the processes cannot be read, which
+    the member check refuses on rather than skips (`mail_guard.ThreadGate.access_status`)."""
     return await instances.fleet_state_cached(MAIL_TERMS_MIGRATION)
 
 
 async def mail_terms_open() -> bool:
-    """`mail_terms_state`, False while the processes cannot be read: what the claim's
-    `mail_terms` word and `acl_too_large`, a status only a worker past the gate knows,
-    wait for."""
-    return await mail_terms_state() is True
+    """Whether every live process runs `MAIL_TERMS_MIGRATION`, False while the processes
+    cannot be read: what the claim's `mail_terms` word and `acl_too_large`, a status only
+    a worker past the gate knows, wait for."""
+    return await instances.fleet_at_cached(MAIL_TERMS_MIGRATION)
 
 
 def fleet_unread() -> BackendUnavailableError:

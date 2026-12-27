@@ -173,7 +173,9 @@ async def rolling_ids(srcs: Sequence[KnowledgeSource]) -> frozenset[str]:
     modes cannot be read."""
     from server.knowledge.app import catalog  # in-body: catalog's imports reach this module
 
-    with sequential_reads():  # `windows` reads as decision statements
+    # The latest sync states and cards decide, whichever replica wrote them; `windows`
+    # opens its own decision scope.
+    with sequential_reads():
         found = await source_windows.windows(srcs)
     windowed = {i for i, window in found.items() if window is not None}
     carded = [s for s in srcs if s.source_id not in windowed]

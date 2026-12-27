@@ -439,6 +439,8 @@ _COUNTS = (
     # Email threads of a mirrored source not stored: their list hashes otherwise than
     # their mailbox's latest member report (a member change the next pass sends again),
     # no complete report of it is stored yet, or the list is past the server's entry cap.
+    # A thread whose mailbox this turn listed incompletely is not sent, and counts
+    # `mailbox_members_unknown`.
     "access_mismatch",
     "mailbox_members_unknown",
     "acl_too_large",
@@ -2389,8 +2391,13 @@ class _Turn(_Paced):
             return
         if document.mime_type == email_thread.MEDIA_TYPE and self._mail_terms and self._mirrored:
             # Every thread of a mailbox is read by its delegates or members, as this turn
-            # listed them.
-            document = dataclasses.replace(document, access=self._mailbox_access(document.mailbox))
+            # listed them. A mailbox whose listing was not complete sends none of its
+            # threads: its report says so, and the server stores none of them.
+            access = self._mailbox_access(document.mailbox)
+            if access is None:
+                counts[email_thread.MEMBERS_UNKNOWN] += 1
+                return
+            document = dataclasses.replace(document, access=access)
         if unsent := self._count_unsent(held):
             self._moved(retires, unsent)
             return
@@ -2605,7 +2612,7 @@ class _Turn(_Paced):
     def _mailbox_access(self, mailbox: str) -> SyncAccess | None:
         """The list a mirrored source's thread of `mailbox` is put with: the mailbox's
         delegates or members as this turn's complete listing found them; None when the
-        listing was not complete, which the server stores nothing for."""
+        listing was not complete, and the thread is not sent."""
         members = (self._members or {}).get(mailbox)
         if members is None:
             return None

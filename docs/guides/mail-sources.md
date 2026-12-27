@@ -120,7 +120,7 @@ unreported scope only with the acknowledgement (`credential_too_wide`). A conver
 mailbox) or members (a group or a list), and `member_address_path` where each entry holds
 its address, the entry itself when left out. A listing with an entry that is no address,
 such as a nested group, and a mapping with no `members_path`, are incomplete: the worker
-reports the mailbox's members as unknown and none of its threads is written to a mirrored
+reports the mailbox's members as unknown and sends none of its threads to a mirrored
 source ([Who reads a thread](#who-reads-a-thread)).
 
 A claim names each mailbox with why it is withheld (`withheld`: `""` for one the pass
@@ -216,10 +216,12 @@ otherwise answered, in this order, and writes nothing:
 | `access_mismatch`         | The list names a group, a domain or anyone, or its addresses hash otherwise than the report                            |
 
 The first two are answered as the list is read, before the thread's record is; the member
-check runs once its mailbox is admitted. While the server cannot read which release the
-live processes run, which decides whether the check applies, a put answers 503
-`BACKEND_UNAVAILABLE` (`fleet_unread`, `retry_after_s` 5) and writes nothing, rather than
-write a thread unchecked.
+check runs once its mailbox is admitted. A worker whose own listing of a mailbox was not
+complete sends none of its threads, and counts each `mailbox_members_unknown`, the answer
+its report earns them. While the server cannot read which release the live processes run,
+which decides whether the check applies, a put answers 503 `BACKEND_UNAVAILABLE`
+(`fleet_unread`, `retry_after_s` 5) and writes nothing, rather than write a thread
+unchecked.
 
 A mapped worker reads the members through its mapping's `members_path`. A table or push
 profile reads neither a mailbox's evidence nor its members, so each of its mailboxes stays
