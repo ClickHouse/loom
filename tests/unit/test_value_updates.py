@@ -85,6 +85,35 @@ def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_curren
     ]
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("period", ["", "."])
+@pytest.mark.parametrize(
+    "template, first, second",
+    [
+        (
+            "The temperature is {} degrees for cold storage. The temperature is 10 degrees for shipping",
+            "-5",
+            "5",
+        ),
+        ("The retry limit changed from 12 for billing to {} for shipping", "40", "20"),
+    ],
+)
+def test_a_change_to_one_of_two_services_cannot_retire_the_whole_record(
+    reverse: bool, stored: bool, period: str, template: str, first: str, second: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    a, b = (template.format(x) + period for x in (first, second))
+    if stored:
+        a, b = f'"{a}"', f'"{b}"'
+    if reverse:
+        a, b = b, a
+    assert not intra_batch_supersessions([a, b], ["first", "next"])
+    peer = _peer("one", "first", a, "2023-05-23") | {"cos": 0.9}
+    assert not vu.decide_links("two", "next", b, "2023-05-24", [peer])
+
+
 @pytest.mark.parametrize("target", [". This applies to {}", " for {}"])
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("limit", [12, 40])

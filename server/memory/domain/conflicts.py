@@ -391,14 +391,39 @@ def _unit(value: str) -> str:
 _APPLIES = re.compile(r"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
 
 
-def _ambiguous_change(text: str) -> bool:
+_FOLLOWUP_RESET = re.compile(r"(^|[.!?])\s*(?:please\s+)?reset(?=\s+(?:an?|the|your|our)\s)", re.I)
+_CHANGE_REFERENCE = re.compile(
+    r"(?:^|[.!?])\s*(?:it|this|that|they|the (?:change|switch|update|increase|decrease))\b", re.I
+)
+
+
+def _ambiguous_change(text: str, peer: str = "") -> bool:
     """A reversed, denied or multi-service change does not establish one new value."""
     if multiple_targets(text):
         return True
-    head = _one_service(_change_statement(text))
+    statement = _change_statement(text)
+    head = _one_service(statement)
     claim, _ = _history_target(head)
     change = _CHANGE_FROM.search(head) or _WAS_NOW.search(head) or _HISTORY_END.search(claim)
-    return bool(change and (_REVERSAL.search(text) or "not" in negations(text)))
+    if not change:
+        return False
+    # A matching instruction before or after the policy can itself say
+    # “do not” or “reset the counter”. Keep it in the comparison. It does
+    # not negate the change. A later rollback or denial still counts.
+    # “It was 12” can follow an identical present claim. Only skip
+    # sentences before that claim, even when it also matches the peer.
+    start = _shared_intro(text[: change.start()], peer) if peer else 0
+    end = len(statement)
+    if applies := _APPLIES.match(text, end):
+        end = applies.start("scope") + len(first_statement(applies["scope"]))
+    tail = text[end:]
+    if tail and peer.endswith(text[end - 1 :]):
+        if _REVERSAL.search(_FOLLOWUP_RESET.sub(r"\1", tail)):
+            return True
+        if "not" in negations(tail) and _CHANGE_REFERENCE.search(tail):
+            return True
+        text = text[:end]
+    return bool(_REVERSAL.search(text, start) or "not" in negations(text[start:]))
 
 
 def _interval(m: re.Match[str]) -> bool:
@@ -460,13 +485,21 @@ def _same_prior_attribute(claim: str, previous: str) -> bool:
 def _unqualified_value(m: re.Match[str]) -> bool:
     """“12 for billing” can name the service whose limit changed. Keep that context."""
     old = m["old"]
-    if len(old.split()) == 1 or _VALUE_RE.fullmatch(old) or re.fullmatch(_CALENDAR_DAY, old, re.I):
+    if re.fullmatch(_CALENDAR_DAY, old, re.I):
         return True
     if _MEASURED_VALUE.fullmatch(old):
-        # A shared unit like “seconds” belongs to the measurement.
+        # A bare number can share the later unit (“12 to 40 seconds”).
+        # A compact unit such as “12%” or “12 min” still has to match.
+        if not _unit(old):
+            return True
         new = _MEASURED_VALUE.match(m.string, m.end())
-        return new is not None and _unit(old) == _unit(new[0])
-    return _unqualified_name(old)
+        if not new:
+            return False
+        amount = _VALUE_RE.match(m.string, m.end())
+        if amount and _QUALIFIER.match(m.string, amount.end()):
+            return _unit(old) == _unit(amount[0])
+        return _unit(old) == _unit(new[0])
+    return len(old.split()) == 1 or _unqualified_name(old)
 
 
 def _stated_change(m: re.Match[str]) -> str:
@@ -661,7 +694,7 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
 
 def current_claims(a: str, b: str) -> tuple[str, str]:
     """Compare the stated values of a change for duplicate and review decisions."""
-    if _ambiguous_change(a) or _ambiguous_change(b):
+    if _ambiguous_change(a, b) or _ambiguous_change(b, a):
         return a, b
     left, _ = _stated_values(a)
     right, _ = _stated_values(b)
@@ -990,6 +1023,8 @@ def _reading_subject(text: str) -> str:
 
 def different_readings(a: str, b: str) -> bool:
     """A minus alone can change a reading only on the same scale and subject."""
+    if multiple_targets(plain_claim(a)) or multiple_targets(plain_claim(b)):
+        return False
     if compatible_bounds(a, b) is not None or not values_differ(a, b) or restates_current(a, b):
         return False
     if separate_facts_reason(a, b) or different_targets(*current_claims(a, b)):
@@ -1458,9 +1493,10 @@ def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
         and not _keys_name_their_values(old, new, old_key, new_key)
     ):
         return False
-    if multiple_targets(old) or multiple_targets(new):
+    first, second = plain_claim(old), plain_claim(new)
+    if multiple_targets(first) or multiple_targets(second):
         return False
-    left, right = current_claims(plain_claim(old), plain_claim(new))
+    left, right = current_claims(first, second)
     if left == right or separate_facts_reason(old, new) or compatible_bounds(old, new) is not None:
         return False
     if different_targets(left, right):

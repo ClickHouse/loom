@@ -926,6 +926,21 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The retry policy is off for billing. Contact Pat.",
             "The retry policy is off for billing instead of on. Contact Pat.",
         ),
+        (
+            "The retry policy is off for billing. Do not contact Pat.",
+            "The retry policy was on for billing, now off. Do not contact Pat.",
+        ),
+        (
+            "The retry policy is off for billing. Reset the counter before retrying.",
+            "The retry policy was on for billing, now off. Reset the counter before retrying.",
+        ),
+        (
+            "Never log requests. The retry limit is 40 attempts.",
+            "Never log requests. The retry limit changed from 12 to 40 attempts.",
+        ),
+        ("The timeout is 40 min.", "The timeout changed from 12 min to 40 min."),
+        ("The success rate is 40%.", "The success rate changed from 12% to 40%."),
+        ("The timeout is 40 seconds.", "The timeout changed from 12 to 40 seconds."),
         ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
         (
             "The altitude rose from 1200 ft to 1700 ft.",
@@ -1044,6 +1059,68 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
     )
     assert result.review and result.verdict == "conflict"
     assert not result.duplicate_of_id
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "other",
+    [
+        "The timeout changed from 12 min to 40 seconds.",
+        "The timeout changed from 12min to 40 seconds.",
+        "The timeout changed from 12 hr to 40 seconds.",
+        "The timeout changed from 12% to 40 seconds.",
+        "The timeout changed from 12 kg to 40 seconds.",
+    ],
+)
+async def test_a_short_unit_still_has_to_match_the_current_unit(
+    env: NS, reverse: bool, other: str
+) -> None:
+    claim = "The timeout is 40 seconds."
+    old, new = (claim, other) if reverse else (other, claim)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.01)]
+    result = await _check(json.dumps(new), memory_key="records/next")
+    assert result.verdict == "conflict" and result.review
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "It went back on.",
+        "It was reset.",
+        "This change was never applied.",
+        "It did not happen.",
+        "Reset it to the old value.",
+        "Contact Pat. It was rolled back.",
+    ],
+)
+def test_a_shared_rollback_or_denial_still_qualifies_the_change(after: str) -> None:
+    from server.memory.domain.conflicts import restates_current, same_content_words
+
+    first = f"The retry policy is off for billing. {after}"
+    second = f"The retry policy was on for billing, now off. {after}"
+    assert not restates_current(first, second)
+    assert not same_content_words(first, second)
+
+
+@pytest.mark.parametrize(
+    ("prior", "value"),
+    [
+        ("12%", "40 requests per batch"),
+        ("12 kg", "40 lb"),
+        ("12km", "40 mi"),
+        ("12 min", "40 seconds"),
+        ("12 hr", "40 min"),
+        ("$12", "€40"),
+    ],
+)
+def test_a_compact_measure_cannot_change_units_in_a_restatement(prior: str, value: str) -> None:
+    from server.memory.domain.conflicts import restates_current, same_content_words
+
+    first = f"The limit is {value}."
+    second = f"The limit changed from {prior} to {value}."
+    for left, right in ((first, second), (second, first)):
+        assert not restates_current(left, right)
+        assert not same_content_words(left, right)
 
 
 @pytest.mark.parametrize(

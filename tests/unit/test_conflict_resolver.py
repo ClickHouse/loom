@@ -1758,6 +1758,13 @@ async def test_a_restatement_of_the_current_claim_is_not_another_update(
     ("subject", "old", "current", "change"),
     [
         ("retry policy", "on", "off", "was on for billing, but is now off for billing"),
+        ("retry policy", "on", "off", "is off for billing. It was on"),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "is 40 attempts per batch for billing. It was 12 attempts per batch for billing",
+        ),
         ("retry policy", "on", "off", "was on for Billing, now off for billing"),
         ("retry policy", "on", "off", "was on for billing. It is now off for BILLING"),
         ("retry policy", "on", "off", "was on for Billing. It is now off"),
@@ -1811,8 +1818,18 @@ async def test_a_restatement_of_the_current_claim_is_not_another_update(
     ],
 )
 @pytest.mark.parametrize("agrees", [True, False])
-@pytest.mark.parametrize("before", ["", "Read the note. "])
-@pytest.mark.parametrize("after", ["", " Contact Pat."])
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("", ""),
+        ("", " Contact Pat."),
+        ("Read the note. ", ""),
+        ("Read the note. ", " Contact Pat."),
+        ("", " Do not contact Pat."),
+        ("", " Reset the counter before retrying."),
+        ("Never log an attempt. ", " Do not contact Pat."),
+    ],
+)
 async def test_a_service_named_in_the_change_preserves_the_decision(
     row_env: NS,
     reverse: bool,
