@@ -285,7 +285,7 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     return {
         org: {ns: target for (ns, _), target in of_org.own.items()}
         for org, of_org in zip(orgs, found, strict=True)
-        if of_org
+        if of_org is not None
     }
 
 

@@ -115,9 +115,9 @@ class IndexSpec:
     # always built apart.
     scopes_migration: int = 0
     # For an index that shares its state table with another, the `<class>/<scope>` its
-    # own slots end in (`slot`): its `build` row and its purge requests are its own, and
-    # it follows the namespace's `method` row and every `reset` of the bare names, which
-    # the other index's writers write. '' for an index whose slots are the bare names.
+    # own slots end in (`slot`): its `build` row and its purge requests are its own; it
+    # follows the methods of the scopes `follows` names and reads its own reset beside the
+    # namespace-wide one (`own_reset`). '' for an index whose slots are the bare names.
     own_slots: str = ""
     # The scopes of `scope_class`, built by another index of the state table, that an
     # index with its own slots follows in place of the namespace's `method` row

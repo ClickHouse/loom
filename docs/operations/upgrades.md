@@ -410,7 +410,8 @@ and writes its `off` row, two turn-offs for each such namespace. A namespace-wid
 set writes that row any more. The graph of the
 namespace's memory chunks is built while either scope's method is `hnsw`. A set that
 turns it on, `hnsw` on a scope while the other holds a scan, builds it again, and so
-does a set while its build failed; `hnsw` on the second scope leaves it serving.
+does a set that queues a scope's build while the chunk build failed; `hnsw` on the
+second scope leaves it serving.
 
 While the previous build serves beside this one:
 

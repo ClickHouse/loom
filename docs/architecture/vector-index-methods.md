@@ -151,7 +151,7 @@ beside the graph the scope already holds; a set that builds the chunk graph agai
 
 A scope builds again from an empty partition after the newer of its own
 `reset/memory/<scope>` row, which a set of `hnsw` on it writes, and the namespace-wide
-`reset`, which an audit, an erasure or a restore writes for both scopes. The
+`reset`, which an erasure, an embedding rebuild or a restore writes for both scopes. The
 namespace's `purge` and `purge_due` rows apply to both scopes.
 
 A build below migration 464 builds a namespace's graph whole, under the namespace-wide
