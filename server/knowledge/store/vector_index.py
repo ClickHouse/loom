@@ -90,9 +90,9 @@ _OF_MODEL = "embedding_model = {model:String} AND embedding_dim = {dim:UInt16}"
 _INDEXABLE = f"{_OF_MODEL} AND hidden = 0"
 # Every statement that writes index rows inside ClickHouse picks their chunk rows on
 # `loom.chunks` and takes each one's vector from its copy row (`vector_copy.keyed_copy_sql`):
-# a chunk stores none of its own once its copy holds it. These are the chunk columns the
-# pick reads, and what an index row takes of them. A copy within one (org, namespace)
-# also picks the chunks' time and stamps, which its rows copy (`_TAKEN`).
+# a chunk may store none of its own (`vector_copy.drops_vector`). These are the chunk
+# columns the pick reads, and what an index row takes of them. A copy within one (org,
+# namespace) also picks the chunks' time and stamps, which its rows copy (`_TAKEN`).
 _PICKED = (
     "org, namespace, embedding_model, embedding_dim, source_uri, chunk_idx, doc_version, "
     "agent, user_id, session_id"

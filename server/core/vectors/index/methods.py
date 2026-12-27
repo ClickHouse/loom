@@ -121,6 +121,7 @@ SlotKind = Literal[
     "build",
     "table",
     "generation",
+    "band",
     "copy",
     "fallback",
     "maintenance",

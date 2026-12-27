@@ -2074,8 +2074,17 @@ their text is published to readers no check ran for.
 A content read that serves a mirrored document records it as an item read
 (`request_work.note_served_item`, which `read_receipts.note_document` calls for a document
 of a mirror), and so does a served shadow row whose label set carries items: the record
-takes that set's items as the read loaded them. A read that only counts or checks an item
-records nothing.
+takes that set's items as the read loaded them. A copy a search hit or a stack entry
+serves under its original's namespace and address is recorded at the mirror row that
+stores it. `source_documents.get` records the copy it reads for `knowledge.get`,
+`knowledge.outline` and `knowledge.synthesize`. The record may hold more than the reply
+serves, never less: a search records each copy it ranked for its page before the page is
+cut, and `source_documents.get` the copy it read before its caller's own checks, so a
+write after the read can be kept for a copy the answer left out. A read that only counts
+or checks an item records nothing: a write's label and a report's target read a copy
+through `source_documents.get` with `serves=False`, which notes neither the copy nor its
+mirror. `GET /v1/knowledge.download` is served outside the op gate and records no read, a
+copy's or a namespace's, so a write after a download is not attributed to what it served.
 
 Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `item` its
 source URI, written in the statement that records the reply's namespaces, under each key

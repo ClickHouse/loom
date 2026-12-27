@@ -6399,12 +6399,13 @@ _STRAY_HITS: Final = [{"source_uri": "gate://methods/1", "distance": 0.61}]
 
 
 class _MethodBuild:
-    """A build of the vector methods case. Its tree carries the migration that stores
-    chunk vectors in the copy alone when `carries`; it reads the stored `ivf` row through
-    the clusters when `clusters`, else by the scan, and by the scan `lag` seconds after
-    N's `brute_force` set, as its cached method state ages out (never when `lag` is
-    None). Its clustered read returns a row brute force does not when `stray`. Its status
-    holds a block per vector class when `blocks`, else a base build's flat method."""
+    """A build of the vector methods case. Its tree carries the migration that lets a
+    write store chunk vectors in the copy alone when `carries`; it reads the stored `ivf`
+    row through the clusters when `clusters`, else by the scan, and by the scan `lag`
+    seconds after N's `brute_force` set, as its cached method state ages out (never when
+    `lag` is None). Its clustered read returns a row brute force does not when `stray`.
+    Its status holds a block per vector class when `blocks`, else a base build's flat
+    method."""
 
     def __init__(
         self,
@@ -6496,11 +6497,11 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     head: dict[str, Any],
     failures: list[str],
 ) -> None:
-    """Fails when a build whose tree carries the migration that stores chunk vectors in
-    the copy alone searches a stored `ivf` namespace other than through its clusters,
-    when an earlier build does not scan it, when either ranks other rows than a brute
-    force search, or when N-1 still reads the clusters one state cache period after N's
-    `brute_force` set. N-1 is searched again until its cache ages out."""
+    """Fails when a build whose tree carries the migration that lets a write store chunk
+    vectors in the copy alone searches a stored `ivf` namespace other than through its
+    clusters, when an earlier build does not scan it, when either ranks other rows than a
+    brute force search, or when N-1 still reads the clusters one state cache period after
+    N's `brute_force` set. N-1 is searched again until its cache ages out."""
     from server.core.vectors.index.domain import STATE_CACHE_SECONDS
 
     clock = ManualClock()

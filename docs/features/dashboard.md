@@ -829,7 +829,7 @@ offers **Retry**, and its other controls stay available.
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which holds the default answer set;
 **Governance**, which holds the attribution opt-out, the labelling of people's writes, the
-labels and the decision categories; and **Vector search**, which holds the **Document
+decision categories and the labels; and **Vector search**, which holds the **Document
 vector search** block (a repository's namespace has the same tabs, with nothing to set
 under Governance or Vector search). Anyone else reads one pane with no tab bar: General
 with every field locked and the reason, then the vector search method and its state. A
@@ -2956,16 +2956,24 @@ place for the header's namespace, otherwise loading the Library on the namespace
 in), a help citation found in the build's
 docs linking its section on the docs site, a citation that quotes what it rests on showing
 its verified quote in quotation marks under its row
-([quotes](../architecture/assistant.md#quotes)), and any citation not found reading "not
-confirmed" with why, linking nowhere, and a label for the answer's
+([quotes](../architecture/assistant.md#quotes)), a decision found in Loom reading as the line
+the server builds for it (where it came from, who said it and when, who decided it and who
+owns it, with "(unconfirmed)" after a person no one confirmed), linking to its quote at its
+source in a new tab when it has an https link, else opening in the drawer, and any citation
+not found reading "not confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. When a citation or name fails its check, the answer
-writes its text once more
+such as a greeting or an abstention. An answer that cites two or more versions of one
+decision lists them after its sources under **Change history**, one line per version in
+the order they were said, each led by the number of the source row it rests on ("2.
+Version 1, superseded: …"); with two or more decisions, each list is named by the source
+its first version was said in. The chat app shows the same lines after its own numbers
+([sources and support lines](../architecture/chat-app.md#sources-and-support-lines)). When
+a citation or name fails its check, the answer writes its text once more
 ([the correction turn](../architecture/assistant.md#the-correction-turn)): the text
 streamed so far is cleared, the steps stay, and the text that follows replaces it: the
 corrected text, or the first one again when the correction turn cannot finish. An answer
-that wrapped up before a hard budget says
-so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
+that wrapped up before a hard budget says so next, "I stopped early; not checked:
+Searching memories." or, when no call was refused,
 "I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
 before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
