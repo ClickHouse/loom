@@ -441,7 +441,12 @@ export function AssistantChat({
     // No min-h-0: the question form keeps its height inside the panel, the starters above
     // giving way first; the transcript's size containment leaves its turns out of that floor.
     <div className="flex flex-col flex-1">
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 [contain:size]" data-testid="assistant-transcript">
+      {/* `relative`, as on <main>: a visually hidden (absolute) label in a turn is placed against
+          the transcript, so it can never stretch the page past the viewport. */}
+      <div
+        className="relative flex-1 min-h-0 overflow-y-auto px-4 py-3 [contain:size]"
+        data-testid="assistant-transcript"
+      >
         <div className="assistant-column space-y-4">
           {trimmed && <p className="text-xs text-text-muted">Earlier turns were not kept.</p>}
           {turns.length > 0 && (

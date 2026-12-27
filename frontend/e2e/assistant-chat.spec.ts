@@ -84,9 +84,19 @@ const CHART = {
   },
 };
 
+/** A page of Loom's documentation, whose row opens in a new tab and says so in a visually
+ *  hidden label. */
+const HELP = {
+  kind: "help",
+  text: "[help:reference/configuration.md]",
+  verified: true,
+  reason: "",
+  ref: "reference/configuration.md",
+};
+
 /** The answer as the route streams it: a few chunks, usage, its charts, its checked citations,
  *  then the end. */
-function streamed(text: string, charts: object[] = []): string {
+function streamed(text: string, charts: object[] = [], citations: object[] = CITATIONS): string {
   const pieces = text.match(/[\s\S]{1,40}/g) ?? [];
   const events = pieces.map((p) => ({ id: "chatcmpl-1", choices: [{ index: 0, delta: { content: p } }] }));
   events.push({ id: "chatcmpl-1", choices: [], usage: { prompt_tokens: 900, completion_tokens: 120 } } as never);
@@ -95,7 +105,7 @@ function streamed(text: string, charts: object[] = []): string {
     object: "loom.citations",
     id: "chatcmpl-1",
     choices: [],
-    citations: CITATIONS,
+    citations,
     namespaces_read: [NAMESPACE],
     namespaces_unread_count: 0,
   } as never);
@@ -192,6 +202,26 @@ for (const width of [1400, 375]) {
       expect(overflow).toBeLessThanOrEqual(0);
       expect(await violations(page)).toEqual([]);
       if (SCREENSHOT && width === 1400) await panel(page).screenshot({ path: SCREENSHOT });
+    });
+
+    test("a long chat scrolls in the panel and never the page", async ({ page }) => {
+      await openChat(page);
+      const body = streamed(`${ANSWER} ${HELP.text}`, [], [...CITATIONS, HELP]);
+      await page.route("**/v1/assistant/chat/completions", (r) =>
+        r.fulfill({ status: 200, contentType: "text/event-stream", body }),
+      );
+      for (const n of [1, 2, 3]) {
+        await ask(page, `How does billing run? (${n})`);
+        await expect(conversation(page).getByRole("link", { name: /opens in a new tab/ })).toHaveCount(n);
+      }
+      const transcript = page.getByTestId("assistant-transcript");
+      expect(await transcript.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+      // The header and the rail stay put: nothing in the chat makes the document scroll.
+      const moved = await page.evaluate(() => {
+        window.scrollTo(0, 1_000_000);
+        return { by: window.scrollY, over: document.documentElement.scrollHeight - window.innerHeight };
+      });
+      expect(moved).toEqual({ by: 0, over: 0 });
     });
 
     test("an answer's chart draws its text at 10 px or more", async ({ page }) => {
