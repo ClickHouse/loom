@@ -300,9 +300,11 @@ async def test_an_email_no_provider_vouched_for_is_no_address_of_the_user_in_pos
 
 # lee's account as above, and two more rows of it: one whose email is kim's verified email,
 # which lee typed and no provider vouched for, and one whose verified email pat's account
-# holds verified too. pat's account also holds the address of one of lee's aliases.
+# holds verified too. pat's account also holds the address of one of lee's aliases. sam's
+# account is deactivated.
 _DIRECTORY = [
     *_ACCOUNTS,
+    {"owner_email": "sam", "contact_email": "sam@example.com", "active": False, "verified": True},
     {"owner_email": "Lee", "contact_email": "kim@example.com", "active": True, "verified": False},
     {"owner_email": "Lee", "contact_email": "team@example.com", "active": True, "verified": True},
     {"owner_email": "pat", "contact_email": "team@example.com", "active": True, "verified": True},
@@ -314,12 +316,14 @@ _DIRECTORY = [
     },
 ]
 # lee's alias rows (person, address, state): one the directory admits as lee's, one not
-# proved, one removed, and a verified one at an address pat's account holds.
+# proved, one removed, and a verified one at an address pat's account holds; and a verified
+# one of sam's that no other account holds.
 _ALIASES = [
     ("lee", "lee@old.example.com", alias_rows.VERIFIED),
     ("lee", "lee@pending.example.com", alias_rows.PENDING),
     ("lee", "lee@gone.example.com", alias_rows.REMOVED),
     ("lee", "lee@held.example.com", alias_rows.VERIFIED),
+    ("sam", "sam@old.example.com", alias_rows.VERIFIED),
 ]
 _USER_SPELLINGS = [
     "kim@example.com",
@@ -375,6 +379,20 @@ async def test_an_entry_is_matched_by_the_spellings_that_name_the_user_alone(
     assert "FROM loom.namespaces" in admitted.sql
     # Named by the verified email of the account, the list is the same.
     assert await saga_steps.naming_spellings("acme", "lee@example.com", _USER_SPELLINGS) == named
+
+
+async def test_the_entry_list_holds_the_alias_of_a_deactivated_account(
+    directory: RecordingCH,
+) -> None:
+    """Fails when the entry list of a user whose account is deactivated lacks the handle,
+    the verified email or a verified alias address no other account holds: the state of
+    an account decides what it admits to, not which entries name it."""
+    assert await saga_steps.naming_spellings("acme", "sam", ["sam", "sam@example.com"]) == [
+        "sam",
+        "sam@example.com",
+        "sam@old.example.com",
+    ]
+    assert directory.calls[1].params["persons"] == ["sam"]
 
 
 async def test_a_user_id_two_accounts_hold_names_no_account(directory: RecordingCH) -> None:

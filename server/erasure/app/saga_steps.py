@@ -275,11 +275,12 @@ async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> 
     handle or its verified email (`alias_rows.holders_of`): the handle, and an address
     the directory ties to the user alone; and each address the user holds as a verified
     alias the directory admits as theirs (`alias_rows.admitted`). The user's account is
-    the one account that holds the user id. A spelling another account holds, or two
-    accounts do, is left out: it names that account, or nobody alone. The alias rows are
-    still stored when the ledger step asks, which runs ahead of the steps that delete them
-    (`USER_STEPS`). Decision reads, uncached and past another replica's write; a failed
-    read raises: the step fails closed and the saga retries it."""
+    the one account that holds the user id, in any state: a deactivated account keys its
+    handle, its verified email and its aliases too. A spelling another account holds, or
+    two accounts do, is left out: it names that account, or nobody alone. The alias rows
+    are still stored when the ledger step asks, which runs ahead of the steps that delete
+    them (`USER_STEPS`). Decision reads, uncached and past another replica's write; a
+    failed read raises: the step fails closed and the saga retries it."""
     uid = user_id.lower()
     ch = _default_client()
     holders = await alias_rows.holders_of(org, spellings, ch)
@@ -292,7 +293,7 @@ async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> 
             for alias in await alias_rows.own(org, mine, ch=ch)
             if alias.state == alias_rows.VERIFIED
         ]
-        admitted = await alias_rows.admitted(org, verified, ch)
+        admitted = await alias_rows.admitted(org, verified, ch, include_inactive=True)
     return sorted(names | {address for _, address in admitted})
 
 
