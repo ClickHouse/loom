@@ -39,6 +39,7 @@ from server.core.evidence import is_card_ref, is_hit_ref
 from server.core.past_time import Instants
 from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
+from server.knowledge.api.models_knowledge import CITATION_PRIOR_RECENT
 from server.knowledge.app import permission_recheck, repo_docs
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_access import ReadPlan, prepare
@@ -69,8 +70,7 @@ SOURCES_WITHOUT_SECTION: Final = (
     "catalog to sections or leave sources and kinds out."
 )
 CITATION_PRIOR_BY_DATE: Final = (
-    'citation_prior reorders hits by relevance; it cannot be combined with order: "recent" '
-    "or with a query of no word, which lists by date."
+    f"{CITATION_PRIOR_RECENT} or with a query of no word, which lists by date."
 )
 # The knowledge options `search.query` passes to its knowledge section as sent.
 PASSTHROUGH: Final = (

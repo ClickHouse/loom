@@ -204,6 +204,12 @@ NamedNamespaces = Annotated[
     Field(max_length=NAMED_NAMESPACES_MAX),
 ]
 
+# Why `citation_prior` is refused with `order: "recent"`; `search.query` extends it to its
+# other order by date.
+CITATION_PRIOR_RECENT: Final = (
+    'citation_prior reorders hits by relevance; it cannot be combined with order: "recent"'
+)
+
 # The worst state of the code a knowledge section describes, as a hit or a cited chunk
 # serves it: the memory hit's names, '' for a section that tracks no code.
 SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
@@ -992,7 +998,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Raise each served hit by the distinct people and agents who cited its document
-    # within the read receipts' retention, 0 to 1: 0 (the default) reads no citation and
+    # within the read receipts' retention, 0 to 1: 0 (the default) reads no credit and
     # keeps the order exactly. It reorders only the hits served, never which hits. Not
     # with `order: "recent"` or `known_as_of`.
     citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
@@ -1056,10 +1062,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     @model_validator(mode="after")
     def _citation_prior_ranks_by_relevance(self) -> KnowledgeSearchInput:
         if self.citation_prior > 0 and self.order == "recent":
-            raise ValueError(
-                "citation_prior reorders hits by relevance; it cannot be combined with "
-                'order: "recent"'
-            )
+            raise ValueError(CITATION_PRIOR_RECENT)
         return self
 
     @field_validator("source_classes")

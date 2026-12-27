@@ -268,6 +268,14 @@ def hit_labels(scores: ArmScores, k: int) -> dict[str, list[str]]:
 ELSEWHERE = "gold_credited_elsewhere"
 
 
+def credited_elsewhere_ids(questions: Sequence[dict[str, Any]]) -> list[str] | None:
+    """The ids of the questions whose gold a run that did not ask them credited too; None
+    for a set whose questions carry no `ELSEWHERE` key, which is not a document set."""
+    if not any(ELSEWHERE in q for q in questions):
+        return None
+    return [str(i) for i, q in enumerate(questions) if q.get(ELSEWHERE)]
+
+
 def elsewhere_labels(
     scores: ArmScores, questions: list[dict[str, Any]], k: int
 ) -> dict[str, list[str]]:
@@ -529,8 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         print(e, file=sys.stderr)
         return 2
     clusters = cluster_keys(qs)
-    documents = any(ELSEWHERE in q for q in qs)
-    elsewhere = [str(i) for i, q in enumerate(qs) if q.get(ELSEWHERE)]
+    elsewhere = credited_elsewhere_ids(qs)
     shapes = dataset.get("_label_shapes") or []
     propensity: dict[str, float] = dict(dataset.get("_propensity_by_rank") or {})
     print(
@@ -543,7 +550,7 @@ def main(argv: list[str] | None = None) -> int:
             "  NOTE: every label came from ONE retrieval shape; an arm that reproduces that "
             "shape's ordering is favoured by construction (see the dataset _caveat)."
         )
-    if documents:
+    if elsewhere is not None:
         print(f"  gold credited elsewhere: {len(elsewhere)} of {len(qs)} questions")
     if propensity:
         lo = min(propensity.items(), key=lambda kv: int(kv[0]))
@@ -636,8 +643,7 @@ def gate_report(
     n = len(scored[0].rows)
     # A document set's questions whose gold a run that did not ask them credited too.
     asked = questions or []
-    documents = any(ELSEWHERE in q for q in asked)
-    elsewhere = [str(i) for i, q in enumerate(asked) if q.get(ELSEWHERE)]
+    elsewhere = credited_elsewhere_ids(asked)
     report: dict[str, Any] = {
         "dataset": dataset,
         "questions_sha256": questions_sha256,
@@ -648,7 +654,7 @@ def gate_report(
         "clusters": clusters,
         "arms": [],
     }
-    if documents:
+    if elsewhere is not None:
         report["credited_elsewhere_share"] = round(len(elsewhere) / n, 4)
     base = scored[0]
     cl = {str(i): c for i, c in enumerate(clusters)} if clusters else None
@@ -681,7 +687,7 @@ def gate_report(
             broken_a={i: "request_error" for i in elsewhere if base.rows[int(i)].error},
             broken_b={i: "request_error" for i in elsewhere if s.rows[int(i)].error},
         )
-        if documents
+        if elsewhere is not None
         else None
         for s in scored[1:]
     ]
@@ -767,7 +773,7 @@ def gate_report(
                         print(f"  {kind} {metric:<8} {br.line(scale=1.0, digits=3)}")
         if h is not None:
             entry["credited_elsewhere"] = h.as_dict()
-            print(f"  on the {len(elsewhere)} question(s) whose gold was credited elsewhere:")
+            print(f"  on the {len(elsewhere or ())} question(s) whose gold was credited elsewhere:")
             for line in printed_lines(h, args):
                 print("    " + line)
             if isinstance(h, GateResult) and not getattr(args, "gate", False):

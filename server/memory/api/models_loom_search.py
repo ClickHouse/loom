@@ -310,7 +310,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     include_turns: bool = False
     # Raise each served knowledge hit by the distinct people and agents who cited its
     # document within the read receipts' retention, 0 to 1: 0 (the default) reads no
-    # citation and keeps the order exactly. It reorders only the hits served, never which
+    # credit and keeps the order exactly. It reorders only the hits served, never which
     # hits. Not with a time field, nor in date order (`order: "recent"`, or a query of no
     # word).
     citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)

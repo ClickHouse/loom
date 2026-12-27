@@ -62,10 +62,10 @@ async def _ranked[H](
     org: str,
     hits: Sequence[H],
     prior: float,
+    *,
     field: _Field,
     lowered: Callable[[H], bool],
     within_s: float,
-    *,
     demoted: bool,
 ) -> list[tuple[H, bool]] | None:
     """`hits` reordered by the prior, each with whether it carries the reason; None when
@@ -125,9 +125,9 @@ async def apply_to_models(
         org,
         hits,
         prior,
-        getattr,
-        lambda h: h._lowered_by is not None,
-        within_s,
+        field=getattr,
+        lowered=lambda h: h._lowered_by is not None,
+        within_s=within_s,
         demoted=machine_authored == "demote",
     )
     if ranked is None:
@@ -159,7 +159,9 @@ async def apply_to_dicts(
     def was_lowered(hit: dict[str, Any]) -> bool:
         return (hit.get("namespace"), hit.get("source_uri"), hit.get("chunk_idx")) in lowered
 
-    ranked = await _ranked(org, hits, prior, dict.get, was_lowered, within_s, demoted=True)
+    ranked = await _ranked(
+        org, hits, prior, field=dict.get, lowered=was_lowered, within_s=within_s, demoted=True
+    )
     if ranked is None:
         return hits
     return [
