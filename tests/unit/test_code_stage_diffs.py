@@ -82,6 +82,35 @@ async def test_write_symbol_diff_keeps_rewrites_and_tombstones() -> None:
     assert settled.written() == {}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("before,after", [("", "Gross."), ("Gross.", "Net."), ("Net.", "")])
+async def test_a_doc_edit_rewrites_only_its_symbol(before: str, after: str, snapshot: bool) -> None:
+    price, kept = _symbol("price", 1, 4), _symbol("kept", 6, 8)
+    price.doc_comment = before
+    first = _Repo()
+    await reconcile.write_symbol_diff(first, *FILE, [price, kept], _OLD, _stats())
+    old, sibling = _rows(first, "code_symbols")
+
+    price.doc_comment = after
+    price.indexed_commit = kept.indexed_commit = _OLD
+    repo, stats = _Repo({"code_symbols": [old, sibling]}), _stats()
+    assert await reconcile.write_symbol_diff(
+        repo, *FILE, [price, kept], _NEW, stats, snapshot=snapshot
+    )
+    (updated,) = _rows(repo, "code_symbols")
+    revision = _OLD if snapshot else _NEW
+    assert _columns(updated) == _columns(old | {"doc_comment": after, "indexed_commit": revision})
+    assert updated["tombstoned_at"] is None
+    assert not stats.symbol_names_added and not stats.symbol_names_removed
+
+    settled = _Repo({"code_symbols": [updated, sibling]})
+    assert not await reconcile.write_symbol_diff(
+        settled, *FILE, [price, kept], _NEW, _stats(), snapshot=snapshot
+    )
+    assert settled.written() == {}
+
+
 def _edge(callee: str, line: int) -> SimpleNamespace:
     ends = {"from_symbol_id": "id-caller", "to_symbol_id": f"id-{callee}"}
     names = {"from_qualified_name": "DB::caller", "to_qualified_name": f"DB::{callee}"}
