@@ -439,7 +439,13 @@ async def test_the_hosts_abandon_gives_a_configured_org_its_starts_row_back(
     cc.claim_orgs(ch_client, "loom", key, [org])
     try:
         assert cc.drop_started(ch_client, "loom", [org]) == [org]
-        configured = {"LOOM_SELF_SIGNUP_ORG": org, "LOOM_CODE_ORG": "", "LOOM_OIDC_JIT_ORG": ""}
+        # With auth off no org op runs, so the host writes no directory row.
+        configured = {
+            "LOOM_AUTH_REQUIRED": "true",
+            "LOOM_SELF_SIGNUP_ORG": org,
+            "LOOM_CODE_ORG": "",
+            "LOOM_OIDC_JIT_ORG": "",
+        }
         done = _host("instance", "absorb", "--abandon", key, "--apply", **configured)
         assert done.returncode == 0, done.stderr
     finally:

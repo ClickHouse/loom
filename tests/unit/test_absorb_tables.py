@@ -966,8 +966,8 @@ def test_an_org_with_only_the_row_a_start_gave_it_there_keeps_the_source_serving
     namespaces: bool,
 ) -> None:
     """dev holds the row the source's start gives each configured org
-    (`consolidate_ch.started`): with no namespace that shows no use of it, so the absorb of
-    every org the source holds fences it whole; with one, dev keeps it serving."""
+    (`consolidate_ch.is_start_row`): with no namespace that shows no use of it, so the
+    absorb of every org the source holds fences it whole; with one, dev keeps it serving."""
     src = _Source(["initech", "dev"] if namespaces else ["initech"], {"dev": "active"})
     src.rows["dev"] |= {"origin": "config", "version": 1}
     _fence(src, ["initech"])

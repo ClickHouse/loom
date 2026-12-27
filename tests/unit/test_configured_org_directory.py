@@ -215,20 +215,23 @@ async def test_the_boot_step_writes_the_configured_orgs_and_the_sign_up_org_only
 
     monkeypatch.setattr(local_orgs, "configure", _configure)
     monkeypatch.setattr(cell, "configured_orgs_here", lambda: {"code-org", "jit-org"})
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     monkeypatch.setattr(settings, "self_signup_org", "dev")
     monkeypatch.setattr(org_registry, "gates_locally", lambda: False)
-    await boot.configure_org_directory()
-    assert written == []
+    assert await boot.configure_org_directory() == []
+    assert written == [] and cell._operator_orgs is None
     monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
     with caplog.at_level(logging.INFO, logger="server.boot"):
-        await boot.configure_org_directory()
+        assert await boot.configure_org_directory() == ["code-org", "dev", "jit-org"]
     assert written == [{"code-org", "jit-org", "dev"}]
+    # It hands in the operator orgs' reader itself, as an absorb's run calls it too.
+    assert cell._operator_orgs is boot.operator_orgs
     # The boot log names the rows written, for the operator who issues their claims.
     assert "gave configured orgs a row in the org directory: code-org, dev, jit-org" in (
         caplog.text
     )
-    # Before the process decides whether it runs the workers, and after the step that
-    # hands the operator's code and tracker orgs to `configured_orgs_here`.
+    # Before the process decides whether it runs the workers, and once the storage
+    # authority is checked.
     calls = lifespan_calls()
     step = calls.index("boot.configure_org_directory")
     assert calls.index("boot.require_storage_authority") < step

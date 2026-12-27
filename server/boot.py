@@ -1704,23 +1704,27 @@ async def ensure_default_namespace() -> None:
     await _warn_of_resting_protection()
 
 
-async def configure_org_directory() -> None:
+async def configure_org_directory() -> list[str]:
     """With no router under the ClickHouse authority and auth on, give each org this
     deployment's configuration names, and `self_signup_org`, a row in the deployment's own
     org directory (`local_orgs.configure`), so its owner claim can be issued and its org
-    admins made. Nothing elsewhere: a cell's orgs are the router's, a Postgres deployment
-    with no router keeps no directory, and with auth off no org op runs."""
-    from server.core import org_registry
+    admins made, and return the orgs it gave one. Nothing elsewhere: a cell's orgs are the
+    router's, a Postgres deployment with no router keeps no directory, and with auth off no
+    org op runs. An absorb's run calls this too (`instance_absorb.give_rows_back`)."""
+    from server.core import cell, org_registry
 
     if not org_registry.gates_locally():
-        return
+        return []
     from server.auth import local_orgs
 
+    # The orgs of the operator's code and tracker entries count as configured.
+    cell.set_operator_orgs(operator_orgs)
     written = await local_orgs.configure(local_orgs.configured())
     if written:
         logging.getLogger(__name__).info(
             "gave configured orgs a row in the org directory: %s", log_value(", ".join(written))
         )
+    return written
 
 
 async def _warn_of_resting_protection() -> None:

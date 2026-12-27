@@ -1204,7 +1204,9 @@ async def test_a_running_absorb_saves_its_report_as_it_goes(
     ]
 
 
-async def test_a_pass_cut_off_stops_the_copy_and_waits_for_its_thread() -> None:
+async def test_a_pass_cut_off_stops_the_copy_and_waits_for_its_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     started, ended = threading.Event(), threading.Event()
 
     class Run:
@@ -1218,23 +1220,31 @@ async def test_a_pass_cut_off_stops_the_copy_and_waits_for_its_thread() -> None:
         ended.set()
         return "stopped"
 
-    task = asyncio.ensure_future(instance_jobs._saving({"id": "t"}, Run(), [], work))  # type: ignore[arg-type]
+    async def give_rows_back(say: Any) -> None:
+        pytest.fail("rows given back")
+
+    monkeypatch.setattr(ia, "give_rows_back", give_rows_back)
+    row = {"id": "t", "apply": True}
+    task = asyncio.ensure_future(instance_jobs._saving(row, Run(), [], work))  # type: ignore[arg-type]
     await asyncio.to_thread(started.wait, 5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    # The claim is let go only once the thread stopped copying.
+    # The claim is let go only once the thread stopped copying, and a wait cut off writes
+    # nothing more.
     assert ended.is_set()
 
 
+@pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("apply", [False, True])
 @pytest.mark.parametrize("kind", ["pass", "abandon"])
 async def test_a_worker_run_that_applies_gives_rows_back_under_the_lease_once_it_ended(
-    monkeypatch: pytest.MonkeyPatch, kind: str, apply: bool
+    monkeypatch: pytest.MonkeyPatch, kind: str, apply: bool, fails: bool
 ) -> None:
     """A worker's pass or abandon that applies gives the configured orgs their directory row
-    back once it ended, still holding `ABSORB_LEASE` (`instance_absorb.give_rows_back`), and
-    the transfer's result holds the line that names them. A dry run gives none back."""
+    back once it ended, done or failed, still holding `ABSORB_LEASE`
+    (`instance_absorb.give_rows_back`), and the transfer's result holds the line that names
+    them: a pass that fails may have deleted an org's row. A dry run gives none back."""
     from server.core import secrets_at_rest
 
     held: list[bool] = []
@@ -1251,6 +1261,8 @@ async def test_a_worker_run_that_applies_gives_rows_back_under_the_lease_once_it
     def ran(say: Callable[[str], None]) -> ia.Outcome:
         events.append(("ran", bool(held)))
         say("  ran")
+        if fails:
+            raise ia.AbsorbRefused("the source went away; run it again to resume")
         return ia.Outcome(["acme"])
 
     async def give_rows_back(say: Callable[[str], None]) -> None:
@@ -1285,7 +1297,9 @@ async def test_a_worker_run_that_applies_gives_rows_back_under_the_lease_once_it
         "expires_at": None,
     }
     done = await instance_jobs._absorb(row, Run())  # type: ignore[arg-type]
-    assert done["status"] == "done"
+    assert done["status"] == ("failed" if fails else "done")
+    if fails:
+        assert done["error"] == "the source went away; run it again to resume"
     lines = json.loads(done["result"])["lines"]
     if apply:
         assert events == [("ran", True), ("given back", True)]
@@ -1998,14 +2012,15 @@ def test_a_cli_run_on_lite_is_refused_before_the_lease_and_only_a_run_that_appli
         assert ran.pop() == (dry_run, not dry_run)
 
 
-@pytest.mark.parametrize("fails", [None, "busy", "unavailable", "lost"])
+@pytest.mark.parametrize("fails", [None, "busy", "unavailable", "lost", "work"])
 def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
     monkeypatch: pytest.MonkeyPatch, fails: str | None
 ) -> None:
     """`loom instance absorb` runs a pass or an abandon that applies in a thread, holding
     `ABSORB_LEASE` on this deployment's stores until the thread ends. A lease another run
     holds, a lease store that does not answer and a lease lost each end the command with
-    what to do, not a traceback."""
+    what to do, not a traceback. A pass that fails, which may have deleted an org's
+    directory row, still gives the configured orgs theirs back before its refusal."""
     from server.cli import _ch
     from server.core import leases
 
@@ -2042,6 +2057,8 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
 
     def work(stop: Any) -> str:
         seen.append((bool(held), threading.current_thread() is threading.main_thread(), stop()))
+        if fails == "work":
+            raise ia.AbsorbRefused("the source went away; run it again to resume")
         return "done"
 
     refusals = {
@@ -2050,6 +2067,7 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
         "taken: the lease store did not answer",
         "lost": "the run lost the lease that runs one absorb pass or abandon at a time: run "
         "it again, which goes on from where it ended",
+        "work": "the source went away; run it again to resume",
     }
     if fails is None:
         assert ia._run_alone(work, why="copies") == "done"

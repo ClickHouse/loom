@@ -556,8 +556,6 @@ async def _absorb(row: dict[str, Any], run: _LedgerRun | _JobRun) -> dict[str, A
             out = await _saving(
                 row, run, lines, lambda stop: ia.absorb(request, lines.append, stop)
             )
-            if row["apply"]:
-                await ia.give_rows_back(lines.append)
         if appeared := sorted(set(out.orgs) - set(orgs)):
             await store.index_orgs(row["id"], appeared, row["expires_at"])
     except ia.AbsorbRefused as e:
@@ -587,8 +585,6 @@ async def _abandon(
                 lines,
                 lambda _stop: ia.abandon(absorb_id, dry_run=not row["apply"], say=lines.append),
             )
-            if row["apply"]:
-                await ia.give_rows_back(lines.append)
     except ia.AbsorbRefused as e:
         return {"status": "failed", "error": str(e)[:2000], "result": json.dumps(result)}
     return {"status": "done", "orgs": out.orgs, "result": json.dumps(result)}
@@ -602,7 +598,11 @@ async def _saving[T](
 ) -> T:
     """`work(stop)` in a thread, its report so far saved every `_PROGRESS_S`. However the
     wait ends (the pass cut off, its claim lost), `stop` turns true and the thread is waited
-    for, so no claim is let go while it still copies."""
+    for, so no claim is let go while it still copies. Once the work ended, done or failed, a
+    run that applies gives the configured orgs their directory rows back, still under
+    `ABSORB_LEASE` (`instance_absorb.give_rows_back`); a wait cut off gives none."""
+    from server.cli import instance_absorb as ia
+
     stop = threading.Event()
     step = asyncio.ensure_future(in_thread(work, stop.is_set))
     async with stopped_at_exit(step, stop):
@@ -611,7 +611,12 @@ async def _saving[T](
             if not step.done():
                 report = {"lines": lines[-_PROGRESS_LINES:]}
                 await run.progress(row, {"result": json.dumps(report)})
+    # A failed pass may have deleted an org's directory row too.
+    try:
         return step.result()
+    finally:
+        if row["apply"]:
+            await ia.give_rows_back(lines.append)
 
 
 def _pack(src: Path, tar: Path) -> None:

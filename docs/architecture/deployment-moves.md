@@ -329,12 +329,12 @@ instead of replacing:
   until the absorb lands the org has no directory row here and the writes that read one
   refuse it, as before the start wrote it: `org.update`, `org.admin.add`, a claim's redeem
   and the host's `loom org admin add`, and no start writes it again; the pass says so. Once
-  a pass or an abandon ends, still holding the absorb's lease, each configured org with no
-  row that no absorb begun here brings gets the start's row back
+  a pass or an abandon ends, done or failed, still holding the absorb's lease, each
+  configured org with no row that no absorb begun here brings gets the start's row back
   (`instance_absorb.give_rows_back`), and the run names them: an org the absorb no longer
   brings, every org of an abandoned absorb, and an org that landed from a source that held
   no directory row of it, as on a deployment with auth off. The host's command gives an org
-  in use that is not configured its row. The start's audit row is the deployment's (org
+  in use its row, a configured one included. The start's audit row is the deployment's (org
   `-`), so no absorb copies or deletes it. A later pass refuses the same of each org new to
   the absorb's record, one the source took on since, before the claim names it, and one
   another absorb of the source began here (`_refuse_beside_named`): each pass deletes the

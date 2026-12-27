@@ -178,11 +178,11 @@ async def alone(ch: Any = None) -> AsyncIterator[None]:
 
 def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
     """`work(stop)` as a worker runs a pass or an abandon: in a thread, holding
-    `ABSORB_LEASE` on this deployment's stores, then, once it ended, still holding it,
-    `give_rows_back`. However the wait ends, `stop` turns true and the thread is waited for,
-    so the lease is not let go while it still copies. A lease store that does not answer
-    refuses the run, and a lease lost ends it, each to be run again, as a worker runs the
-    transfer again."""
+    `ABSORB_LEASE` on this deployment's stores, then, once it ended, done or failed, still
+    holding it, `give_rows_back`. However the wait ends, `stop` turns true and the thread is
+    waited for, so the lease is not let go while it still copies. A lease store that does
+    not answer refuses the run, and a lease lost ends it, each to be run again, as a worker
+    runs the transfer again."""
     from server.cli._ch import run_control_connected, writes
     from server.core import leases
     from server.core.shielded import in_thread, stopped_at_exit
@@ -193,9 +193,12 @@ def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
             step = asyncio.ensure_future(in_thread(work, stop.is_set))
             async with stopped_at_exit(step, stop):
                 await asyncio.wait({step})
-                done = step.result()
-            await give_rows_back(print)
-            return done
+            # A failed pass may have deleted an org's directory row too. A lost lease
+            # cancels the wait above, so this runs only while the lease is held.
+            try:
+                return step.result()
+            finally:
+                await give_rows_back(print)
 
     try:
         return run_control_connected(go, org_free=writes(why))
@@ -1402,10 +1405,10 @@ class _Landing:
         org it holds left behind otherwise: the org never landed here, so those rows, the
         objects they name in this deployment's bucket and the state this deployment's
         workers derived from them are the absorb's alone, and a configured one gets its
-        directory row back once the pass ends (`give_rows_back`). The claim holds every org
-        the record names, so it is written before the record grows and after it shrinks.
-        Once the Postgres copy committed, the orgs are served here and any change of them
-        refuses, an org taken on included, before a unit copies a row of it."""
+        directory row back once the pass ends, done or failed (`give_rows_back`). The claim
+        holds every org the record names, so it is written before the record grows and after
+        it shrinks. Once the Postgres copy committed, the orgs are served here and any
+        change of them refuses, an org taken on included, before a unit copies its rows."""
         from server.cli import consolidate_ch as cc
         from server.core import object_store as objects
 
@@ -1764,23 +1767,17 @@ async def announce(orgs: list[str]) -> None:
 
 async def give_rows_back(say: Say) -> None:
     """Give each org this deployment's configuration names the directory row a start gives
-    it, where it has none and no absorb begun here brings it, as a server's start does
+    it, where it has none and no absorb begun here brings it, by the server's start step
     (`boot.configure_org_directory`), and say which. A pass or an abandon that applies runs
-    this once it ended, under `ABSORB_LEASE`, so no pass claims an org beside it: a pass
-    deletes that row of each org it claims (`consolidate_ch.drop_started`), and the org is
-    left with none once the absorb is abandoned, lets it go, or lands it from a source that
-    held no directory row of it."""
+    this under `ABSORB_LEASE` once it ended, done or failed, so no pass claims an org beside
+    it: a pass deletes that row of each org it claims (`consolidate_ch.drop_started`), and
+    the org is left with none once the absorb is abandoned, lets it go, or lands it from a
+    source that held no directory row of it."""
     from server import boot
-    from server.auth import local_orgs
-    from server.core import cell, org_registry
     from server.core.errors import caller_text
 
-    if not org_registry.gates_locally():
-        return
-    # The orgs of the operator's code and tracker entries count as configured, as at boot.
-    cell.set_operator_orgs(boot.operator_orgs)
     try:
-        written = await local_orgs.configure(local_orgs.configured())
+        written = await boot.configure_org_directory()
     except Exception as e:  # noqa: BLE001 — the pass or abandon is done; a start writes them
         logging.getLogger(__name__).warning("configured orgs' directory rows not written: %s", e)
         say(
