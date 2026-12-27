@@ -594,6 +594,75 @@ async def declared(
     ]
 
 
+_DISCLOSURES_SQL: Final = """
+SELECT ts, actor, JSONExtractString(subject, 'op') AS op,
+       JSONExtractString(subject, 'memory_id') AS memory_id,
+       JSONExtractString(subject, 'from_memory_id') AS from_memory_id,
+       JSONExtractString(subject, 'person') AS person,
+       JSONExtractUInt(subject, 'item_count') AS item_count,
+       toUInt64OrZero(JSONExtractString(subject, 'item_set')) AS item_set,
+       row_hash
+FROM loom.audit_log
+WHERE org = {org:String} AND namespace = {target:String}
+  AND event_type = 'memory.disclosed' AND ts >= {since:DateTime64(3)}
+  /*more*/
+ORDER BY ts DESC, row_hash DESC
+LIMIT {cap:UInt32}
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Disclosed:
+    """One disclosure's audit row: when, by whom (the actor and the person), through which
+    op, the row its target's readers now read and the row it was published from, how many
+    items it published and the id of the stored item set that holds them. `row_hash`
+    orders rows of one instant for the cursor."""
+
+    ts: datetime
+    actor: str
+    op: str
+    memory_id: str
+    from_memory_id: str
+    person: str
+    item_count: int
+    item_set: int
+    row_hash: str
+
+
+async def disclosures(
+    org: str, target: str, *, since: datetime, cap: int, before: Sequence[Any] | None = None
+) -> list[Disclosed]:
+    """The newest first of the disclosures published to `target` since `since`, at most
+    `cap`, past the cursor `before` (ts, row hash) when given: by the audit log's sort key
+    prefix, one namespace and a time bound."""
+    params: dict[str, Any] = {
+        "org": org,
+        "target": target,
+        "since": to_naive_utc(since),
+        "cap": cap,
+    }
+    more = ""
+    if before is not None:
+        params |= {"b_ts": before[0], "b_hash": before[1]}
+        more = "AND (ts, row_hash) < ({b_ts:DateTime64(3)}, {b_hash:String})"
+    with ch.query_tag("governance.labelled.disclosures"):
+        rows = await ch.get_client().query_all(_DISCLOSURES_SQL.replace("/*more*/", more), params)
+    return [
+        Disclosed(
+            ts=r["ts"],
+            actor=str(r["actor"]),
+            op=str(r["op"]),
+            memory_id=str(r["memory_id"]),
+            from_memory_id=str(r["from_memory_id"]),
+            person=str(r["person"]),
+            item_count=int(r["item_count"]),
+            item_set=int(r["item_set"]),
+            row_hash=str(r["row_hash"]),
+        )
+        for r in rows
+    ]
+
+
 _EXTERNAL_SQL: Final = f"""
 SELECT actor AS writer, toDate(ts) AS day, count() AS writes
 FROM loom.audit_log
@@ -1178,6 +1247,7 @@ __all__ = [
     "TABLE_OF_KIND",
     "WAITING_MAX",
     "Declared",
+    "Disclosed",
     "Head",
     "Selected",
     "Selector",
@@ -1185,6 +1255,7 @@ __all__ = [
     "cited",
     "declared",
     "declared_runs",
+    "disclosures",
     "external_counts",
     "heads",
     "last_review",

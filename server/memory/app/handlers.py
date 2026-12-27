@@ -79,6 +79,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
+from server.memory.api.models_labels import disclosure_sent
 from server.memory.app import (
     graph_write_marks,
     labels,
@@ -1186,7 +1187,7 @@ async def _handle_memory_get(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
-        label=await labels.view_of(input.org, row),
+        label=await labels.view_of(input.org, row, disclosable=True),
         **served,
     )
     set_states([out], states)
@@ -1239,9 +1240,17 @@ async def _read_entity_types(
     out._entity_types_read = True
 
 
+_PIN_DISCLOSURE_TEXT: Final = (
+    "memory.pin publishes nothing: disclose a memory with memory.set or memory.update_by_id."
+)
+
+
 async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.pin over the wire: its label is computed as memory.set's is
-    (`write.handle_memory_set_op`)."""
+    (`write.handle_memory_set_op`). It shares memory.set's input but publishes nothing:
+    a disclosure field is refused, 422, before anything is read."""
+    if sent := disclosure_sent(input):
+        raise ValidationError(_PIN_DISCLOSURE_TEXT, field=sent[0])
     return await handle_memory_pin(input, labelled=True)
 
 
@@ -3204,7 +3213,7 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
-        label=await labels.view_of(input.org, row),
+        label=await labels.view_of(input.org, row, disclosable=True),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:

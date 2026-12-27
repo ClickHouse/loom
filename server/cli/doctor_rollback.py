@@ -43,11 +43,15 @@ target checks carry removals (`link_checks.LINK_CHECK_LABELS_MIGRATION`) a build
 the table (`link_checks.LINK_CHECKS_MIGRATION`) rewrites a check row without them and its
 unresolved report counts links some admins may not see, so the check refuses while a
 check row carries a removal; a rollback to a build without the table truncates it
-instead. Every line reads with the deployment's credentials: ClickHouse, and the
-registered bots, the memory and document rows not yet delivered to ClickHouse, the
-working-memory blocks, the thread heads, the label sets, the item reads, the tasks and
-the unsent task events from Postgres under the Postgres authority, which holds them
-there. It needs no running server (docs/operations/upgrades.md).
+instead. Below the release that reads a source's disclosure option
+(`source_controls.DISCLOSURE_MIGRATION`) a build rewrites a source's controls without it,
+which reads back as the default once the deployment rolls forward, so the check refuses
+while a registered source turned disclosure off. Every line reads with the deployment's
+credentials: ClickHouse, and the registered bots, the memory and document rows not yet
+delivered to ClickHouse, the working-memory blocks, the thread heads, the label sets, the
+item reads, the tasks, the unsent task events and the source registry from Postgres under
+the Postgres authority, which holds them there. It needs no running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -87,6 +91,7 @@ from server.core.label_scope import (
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
+from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
 from server.memory.domain.trust import subject_of
 from server.memory.store.pg_memory import MEMORY_ROW
 from server.settings import settings
@@ -112,6 +117,7 @@ RELEASES: tuple[tuple[int, str], ...] = (
     (QUESTION_READERS_MIGRATION, "a question's line and readers are read"),
     (LINK_CHECK_LABELS_MIGRATION, "link target checks carry removals"),
     (KEPT_SIDES_MIGRATION, "a person's kept version stays beside its key's shared version"),
+    (DISCLOSURE_MIGRATION, "a source's disclosure option is read"),
 )
 # The flags' help and the upgrade guide state these defaults.
 QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
@@ -366,6 +372,23 @@ SELECT 1 FROM loom.label_sets
 WHERE EXISTS (
     SELECT 1 FROM unnest(input_namespaces) e WHERE e LIKE '{PERSON_ENTRY_PREFIX}%{KEPT_SUFFIX}')
 LIMIT 1"""
+
+# The sources whose disclosure option is `off`, of a registration still active: a row of a
+# removed source holds nothing back, since every build reads it as the default for a
+# source registered again under its name, which takes a new id.
+_DISCLOSURE_OFF = """
+SELECT count() AS n FROM loom.knowledge_source_controls FINAL
+WHERE disclosure = 'off' AND (org, namespace, source_name, source_id) IN (
+    SELECT org, namespace, name, source_id FROM loom.knowledge_sources FINAL WHERE active)"""
+# Under the Postgres memory authority, which holds the registry: the controls rows that
+# turn disclosure off, then those of their registrations still active there.
+_DISCLOSURE_OFF_ROWS = """
+SELECT org, namespace, source_name, toString(source_id) AS source_id
+FROM loom.knowledge_source_controls FINAL WHERE disclosure = 'off'"""
+_PG_ACTIVE_SOURCES = (
+    "SELECT org, namespace, name AS source_name, source_id::text AS source_id "
+    "FROM loom.knowledge_sources WHERE active AND source_id::text = ANY($1::text[])"
+)
 
 # The shadow rows of one labelled table by label set: row metadata alone.
 _SHADOW_ROWS_BY_SET = """
@@ -657,12 +680,13 @@ def _check_removals_line(query: Query) -> Line:
 
 def _pg_reads(statement_s: float) -> Query:
     """The doctor's read of the Postgres twin, where the label sets, the item reads, the
-    bots and the rows not yet delivered live under its authority, each statement waited
-    for `statement_s` seconds."""
+    bots, the rows not yet delivered and the source registry live under its authority, each
+    statement waited for `statement_s` seconds, with `params`' values as its `$n`
+    arguments, in order."""
 
     def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         async def read(conn: Any) -> list[dict[str, Any]]:
-            return [dict(r) for r in await conn.fetch(sql)]
+            return [dict(r) for r in await conn.fetch(sql, *params.values())]
 
         return _doctor_pg_read(read, statement_s=statement_s)
 
@@ -878,6 +902,44 @@ def _isolating_line(query: Query, pg_query: Query | None) -> Line:
     )
 
 
+def _source_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
+    return (str(r["org"]), str(r["namespace"]), str(r["source_name"]), str(r["source_id"]))
+
+
+def _disclosure_off(query: Query, pg_query: Query | None) -> int:
+    """The registered sources whose disclosure option is `off`: one ClickHouse statement,
+    or under the Postgres memory authority (`pg_query`) the controls rows matched against
+    the registry it holds."""
+    if pg_query is None:
+        return int(query(_DISCLOSURE_OFF, {})[0]["n"])
+    off = {_source_key(r) for r in query(_DISCLOSURE_OFF_ROWS, {})}
+    if not off:
+        return 0
+    active = pg_query(_PG_ACTIVE_SOURCES, {"ids": sorted({key[3] for key in off})})
+    return len(off & {_source_key(r) for r in active})
+
+
+def _disclosure_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a registered source's disclosure option is `off`, for a target below
+    `DISCLOSURE_MIGRATION`: that build writes a source's controls without the option on any
+    change to them, and the row it writes reads back as the default, which allows
+    disclosure, once the deployment rolls forward."""
+    try:
+        off = _disclosure_off(query, pg_query)
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_disclosure_off", FAIL, f"could not read the disclosure options: {e}")
+    if not off:
+        return ("rollback_disclosure_off", PASS, "no source turned disclosure off")
+    return (
+        "rollback_disclosure_off",
+        FAIL,
+        f"{off} source(s) turned disclosure off; a build below migration "
+        f"{DISCLOSURE_MIGRATION} writes a source's controls without that option on any change "
+        "to them, and the source allows disclosure again once the deployment rolls forward. "
+        "Roll forward instead.",
+    )
+
+
 def rollback_checks(
     target_schema: int,
     *,
@@ -895,13 +957,14 @@ def rollback_checks(
     writers', the labelled state's (in Postgres too), the derived rows' and the link target
     checks' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
     working-memory blocks' read on ClickHouse, the per-item rows', the kept versions' and
-    the per-item reads', the task lines' and the question lines'; the registry's reads wait
-    10 seconds. `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals)
-    and `pg_query` (the rows not yet delivered, the label sets, the item reads, the bots
-    that keep contexts apart, the tasks and the unsent task events under the Postgres
-    authority) stand in for ClickHouse, the bot registry and Postgres in tests."""
+    the per-item reads', the task lines' and the question lines'; the registry's reads and
+    the source disclosure options' wait 10 seconds. `query`, `bots`, `pg_heads` (the
+    Postgres thread heads that carry removals) and `pg_query` (the rows not yet delivered,
+    the label sets, the item reads, the bots that keep contexts apart, the tasks, the
+    unsent task events and the source registry under the Postgres authority) stand in for
+    ClickHouse, the bot registry and Postgres in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= KEPT_SIDES_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= DISCLOSURE_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -925,7 +988,8 @@ def rollback_checks(
             lines.append(_derived_state_line(scan, pg_heads))
         if target_schema < PER_ITEM_WRITE_MIGRATION:
             lines.append(_per_item_line(scan, pg_read, target_schema))
-        lines.append(_kept_sides_line(scan, pg_read))
+        if target_schema < KEPT_SIDES_MIGRATION:
+            lines.append(_kept_sides_line(scan, pg_read))
         if target_schema < PER_ITEM_MIGRATION:
             lines.append(_item_reads_line(scan, pg_read))
             lines.append(_isolating_line(registry, pg_read))
@@ -941,4 +1005,5 @@ def rollback_checks(
         # to it truncates the table (docs/operations/upgrades.md).
         if LINK_CHECKS_MIGRATION <= target_schema < LINK_CHECK_LABELS_MIGRATION:
             lines.append(_check_removals_line(scan))
+        lines.append(_disclosure_line(registry, pg_read))
     return lines

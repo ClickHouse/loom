@@ -1,21 +1,24 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
 removals, rows whose label carries items (below the release whose writes keep a row's
-items, too) or link target checks that carry removals exist, and below the release that
-leaves a kept version beside the shared one while such a pair exists, warns while per-item
-reads an older build cannot erase are held or a bot keeps contexts apart, and never passes
-on a store it could not read. The registered bots and the blocks come from the store that
-holds them, and a writer's age from ClickHouse's clock."""
+items, too) or link target checks that carry removals exist, below the release that
+leaves a kept version beside the shared one while such a pair exists, and below the
+release that reads a source's disclosure option while a source turned it off; it warns
+while per-item reads an older build cannot erase are held or a bot keeps contexts apart,
+and never passes on a store it could not read. The registered bots and the blocks come
+from the store that holds them, and a writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import shlex
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,6 +44,7 @@ from server.core.label_scope import (
 )
 from server.identity.app import account_admin
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
+from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
 from server.settings import settings
 from server.tasks.store import pg_task_outbox
 from tests.unit import clickhouse_local
@@ -71,6 +75,8 @@ class FakeCH:
         question_lines: int = 0,
         check_removals: int = 0,
         kept: int = 0,
+        disclosure_off: int = 0,
+        off_rows: list[dict[str, Any]] | None = None,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -89,6 +95,9 @@ class FakeCH:
         self.kept = kept
         self.kept_sent: list[str] = []
         self.kept_tables: list[str] = []
+        self.disclosure_off = disclosure_off
+        # The controls rows that turn disclosure off, as read without the registry.
+        self.off_rows = off_rows or []
         self.tables: list[str] = []
         self.derived_tables: list[str] = []
         self.sent: list[str] = []
@@ -127,6 +136,8 @@ class FakeCH:
             return self.audit
         if "namespace_label_settings" in sql:
             return [{"n": self.defaults}]
+        if "knowledge_source_controls" in sql:
+            return [{"n": self.disclosure_off}] if "count()" in sql else self.off_rows
         if "block_key" in sql:
             assert params["suffix"] == "~derived"
             return self.blocks
@@ -179,7 +190,7 @@ def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_cove
         assert f"(migration {migration})" in intro
 
 
-def test_a_target_that_leaves_kept_versions_beside_checks_nothing_more() -> None:
+def test_a_target_that_reads_the_disclosure_option_checks_nothing_more() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -189,8 +200,9 @@ def test_a_target_that_leaves_kept_versions_beside_checks_nothing_more() -> None
         question_lines=1,
         check_removals=1,
         kept=1,
+        disclosure_off=1,
     )
-    lines = _lines(KEPT_SIDES_MIGRATION, ch)
+    lines = _lines(DISCLOSURE_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
     assert ch.sent == []
@@ -577,6 +589,85 @@ def test_the_outbox_read_matches_an_unsent_event_whose_line_carries_items(
     assert bool(re.search(pattern, text)) is found
 
 
+def test_a_target_whose_writes_keep_items_checks_only_the_disclosure_option() -> None:
+    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True)
+    lines = _lines(PER_ITEM_WRITE_MIGRATION, ch)
+    assert list(lines) == ["rollback_target", "rollback_disclosure_off"]
+    assert lines["rollback_disclosure_off"] == (PASS, "no source turned disclosure off")
+
+
+@pytest.mark.parametrize("target", [BELOW, PER_ITEM_WRITE_MIGRATION, DISCLOSURE_MIGRATION - 1])
+def test_below_the_disclosure_release_a_source_set_off_fails(target: int) -> None:
+    """An older build writes a source's controls without the option, which reads back as
+    the default once the deployment rolls forward: the source allows disclosure again."""
+    grade, detail = _lines(target, FakeCH(disclosure_off=2))["rollback_disclosure_off"]
+    assert grade == FAIL and detail.startswith("2 source(s) turned disclosure off")
+    assert f"below migration {DISCLOSURE_MIGRATION}" in detail
+    broken = FakeCH(broken="knowledge_source_controls")
+    grade, detail = _lines(target, broken)["rollback_disclosure_off"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
+def _source(name: str, source_id: str) -> dict[str, Any]:
+    return {"org": "acme", "namespace": "kb", "source_name": name, "source_id": source_id}
+
+
+def test_under_postgres_only_a_registered_sources_option_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Postgres authority holds the registry, read on its connection with the controls
+    rows' ids as the one argument: a controls row whose source is no longer registered
+    under its id, removed or added again under a new one, holds nothing back, since every
+    build reads it as the default."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    live, removed, old = (str(n) * 8 + "-0000-4000-8000-" + "0" * 12 for n in (1, 2, 3))
+    fetched: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        fetched.append((sql, *args))
+        return [_source("wiki", live), _source("handbook", "4" * 8 + live[8:])]
+
+    conn = SimpleNamespace(fetch=fetch)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", lambda read: asyncio.run(read(conn)))
+    off = [_source("wiki", live), _source("archive", removed), _source("handbook", old)]
+    out = doctor_rollback.rollback_checks(DISCLOSURE_MIGRATION - 1, query=FakeCH(off_rows=off))
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_disclosure_off"]
+    assert grade == FAIL and detail.startswith("1 source(s) turned disclosure off")
+    assert fetched == [(doctor_rollback._PG_ACTIVE_SOURCES, sorted([live, removed, old]))]
+    out = doctor_rollback.rollback_checks(DISCLOSURE_MIGRATION - 1, query=FakeCH(off_rows=off[1:]))
+    assert {n: g for n, g, _ in out}["rollback_disclosure_off"] == PASS
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_removed_sources_option_holds_no_rollback_back() -> None:
+    """Run on clickhouse-local: fails when the count takes a controls row whose source is
+    no longer registered under its id (removed, or added again under a new one), which
+    no build reads as `off`, so the line would fail for good."""
+    ids = {n: str(n) * 8 + "-0000-4000-8000-" + "0" * 12 for n in range(1, 5)}
+    sources = "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, active, "
+    sources += "version) VALUES " + ", ".join(
+        f"('acme', 'kb', '{name}', '{ids[n]}', {active}, {version})"
+        for name, n, active, version in [
+            ("wiki", 1, 1, 1),
+            ("archive", 2, 1, 1),
+            ("archive", 2, 0, 2),
+            ("handbook", 4, 1, 1),
+        ]
+    )
+    controls = "INSERT INTO loom.knowledge_source_controls (org, namespace, source_name, "
+    controls += "source_id, disclosure) VALUES " + ", ".join(
+        f"('acme', 'kb', '{name}', '{ids[n]}', '{option}')"
+        for name, n, option in [
+            ("wiki", 1, "off"),
+            ("archive", 2, "off"),
+            ("handbook", 3, "off"),
+            ("notes", 1, ""),
+        ]
+    )
+    setup = [ddl("knowledge_sources"), ddl("knowledge_source_controls"), sources, controls]
+    assert [int(r["n"]) for r in run(setup, doctor_rollback._DISCLOSURE_OFF)] == [1]
+
+
 @pytest.mark.parametrize("target", [PER_ITEM_MIGRATION, PER_ITEM_WRITE_MIGRATION - 1])
 def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int) -> None:
     """A build that reads such rows but writes over them without their items would store a
@@ -589,6 +680,7 @@ def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int)
         "rollback_task_lines",
         "rollback_question_lines",
         "rollback_link_check_labels",
+        "rollback_disclosure_off",
     ]
     grade, detail = lines["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
@@ -609,6 +701,7 @@ def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_f
         "rollback_task_lines",
         "rollback_question_lines",
         "rollback_link_check_labels",
+        "rollback_disclosure_off",
     ]
     assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
@@ -626,6 +719,7 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
         "rollback_task_lines",
         "rollback_question_lines",
         "rollback_link_check_labels",
+        "rollback_disclosure_off",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 

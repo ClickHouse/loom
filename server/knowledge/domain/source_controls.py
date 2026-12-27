@@ -60,6 +60,14 @@ BOT_THREADS_MIGRATION = 415
 # assigned to a worker subject are written only once every live replica runs it, since an
 # older build applies neither (schemas/migrations/421_source_controls_backfill.sql).
 SOURCE_BACKFILL_MIGRATION = 421
+# The migration that adds a source's disclosure option: `off` is stored only once every live
+# replica runs it, since an older build rewrites a controls row without the column, which
+# would turn disclosure back on (schemas/migrations/481_source_disclosure.sql).
+DISCLOSURE_MIGRATION = 481
+# A source's disclosure option: whether a person who holds the declassify role on its
+# collection, and whom an item's list admits, may publish a row drawn from its items to
+# readers the list does not admit. '' stores the default, `declassify_role`.
+DISCLOSURE_OPTIONS = ("declassify_role", "off")
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
@@ -223,6 +231,14 @@ class Controls:
     # '' for off: carried as it is, never decoded here, so a value this build cannot read
     # unfurls nothing and blocks nothing else.
     unfurl_json: str = ""
+    # Whether rows drawn from the source's items may be disclosed: `declassify_role`
+    # (the default) or `off`.
+    disclosure: str = "declassify_role"
+
+    @property
+    def discloses(self) -> bool:
+        """Whether a row drawn from the source's items may be disclosed."""
+        return self.disclosure != "off"
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -281,6 +297,16 @@ def defaults(kind: str, source_id: str) -> Controls:
     return Controls(source_id=source_id, retention_scope=resolve_scope(kind, ""))
 
 
+def disclosure_of(row: Mapping[str, Any] | None, source_id: str) -> str:
+    """The disclosure option a controls row stores for the source `source_id`: the default
+    with no row or a row of another source id, and `off` for a value this build does not
+    write, so an unreadable option discloses nothing."""
+    if row is None or str(row.get("source_id") or "") != source_id:
+        return "declassify_role"
+    value = str(row.get("disclosure") or "") or "declassify_role"
+    return value if value in DISCLOSURE_OPTIONS else "off"
+
+
 class StoredControls(NamedTuple):
     controls: Controls
     raw_scope: str  # '' when no call sent a scope: NO_TRANSCRIPTS kinds need an explicit `all`
@@ -301,6 +327,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         version = int(row["version"])
         policy = str(row["secret_policy"] or "")
         patterns = row["secret_allow_patterns"]
+        disclosure = str(row["disclosure"] or "") or "declassify_role"
         if not isinstance(patterns, list | tuple) or not all(isinstance(p, str) for p in patterns):
             raise TypeError("secret_allow_patterns")
         authors = _strings_of(row["exclude_authors"])
@@ -334,6 +361,8 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
     _check_bot_threads(bot_threads, kind)
     if backfill is not None and (not 0 <= backfill <= MAX_RETENTION_DAYS or kind != WORKER_KIND):
         raise ControlsUnreadable("a backfill window out of range")
+    if disclosure not in DISCLOSURE_OPTIONS:
+        raise ControlsUnreadable("a disclosure option this build does not write")
     controls = Controls(
         source_id,
         days,
@@ -347,6 +376,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         bot_threads,
         backfill,
         str(row.get("unfurl_json") or ""),
+        disclosure,
     )
     return StoredControls(controls, raw, version)
 

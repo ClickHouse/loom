@@ -1847,6 +1847,41 @@ async def _scim_addresses(client: _SettingsRecorder) -> None:
     assert "arrayPushFront(addresses, email)" in client.sent[-1][0]
 
 
+async def _disclosure_rights(client: _SettingsRecorder) -> None:
+    """What a disclosure's preview and confirm read of an item, which decides whether the
+    caller may publish it: the item's live mirror, its document, its source's registration
+    and that source's disclosure option."""
+    record = client.query_all
+    sid = "1" * 8 + "-0000-4000-8000-" + "0" * 12
+    item = ItemRef("acl-" + "a" * 24, f"https://docs.example.com/a#{sid}")
+    answers: dict[str, dict[str, Any]] = {
+        "FROM loom.knowledge_mirrors": {"org": "acme", "mirror": item.mirror, "namespace": "docs"},
+        "FROM loom.documents": {
+            "org": "acme",
+            "namespace": item.mirror,
+            "source_uri": item.source_uri,
+            "tags": [f"source-id:{sid}"],
+            "title": "Notes",
+            "superseded_at": None,
+        },
+        "FROM loom.knowledge_sources": {"namespace": "docs", "name": "notes", "source_id": sid},
+    }
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return [row for marker, row in answers.items() if marker in sql] or rows
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        assert await item_check.disclosable("acme", [item], decision=True) == {item}
+    # The mirror, the document, the registration and the controls (the recorded head of the
+    # last names no table).
+    assert len(client.sent) == 4 and "source_name" in client.sent[-1][0]
+
+
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
     """A read of the restricted or closed directory rows, which every restricted check
     stands on, with no snapshot kept: a fresh one answers with no statement."""
@@ -3773,6 +3808,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
+    # Whether a disclosure's caller may publish an item: its collection, document and
+    # source's option, read again at the preview and the confirm.
+    "disclosure rights": _disclosure_rights,
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
     ),
@@ -3902,6 +3940,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 _STOOD_IN = {
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
+    "disclosure rights": pytest.mark.source_controls,
 }
 
 

@@ -1510,6 +1510,8 @@ class ItemMemo:
     clamped: dict[tuple[str, Hashable], set[ItemRef]] = field(default_factory=dict)
     loaded: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Other answers that depend on the principal, by name (`principal_memo`).
+    facts: dict[str, dict[Any, Any]] = field(default_factory=dict)
 
 
 # The memo beside the principal it was built for. Binding a principal binds a new one
@@ -1561,6 +1563,14 @@ def _memo() -> ItemMemo:
     if bound is None or bound[0] is not context.current_auth():
         return ItemMemo()
     return bound[1]
+
+
+def principal_memo(name: str) -> dict[Any, Any]:
+    """The memo `name` of the request's current principal: one dict its reads share while
+    the request reads as that principal, and a new one once it binds another
+    (`context.set_current_auth`), so an answer that depends on the caller never serves
+    another caller. Without a bound principal, a fresh dict kept nowhere."""
+    return _memo().facts.setdefault(name, {})
 
 
 class ItemSetsRead(NamedTuple):

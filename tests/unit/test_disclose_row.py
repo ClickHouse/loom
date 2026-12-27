@@ -1,0 +1,225 @@
+"""`memory.update_by_id` with and without `disclosure` (`disclose_row`): the fields only a
+disclosure takes are refused alone, a disclosure publishes the row as it is, a row kept in
+its person's personal collection has no target to publish to, a row the caller is not
+served answers as a missing id, a kept row whose value cannot be written back as it is is
+refused at its preview, a preview stores nothing, a confirm stores the set its record names
+before its write, and a copy the target already states in another row records nothing.
+Each refusal comes before anything is stored."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+
+from server.core.errors import DISCLOSURE_NO_TARGET_TEXT, PreconditionFailedError, ValidationError
+from server.core.label_scope import ItemRef
+from server.memory.api.models_crud import MemoryUpdateByIdInput
+from server.memory.api.models_labels import Disclosure, DisclosurePreview
+from server.memory.app import disclose_row, disclosure
+from server.memory.domain.labels import RevisedRow
+
+PERSON = "ana@acme.example"
+P = ItemRef("kb-docs", "https://wiki.acme.example/p")
+CONFIRM = {"disclosure": Disclosure(target="t", disclose_items=["p"]), "preview_sha256": "0" * 64}
+
+
+def _input(**fields: Any) -> MemoryUpdateByIdInput:
+    return MemoryUpdateByIdInput(org="acme", memory_id="m1", **fields)
+
+
+# Fails when a preview hash or a dry run sent without a disclosure reaches the revision.
+@pytest.mark.parametrize(
+    ("fields", "field"),
+    [({"preview_sha256": "0" * 64}, "preview_sha256"), ({"dry_run": True}, "dry_run")],
+)
+def test_a_disclosure_field_alone_is_refused(fields: dict[str, Any], field: str) -> None:
+    with pytest.raises(ValidationError) as refused:
+        disclose_row.refuse_without_disclosure(_input(value="Ship Friday.", **fields))
+    assert refused.value.extra["field"] == field
+
+
+# Fails when a revision without a disclosure field is refused.
+def test_a_revision_alone_passes() -> None:
+    disclose_row.refuse_without_disclosure(_input(value="Ship Friday."))
+
+
+@pytest.fixture
+def read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each row id the handler read; the row read is kept in the caller's personal
+    collection's shadow."""
+    reads: list[str] = []
+
+    async def read_row(input: MemoryUpdateByIdInput) -> Any:
+        reads.append(input.memory_id)
+        return SimpleNamespace(
+            namespace="col-me-ana~derived",
+            input_namespaces=["kb", f"user:{PERSON}#kept"],
+            memory_id=input.memory_id,
+            version=1,
+        )
+
+    async def gate(op: str) -> None:
+        return None
+
+    monkeypatch.setattr(disclose_row, "_read_row", read_row)
+    monkeypatch.setattr(disclose_row, "gate_row", gate)
+    monkeypatch.setattr(disclosure, "caller_person", lambda: PERSON)
+    return reads
+
+
+def _disclose(input: MemoryUpdateByIdInput) -> Any:
+    sent = input.disclosure
+    assert sent is not None
+    return asyncio.run(disclose_row.handle_disclosure_by_id(input, sent))
+
+
+# Fails when a change to the row is written beside a disclosure, or read first.
+@pytest.mark.parametrize("change", [{"value": "Ship Monday."}, {"tags": ["plan"]}])
+def test_a_change_beside_a_disclosure_is_refused(read: list[str], change: dict[str, Any]) -> None:
+    sent = Disclosure(target="col-me-ana")
+    with pytest.raises(ValidationError) as refused:
+        _disclose(_input(disclosure=sent, **change))
+    assert refused.value.extra["field"] == next(iter(change))
+    assert read == []
+
+
+# Fails when a row kept in a personal collection is published, or refused as another
+# target than the one it would be bound to.
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_row_kept_in_a_personal_collection_has_no_target(read: list[str], dry_run: bool) -> None:
+    sent = Disclosure(target="col-me-ana")
+    with pytest.raises(ValidationError) as refused:
+        _disclose(_input(disclosure=sent, dry_run=dry_run))
+    assert refused.value.message == DISCLOSURE_NO_TARGET_TEXT
+    assert refused.value.extra["field"] == "disclosure.target"
+    assert read == ["m1"]
+
+
+# Fails when a row the caller is not served answers apart from an id no namespace holds:
+# its ledger row keeps the namespace that holds it.
+def test_a_row_not_served_drops_its_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    dropped: list[bool] = []
+
+    async def read_row(input: MemoryUpdateByIdInput) -> None:
+        return None
+
+    monkeypatch.setattr(disclose_row, "_read_row", read_row)
+    monkeypatch.setattr(
+        disclose_row.request_work, "drop_row_namespace", lambda: dropped.append(True)
+    )
+    out = _disclose(_input(disclosure=Disclosure(target="t"), dry_run=True))
+    assert (out.updated, out.dry_run, dropped) == (False, True, [True])
+
+
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """The caller's own row kept in the target `t`'s shadow, every check of the disclosure
+    passed: each decision, each copy written (its namespace) and each record (the id it
+    names), with the copy's write answering `copied`."""
+    seen: dict[str, list[Any]] = {"decided": [], "stored": [], "written": [], "recorded": []}
+    row = SimpleNamespace(
+        namespace="t~derived",
+        input_namespaces=["kb", f"user:{PERSON}#kept"],
+        reach_removed=[],
+        memory_id="m1",
+        version=1,
+        value="Ship Friday.",
+        value_text="",
+        entities=[],
+        confidence=1.0,
+        source_trace="",
+        valid_at=None,
+        valid_to=None,
+        sensitivity="",
+    )
+    copied = SimpleNamespace(noop=False, merged_into_key="", memory_id="m2")
+
+    async def read_row(input: MemoryUpdateByIdInput) -> Any:
+        return row
+
+    async def gate(op: str) -> None:
+        return None
+
+    async def revised(org: str, r: Any) -> RevisedRow:
+        return RevisedRow(items=(P,), kept=True, person=PERSON, home="t")
+
+    async def decide(subject: Any, sent: Any, *, dry_run: bool, preview_sha256: Any) -> None:
+        seen["decided"].append(dry_run)
+
+    async def stored(subject: Any) -> Any:
+        seen["stored"].append(seen["written"][:])
+        return dataclasses.replace(subject, item_set_id=41)
+
+    async def write(copy: Any, *, op: str, retry_what: str) -> Any:
+        seen["written"].append(copy.namespace)
+        return copied
+
+    async def record(subject: Any, *, written_id: str) -> None:
+        seen["recorded"].append((written_id, subject.item_set_id))
+
+    monkeypatch.setattr(disclose_row, "_read_row", read_row)
+    monkeypatch.setattr(disclose_row, "gate_row", gate)
+    monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
+    monkeypatch.setattr(disclose_row, "set_input_from_row", lambda r, **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(disclose_row, "handle_memory_set", write)
+    monkeypatch.setattr(disclosure, "caller_person", lambda: PERSON)
+    monkeypatch.setattr(disclosure, "decide", decide)
+    monkeypatch.setattr(disclosure, "with_item_set", stored)
+    monkeypatch.setattr(disclosure, "record", record)
+    seen["copied"] = [copied]
+    return seen
+
+
+# Fails when a kept row's copy is not recorded under the id of the row it wrote, or its
+# record names a set stored after the write.
+def test_a_kept_rows_copy_is_recorded(kept: dict[str, list[Any]]) -> None:
+    out = _disclose(_input(**CONFIRM))
+    assert out.updated and kept["written"] == ["t"] and kept["recorded"] == [("m2", 41)]
+    assert kept["stored"] == [[]]
+
+
+# Fails when a copy merged into a row the target already holds is audited as a
+# publication, or answered as one.
+def test_a_copy_the_target_already_states_records_nothing(kept: dict[str, list[Any]]) -> None:
+    kept["copied"][0].noop, kept["copied"][0].merged_into_key = True, "deploy-day"
+    with pytest.raises(PreconditionFailedError) as refused:
+        _disclose(_input(**CONFIRM))
+    assert refused.value.extra["reason"] == "already_stated"
+    assert refused.value.extra["memory_key"] == "deploy-day"
+    assert kept["written"] == ["t"] and kept["recorded"] == []
+
+
+# Fails when a kept row whose value a copy cannot write back as it is reaches the
+# preview, which no later preview could fix, or is refused ahead of the disclosure's own
+# checks, whose order the refusals follow.
+def test_a_value_a_copy_cannot_write_back_is_refused_at_the_preview(
+    kept: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(disclose_row, "serves_unread_text", lambda row: True)
+    with pytest.raises(HTTPException) as refused:
+        _disclose(_input(disclosure=Disclosure(target="t"), dry_run=True))
+    assert refused.value.status_code == 422
+    assert kept["decided"] == [True] and kept["written"] == [] and kept["stored"] == []
+
+
+# Fails when a preview stores the copy of its items, which no record would then name, or
+# writes or records anything: a dry run, and a call sent without its preview's hash.
+@pytest.mark.parametrize("fields", [{"dry_run": True}, {}])
+def test_a_preview_stores_nothing(
+    kept: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    preview = DisclosurePreview(item_count=1, preview_sha256="0" * 64)
+
+    async def decide(subject: Any, sent: Any, *, dry_run: bool, preview_sha256: Any) -> Any:
+        kept["decided"].append(dry_run)
+        return preview
+
+    monkeypatch.setattr(disclosure, "decide", decide)
+    out = _disclose(_input(disclosure=Disclosure(target="t"), **fields))
+    assert (out.updated, out.dry_run, out.disclosure_preview) == (False, True, preview)
+    assert kept["stored"] == [] and kept["written"] == [] and kept["recorded"] == []

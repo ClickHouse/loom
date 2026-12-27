@@ -4815,7 +4815,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `bot_threads_keep_channels` Array(String) DEFAULT [],
     `bot_threads_keep_authors` Array(String) DEFAULT [],
     `backfill_days` Nullable(UInt16) DEFAULT NULL,
-    `unfurl_json` String DEFAULT ''
+    `unfurl_json` String DEFAULT '',
+    `disclosure` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)

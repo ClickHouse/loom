@@ -51,6 +51,7 @@ import contextvars
 import dataclasses
 import logging
 import math
+import secrets
 from collections.abc import (
     Awaitable,
     Callable,
@@ -1373,7 +1374,7 @@ async def revised_row(org: str, row: Any) -> RevisedRow:
 async def revised_with_set(org: str, row: Any) -> tuple[RevisedRow, int]:
     """`revised_row`, with the id of the item set the row's label carries (0 for none)."""
     namespace = str(rules.column(row, "namespace") or "")
-    kept = next((e for e in rules.row_label(row)[0] if label_scope.is_kept_entry(e)), "")
+    entries = rules.row_label(row)[0]
     label_set = int(rules.column(row, "label_set_id") or 0)
     item_set = 0
     items: tuple[ItemRef, ...] = ()
@@ -1382,9 +1383,10 @@ async def revised_with_set(org: str, row: Any) -> tuple[RevisedRow, int]:
             item_set, items = await items_of_set(org, namespace, label_set)
         except Exception as e:  # any failure: a revision whose items are unknown is not stored
             raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
-    person = "" if not kept or label_scope.is_writer_entry(kept) else label_scope.person_of(kept)
     home = naming.target_of(namespace) if namespace else ""
-    return RevisedRow(items=items, kept=bool(kept), person=person, home=home), item_set
+    kept = any(label_scope.is_kept_entry(e) for e in entries)
+    revised = RevisedRow(items=items, kept=kept, person=rules.kept_person(entries), home=home)
+    return revised, item_set
 
 
 async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[ItemRef, ...]]:
@@ -2667,6 +2669,17 @@ async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> i
     return set_id
 
 
+async def record_opaque_item_set(org: str, items: Collection[label_scope.ItemRef]) -> int:
+    """Store `items` as an item set under a new random id, which no item key derives, and
+    answer that id: what a record read by people the items' lists may not admit names, since
+    a set's own id is a digest of its item keys that a guessed item can be checked against.
+    No label set names it, and an erasure of an item's document or mirror reaches it as it
+    reaches every item set. Raises `DerivationPendingError` when the insert fails."""
+    set_id = secrets.randbits(64) or 1
+    await _insert_items(org, set_id, items)
+    return set_id
+
+
 async def record_items(org: str, label: LabelSet) -> None:
     """Store the item set of `label`, which this write's per-item reads settled
     (`LabelSet.attributed`), under the id it names, before its label set and any row that
@@ -3011,17 +3024,35 @@ Lapses = dict[str, Mapping[str, tuple[Removal, LapseReason]]]
 
 
 async def view_of(
-    org: str, row: LabelledRow | Mapping[str, Any], lapses: Lapses | None = None
+    org: str,
+    row: LabelledRow | Mapping[str, Any],
+    lapses: Lapses | None = None,
+    *,
+    disclosable: bool = False,
 ) -> LabelView | None:
     """The label a read serves with `row`, a row the reader is served: its label
     namespaces, whether its label holds a person's entry, and its removal entries that
-    lapsed whose namespace the reader holds, each with why. None for a row with neither a
-    label entry nor a lapsed entry: no reader learns of a label from a row it is not
-    served. An answer of many rows passes one `lapses` for them all."""
+    lapsed whose namespace the reader holds, each with why. For a memory row
+    (`disclosable`) that carries items, what the caller may do with them
+    (`disclosure.row_facts`). None for a row with neither a label entry, a lapsed entry nor
+    such a fact: no reader learns of a label from a row it is not served. An answer of many
+    rows passes one `lapses` for them all."""
     from server.auth import authz
+    from server.memory.app import disclosure
 
     entries, removed = rules.row_label(row)
-    if not entries and not removed:
+    facts = (
+        await disclosure.row_facts(
+            org,
+            str(rules.column(row, "namespace") or ""),
+            entries,
+            int(rules.column(row, "label_set_id", 0) or 0),
+        )
+        if disclosable
+        else disclosure.NO_FACTS
+    )
+    offered = facts != disclosure.NO_FACTS
+    if not entries and not removed and not offered:
         return None
     lapsed: list[LapsedEntry] = []
     if removed:
@@ -3041,6 +3072,13 @@ async def view_of(
             if await authz.row_reach(org, removal.namespace, Role.VIEWER) is True:
                 lapsed.append(LapsedEntry(namespace=removal.namespace, reason=reason))
     names, person = label_scope.label_names(entries)
-    if not names and not person and not lapsed:
+    if not names and not person and not lapsed and not offered:
         return None
-    return LabelView(namespaces=names, person_only=person, lapsed=lapsed)
+    return LabelView(
+        namespaces=names,
+        person_only=person,
+        lapsed=lapsed,
+        can_disclose=facts.can_disclose,
+        disclosure_target=facts.disclosure_target,
+        can_share=facts.can_share,
+    )

@@ -4,11 +4,13 @@ stored once per distinct set under its id (docs/architecture/labels.md, "Per-ite
 A set is written before the label set that names it and before any row that carries it, by
 a waited insert: acknowledged once a majority of the table's replicas hold it, never
 buffered, so every replica's sequentially consistent read sees it. A set is keyed by its
-items, so writing it again stores nothing new. A whole purge of a document retires each set
-that held it with a row of `label_scope.RETIRED_ITEM` (empty mirror and source URI), which
-`retired` finds. `label_item_sets_pg` keeps the sets under the Postgres memory authority,
-and the first boot under it copies the sets its label sets carry (`rows_of`); the read a
-request takes is `namespace_labels.item_sets`.
+items, so writing it again stores nothing new; the copy a disclosure's record names is
+stored under a random id instead (`labels.record_opaque_item_set`), which no label set
+names. A whole purge of a document retires each set that held it with a row of
+`label_scope.RETIRED_ITEM` (empty mirror and source URI), which `retired` finds.
+`label_item_sets_pg` keeps the sets under the Postgres memory authority, and the first boot
+under it copies the sets its label sets carry (`rows_of`); the read a request takes is
+`namespace_labels.item_sets`.
 """
 
 from __future__ import annotations
