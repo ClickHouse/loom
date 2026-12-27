@@ -1347,11 +1347,11 @@ async def test_is_rolling_reads_the_computed_rung(monkeypatch: pytest.MonkeyPatc
     card_terms: dict[str, str] = {}
 
     async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
-        assert ch.decision_reads_var.get()
+        assert ch.decision_reads_var.get() and ch.sequential_reads_active()
         return {}
 
     async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
-        assert ch.decision_reads_var.get()
+        assert ch.decision_reads_var.get() and ch.sequential_reads_active()
         return {tuple(k): {"terms_override": card_terms[k[2]]} for k in keys if k[2] in card_terms}
 
     monkeypatch.setattr(rp.source_windows.store, "read_states_across", read_states_across)

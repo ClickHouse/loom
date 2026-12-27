@@ -582,6 +582,15 @@ async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
                     "retirement finishes"
                 )
         switch = _Switch(assigned, "narrow" if row.access == MIRRORED_ACCESS else "widen")
+    made_mail = request.mail_shape and switch is None and row.access == NAMESPACE_ACCESS
+    # `_change` refused a held row this build does not decode.
+    approves = decode_assigned_source(assigned)[0].profile_digest != request.config.profile_digest
+    # The card the source holds, read once for every step below that weighs it.
+    card = (
+        await catalog_admin.stored_card(assigned)
+        if made_mail or approves or request.contract
+        else None
+    )
     plan = _Plan(
         request.name,
         changed or assigned,
@@ -589,48 +598,48 @@ async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
         changed=changed is not None,
         switch=switch,
         held=assigned,
+        card=card,
     )
-    if request.mail_shape and switch is None and row.access == NAMESPACE_ACCESS:
-        plan = await _made_mail(plan, assigned)
-    # `_change` refused a held row this build does not decode.
-    if decode_assigned_source(assigned)[0].profile_digest != request.config.profile_digest:
+    if made_mail:
+        plan = _made_mail(plan)
+    if approves:
         return await _approval(request, plan, assigned)
     return await _with_contract(request, plan, held=assigned)
 
 
-async def _made_mail(plan: _Plan, held: KnowledgeSource) -> _Plan:
-    """`plan` of a call that sends `shape` to `held`, a source every reader of the
-    namespace reads and keeps reading, with the card it holds: one whose card holds no
-    mail fields yet becomes a mail source every reader reads, which is confirmed as a new
-    one sent `access: namespace` is (`wide_mail`), since a new mail source is read per
-    thread. A source that is a mail source already keeps how it is read."""
-    card = await catalog_admin.stored_card(held)
-    made = mail_guard.stored_config(card["mail"] if card else "") is None
-    return dataclasses.replace(plan, card=card, wide_mail=made)
+def _made_mail(plan: _Plan) -> _Plan:
+    """`plan` of a call that sends `shape` to a source every reader of the namespace reads
+    and keeps reading, by the card it holds (`plan.card`): one whose card holds no mail
+    fields yet becomes a mail source every reader reads, which is confirmed as a new one
+    sent `access: namespace` is (`wide_mail`), since a new mail source is read per thread.
+    A source that is a mail source already keeps how it is read."""
+    made = mail_guard.stored_config(plan.card["mail"] if plan.card else "") is None
+    return dataclasses.replace(plan, wide_mail=made)
 
 
 async def _with_contract(
     request: _Request, plan: _Plan, *, held: KnowledgeSource | None = None
 ) -> _Plan:
     """`plan` with the card columns the call's contract fields change, checked against the
-    source as the plan leaves it, the card it holds and its sync state (none for a new
-    source)."""
+    source as the plan leaves it, the card it holds (`plan.card`) and its sync state (none
+    for a new source)."""
     if not request.contract:
         return plan
     await catalog_admin.require_cards_fleet()
-    card = await catalog_admin.stored_card(held) if held is not None else None
     detail = await source_ops.sync_detail(held) if held is not None else {}
-    changes = contract_admin.changes(CardContext(plan.row, card, detail=detail), request.contract)
-    return dataclasses.replace(plan, card_changes=changes, card=card, detail=detail)
+    changes = contract_admin.changes(
+        CardContext(plan.row, plan.card, detail=detail), request.contract
+    )
+    return dataclasses.replace(plan, card_changes=changes, detail=detail)
 
 
 async def _approval(request: _Request, plan: _Plan, held: KnowledgeSource) -> _Plan:
     """`plan` approving the revision of `held`'s spec the call's digest names: refused
     with the revision's own reason (`conformance.revision_refusal`), then for the first
-    rung the revision's record does not prove of those an admin chose on the card for a
-    data set it declares and those the call sends (`contract_admin.changes`); otherwise
-    with the card columns the call's contract fields change and the sync detail the
-    approval leaves."""
+    rung the revision's record does not prove of those an admin chose on the card it holds
+    (`plan.card`) for a data set it declares and those the call sends
+    (`contract_admin.changes`); otherwise with the card columns the call's contract fields
+    change and the sync detail the approval leaves."""
     digest = request.config.profile_digest
     if request.contract:
         await catalog_admin.require_cards_fleet()
@@ -638,13 +647,10 @@ async def _approval(request: _Request, plan: _Plan, held: KnowledgeSource) -> _P
     if (refused := conformance.revision_refusal(detail, digest)) is not None:
         raise BadConfigError(str(refused), reason=refused.reason, **refused.extra)
     carried = conformance.approved(detail, digest)
-    card = await catalog_admin.stored_card(held)
     changes = contract_admin.changes(
-        CardContext(plan.row, card, detail=carried), request.contract, kept_rungs=True
+        CardContext(plan.row, plan.card, detail=carried), request.contract, kept_rungs=True
     )
-    return dataclasses.replace(
-        plan, card_changes=changes, card=card, detail=carried, approves=digest
-    )
+    return dataclasses.replace(plan, card_changes=changes, detail=carried, approves=digest)
 
 
 async def _approve(row: KnowledgeSource, digest: str) -> dict[str, Any]:

@@ -26408,10 +26408,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      what its provider's terms allow** (`471_mail_terms_gate.sql`, no statement;
      `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
      `server_features` only once `instances.fleet_at_cached` says every live process runs
-     the gate. Only then does N's worker send a commit's `mailbox_members`, each thread's
-     list from its own listing of the mailbox, and `outside_bodies` in its declared
-     contract's terms, fields N-1's closed commit and contract models refuse; below it N's
-     worker sends neither. N holds a mirrored thread's put to its mailbox's member report
+     the gate. Only then does N's worker send `outside_bodies` in its declared contract's
+     terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`, each
+     thread's list from its own listing of the mailbox, which N-1's commit model ignores,
+     so no N-1 process would check a thread against it; below it N's worker sends neither.
+     N holds a mirrored thread's put to its mailbox's member report
      and answers `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past
      the gate, since below it no worker reports members, and refuses such a put 503
      `fleet_unread` while it cannot read the live processes rather than skip the check; a

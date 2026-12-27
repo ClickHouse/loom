@@ -267,7 +267,6 @@ def person_listing_of(caps: Capabilities) -> PersonListingProof:
 Storage = Literal["allowed", "bounded", "forbidden"]
 _STRICTNESS: Mapping[Storage, int] = MappingProxyType({"allowed": 0, "bounded": 1, "forbidden": 2})
 OutsideBodies = Literal["allow", "deny"]
-OUTSIDE_BODIES: tuple[OutsideBodies, ...] = get_args(OutsideBodies)
 
 
 @dataclass(frozen=True, slots=True)

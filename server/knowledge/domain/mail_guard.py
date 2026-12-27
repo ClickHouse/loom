@@ -21,7 +21,7 @@ import dataclasses
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 
 from server.core import mail_domains
 from server.core.errors import BadConfigError, ValidationError
@@ -42,8 +42,10 @@ SHAPE: Final = "email_thread"
 # How a mail source treats a sender outside the org's verified domains: as any sender,
 # with no body stored, or left out.
 ExternalSenders = Literal["include", "omit_bodies", "exclude"]
-EXTERNAL_SENDERS: Final[tuple[ExternalSenders, ...]] = ("include", "omit_bodies", "exclude")
+EXTERNAL_SENDERS: Final[tuple[ExternalSenders, ...]] = get_args(ExternalSenders)
 AttachmentNames = Literal["on", "off"]
+_ATTACHMENT_NAMES: Final[tuple[AttachmentNames, ...]] = get_args(AttachmentNames)
+_AUTOMATED_SENDERS: Final[tuple[AutomatedSenders, ...]] = get_args(AutomatedSenders)
 # not a setting: the wire's bound on a source's sender exclusions
 SENDER_EXCLUSIONS_MAX: Final = 500
 # The rules in the order `decide` tries them.
@@ -380,8 +382,8 @@ def mail_config(raw: str) -> MailConfig | None:
     exclusions = senders.get("sender_exclusions", [])
     if not (
         senders.get("external_senders") in (None, *EXTERNAL_SENDERS)
-        and senders.get("automated_senders") in (None, "include", "exclude")
-        and senders.get("attachment_names") in (None, "on", "off")
+        and senders.get("automated_senders") in (None, *_AUTOMATED_SENDERS)
+        and senders.get("attachment_names") in (None, *_ATTACHMENT_NAMES)
         and isinstance(exclusions, list)
         and all(isinstance(e, str) for e in exclusions)
     ):

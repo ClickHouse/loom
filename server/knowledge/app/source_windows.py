@@ -4,7 +4,9 @@ it: a native source's from its kind and options (`rolling.rolling_of`), and a so
 worker feeds (`is_assigned`) from its terms in force, its spec's declared contract
 tightened by its card's terms (`conformance.worker_terms`, `rolling.worker_window`). A
 caller that reads the window here never takes a worker-fed source as unbounded for want of
-its terms, and every caller splits the two kinds of source alike (`split`).
+its terms, and every caller splits the two kinds of source alike (`split`). The sync states
+and cards are decision reads at sequential consistency: a caller decides on the latest
+ones, whichever replica wrote them.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.core.ch import decision_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.knowledge.app import conformance
 from server.knowledge.domain import rolling
 from server.knowledge.domain.contract_choice import CardContract, card_contract
@@ -36,21 +38,22 @@ def window(
 
 
 async def card_of(src: KnowledgeSource) -> CardContract:
-    """The contract columns of `src`'s card, the blank contract for none; a decision read,
-    which raises when the card cannot be read."""
+    """The contract columns of `src`'s card, the blank contract for none; a sequential
+    decision read, which raises when the card cannot be read."""
     key = (src.namespace, src.name, src.source_id)
-    with decision_reads():
+    with sequential_reads(), decision_reads():
         rows = await catalog_store.read_cards(src.org, [key])
     return card_contract(rows.get(key))
 
 
 async def fed_windows(org: str, fed: Sequence[Fed]) -> dict[str, rolling.Rolling | None]:
     """{source id: `window`} of worker-fed sources of `org`, each with its sync state, their
-    cards read at once as a decision read, which raises when they cannot be read."""
+    cards read at once as a sequential decision read, which raises when they cannot be
+    read."""
     if not fed:
         return {}
     keys = [(s.namespace, s.name, s.source_id) for s, _ in fed]
-    with decision_reads():
+    with sequential_reads(), decision_reads():
         rows = await catalog_store.read_cards(org, keys)
     return {
         s.source_id: window(s, detail, card_contract(rows.get(key)))
@@ -74,12 +77,12 @@ def split(
 
 async def windows(srcs: Sequence[KnowledgeSource]) -> dict[str, rolling.Rolling | None]:
     """{source id: `window`} of `srcs`: a native source's with no read, the worker-fed ones'
-    from their sync states and then their cards, one read of each per org, as decision
-    reads, which raise when they cannot be read."""
+    from their sync states and then their cards, one read of each per org, as sequential
+    decision reads, which raise when they cannot be read."""
     fed = [s for s in srcs if is_assigned(s)]
     states: Mapping[tuple[str, str, str], Mapping[str, Any]] = {}
     if fed:
-        with decision_reads():
+        with sequential_reads(), decision_reads():
             states = await store.read_states_across(
                 {(s.org, s.namespace, s.name): s.source_id for s in fed}
             )

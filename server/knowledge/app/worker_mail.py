@@ -58,6 +58,7 @@ from server.knowledge.domain.entry_links import ENTRY_LINKS_KEY
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.source_worker_observations import clean_title
+from server.knowledge.domain.sources import TOO_MANY_ENTRIES
 from server.knowledge.domain.thread_records import RecordInvalid
 from server.memory.app import labels as write_labels
 from server.observability import metrics
@@ -127,7 +128,7 @@ async def past_cap(reason: str) -> bool:
     """Whether a thread whose list was refused for `reason` is answered `acl_too_large`:
     its list is past the deployment's entry cap, never truncated, and the claim lists
     `mail_terms` (`mail_access.mail_terms_open`), so the worker knows the status."""
-    return reason == "too_many_entries" and await mail_access.mail_terms_open()
+    return reason == TOO_MANY_ENTRIES and await mail_access.mail_terms_open()
 
 
 async def list_past_cap(answer: Answer) -> Answer:

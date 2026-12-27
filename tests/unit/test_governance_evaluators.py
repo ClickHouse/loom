@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch
 from server.knowledge.app import document_state, hold_release, source_controls, source_governance
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.removals import Removal
@@ -423,16 +424,19 @@ async def test_a_released_worker_fed_record_follows_the_window_its_terms_set(
 ) -> None:
     """Fails when a held copy of a source a worker feeds, whose kind is no rolling one, is
     removed on release though the worker wrote it again within the window its terms in
-    force set, or though those terms bound its copies no more."""
+    force set, or though those terms bound its copies no more, or when those terms are
+    read from a replica that may lag behind the card's write."""
     from server.knowledge.app import source_windows
     from tests.unit.test_rolling_sweep import _fed
 
     async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        assert ch.sequential_reads_active()
         if isinstance(terms, Exception):
             raise terms
         return {tuple(k): {"terms_override": json.dumps(terms)} for k in keys}
 
     async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
+        assert ch.sequential_reads_active()
         return {}
 
     monkeypatch.setattr(source_windows.catalog_store, "read_cards", read_cards)

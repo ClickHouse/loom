@@ -7,14 +7,20 @@ bounds, terms and deletion action a namespace admin sets with `knowledge.source.
 from __future__ import annotations
 
 import re
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final
 
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.contract_choice import CACHE_TTL_MAX_S, CACHE_TTL_MIN_S, ContractChange
 from server.knowledge.domain.modes import DeletionAction, Rung, RungName
-from server.knowledge.domain.source_contract import ClockName, CredentialMode, Storage, Terms
+from server.knowledge.domain.source_contract import (
+    ClockName,
+    CredentialMode,
+    OutsideBodies,
+    Storage,
+    Terms,
+)
 
 LAG_BOUND_MIN_S: Final = 60  # not a setting: below a minute no clock is measured
 # not a setting: one year; the deletion bound is further cut by
@@ -120,7 +126,7 @@ class TermsInput(ClosedModel):
         None, ge=1, le=ROLLING_DAYS_MAX, description="bounded only: the days a copy is kept."
     )
     note: str = Field("", max_length=TERMS_NOTE_MAX, description="Why, in a sentence; optional.")
-    outside_bodies: Literal["allow", "deny"] | None = Field(
+    outside_bodies: OutsideBodies | None = Field(
         None,
         description="Whether the terms let a mail source store the bodies of messages from "
         "senders outside the org's verified domains: allow or deny; null when they do not "
