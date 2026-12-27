@@ -15,7 +15,7 @@ import logging
 import math
 import string
 import sys
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -165,7 +165,7 @@ if TYPE_CHECKING:
     from server.knowledge.app.source_search_proofs import SearchProofs
     from server.memory.api.models_lifecycle import MemoryStackOutput
     from server.memory.app.stack import CheckedStack
-    from server.memory.store import IdentityKey, MemoryRow
+    from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
 
@@ -2093,14 +2093,14 @@ async def _records_copied(
     from server.memory.app.decision import read_class
 
     copied: list[bool] = []
-    unread: dict[int, IdentityKey] = {}  # line -> its record's writer's row, to be read
+    unread: dict[int, str] = {}  # line -> the key of its record, whose writer's row is read
     for i, (hit, rec) in enumerate(zip(hits, recs, strict=True)):
         stored = str(rec.get("_source_class") or "")
         copied.append(bool(stored and copied_of(stored)))
         if rec and not stored and not _is_writers_row(hit, rec, input.namespace):
-            unread[i] = (input.org, input.namespace, *rec["_identity"], str(hit.memory_key))
+            unread[i] = str(hit.memory_key)
     if unread:
-        rows = await _writers_rows(sorted(set(unread.values())))
+        rows = await _writers_rows(input, {key: recs[i] for i, key in unread.items()})
         for i, key in unread.items():
             copied[i] = rows is None or bool(read_class("", rows.get(key)))
     return copied
@@ -2114,15 +2114,17 @@ def _is_writers_row(hit: Any, rec: dict[str, Any], namespace: str) -> bool:
     return names_row(hit) and home == namespace and hit_row_key(hit)[1:4] == writer
 
 
-async def _writers_rows(keys: Sequence[IdentityKey]) -> dict[IdentityKey, MemoryRow] | None:
-    """The live rows at `keys`, those of the writers of the decision records a section
-    prints, in one read, whatever the caller may see: the class alone is taken from them
-    (`_records_copied`). None when the read fails, which reads each of their records as
-    copied."""
-    import server.memory.store as memory_repo
+async def _writers_rows(
+    input: ContextPackInput, recs: Mapping[str, Mapping[str, Any]]
+) -> dict[str, MemoryRow] | None:
+    """The live row of the writer of each of `recs`, decision records a section prints, by
+    memory key, in one read, whatever the caller may see (`kind_records.writer_rows`): the
+    class alone is taken from them (`_records_copied`). None when the read fails, which
+    reads each of the records as copied."""
+    from server.memory.app import kind_records
 
     try:
-        return await memory_repo.memory_rows_by_identity_keys(keys)
+        return await kind_records.writer_rows(input.org, input.namespace, recs)
     except Exception as e:  # noqa: BLE001 — the pack is served: an unread row fences its record
         degradations.partial("context.pack", "decision_writers_unread", e)
         log.warning("context.pack: decision writers' rows unavailable: %s", e)

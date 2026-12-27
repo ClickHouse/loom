@@ -427,7 +427,7 @@ def _writers_record(row: MemoryRow, stored: str) -> DecisionRecord:
 async def test_a_copied_row_under_a_record_written_in_loom_names_the_row_s_class(
     queue: _Queue, stored: str, named: str
 ) -> None:
-    """A record that stores a class of Loom's own takes nothing from its row's: a queued
+    """A record that stores a class of Loom's own does not clear its row's class: a queued
     decision whose row was copied, or stores no class or one Loom does not know, names
     the copied class that row is read by, so the MCP fence wraps its outcome and scenario.
     Fails when the record's class is served in place of the row's."""

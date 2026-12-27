@@ -489,9 +489,10 @@ def _writers_rows(
     monkeypatch: pytest.MonkeyPatch, rows: dict[Writer, str] | Exception
 ) -> list[list[Any]]:
     """Stands in for the keyed read of the record writers' live rows
-    (`memory_rows_by_identity_keys`): each writer of `rows` holds a row at every key asked
-    for that stores the class named, any other writer holds none, and an exception is
-    raised. Answers the list each call's keys are added to."""
+    (`memory_rows_by_identity_keys`, as `kind_records.writer_rows` calls it): each writer
+    of `rows` holds a row at every key asked for that stores the class named, any other
+    writer holds none, and an exception is raised. Answers the list each call's keys are
+    added to."""
     calls: list[list[Any]] = []
 
     async def _read(keys: Any, **kw: Any) -> dict[Any, Any]:
@@ -500,7 +501,7 @@ def _writers_rows(
             raise rows
         return {k: _listed(k[5], "Ship weekly.", rows[k[2:5]]) for k in keys if k[2:5] in rows}
 
-    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _read)
+    monkeypatch.setattr("server.memory.app.kind_records.memory_rows_by_identity_keys", _read)
     return calls
 
 
@@ -619,6 +620,42 @@ def test_a_record_of_no_class_is_read_by_its_writer_s_row_under_any_other_row(
     assert "copied" not in meta
     assert "<<data decisions " not in rendered
     assert calls == []
+
+
+@pytest.mark.parametrize("named", [COPIED, "external", "mirrored"])
+def test_a_record_of_no_class_under_its_writer_s_own_copied_row_is_fenced_with_no_row_read(
+    monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """A record that stores no class is read by its writer's row, and a hit that is that
+    row names the class it is read by: one that names a copied class, or one Loom does
+    not know, fences the section, and the pack reads no row for it. Fails when a record
+    of no class under its writer's own row is read as Loom's own whatever that row names,
+    or when the pack reads again the row it holds."""
+    calls = _writers_rows(monkeypatch, {_RECORD_WRITER: OWN})
+    hit = _decision_hit("d1", _RECORD_WRITER)
+    hit.source_class = named
+    meta, rendered = _decision_lines(monkeypatch, [hit], {"d1": _stored_record("")})
+    assert calls == []
+    assert meta.get("copied") is True
+    assert _fenced(rendered, "decisions"), rendered
+    assert _PRINTED in rendered
+
+
+def test_two_lines_that_print_one_record_read_its_writer_s_row_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key holds one line per namespace, and each line prints the record read at that
+    key in the pack's namespace: two lines under rows that are not the record's writer's
+    print one record of no class. Its writer's row is asked for once, and decides for
+    both lines. Fails when the read names the row once per line."""
+    hits = [_decision_hit("d1", _OTHER_WRITER), _decision_hit("d1", _RECORD_WRITER, "team")]
+    for row, fenced in ((OWN, False), (COPIED, True)):
+        calls = _writers_rows(monkeypatch, {_RECORD_WRITER: row})
+        meta, rendered = _decision_lines(monkeypatch, hits, {"d1": _stored_record("")})
+        assert calls == [[_WRITER_KEY]], row
+        assert rendered.count(_DECIDED) == 2, rendered
+        assert (meta.get("copied") is True) is fenced, row
+        assert _fenced(rendered, "decisions") is fenced, (row, rendered)
 
 
 def test_a_copied_record_on_any_line_fences_the_decisions_section(
