@@ -401,6 +401,7 @@ _RAW_MUTATIONS = {
     "server/knowledge/store/chunk_terms.py": _INVENTORY,
     "server/knowledge/store/chunk_vector_clear.py": _INVENTORY,
     "server/knowledge/store/conversation_batches.py": _INVENTORY,
+    "server/knowledge/store/decision_mining.py": _INVENTORY,
     "server/knowledge/store/discussion_turns.py": _INVENTORY,
     "server/knowledge/store/document_drafts.py": _INVENTORY,
     "server/knowledge/store/document_purge.py": _INVENTORY,
