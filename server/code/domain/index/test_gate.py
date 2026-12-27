@@ -107,13 +107,15 @@ def is_test_path(path: str) -> bool:
     tests/, test/ or spec/, or a test-named file. Fixture and data files under tests/
     count too — a changed fixture is still something to re-run against."""
     p = (path or "").strip().lstrip("./")
-    return bool(p) and (bool(_TEST_DIR_RE.search(p)) or is_test_named(p))
+    return bool(p) and (bool(_TEST_DIR_RE.search(p)) or is_test_named(path))
 
 
 def is_test_named(path: str) -> bool:
     """A file whose own name marks it a test (test_x.py, x_test.go, XTest.java,
     gtest_x.cpp), as against a fixture that is a test path only by its directory."""
-    return bool(_TEST_FILE_RE.search((path or "").strip().lstrip("./")))
+    raw = (path or "").strip()
+    # Stripping a root dotfile's leading dot can erase its test suffix.
+    return bool(_TEST_FILE_RE.search(raw.lstrip("./")) or TS_TEST_VARIANT.search(raw))
 
 
 def _stem(path: str) -> str:
@@ -266,8 +268,11 @@ RUN_FIRST = 5
 
 def _stem_key(path: str) -> str:
     """A test file's directory and its name up to the first dot (`a.sql`, `a.expected`), a
-    dotfile's whole name (`.env`)."""
+    dotfile's whole name (`.env`) or the full name of a type or property test."""
     p = PurePosixPath(path)
+    # A sibling runtime suite need not run type checks or property tests.
+    if TS_TEST_VARIANT.search(p.name):
+        return str(p)
     return f"{p.parent}/{p.name.split('.', 1)[0] or p.name}"
 
 

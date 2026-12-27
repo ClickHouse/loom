@@ -35,6 +35,8 @@ ORG, NS = "clickhouse", "code-go-repo"
         "src/Grid.test.tsx",
         "src/Grid.test-d.ts",
         "src/Grid.spec-d.mts",
+        ".test-d.ts",
+        ".test-prop.ts",
         "src/Grid.test-prop.ts",
         "src/__tests__/Grid.tsx",
         "src/api.spec.ts",

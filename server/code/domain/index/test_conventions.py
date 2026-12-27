@@ -74,7 +74,7 @@ def is_test_unit_path(path: str) -> bool:
             or base == "conftest.py"
             or in_test_dir
         )
-    if TS_TEST_VARIANT.search(base):
+    if TS_TEST_VARIANT.search(path.strip()):
         return True
     if base.endswith(_JS_EXTS):
         return (
