@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.memory.domain.decision_people import field_keys, sourced_fields
@@ -30,6 +30,10 @@ _STAYS: tuple[VersionAction, ...] = ("keep_source_gone", "keep")
 # The states of an edge at a document left that supports its versions: a `retired` one
 # is released with the plan.
 _SUPPORTING: tuple[str, ...] = (*SUPPORTING_STATES, "retired")
+# The people fields a memory row's people tags name.
+_TAG_FIELDS: tuple[str, ...] = ("decision_maker", "owner")
+# The frozen reason of a row a person restored while one of its documents is gone (R7).
+RESTORED: Final = "restored"
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,15 +120,16 @@ def decide_versions(
     out: Mapping[DocRef, str],
     *,
     frozen: Mapping[str, str],
-    rederived: Collection[str] = (),
+    tagged: Collection[str] = (),
 ) -> VersionPlan:
     """The plan for one decision's `versions` (the version reader's, proposals included)
     once the documents of `out` (address → cause) left it: removed when the cause is a
     privacy cause, gone otherwise. `edges` are the decision's own edges that are not
     deleted; `frozen` names, by record id, why a person or a process stands behind a
     version, which a provider's terms do not hear for a version a terms removal strips;
-    a version of `rederived` (derived again from its remaining sources) counts each of its
-    sources as its author.
+    `tagged` are the person keys the memory row's people tags name. A version derived
+    again from its remaining sources (`rederived`) counts each of its sources as its
+    author.
 
     Per version: its sources are the edges that support it (`decision_versions.supports`);
     it is live while one at a document left is `live`, `kept` or `retired` (released with
@@ -146,7 +151,7 @@ def decide_versions(
         live = any(e.state in _SUPPORTING and e.address not in out for e in sources)
         stripped = [e for e in sources if e.address in removed]
         by_author = bool(stripped) and (
-            v.version_id in rederived or any(e.stance in AUTHOR_STANCES for e in stripped)
+            v.rederived or any(e.stance in AUTHOR_STANCES for e in stripped)
         )
         terms = any(out[e.address] in TERMS_CAUSES for e in stripped)
         reason = "" if terms else frozen.get(v.version_id, "")
@@ -184,7 +189,7 @@ def decide_versions(
         active=active,
         move_row=not held_by,
         scrub=_scrub(by_id, steps),
-        untagged=_untagged(by_id, steps, current),
+        untagged=_untagged(by_id, steps, current, tagged),
         proposals=tuple(
             v.version_id
             for v in versions
@@ -196,6 +201,12 @@ def decide_versions(
     )
 
 
+def marks_restore(edge: LineageEdge) -> bool:
+    """Whether the own `edge` of a served row marks a person's restore of the row:
+    `retired` (R7), or `kept` for that restore."""
+    return edge.state == "retired" or (edge.state, edge.kept_by) == ("kept", RESTORED)
+
+
 def _scrub(by_id: Mapping[str, VersionRead], steps: Sequence[VersionStep]) -> tuple[int, ...]:
     """The memory versions holding the text of a version that goes and of none that is
     left (retired versions keep their history)."""
@@ -205,23 +216,20 @@ def _scrub(by_id: Mapping[str, VersionRead], steps: Sequence[VersionStep]) -> tu
 
 
 def _untagged(
-    by_id: Mapping[str, VersionRead], steps: Sequence[VersionStep], current: str | None
+    by_id: Mapping[str, VersionRead],
+    steps: Sequence[VersionStep],
+    current: str | None,
+    tagged: Collection[str],
 ) -> tuple[str, ...]:
-    """The person keys whose people tags leave the row: of the fields a kept version
-    empties and of every person of a version that goes, but those the current version
-    still names."""
-    keys: list[str] = []
-    for s in steps:
-        people = by_id[s.record_id].people
-        if s.action in _GOES:
-            keys += field_keys(people, ("decision_maker", "owner"))
-        elif s.cleared:
-            keys += field_keys(people, s.cleared)
+    """The person keys of the row's people tags (`tagged`) the current version does not
+    name once the fields its removed author's source gave it are emptied. Read off the row
+    rather than the versions: a replay after the restamp emptied those fields finds the
+    tags they left."""
+    named: list[str] = []
     if current is not None:
         step = next(s for s in steps if s.record_id == current)
-        kept = {"decision_maker", "owner"} - set(step.cleared)
-        keys = [k for k in keys if k not in field_keys(by_id[current].people, kept)]
-    return tuple(sorted(set(keys)))
+        named = field_keys(by_id[current].people, set(_TAG_FIELDS) - set(step.cleared))
+    return tuple(sorted(set(tagged) - set(named)))
 
 
 def _edge_fates(
@@ -233,10 +241,12 @@ def _edge_fates(
     """Each edge at a removed or gone document is `kept` when it supports a version kept
     with no live source left, with that version's frozen reason (the latest such
     version's) and the document's cause, and dropped otherwise, never written `retired`:
-    a `retired` own edge under a served row reads as a person's restore. An edge at a
-    document left that supports only versions that go is dropped, since it would name no
-    record (the document's next mining places it again); else a `kept` or `retired` one
-    is released."""
+    a `retired` own edge under a served row reads as a person's restore (R7). So an own
+    edge there that marks the restore (`marks_restore`) is kept `restored` while a
+    version it supports stays on a frozen reason, live or not: dropped, it would take the
+    restore with it. An edge at a document left that supports only versions that go is
+    dropped, since it would name no record (the document's next mining places it again);
+    else a `kept` or `retired` one is released."""
     kept: list[KeptEdge] = []
     dropped: list[LineageEdge] = []
     released: list[LineageEdge] = []
@@ -248,15 +258,15 @@ def _edge_fates(
             elif e.state in ("kept", "retired"):
                 released.append(e)
             continue
-        keeper = [
-            s.frozen
+        held = [
+            s
             for s in steps
-            if s.action in _STAYS
-            and s.frozen
-            and not s.live
-            and supports(e, s.record_id, active_id=active)
+            if s.action in _STAYS and s.frozen and supports(e, s.record_id, active_id=active)
         ]
-        if keeper:
+        keeper = [s.frozen for s in held if not s.live]
+        if held and marks_restore(e):
+            kept.append(KeptEdge(e, RESTORED, out[e.address]))
+        elif keeper:
             kept.append(KeptEdge(e, keeper[-1], out[e.address]))
         else:
             dropped.append(e)
@@ -264,10 +274,12 @@ def _edge_fates(
 
 
 __all__ = [
+    "RESTORED",
     "DocRef",
     "KeptEdge",
     "VersionAction",
     "VersionPlan",
     "VersionStep",
     "decide_versions",
+    "marks_restore",
 ]

@@ -1387,7 +1387,8 @@ writes (`protection.exempt("source_purge")`, as for the delete): the plan keeps 
 person stands behind unless a provider's terms took its source. When the row would move
 to the version left while a lock refuses its change of value, nothing is written: a
 privacy removal sends the decision whole to the delete, which no lock holds back, and
-any other removal waits until the lock lapses. Then:
+any other removal waits until the lock lapses without keeping the namespace behind: the
+key's live edge at the gone document brings it back at the namespace's next sweep. Then:
 
 1. The records of the versions that stay and change are restamped
    (`records.restamp_records`): an emptied people field in the erasure form, which
@@ -1406,8 +1407,10 @@ any other removal waits until the lock lapses. Then:
    version left because the blacklist refuses its text, the decision goes whole as with
    none left; so does a privacy removal when a lock set since the plan's read refuses
    the move, and any other removal then waits until the lock lapses.
-3. The people tags of what goes leave the extractor's row, and no other writer's row at
-   the key.
+3. The people tags of the extractor's row that name a person the current version no
+   longer names leave that row, and no other writer's row at the key. They are read off
+   the row rather than the versions, so a pass that stopped after step 1 emptied a
+   field still finds the tag that field left.
 4. A provider's terms purge the rows derived from the decision
    ([terms causes](#terms-causes)).
 5. The memory versions that held only the text of a version that goes are redacted
@@ -1430,7 +1433,10 @@ any other removal waits until the lock lapses. Then:
    a served row reads as a person's restore (R7). So `knowledge.restore` of that
    document, which restores the decisions retired from it whole, does not bring back a
    version retired for it; that version comes back only when a mining of the document
-   places it again.
+   places it again. An own edge that does mark a restore (`retired`, or `kept` for the
+   restore) at a removed or gone document is written `kept` with `kept_by = restored`
+   while a version it supports stays because a person or process stands behind it,
+   live or not, so the restore holds until every document is back.
 8. The lineage link set is sent with `erase` under a privacy cause
    ([lineage links](#lineage-links)).
 

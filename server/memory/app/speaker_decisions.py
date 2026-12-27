@@ -59,19 +59,10 @@ from server.memory.domain.lineage import (
 )
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
-from server.memory.store import (
-    MemoryRow,
-    insert_versions_over_heads,
-    memory_rows_by_identity_keys,
-    pg_memory,
-    records,
-)
+from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources as store
 from server.memory.store.decision_purge import HeldRecord
-from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.rows import build_memory_version_row, next_version, version_over
-from server.settings import settings
 
 _SERVED_EDGES = ("live", "kept")
 _EPOCH = datetime(1970, 1, 1)
@@ -697,45 +688,6 @@ async def delete_proposals(org: str, key: MemoryKey, proposal_ids: Sequence[str]
         return left
     await purge_store.delete_proposals(org, key, proposal_ids)
     return 0
-
-
-async def clear_people(
-    org: str, key: MemoryKey, person_keys: Collection[str], *, own_row: bool = False
-) -> int:
-    """The person's people tags out of every live row of the decision's key, or with
-    `own_row` out of the row of the key's writer alone: one memory version over each head
-    with the head's content and said time, so no decision version is added. Under the
-    Postgres authority a head written since its read answers a contention, and the heads
-    are read and written again. Answers the rows written."""
-    tags = set(key_tags(sorted(set(person_keys))))
-    # A decision statement: a row it misses keeps the person's tags.
-    with decision_reads():
-        idents = await purge_store.tagged_heads(org, key[0], [key[4]], sorted(person_keys))
-    if own_row:
-        idents = [i for i in idents if i[1:] == key]
-    if not idents:
-        return 0
-    version = next_version()
-    for _ in range(settings.pg_admission_rounds):
-        # A decision statement too: a head it misses keeps the person's tags.
-        with decision_reads():
-            heads = await memory_rows_by_identity_keys(idents, sequential=True)
-        rows, read = [], []
-        for ident in idents:
-            head = heads.get(ident)
-            if head is None or tags.isdisjoint(head.tags or ()):
-                continue
-            kept = [t for t in head.tags or () if t not in tags]
-            rows.append(
-                build_memory_version_row(head, version=version_over(head, version), tags=kept)
-            )
-            read.append(head)
-        try:
-            await insert_versions_over_heads(rows, read)
-            return len(rows)
-        except AdmissionContendedError:
-            continue
-    raise AdmissionContendedError("a kept decision's heads kept changing")
 
 
 async def kept_residue(

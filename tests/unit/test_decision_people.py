@@ -203,6 +203,12 @@ def test_key_tags_name_each_key_once_in_each_field_asked() -> None:
     assert dp.key_tags(["k1"], ("decision:maker:",)) == ["decision:maker:k1"]
 
 
+def test_tagged_keys_read_the_people_tags_back_and_skip_every_other_tag() -> None:
+    tags = ["decision", *dp.key_tags(["k1", "k2"]), "decision:outcome_known", "owner:k3"]
+    assert dp.tagged_keys(tags) == ["k1", "k2"]
+    assert dp.tagged_keys([]) == []
+
+
 @pytest.mark.parametrize(
     ("field", "sent", "person", "supported", "writer", "basis"),
     [

@@ -40,9 +40,15 @@ from server.memory.app import (
     webhooks,
 )
 from server.memory.app.decision_review import review_lease
-from server.memory.app.decisions import has_outcome, parse_record_json
 from server.memory.domain import lock
-from server.memory.domain.decision_removal import DocRef, VersionPlan, decide_versions
+from server.memory.domain.decision_people import tagged_keys
+from server.memory.domain.decision_removal import (
+    RESTORED,
+    DocRef,
+    VersionPlan,
+    decide_versions,
+    marks_restore,
+)
 from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
@@ -473,23 +479,24 @@ async def act_versions(
     waits for a later pass, and only the steps before it run. Answers the verdict left to
     run: `verdict` when no version is read, a delete (a retire with no privacy cause) when
     no version stays or the row cannot state the one left (`_after_refusal`), `none` once
-    applied; None leaves the key for the next pass (a busy lease, a head or edge moved
-    since the read, a lock that holds the row against a removal with no privacy cause, a
-    purge left for a later pass, a write contended or failed)."""
+    applied or while a lock holds the row against a removal with no privacy cause (the
+    row's live edge at the gone document brings the key back at the namespace's next
+    sweep); None leaves the key for the next pass (a busy lease, a head or edge moved
+    since the read, a purge left for a later pass, a write contended or failed)."""
     head = batch.heads[memory_key]
     try:
         async with review_lease(batch.org, str(head.memory_id), wait_s=0):
             stored = await _unmoved(batch, memory_key)
             if stored is None:
                 return None
-            plan = await _plan(batch, memory_key, _active_frozen(batch, memory_key, frozen))
+            plan = await _plan(batch, memory_key, stored, _active_frozen(batch, memory_key, frozen))
             if plan is None:
                 return verdict
             if plan.current is None:
                 return _whole(plan)
             if plan.moves and lock.refuses(stored, "value"):
                 # Read before any write, so a lock leaves the records as they are.
-                return _whole(plan) if plan.cause in PRIVACY_CAUSES else None
+                return _whole(plan) if plan.cause in PRIVACY_CAUSES else Verdict("none")
             if plan.idle and not _to_keep(plan, int(head.version)):
                 return Verdict("none")
             try:
@@ -518,28 +525,29 @@ def _whole(plan: VersionPlan) -> Verdict:
 _ROW_REFUSALS: Final = ("BLACKLISTED", "LOCKED")
 
 
-def _after_refusal(e: HTTPException, plan: VersionPlan) -> Verdict | None:
+def _after_refusal(e: HTTPException, plan: VersionPlan) -> Verdict:
     """The verdict left once the move of the row to the version left was refused: the
     blacklist refuses its text, so the decision goes whole as with no version left; a lock
     set since the plan's read refuses the change of value, which leaves a privacy removal
     to the whole delete (past any lock, as an erasure step) and otherwise holds the
-    decision until the lock lapses. Any other refusal is raised again."""
+    decision until the lock lapses (`none`, as a lock read before any write does). Any
+    other refusal is raised again."""
     code = e.detail.get("code") if isinstance(e.detail, dict) else None
     if code not in _ROW_REFUSALS:
         raise e
     if code == "LOCKED" and plan.cause not in PRIVACY_CAUSES:
-        return None
+        return Verdict("none")
     return _whole(plan)
 
 
 def _active_frozen(batch: Batch, memory_key: str, frozen: str) -> str:
     """Why a person or a process stands behind the active version: the row's reason, or a
-    person's restore while an own edge is `retired`, which holds only while an own
-    document is gone (R7, R11)."""
+    person's restore while an own edge marks it (`marks_restore`), which holds only while
+    an own document is gone (R7, R11)."""
     own = batch.own(memory_key)
-    if not frozen and any(e.state == "retired" for e in own):
-        frozen = "restored"
-    if frozen == "restored" and all(batch.live(e.address) for e in own):
+    if not frozen and any(marks_restore(e) for e in own):
+        frozen = RESTORED
+    if frozen == RESTORED and all(batch.live(e.address) for e in own):
         return ""
     return frozen
 
@@ -568,12 +576,13 @@ async def _unmoved(batch: Batch, memory_key: str) -> MemoryRow | None:
     return head if unmoved else None
 
 
-async def _plan(batch: Batch, memory_key: str, frozen: str) -> VersionPlan | None:
-    """The plan over the decision's versions, its proposals included, as stored now: a
-    person or a process stands behind the active version by its row's reason (`frozen`),
-    and behind any other version a standing review names (`_reviewed`) or whose record
-    holds a recorded outcome. None when the decision holds no active record, or more
-    review records than one read folds: the caller judges it whole."""
+async def _plan(batch: Batch, memory_key: str, head: MemoryRow, frozen: str) -> VersionPlan | None:
+    """The plan over the decision's versions, its proposals included, as stored now, for
+    its `head` as read again: a person or a process stands behind the active version by
+    its row's reason (`frozen`), and behind any other version a standing review names
+    (`_reviewed`) or whose record holds a recorded outcome. None when the decision holds
+    no active record, or more review records than one read folds: the caller judges it
+    whole."""
     key = batch.key(memory_key)
     with own_write_reads():
         read = await decision_versions_read.versions(
@@ -585,9 +594,7 @@ async def _plan(batch: Batch, memory_key: str, frozen: str) -> VersionPlan | Non
     reviewed = await _reviewed(batch, memory_key, versions)
     if reviewed is None:
         return None
-    held = await decision_current.held_versions(batch.org, batch.namespace, memory_key)
-    stored = {r.record_id: parse_record_json(r.record_json) for r in held}
-    reasons = {rid: "outcome" for rid, record in stored.items() if has_outcome(record)}
+    reasons = {v.version_id: "outcome" for v in versions if v.outcome_recorded}
     reasons |= dict.fromkeys(reviewed, "attested")
     active = next((v.version_id for v in versions if v.status == "active"), None)
     if active is not None and frozen:
@@ -597,7 +604,7 @@ async def _plan(batch: Batch, memory_key: str, frozen: str) -> VersionPlan | Non
         batch.own(memory_key),
         _removals(batch, memory_key),
         frozen=reasons,
-        rederived={rid for rid, record in stored.items() if record.get("rederived_from")},
+        tagged=tagged_keys(head.tags or ()),
     )
 
 

@@ -453,7 +453,7 @@ async def test_a_version_purge_reads_its_floor_inside_the_scope_before_the_purge
     reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=4)
     steps = _purge_steps(monkeypatch, reads)
     key = ("ns", *ME, KEY)
-    assert await decision_purge.settle_versions("o", key, _purge_plan()) == "v1"
+    await decision_purge.settle_versions("o", key, _purge_plan())
     assert reads.ordinal_scopes == [True]
     (changes,) = reads.restamps
     assert (changes["v1"].status, changes["v1"].record_json["revision"]) == ("active", 5)
@@ -518,7 +518,7 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
     issue gave it, when that strip is written as an insert (its lower rows would keep the
     name), when it deletes conflict rows that never held the owner, or when a version
     whose record only takes the `source_gone` mark loses its record-time history."""
-    from server.memory.app import decision_purge, speaker_decisions
+    from server.memory.app import decision_purge
 
     held = [
         _held("v0", 1, to=2),
@@ -534,7 +534,7 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
         cleared.append((sorted(keys), own_row))
         return 1
 
-    monkeypatch.setattr(speaker_decisions, "clear_people", clear_people)
+    monkeypatch.setattr(decision_purge, "clear_people", clear_people)
     plan = _purge_plan(
         steps=(
             VersionStep("v0", "keep_source_gone", False, source_gone=True, frozen="outcome"),
@@ -547,7 +547,7 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
         untagged=("pk-dana",),
         proposals=(),
     )
-    assert await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan) == "v2"
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
     (scrubbed, scrub_kw), (marked, mark_kw) = restamps
     assert list(scrubbed) == ["v1"] and scrub_kw == {"scrub": True, "conflict_keys": ["pk-dana"]}
     v1 = scrubbed["v1"]

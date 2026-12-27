@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from server.memory.domain.decision_people import People, PersonRef
+from server.memory.domain.decision_people import People, PersonRef, people_tags, tagged_keys
 from server.memory.domain.decision_removal import VersionPlan, decide_versions
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
 from server.memory.domain.lineage import LineageEdge
@@ -32,6 +32,8 @@ SOURCED = People(
     due_basis="reviewed",
 )
 NOBODY = People()
+# The person keys a row stating SOURCED is tagged with.
+SOURCED_TAGS = tuple(tagged_keys(people_tags(SOURCED)))
 
 
 def _at(hours: float) -> datetime:
@@ -121,7 +123,9 @@ def test_a_version_no_live_source_supports_is_purged_and_the_one_before_is_curre
 
 def test_a_version_a_person_stood_behind_stays_with_its_source_gone() -> None:
     versions, edges = _two_versions(people=SOURCED)
-    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"})
+    plan = decide_versions(
+        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, tagged=SOURCED_TAGS
+    )
     (step,) = [s for s in plan.steps if s.record_id == "v2"]
     assert (step.action, step.source_gone, step.frozen) == ("keep_source_gone", True, "pinned")
     # The fields the removed source gave it go; the due date a person set stays.
@@ -170,7 +174,7 @@ def test_a_removed_restating_or_folded_source_leaves_the_version_as_it_is() -> N
     for stance in ("restates", "folded"):
         versions, edges = _two_versions(people=SOURCED)
         edges.append(_edge(ISSUE, stance, ("v2",)))
-        plan = decide_versions(versions, edges, {ISSUE: PRIVACY}, frozen={})
+        plan = decide_versions(versions, edges, {ISSUE: PRIVACY}, frozen={}, tagged=SOURCED_TAGS)
         (step,) = [s for s in plan.steps if s.record_id == "v2"]
         assert (step.action, step.cleared, step.source_gone) == ("keep", (), False), stance
         assert plan.purged == () and plan.current == "v2" and plan.untagged == ()
@@ -185,10 +189,10 @@ def test_an_edge_an_earlier_build_wrote_strips_the_active_version_as_its_author(
 
 
 def test_a_re_derived_version_counts_each_of_its_sources_as_its_author() -> None:
-    versions = [_version("v1", 1), _version("v2", 2, status="active")]
+    v2 = replace(_version("v2", 2, status="active"), rederived=True)
     edges = [_edge(CHAT, "states", ("v1",)), _edge(MEETING, "restates", ("v2",))]
     edges.append(_edge(ISSUE, "restates", ("v2",)))
-    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={}, rederived={"v2"})
+    plan = decide_versions([_version("v1", 1), v2], edges, {MEETING: PRIVACY}, frozen={})
     assert _actions(plan)["v2"] == "rederive"
 
 
@@ -253,8 +257,64 @@ def test_a_purged_version_s_people_tags_leave_the_row_but_those_the_current_one_
         _version("v2", 2, status="active", people=SOURCED),
     ]
     edges = [_edge(CHAT, "states", ("v1",)), _edge(MEETING, "changes", ("v2",))]
-    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={})
+    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={}, tagged=SOURCED_TAGS)
     assert plan.untagged == ("pk-ana",)
+
+
+def test_a_replay_after_the_restamp_still_takes_the_removed_author_s_tags_off_the_row() -> None:
+    """Fails when the tags to clear are read off the versions: once a first pass emptied
+    the kept version's owner and stopped before the tag clear, the replay finds no owner
+    to clear and the row keeps the removed issue's owner tag for good."""
+    versions, edges = _two_versions(people=SOURCED)
+    edges.append(_edge(ISSUE, "restates", ("v2",)))
+    first = decide_versions(
+        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, tagged=SOURCED_TAGS
+    )
+    assert first.untagged == ("pk-ana", "pk-ben") and not first.move_row
+    # The restamp landed: v2's record holds only the due date a person set.
+    kept = People(due=T0.date(), due_basis="reviewed")
+    versions[1] = replace(versions[1], people=kept)
+    replay = decide_versions(
+        versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"}, tagged=SOURCED_TAGS
+    )
+    assert replay.restamped == () and not replay.idle
+    assert replay.untagged == ("pk-ana", "pk-ben")
+    # Once the tags are off the row, nothing is left to clear.
+    cleared = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={"v2": "pinned"})
+    assert cleared.untagged == ()
+
+
+def test_a_restore_outlives_the_return_of_one_of_its_documents() -> None:
+    """Fails when the edge a person's restore left `retired` at a document still gone is
+    dropped once another document is back: the decision would lose the restore, and a
+    later privacy removal of the document that came back would purge a decision a person
+    restored, where the whole-decision rules keep it (R7)."""
+    versions = [_version("v1", 1, status="active", people=SOURCED)]
+    edges = [
+        _edge(MEETING, "states", ("v1",), state="retired", cause="deleted"),
+        _edge(CHAT, "restates", ("v1",), state="retired", cause="deleted"),
+    ]
+    # The chat is back while the meeting is still gone: the restore still holds.
+    plan = decide_versions(versions, edges, {MEETING: "deleted"}, frozen={"v1": "restored"})
+    assert _actions(plan) == {"v1": "keep"} and plan.current == "v1" and not plan.move_row
+    (kept,) = plan.kept
+    assert (kept.edge.address, kept.kept_by, kept.cause) == (MEETING, "restored", "deleted")
+    assert plan.dropped == () and [e.address for e in plan.released] == [CHAT]
+    # The next pass finds the meeting's edge `kept` for the restore, and keeps it so.
+    edges = [replace(edges[0], state="kept", kept_by="restored"), replace(edges[1], state="live")]
+    plan = decide_versions(versions, edges, {MEETING: "deleted"}, frozen={"v1": "restored"})
+    assert [(k.edge.address, k.kept_by) for k in plan.kept] == [(MEETING, "restored")]
+    assert plan.dropped == () and plan.released == () and plan.idle
+    # A privacy removal of the chat then keeps the decision, its source gone.
+    out = {MEETING: "deleted", CHAT: PRIVACY}
+    plan = decide_versions(versions, edges, out, frozen={"v1": "restored"})
+    (step,) = plan.steps
+    assert (step.action, step.source_gone, step.cleared) == ("keep_source_gone", True, ())
+    assert [(k.edge.address, k.kept_by, k.cause) for k in plan.kept] == [
+        (MEETING, "restored", "deleted"),
+        (CHAT, "restored", PRIVACY),
+    ]
+    assert plan.purged == () and plan.current == "v1"
 
 
 def test_a_memory_version_holding_the_text_of_a_version_left_is_not_redacted() -> None:

@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.memory.app import decision_purge
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain.decision_verdicts import Kept
 from server.memory.store import record_rewrites
@@ -166,12 +167,12 @@ async def test_the_people_tags_are_cleared_over_heads_read_again_after_a_content
             raise AdmissionContendedError("a head was written since its read")
         written.append(list(rows))
 
-    monkeypatch.setattr(sd.purge_store, "tagged_heads", tagged_heads)
-    monkeypatch.setattr(sd, "memory_rows_by_identity_keys", rows_by_identity)
-    monkeypatch.setattr(sd, "build_memory_version_row", build)
-    monkeypatch.setattr(sd, "version_over", lambda head, version: version)
-    monkeypatch.setattr(sd, "insert_versions_over_heads", insert)
-    assert await sd.clear_people("acme", KEY, KEYS) == 1
+    monkeypatch.setattr(decision_purge.store, "tagged_heads", tagged_heads)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(decision_purge, "build_memory_version_row", build)
+    monkeypatch.setattr(decision_purge, "version_over", lambda head, version: version)
+    monkeypatch.setattr(decision_purge, "insert_versions_over_heads", insert)
+    assert await decision_purge.clear_people("acme", KEY, KEYS) == 1
     assert written == [[{"over": 5, "tags": ["decision", "decision:owner:pk-ben"]}]]
 
 
@@ -194,12 +195,12 @@ async def test_a_clear_of_the_own_row_leaves_another_writer_s_row_at_the_key(
     async def insert(rows: Any, heads: Any) -> None:
         return None
 
-    monkeypatch.setattr(sd.purge_store, "tagged_heads", tagged_heads)
-    monkeypatch.setattr(sd, "memory_rows_by_identity_keys", rows_by_identity)
-    monkeypatch.setattr(sd, "build_memory_version_row", lambda head, **kw: kw)
-    monkeypatch.setattr(sd, "version_over", lambda head, version: version)
-    monkeypatch.setattr(sd, "insert_versions_over_heads", insert)
-    assert await sd.clear_people("acme", KEY, KEYS, own_row=True) == 1
+    monkeypatch.setattr(decision_purge.store, "tagged_heads", tagged_heads)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(decision_purge, "build_memory_version_row", lambda head, **kw: kw)
+    monkeypatch.setattr(decision_purge, "version_over", lambda head, version: version)
+    monkeypatch.setattr(decision_purge, "insert_versions_over_heads", insert)
+    assert await decision_purge.clear_people("acme", KEY, KEYS, own_row=True) == 1
     assert read == [own]
 
 

@@ -13,7 +13,7 @@ before the version gate the whole decision is judged as before."""
 from __future__ import annotations
 
 import contextlib
-import json
+import dataclasses
 from collections import Counter
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -27,13 +27,13 @@ from server.core.errors import OverloadedError
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
 from server.memory.domain import protection
-from server.memory.domain.decision_people import People
+from server.memory.domain.decision_people import People, PersonRef
 from server.memory.domain.decision_versions import VersionRead
-from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER, LineageEdge, Verdict
+from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
-from server.memory.store.records import KindRecord
+from server.memory.store.pg_memory import AdmissionContendedError
 
 pytestmark = pytest.mark.asyncio
 
@@ -57,6 +57,7 @@ def _head(**over: Any) -> SimpleNamespace:
         status="active",
         tombstoned_at=None,
         source_trace="",
+        tags=[],
     )
     base.update(over)
     return SimpleNamespace(**base)
@@ -109,13 +110,6 @@ def _version(
     return VersionRead(rid, at, at, status, status == "active", {}, People(), (), memory_versions)
 
 
-def _record(rid: str, hours: int, status: str) -> KindRecord:
-    at = T0 + timedelta(hours=hours)
-    return KindRecord(
-        KEY, EXTRACTOR_WRITER, rid, json.dumps({"outcome": rid}), at, status, at, None, 5
-    )
-
-
 # v1 stated in a.md, the current v2 changed in m.md alone; memory versions 1 and 2 held
 # their texts.
 EDGES = [_edge("a.md", "states", ("v1",)), _edge("m.md", "changes", ("v2",))]
@@ -155,21 +149,17 @@ class _World:
         async def read(org: str, ns: str, keys: Any, **kw: Any) -> Any:
             return {MKEY: versions}
 
-        async def held(org: str, ns: str, key: str) -> list[KindRecord]:
-            return [_record(v.version_id, 1, v.status) for v in versions if not v.proposal]
-
         async def records_of(org: str, pairs: Any, **kw: Any) -> RecordsRead:
             return RecordsRead({MID: list(self.reviews)}, frozenset())
 
         async def writer_versions(org: str, ns: str, writers: Any, **kw: Any) -> Any:
             return {w: [Version(1, "sha-v1"), Version(2, "sha-v2")] for w in writers}
 
-        async def settle_versions(org: str, key: Any, plan: Any) -> str:
+        async def settle_versions(org: str, key: Any, plan: Any) -> None:
             self.calls.append(("settle_versions", (plan.purged, plan.current)))
             self.calls.append(("exempt", protection.exempt_now()))
             if self.refusal is not None:
                 raise self.refusal
-            return str(plan.current)
 
         async def purge_versions(org: str, key: Any, plan: Any) -> None:
             self.calls.append(("purge_versions", plan.purged))
@@ -192,7 +182,6 @@ class _World:
         monkeypatch.setattr(acts, "review_lease", lease)
         monkeypatch.setattr(acts, "memory_rows_by_identity_keys", heads)
         monkeypatch.setattr(acts.decision_current, "key_edges", key_edges)
-        monkeypatch.setattr(acts.decision_current, "held_versions", held)
         monkeypatch.setattr(acts.decision_versions_read, "versions", read)
         monkeypatch.setattr(acts.decision_reviews, "records_of", records_of)
         monkeypatch.setattr(acts.records, "writer_versions", writer_versions)
@@ -381,18 +370,20 @@ async def test_a_lock_read_before_any_write_holds_the_row(
     """Fails when a plan whose row would move off a version a `read_only` lock holds
     settles the records before the row's move is refused, leaving the records and the row
     stating different versions for as long as the lock holds: a privacy removal goes to
-    the whole delete, another waits, and a `no_delete` lock lets the row move."""
+    the whole delete, another waits without leaving the key (a key left keeps its
+    namespace swept every pass for as long as the lock stands), and a `no_delete` lock
+    lets the row move."""
     until = datetime(2099, 1, 1)
-    for mode, cause, left in (
-        ("read_only", "retention", Verdict("delete", "retention")),
-        ("read_only", "deleted", None),
-        ("no_delete", "retention", Verdict("none")),
+    for mode, cause, left, settled in (
+        ("read_only", "retention", Verdict("delete", "retention"), 0),
+        ("read_only", "deleted", Verdict("none"), 0),
+        ("no_delete", "retention", Verdict("none"), 1),
     ):
         head = _head(lock_mode=mode, lock_until=until)
         world = _World(monkeypatch, head, VERSIONS)
         batch = _batch(head, EDGES, gone={"m.md": cause})
         assert await acts.act_versions(batch, KEY, Verdict("delete", cause), "", T0) == left
-        assert len(world.named("settle_versions")) == (left == Verdict("none"))
+        assert len(world.named("settle_versions")) == settled
 
 
 @pytest.mark.parametrize(
@@ -401,7 +392,7 @@ async def test_a_lock_read_before_any_write_holds_the_row(
         ("BLACKLISTED", 422, "retention", Verdict("delete", "retention")),
         ("BLACKLISTED", 422, "deleted", Verdict("retire", "deleted")),
         ("LOCKED", 423, "retention", Verdict("delete", "retention")),
-        ("LOCKED", 423, "deleted", None),
+        ("LOCKED", 423, "deleted", Verdict("none")),
         ("PINNED_CONFLICT", 409, "retention", None),
     ],
 )
@@ -411,7 +402,7 @@ async def test_a_row_that_cannot_state_the_version_left_goes_whole(
     """Fails when the move of the row to the version left, refused because the blacklist
     refuses its text or a lock its change, leaves the key for a next pass that meets the
     same refusal: the decision goes whole, but a lock holds it against a removal with no
-    privacy cause; another refusal leaves the key."""
+    privacy cause, without leaving the key; another refusal leaves the key."""
     head = _head()
     world = _World(monkeypatch, head, VERSIONS)
     world.refusal = HTTPException(status_code=status, detail={"code": code})
@@ -442,6 +433,66 @@ async def test_a_version_a_standing_review_names_stays_without_its_source(
     batch = _batch(head, EDGES, gone={"a.md": "retention"})
     assert await acts.act_versions(batch, KEY, Verdict("keep"), "", T0) == Verdict("none")
     assert world.named("settle_versions") == [(("v1",), "v2")]
+
+
+async def test_a_pass_stopped_before_the_tag_clear_clears_the_tag_on_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the people tags a plan clears are read off the versions: a pinned v2
+    whose owner came from the removed issue's assignee field loses that owner in its
+    record, then the tag clear fails, and the next pass finds no owner to clear, so the
+    row keeps the issue's owner tag for good while a chat still restates v2."""
+    owner = People(owner=PersonRef("Dana", ("pk-dana",)), owner_basis="field")
+    versions = [VERSIONS[0], dataclasses.replace(VERSIONS[1], people=owner)]
+    head = _head(tags=["decision", "decision:owner:pk-dana"])
+    edges = [*EDGES, _edge("c.md", "restates", ("v2",))]
+    world = _World(monkeypatch, head, versions)
+    world.stored = edges
+    untagged: list[tuple[str, ...]] = []
+
+    async def settle(org: str, key: Any, plan: Any) -> None:
+        untagged.append(plan.untagged)
+        if len(untagged) == 1:
+            raise AdmissionContendedError("the row kept changing")
+
+    monkeypatch.setattr(acts.decision_purge, "settle_versions", settle)
+    batch = _batch(head, edges, gone={"m.md": "retention"})
+    assert await acts.act_versions(batch, KEY, Verdict("keep"), "pinned", T0) is None
+    # The first pass's restamp landed: v2's record names no owner any more.
+    versions[1] = VERSIONS[1]
+    assert await acts.act_versions(batch, KEY, Verdict("keep"), "pinned", T0) == Verdict("none")
+    assert untagged == [("pk-dana",), ("pk-dana",)]
+    assert [uris for uris, _kw in world.named("drop_edges")] == [["m.md"]]
+
+
+async def test_a_restore_holds_while_one_of_its_documents_is_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision a person restored after both its documents went, one of
+    which is back, has the `retired` edge at the document still gone dropped: the restore
+    it marks is lost, and a privacy removal of the document that came back would purge a
+    decision a person restored. The edge is kept for the restore, and the other turns
+    live."""
+    head = _head()
+    retired = [
+        _edge("a.md", "states", ("v1",), state="retired", cause="deleted"),
+        _edge("m.md", "restates", ("v1",), state="retired", cause="deleted"),
+    ]
+    world = _World(monkeypatch, head, [_version("v1", 1, "active", (1,))])
+    world.stored = retired
+    batch = _batch(head, retired, gone={"a.md": "deleted"})
+    assert await acts.act_versions(batch, KEY, Verdict("none"), "", T0) == Verdict("none")
+    assert world.named("settle_versions") == [((), "v1")]
+    (kept, live) = world.named("edge_write")
+    assert kept[0] == ["a.md"]
+    assert (kept[1]["state"], kept[1]["kept_by"], kept[1]["cause"]) == (
+        "kept",
+        "restored",
+        "deleted",
+    )
+    assert not kept[1]["scrub_text"]
+    assert live == (["m.md"], {"state": "live", "pass_id": "p1", "judged_version": 9})
+    assert world.named("unmark") == [["m.md"]] and world.named("drop_edges") == []
 
 
 async def test_an_edge_turned_live_unmarks_the_versions_it_supports(

@@ -188,3 +188,5 @@ class VersionRead:
     source_gone: bool = False
     scrubbed: bool = False
     proposal: bool = False  # a pending proposal, listed after the versions
+    outcome_recorded: bool = False  # its record holds what happened (`realized_outcome`)
+    rederived: bool = False  # derived again from its remaining sources (`rederived_from`)
