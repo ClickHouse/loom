@@ -704,7 +704,7 @@ def _display_import(path: list[_Method], query: _Question) -> int | None:
     return match or usual
 
 
-def _branch_call(caller: _Method, terms: set[str]) -> tuple[str, str] | None:
+def _branch_call(caller: _Method, terms: set[str], names: set[str]) -> tuple[str, str] | None:
     """Match one visible equality guard that directly delegates its entire branch."""
     hit = caller.file.hits[0][1]
     header = hit in caller.declarations or (
@@ -738,6 +738,14 @@ def _branch_call(caller: _Method, terms: set[str]) -> tuple[str, str] | None:
         if word not in terms:
             continue
         if target or not short or len(test.ops) != 1 or not (header or guards.get(node) == key):
+            return None
+        if any(
+            isinstance(n, ast.Name)
+            and n.id.lower() in names
+            or isinstance(n, ast.Attribute)
+            and n.attr.lower() in names
+            for n in ast.walk(node.test)
+        ):
             return None
         stmt = node.body[0]
         if len(node.body) != 1 or stmt.lineno not in visible or stmt.lineno != stmt.end_lineno:
@@ -777,19 +785,23 @@ def _branch_helper(
     # needs its caller even when its field and helper are unambiguous.
     if re.search(
         r"\b(?:no|not|never|without|avoid|except|unless|untouched|unchanged|intact)\b"
-        r"|n['’]t\b|\b(?:guards?|conditions?|branch(?:es)?|dispatch(?:er)?|checks?|routing)\b",
+        r"|n['’]t\b|\b(?:if|elif|else|guards?|conditions?|branch(?:es)?|dispatch(?:er)?|checks?|routing)\b",
         text,
         re.I,
     ):
         return None
     if any(m.fn.name.lower() in names or _identified(m, query) for m in (caller, other)):
         return None
-    match = _branch_call(caller, {word for word in query.repeated if len(word) >= 4})
+    match = _branch_call(caller, {word for word in query.repeated if len(word) >= 4}, names)
     if not match:
         return None
     name, word = match
-    for clause in re.findall(r"\b(?:preserve|keep|leave|retain)\b[^.!?;]*", text, re.I):
-        if word in _tokens(clause):
+    for clause in re.split(r"[.!?;,\n]", text):
+        if word in _tokens(clause) and re.search(
+            r"\b(?:preserv(?:es?|ed|ing)|keep(?:s|ing)?|kept|leav(?:es?|ing)|left|retain(?:s|ed|ing)?)\b",
+            clause,
+            re.I,
+        ):
             return None
     matches = [m for m in ranked if m.file is caller.file and not m.owner and m.fn.name == name]
     if len(matches) != 1 or matches[0] in (caller, other) or word not in _tokens(name):
