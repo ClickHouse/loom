@@ -287,7 +287,7 @@ def _synthesized_result(
     )
 
 
-def _presupposes(presupposition_rule: bool | None, question: str | None) -> bool:
+def _presupposition_rule_on(presupposition_rule: bool | None, question: str | None) -> bool:
     """Whether the answer may say the memories do not record what the question presupposes:
     the rule is on (the default, with none given) and the question is no advice request,
     which presupposes no recorded event ("would it be a good idea to attend my reunion?"):
@@ -558,7 +558,7 @@ async def ask(
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)
-        presupposition = _presupposes(presupposition_rule, question)
+        presupposition = _presupposition_rule_on(presupposition_rule, question)
         _knowledge_task = _start_knowledge_read(
             search_input, question, knowledge, prepared_knowledge
         )

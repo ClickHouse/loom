@@ -184,6 +184,28 @@ async def test_source_evidence_rows_take_the_message_day_then_the_observation_da
     assert captured[0].observed_at is None  # the writer falls back to now
 
 
+@pytest.mark.parametrize(
+    ("rule", "question", "on"),
+    [
+        (None, "When did I order the couch?", True),
+        (True, "When did I order the couch?", True),
+        (False, "When did I order the couch?", False),
+        (None, "Can you suggest a hotel for my upcoming trip to Miami?", False),
+        (True, "Can you suggest a hotel for my upcoming trip to Miami?", False),
+        (None, None, True),
+    ],
+    ids=["unset", "on", "off", "advice", "advice_on", "no_question"],
+)
+def test_the_presupposition_rule_is_on_unless_turned_off_or_asked_for_advice(
+    rule: bool | None, question: str | None, on: bool
+) -> None:
+    """The rule is on with none given, off when the request turns it off, and never on
+    for an advice request, whose answer is the advice."""
+    from server.memory.app.ask.pipeline import _presupposition_rule_on
+
+    assert _presupposition_rule_on(rule, question) is on
+
+
 def test_advice_requests_are_detected_and_facts_are_not() -> None:
     from server.memory.app.ask_when_evidence import is_advice_request
 

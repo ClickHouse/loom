@@ -295,28 +295,25 @@ def _shown_keys(link: Mapping[str, Any], cited: Mapping[str, Sequence[str]]) -> 
     return tuple(dict.fromkeys([*own, *cited.get(str(link.get("memory_id") or ""), ())]))
 
 
-def _unheld_links(
-    links: list[dict[str, Any]],
-    evidence: list[dict[str, Any]],
-    hits: Sequence[Any],
-    cited: Mapping[str, Sequence[str]],
+def _unheld_rows(
+    rows: list[dict[str, Any]], hits: Sequence[Any], cited: Mapping[str, Sequence[str]]
 ) -> list[dict[str, Any]]:
-    """`links` less those whose turn probation holds (`probation.turn_is_probationary`):
-    one whose evidence row stores `external`, and one whose row stores no class Loom knows
-    when a hit the turn is shown under names `external`. A key repeats across writers, so
-    such a turn of any row of that key is left out."""
-    stored = {str(e.get("evidence_id") or ""): str(e.get("source_class") or "") for e in evidence}
+    """The joined `rows` less those whose turn probation holds
+    (`probation.turn_is_probationary`): one whose evidence row stores `external`, and one
+    whose row stores no class Loom knows when a hit the turn is shown under names
+    `external`. A key repeats across writers, so such a turn of any row of that key is
+    left out."""
     external = {
         str(getattr(h, "memory_key", "") or "")
         for h in hits
         if str(getattr(h, "source_class", "") or "") == "external"
     }
     return [
-        link
-        for link in links
+        row
+        for row in rows
         if not turn_is_probationary(
-            stored.get(str(link.get("evidence_id") or ""), ""),
-            behind_external=any(key in external for key in _shown_keys(link, cited)),
+            row["source_class"],
+            behind_external=any(key in external for key in _shown_keys(row, cited)),
         )
     ]
 
@@ -334,8 +331,8 @@ async def fetch_raw_evidence(
     `search_input` is the search that served them. A hit of another namespace opens none:
     both reads are of the request's namespace. Nor does a computed row, an entity summary or
     an injected chunk: its key names no memory. When `held_out` (the ask's pool holds
-    probationary rows out), a turn probation holds is not opened either (`_unheld_links`):
-    its link leaves before the caps below read it, and still counts for the scoped-first
+    probationary rows out), a turn probation holds is not opened either (`_unheld_rows`):
+    its row leaves before the caps below read it, and still counts for the scoped-first
     rule, so a memory whose scoped turn is held opens no window turn in its place.
 
     Two keyed reads, no FINAL: the links of those rows (a key-prefix read on
@@ -378,18 +375,9 @@ async def fetch_raw_evidence(
         degradations.partial("memory.ask", "raw_evidence_dropped", e)
         log.warning("deep-evidence fetch failed (fail-open): %s", e)
         return []
-    joined = join_links_to_evidence(links, evidence)
-    rows = (
-        join_links_to_evidence(_unheld_links(links, evidence, hits, cited), evidence)
-        if held_out
-        else joined
-    )
-
-    out: list[EvidenceTurn] = []
-    # By memory, not by key: two of the memories can share one.
-    used_per_memory: dict[str, int] = {}
-    seen: set[tuple[str, str]] = set()
-    total = 0
+    # Every link joined once: the scoped-first rule reads them all, and the hold and the
+    # row cap follow it.
+    joined = join_links_to_evidence(links, evidence, cap=len(links))
     # A memory that has any scoped row never opens its window rows: the
     # window is the fallback and only worth reading when it is all
     # there is. A scoped row the hold leaves out is one too.
@@ -398,6 +386,13 @@ async def fetch_raw_evidence(
         for r in joined
         if str(r.get("support_type") or "") in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
     }
+    rows = (_unheld_rows(joined, hits, cited) if held_out else joined)[:_RAW_EVIDENCE_ROW_CAP]
+
+    out: list[EvidenceTurn] = []
+    # By memory, not by key: two of the memories can share one.
+    used_per_memory: dict[str, int] = {}
+    seen: set[tuple[str, str]] = set()
+    total = 0
     # A turn that reads as high never reaches the synthesis prompt. The check reads
     # each turn whole, so it runs in a thread, off the event loop.
     rows = await asyncio.to_thread(

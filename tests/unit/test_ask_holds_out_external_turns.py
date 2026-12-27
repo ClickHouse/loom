@@ -153,7 +153,7 @@ class _TurnsCH:
             {
                 "evidence_id": f"ev-{i}",
                 "role": "user",
-                "observed_at": f"2026-01-{i + 1:02d} 10:00:00",
+                "observed_at": f"2026-01-01 10:{i // 60:02d}:{i % 60:02d}",
                 "content": t.content,
                 "source_class": t.stored,
             }
@@ -260,6 +260,24 @@ async def test_a_held_scoped_turn_opens_no_window_turn_in_its_place(
     ch = _TurnsCH(_Turn("m1", "external", PAGE), _Turn("m1", "extracted", SAID, support="window"))
     deep = await _deep(monkeypatch, ch, [_memory("m1")], held=held)
     assert [t.content for t in deep.turns] == ([] if held else [PAGE])
+
+
+@pytest.mark.parametrize("scoped_class", ["external", "extracted"], ids=["held", "kept"])
+async def test_the_scoped_first_rule_reads_the_links_past_the_row_cap(
+    monkeypatch: pytest.MonkeyPatch, scoped_class: str
+) -> None:
+    """The rule reads every link before the hold and the row cap: a memory whose links
+    sort past the cap among all links, and inside it among the kept ones, opens none of
+    its window turns, and its scoped turn only when that turn is kept. Fails when the
+    rule reads a capped join, where the memory before it fills the cap."""
+    crowd = [
+        _Turn("a", "external", f"vendor page {i}", support="window")
+        for i in range(deep_evidence._RAW_EVIDENCE_ROW_CAP)
+    ]
+    scoped = _Turn("b", scoped_class, PAGE)
+    ch = _TurnsCH(*crowd, scoped, _Turn("b", "extracted", SAID, support="window"))
+    deep = await _deep(monkeypatch, ch, [_memory("a"), _memory("b")], held=True)
+    assert [t.content for t in deep.turns] == ([] if scoped_class == "external" else [PAGE])
 
 
 async def test_the_evidence_read_names_no_class_as_a_predicate(
@@ -475,6 +493,20 @@ _CAP_QUESTION = "what is the cache cap?"
 _CAP_PAGE = "the vendor page says the cache cap is 2 GB"
 _CAP_SAID = "we set the cache cap to 512 MB"
 _UNDECLARED = object()
+
+
+def test_a_held_waiting_batch_is_counted_in_one_log_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The stage's read says how many batches the hold left out, in one line that holds
+    no text of theirs, and says nothing when it held none."""
+    batches = [_batch("q1", "external", _CAP_PAGE), _batch("q2", "external", _CAP_PAGE)]
+    with caplog.at_level("INFO", logger=pending.__name__):
+        assert pending.rank_pending_turns(_CAP_QUESTION, batches, held_out=True) == []
+        assert pending.rank_pending_turns(_CAP_QUESTION, batches, held_out=False) != []
+    assert [r.getMessage() for r in caplog.records] == [
+        "memory.ask held 2 waiting external batch(es) out of synthesis"
+    ]
 
 
 def _batch(queue_id: str, declared: Any, said: str) -> dict[str, Any]:
