@@ -108,9 +108,9 @@ log = logging.getLogger(__name__)
 # and a person's steps delete none, so their receipts name no bucket copy.
 _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 
-# Failures of the moment (a store that refused or timed out, a busy lease): one warning
-# line, no traceback. Unlike `pg.STORE_NOT_NOW` it leaves out BackendTimeoutError, so a
-# ClickHouse statement past its deadline logs a traceback.
+# Failures of the moment (an erasure backend that failed or timed out, a store that refused,
+# a busy lease): one warning line, no traceback. Unlike `pg.STORE_NOT_NOW` it leaves out
+# BackendTimeoutError, so a ClickHouse statement past its deadline logs a traceback.
 _TRANSIENT_FAILURES = (
     ErasureBackendError,
     BackendUnavailableError,
