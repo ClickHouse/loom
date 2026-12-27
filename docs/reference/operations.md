@@ -166,7 +166,7 @@ its path, and a changelog entry names the route by its path. The routes with a c
 
 | Route | Contract | Pinned |
 | --- | --- | --- |
-| `/oauth/token` | 1 | response, error |
+| `/oauth/token` | 1 | response (token-exchange grant), error |
 | `/v1/assistant/chat/completions` | 1 | request, response, event `loom.chart`, event `loom.citations`, event `loom.done`, event `loom.step`, event `loom.text_done`, event `loom.text_retry`, event `mirrored` |
 | `/v1/whoami` | 1 | response |
 <!-- prettier-ignore-end -->
@@ -183,6 +183,7 @@ error. A server a release behind names each field it does not know; `knowledge.g
 past time names `links` and `explain`, which it serves only as they stand now, and names
 `links` for a catalogue card, which no link names. A field sent as null is not checked, and
 neither is a name the op does not have.
+
 `sdk/testdata/stable_op_vectors.json` holds, per op with a contract, one request per input
 field, each nested model holding every field unless an example gives its value, and one
 answer with every output field. The Python, TypeScript and Ruby tests send every request
@@ -192,8 +193,10 @@ every request and answer through the generated types.
 a pull request's merge base with the head's input models for each op the head leaves at that
 contract, so within one contract a build takes every request of the base's stable-op
 vectors.
-Each group page lists, per MCP toolset, the options the op's listing leaves out; a call that
-sends one is served under that option's own rules ([MCP toolsets](mcp.md#toolsets)).
+
+The group page of an op with a contract lists, for each MCP toolset that lists the op, the
+options that listing leaves out; a call that sends one is served under that option's own
+rules ([MCP toolsets](mcp.md#toolsets)).
 
 The changes announced or made at a contract:
 

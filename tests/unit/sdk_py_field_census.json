@@ -363,6 +363,8 @@
   "decision.precedents::reply_chars": 1,
   "decision.record::audience": 1,
   "decision.record::include_per_item": 1,
+  "decision.review::audience": 1,
+  "decision.review::include_per_item": 1,
   "decision.review_queue::audience": 1,
   "decision.review_queue::include_per_item": 1,
   "decision.review_queue::reply_chars": 1,

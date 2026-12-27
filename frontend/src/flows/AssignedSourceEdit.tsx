@@ -63,7 +63,7 @@ import {
   type KnowledgeSourceRateBudget,
   type PlaceNoun,
 } from "../lib/knowledgeSources";
-import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import {
@@ -429,7 +429,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
       setShown(lead ? { ...next, lines: [lead, ...next.lines] } : next);
     } catch (e) {
       if (running.signal.aborted) return;
-      if (isOpAbsentNotMissing(e)) {
+      if (isOpAbsent(e)) {
         setUnserved(true);
         onUnserved();
       } else setError(humanizeError(e, { read: true }));
@@ -791,7 +791,7 @@ function refusalOf(
   if (code === "SOURCE_RETIRING") return { words: ASSIGN_WORDS.retiring };
   if (e instanceof ApiError && code === "OVERLOADED" && Number(e.detail.retry_after_s) >= 30)
     return { words: ASSIGN_WORDS.upgrading };
-  if (isOpAbsentNotMissing(e)) return { words: UNSERVED };
+  if (isOpAbsent(e)) return { words: UNSERVED };
   if (saving && writeWarning(e)) return { words: humanizeError(e), dropped: true, lost: true };
   return { words: [humanizeError(e, saving ? {} : { read: true }), NOTHING_SAVED].join(" ") };
 }

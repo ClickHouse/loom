@@ -445,11 +445,15 @@ in ClickHouse as before.
     entry N-1 drops both without naming them, so send them there once every server is on N.
     N stores them as tags N-1 already reads, so a rollback leaves nothing it cannot serve.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
-    fields `server/operations/applied_fields.py` names for the op: a field the request
-    sent that the answer names in `ignored_args`, or answers without its proof field,
-    raises the SDK's not-applied error. So does an answer with no `audience` echo, for an
-    op whose row names `audience`, when the body or an `X-Loom-Audience` header sent one.
-    A field no row names is the caller's to read in `ignored_args`.
+    fields their generated table names for the op: the rows of
+    `server/operations/applied_fields.py`, `reply_offset` on an op that continues a cut
+    reply and, for an op with a contract, every other input field but the identity and
+    transport keys, the fields marked deprecated and those `UNCHECKED_CONTRACT_FIELDS`
+    names. A field the request sent that the answer names in `ignored_args`, or answers
+    without its proof field, raises the SDK's not-applied error. So does an answer with no
+    `audience` echo, for an op whose row names `audience`, when the body or an
+    `X-Loom-Audience` header sent one. A field the table does not name is the caller's to
+    read in `ignored_args`.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do

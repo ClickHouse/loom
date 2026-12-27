@@ -6,6 +6,7 @@
     "code.draft_targets": "server/code/app/repo_scope.py",
     "code.grep": "server/code/app/grep.py",
     "code.search": "server/code/app/search_fanout.py",
+    "decision.review": "server/memory/app/decision_review.py",
     "erasure.export": "server/erasure/app/handlers.py",
     "memory.demonstrate": "server/memory/app/demonstrate.py",
     "memory.search_trace": "server/memory/app/search/trace.py",

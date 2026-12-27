@@ -1681,12 +1681,14 @@ arguments."` followed by each field error, every unknown key with the field
   `op`, `tool`, and `request_id`. A fault Loom names (`OVERLOADED`,
   `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
   `detail`, `status` and, when specified, `retry_after_s`, as does a handler's coded
-  401, less any `consent_link`: that link goes only to the person the call acts for. For
-  a retryable fault without a specific next step, the message tells the caller when to
-  retry. A check Loom could not make before the handler ran (a grants, cell or namespace
-  directory read that failed, a rate limiter that failed) is a fault whose message starts
-  `<op> did not run`. Its `error.data` carries the HTTP `detail`, `status` (503, or 504
-  for a read past its deadline) and `op`, and no `tool` or `request_id`: no handler ran.
+  401, less any `consent_link`: that link goes only to the person the call acts for, so
+  the `next_step` of a `delegation_required` refusal asks the caller to have that person
+  consent again. For a retryable fault without a specific next step, the message tells
+  the caller when to retry. A check Loom could not make before the handler ran (a grants,
+  cell or namespace directory read that failed, a rate limiter that failed) is a fault
+  whose message starts `<op> did not run`. Its `error.data` carries the HTTP `detail`,
+  `status` (503, or 504 for a read past its deadline) and `op`, and no `tool` or
+  `request_id`: no handler ran.
   For a tool that is no op, `<op>` is `tools/call` or `loom_activate`. An unexpected fault
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
