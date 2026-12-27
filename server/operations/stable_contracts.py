@@ -5,10 +5,11 @@ An op with `contract >= 1` is pinned: `tests/unit/snapshots/stable_op_contracts.
 holds its input and output schemas flattened path by path (`flatten`), and a change to
 them is classified (`diff_contract`). An additive change updates the snapshot. A breaking
 change raises the op's contract by exactly one, under a row of
-`server/operations/deprecations.py` that names the field (`check_bumps`). For either, the
-pull request gate (`scripts/gates/stable_contract_changelog.py`) asks for a changelog
-entry that names the op, under a category that takes an entry, and for a break also for
-that row in the newest release.
+`server/operations/deprecations.py` that names the field (`check_bumps`). For either, and
+for a first pin or an unpin, the pull request gate
+(`scripts/gates/stable_contract_changelog.py`) asks for a changelog entry that names the
+op, under a category that takes an entry; for a break the entry is a Backward Incompatible
+Change that says `contract N`, and the row is in the newest release.
 
 The diff and bump rules read only snapshots and deprecation rows, so the gate imports this
 module on a checkout with no dependencies installed: the models, the registry and the
