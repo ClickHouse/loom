@@ -998,19 +998,20 @@ minus a declared set: the identity and caller fields the server or the client fi
 hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
 schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
 ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
-`working_memory.set` and three options of `decision.record`), the fixed sets of the
-`context` toolset, the `include_superseded` of the other roster's `loom_search` on a union
+`working_memory.set` and three options of `decision.record`), the fixed sets of
+`context` and `recall`, the `include_superseded` of the other roster's `loom_search` on a union
 with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
-drops itself. A call that sends a left-out option is served under that option's own rules:
-an `org` the token cannot act in is refused, `loom_search` drops a `namespace` and names it
-in `ignored_args`, and `include_hidden` is refused over MCP. For each op with a contract,
+drops itself. Each omitted field keeps its own rules. On authenticated calls, the
+server refuses an `org` the token cannot act in, and `loom_search` drops a `namespace`
+and names it in `ignored_args`. MCP refuses `include_hidden`. For each op with a contract,
 its page in the [operations reference](operations.md) prints the set per toolset.
 `tests/unit/test_mcp_stable_parity.py` fails when a listing of such an op differs from its
 fields minus that set.
 
-**Why the listing is small.** Every listed tool's name, description and schema
-is paid for in tokens on every turn of every session, and tool-selection
-accuracy falls as the list grows. The measured size of each listing is
+**Why the listing is small.** Tool names, descriptions and schemas take up
+context when the client sends them to the model. Clients can load schemas on
+demand, and providers can charge a different rate for cached input. The
+measured size of each listing is
 [below](#tool-schema-footprint). `tests/unit/test_mcp_listing_budget.py`
 holds each roster under a token ceiling. Prefer leaving an op callable by name
 over listing it; [Adding an operation](../development/adding-an-operation.md) covers
@@ -1273,9 +1274,10 @@ served when sent. Here `search_mode` ranks by words alone:
 
 ### Tool-schema footprint
 
-The `tools` array is the fixed schema cost of a connection. A client that puts
-every listed schema in the prompt sends it on every turn, including for tools
-the session never calls.
+The `tools` array measures the schemas the server advertises. A client that
+includes the whole array in each request sends even the tools it never calls.
+Check model request logs for the schemas actually loaded, cache reads and
+writes before estimating cost.
 
 The default connection (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_SCHEMA_PROFILE=standard`,
 `LOOM_MCP_CODE_TOOLS` off) lists the `core` roster plus `loom_search`, `loom_activate`
