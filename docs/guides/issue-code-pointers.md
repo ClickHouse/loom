@@ -157,7 +157,8 @@ lists the answer's places to edit:
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
 - A test, or a file of a test data directory, is a place when the request asks for tests
-  or the prompt names its file.
+  or the prompt names its file. This includes type tests such as `merge.test-d.ts`
+  and `merge.spec-d.mts`, and property tests such as `merge.test-prop.ts`.
 - A document is a place when the request asks for documentation or the prompt names
   its file. This includes `.html` and `.htm` files under `_site/`, `_build/html/` and
   `_build/dirhtml/`. HTML templates elsewhere and scripts in those directories remain
@@ -318,7 +319,11 @@ task unchanged, when:
   `<task-notification>`), thanks or a greeting, a task over supplied text only ("Use only the provided source …"), a
   search for a literal string, a task about uncommitted work, a question about a change
   in history or about saved memory, or one of the three questions about a named
-  definition. No request is sent for these;
+  definition. The same applies to short standalone follow-ups such as
+  "Please continue", "Run the tests again", "Commit and push" or
+  "Find the bug and fix it". The check reads the whole prompt, so adding
+  "The parser loses the last field" to that last example keeps the search.
+  These skipped prompts send no request.
 - replacing the credentials leaves no text to search with, as in a prompt of more than
   about 120,000 characters that opens with a private-key block which has no end line.
   No request is sent;

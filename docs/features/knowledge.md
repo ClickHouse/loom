@@ -5014,9 +5014,10 @@ has since named its owner, gains them, while the rest of its row stays as it is.
 decision maker, or a stated owner and the due date it committed to, that a later run's
 reply leaves out is kept while that run restates the decision as stored; a run that
 finds the decision changed records only the people its own quotes state of it. An
-assignee lead is read from the issue's head as it is on each run. A decision whose
-outcome is recorded keeps the people it has, since recording it again would lose the
-outcome.
+assignee lead is read from the issue's head as it is on each run; a run that cannot read
+the thread's turns keeps the stored lead of the same name with its keys. A decision
+whose outcome is recorded keeps the people it has, since recording it again would lose
+the outcome.
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the
@@ -11408,9 +11409,10 @@ extracted in the put and stored with the file as its original, an audio or video
 queued for transcription and its transcript stored as the copy once it is ready (the
 recording's `participants` fill the transcript's participant list and no labelled speaker
 is tied to one), and an upload whose size or SHA-256 differs answers `object_mismatch`,
-storing nothing. A document whose extraction failed leaves no job to remember the failure:
-each listing that names it uploads and extracts it again, and counts it again, until the
-file or its row is fixed. The put's `labels` and `derived_from_run` label the copy as a
+storing nothing. A document whose extraction failed, or whose extracted text is larger
+than a copy may hold (`too_large`), leaves no job to remember the outcome: each listing
+that names it uploads and extracts it again, and counts it again, until the file or its
+row is fixed. The put's `labels` and `derived_from_run` label the copy as a
 text put's: the probe that asks for the bytes refuses a declaration the put would refuse,
 and an audio or video file's copy is stored with the label computed when its put queued
 the transcription. Its `links` and `facets` are kept with the copy as a text put's are,

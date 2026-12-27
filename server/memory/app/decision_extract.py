@@ -173,7 +173,7 @@ from server.memory.domain.lineage import (
     quote_sha256,
 )
 from server.memory.domain.provenance import DeclaredSourceClass
-from server.memory.domain.quote_turns import locate_quotes, said_time
+from server.memory.domain.quote_turns import locate_quotes, said_time, speaker_keys
 from server.memory.domain.review_state import standing_reject
 from server.memory.domain.trust import confirmed, row_content_sha256, verification_state
 from server.memory.store import (
@@ -978,10 +978,10 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
     this document states whose set was never sent, which run no `decided_in` from it yet
     (`decision_lineage_links.unlinked`), and, for a run that places its candidates, its
     link scopes (`placing.link_scopes`; None when unread). Decisions that cannot be read
-    leave `state.unlinked` unread: none the run leaves standing as stored sends its set,
-    as that would clear the mark of one still to compare, none is compared with the link
-    scopes again, and a run that has link scopes is refused, so a mining of the same
-    revision compares them."""
+    leave `state.unlinked` unread: none of this document's decisions the run leaves
+    standing sends its set (`_sends`), as that would clear the mark of one still to
+    compare, none is compared with the link scopes again, and a run that has link scopes
+    is refused, so a mining of the same revision compares them."""
     from server.memory.app import decision_lineage_links
 
     if not await decision_lineage_links.ready():
@@ -1037,15 +1037,23 @@ def _linked_keys(report: ExtractReport, state: _Kept) -> set[str]:
     the retire step dropped; less those whose comparison with the link scopes was
     deferred (`state.undecided`), whose sets keep the mark a mining of the same revision
     compares them by."""
-    keys = {
-        r.memory_key
-        for r in report.records
-        if r.action in _LINKED_ACTIONS
-        or (r.action in _AS_STORED and _unlinked(state, r.memory_key))
-    }
+    keys = {r.memory_key for r in report.records if _sends(state, r)}
     keys.update(report.retired, report.retired_sources)
     keys.update(line.split(" -> ", 1)[0] for line in report.replaced)
     return keys - state.undecided
+
+
+def _sends(state: _Kept, r: RecordReport) -> bool:
+    """Whether the run sends the set of the decision of `r`: its lineage changed
+    (`_LINKED_ACTIONS`), or it stands as stored with no set holding this document's link
+    sent yet (`_unlinked`). Never one of this document's decisions the run leaves
+    standing while it could not read which are linked: its set would clear the mark a
+    later mining compares it by."""
+    if state.unlinked is None and r.action in _STANDING and r.memory_key in state.edges:
+        return False
+    return r.action in _LINKED_ACTIONS or (
+        r.action in _AS_STORED and _unlinked(state, r.memory_key)
+    )
 
 
 async def _assert_links(org: str, t: Target, state: _Kept, report: ExtractReport) -> None:
@@ -1231,6 +1239,7 @@ async def _wanted_edges(
                 fresh,
                 said_at=said_time(quotes, loc.item_time if loc else None),
                 speaker=quotes[0].speaker if quotes else "",
+                speaker_keys=speaker_keys(quotes, loc.turn_map if loc else None),
                 stance="states",
             )
         if flags.whole or stored is None:
@@ -1757,21 +1766,23 @@ async def _stated_texts(
     with decision_reads():
         held = await records.kind_record_history(org, t.rows_namespace, SCHEMA_NAME, writers)
         proposed = await decision_proposals.of_document(org, t.doc_namespace, [source.source_uri])
-    # (said, ingested, texts) of each version or proposal the edge names.
-    stated: dict[str, list[tuple[datetime, datetime, Mapping[str, str]]]] = defaultdict(list)
+    # The stamp of each version or proposal the edge names, and its texts by its id.
+    stamps: dict[str, list[decision_versions.VersionStamp]] = defaultdict(list)
+    texts: dict[str, Mapping[str, str]] = {}
     for r in held:
         if r.identity == edges[r.memory_key].key[1:4] and r.record_id in named[r.memory_key]:
-            texts = record_texts(svc.parse_record_json(r.record_json))
-            stated[r.memory_key].append((r.valid_at or r.created_at, r.created_at, texts))
+            stamps[r.memory_key].append(decision_versions.stamp_of(r))
+            texts[r.record_id] = record_texts(svc.parse_record_json(r.record_json))
     for p in proposed:
         key = p.key[4]
         if p.proposal_id in named.get(key, ()) and p.key == edges[key].key:
-            texts = record_texts(svc.parse_record_json(p.record_json))
-            stated[key].append((p.said_at, p.created_at, texts))
-    return {
-        k: max(vs, key=lambda v: (as_aware_utc(v[0]), as_aware_utc(v[1])))[2]
-        for k, vs in stated.items()
-    }
+            stamps[key].append(
+                decision_versions.VersionStamp(
+                    p.proposal_id, as_aware_utc(p.said_at), as_aware_utc(p.created_at)
+                )
+            )
+            texts[p.proposal_id] = record_texts(svc.parse_record_json(p.record_json))
+    return {k: texts[decision_versions.oldest_first(s)[-1].record_id] for k, s in stamps.items()}
 
 
 async def _backfill(
@@ -2549,10 +2560,17 @@ def _fits(org: str, t: Target, source: ExtractSource, cand: dx.Candidate, sectio
 
 
 def record_body(inp: DecisionRecordInput) -> dict[str, Any]:
-    """The decision.record request a human can send as it is."""
-    body = inp.model_dump(mode="json", exclude={"caused_by", "influenced_by", "valid_at"})
+    """The decision.record request a human can send as it is, less each field left empty
+    at its default: an SDK counts every field present as sent, and one an earlier server
+    does not take would read as not applied."""
+    skip = {"caused_by", "influenced_by", "valid_at"}
+    body = inp.model_dump(mode="json", exclude=skip)
+    changed = inp.model_dump(mode="json", exclude=skip, exclude_defaults=True)
     return {
-        k: v for k, v in body.items() if not (k in ("run_id", "decision_maker") and v in ("-", ""))
+        k: v
+        for k, v in body.items()
+        if (k in changed or v not in ("", None, []))
+        and not (k in ("run_id", "decision_maker") and v in ("-", ""))
     }
 
 
@@ -2762,7 +2780,9 @@ def _people_of(source: ExtractSource, state: _Kept, key: str, record: Mapping[st
     that they leave out, kept from `record`, the extractor's stored record of a decision
     this run restates ({} for any other), so a reply that omits one drops no one; and
     with no stated owner, the source's assignee as an owner lead (`field`) a person
-    confirms or corrects, read from the issue as it is now."""
+    confirms or corrects, read from the issue as it is now. With no turn map read, which
+    keys no one, the stored lead of the assignee's name keeps its keys, so a map read
+    that failed rewrites no decision without them."""
     stored = read_people(record, writer_agent=EXTRACTOR_AGENT)
     people = state.people.get(key, People())
     if people.decision_maker is None and stored.decision_maker_basis == "stated":
@@ -2775,8 +2795,15 @@ def _people_of(source: ExtractSource, state: _Kept, key: str, record: Mapping[st
     same_owner = bool(people.owner and stored.owner and people.owner.name == stored.owner.name)
     if people.due is None and same_owner and stored.due_basis == "stated":
         people = replace(people, due=stored.due, due_basis="stated", due_text=stored.due_text)
-    if people.owner is None and source.assignee is not None:
-        people = replace(people, owner=source.assignee, owner_basis="field")
+    if people.owner is None and (lead := source.assignee) is not None:
+        if (
+            stored.owner_basis == "field"
+            and stored.owner is not None
+            and stored.owner.name == lead.name
+            and source.located.turn_map is None
+        ):
+            lead = stored.owner
+        people = replace(people, owner=lead, owner_basis="field")
     return people
 
 
@@ -3113,6 +3140,7 @@ def _place_context(
         cited=state.cited,
         classify=classify,
         widened=loc is not None and loc.widened,
+        turn_map=loc.turn_map if loc else None,
         check_flags=functools.partial(_placed_flags, org, t, loc),
         removals=source.removals,
     )
@@ -3134,7 +3162,7 @@ async def _placed_flags(
 def _source_of_versions(row: MemoryRow, state: _Kept) -> bool:
     """This document's edge on the row names the versions it supports: it stated one of
     the decision's versions or restated it, and another document's placement onto the
-    decision, or its own, named them (`decision_lineage_write._pinned`)."""
+    decision, or its own, named them (`decision_lineage_write._prepared`)."""
     edge = state.edges.get(row.memory_key)
     return _on_this_document(row, state) and edge is not None and bool(edge.record_ids)
 

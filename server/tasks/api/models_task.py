@@ -30,6 +30,7 @@ from server.core.webhook_secrets import (
     webhook_secret_ref_ok,
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskStatus
@@ -389,7 +390,8 @@ class TaskAcceptInput(_Caller, PerItemInput, AudienceInput):
     note: str = Field(default="", max_length=4000)
 
 
-class TaskOutput(AudienceEcho):
+# The per-item fields are set only by the writes that store a line; null on the rest.
+class TaskOutput(AudienceEcho, PerItemRow, PerItemApplied):
     # The task after the transition.
     task: TaskPayload
     # The seq of the event this call wrote.
@@ -454,7 +456,7 @@ class TaskHeartbeatInput(TaskFenceInput, PerItemInput, AudienceInput):
     lease_seconds: int | None = Field(default=None, ge=30, le=86_400)
 
 
-class TaskProgressInput(TaskFenceInput, PerItemInput, AudienceInput):
+class TaskProgressInput(TaskFenceInput, PerItemInput, AudienceInput, PerItemOutcomeField):
     # Progress text recorded on a `progress` event; the lease is not extended.
     note: str = Field(min_length=1, max_length=8000)
 
@@ -473,14 +475,14 @@ class TaskBlockInput(TaskFenceInput, PerItemInput, AudienceInput):
     blocked_on: BlockedOn = "human"
 
 
-class TaskCompleteInput(TaskFenceInput, PerItemInput, AudienceInput):
+class TaskCompleteInput(TaskFenceInput, PerItemInput, AudienceInput, PerItemOutcomeField):
     # The result as a JSON object of at most 256 KiB, stored on the task.
     outcome: TaskObject = Field(default_factory=dict)
     # Free text stored on the `done` event.
     note: str = Field(default="", max_length=8000)
 
 
-class TaskFailInput(TaskFenceInput, PerItemInput, AudienceInput):
+class TaskFailInput(TaskFenceInput, PerItemInput, AudienceInput, PerItemOutcomeField):
     # Why it failed; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
     # Any partial result as a JSON object of at most 256 KiB, stored on the task.
@@ -504,6 +506,13 @@ class TaskReasonInput(_Caller, PerItemInput, AudienceInput):
     # The claim's fence, checked against an `in_progress` task when given; None skips
     # the check.
     fence: int | None = None
+
+
+class TaskWontDoInput(TaskReasonInput, PerItemOutcomeField):
+    """Close a task as wont_do with a reason; the owner of an in_progress task sends ``fence``.
+    The owner side calls it. Unlike ``task.cancel`` and ``task.reopen``, it takes
+    ``per_item_outcome``: a reason drawn from restricted items is kept or labelled as
+    memory drawn from them is, together with the task's outcome, which stays."""
 
 
 class TaskResumeInput(_Caller, PerItemInput, AudienceInput):
@@ -719,7 +728,8 @@ class TaskUpdatesOutput(AudienceEcho):
     # Events in seq order; the last few seconds are held back so a row still landing
     # on another replica is not skipped.
     events: list[TaskEventPayload]
-    # The cursor for the next call: the last event's seq, or `since_seq` when none.
+    # The cursor for the next call: the last event read, served or not, so a call moves
+    # past events the caller is not served; `since_seq` when none was read.
     next_seq: int
     # Milliseconds the call spent, long-poll wait included.
     waited_ms: int

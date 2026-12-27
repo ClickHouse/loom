@@ -36,6 +36,7 @@ from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import pg_tasks, repo, tasks_copy
 from server.tasks.store import questions as question_store
+from server.tasks.store.rows import NONE_LEFT_OUT
 from tests.integration._in_process import stores
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -383,7 +384,9 @@ async def test_the_question_reads_answer_from_the_columns_a_create_writes(dsn: s
         ("team", 1, 2),
     ]
     assert isinstance(by_ns[0]["oldest"], datetime) and by_ns[0]["oldest"].tzinfo is None
-    listed = await repo.list_tasks(ORG, inbox="questions-team", for_me=[SAM])
+    listed = await repo.list_tasks(
+        ORG, inbox="questions-team", for_me=[SAM], left_out=NONE_LEFT_OUT
+    )
     assert set(ids(listed)) == {anyones["task_id"], answered["task_id"], other_run["task_id"]}
     waits = await repo.task_waits(
         ORG,

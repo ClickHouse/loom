@@ -30,7 +30,7 @@ from loom.file_selection import (
     preview_request,
     shortlist,
 )
-from loom.file_sources import SourceCatalog
+from loom.file_sources import DeferredSources, SourceCatalog
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
@@ -171,7 +171,7 @@ class CodeClient:
         )
 
     async def file_selection(
-        self, query: str, *, namespace: str, sources: SourceCatalog | None = None
+        self, query: str, *, namespace: str, sources: SourceCatalog | DeferredSources | None = None
     ) -> FileSelection:
         """Locate an implementation in one code namespace, without text generation.
 
@@ -181,6 +181,7 @@ class CodeClient:
         query and rank agree. A suggestion can miss other relevant files.
         Pass sources from the same checkout and reader to check for a pair of
         files when the question describes two stages. The source stays local.
+        A deferred reader runs in a worker thread only for an eligible preview.
         Keep both replies for their trace IDs. A definition
         is an index location, not verification of the current working tree.
         """
@@ -203,7 +204,10 @@ class CodeClient:
         )
         paths = shortlist(query, namespace, preview)
         if not paths and sources is not None:
-            paths = sources._preview_pair(query, scope["org"], namespace, preview)
+            if isinstance(sources, DeferredSources):
+                paths = await sources._preview_pair(query, scope["org"], namespace, preview)
+            else:
+                paths = sources._preview_pair(query, scope["org"], namespace, preview)
         return FileSelection(None, definition, preview, paths)
 
     async def pointer_block(

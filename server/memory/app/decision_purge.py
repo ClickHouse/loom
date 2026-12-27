@@ -328,9 +328,9 @@ async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: Version
     gave them, in the erasure form, which deletes their lower rows and the conflict rows
     holding the emptied people (all that name the record when an emptied field holds a
     value no person key reaches: a due date, or a person or group named without keys),
-    and marked `source_gone` once no live source supports them, by an insert alone when
-    only the mark changes, so their record-time history stays; each over the version
-    read, and one that moved raises."""
+    and marked `source_gone` once no live source supports them, or the mark taken off one
+    a live source supports again, by an insert alone when only the mark changes, so their
+    record-time history stays; each over the version read, and one that moved raises."""
     if not plan.restamped:
         return
     stored = await decision_current.held_versions(org, namespace, memory_key)
@@ -345,6 +345,8 @@ async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: Version
         record = parse_record_json(r.record_json)
         emptied = without_fields(record, step.cleared)
         kept = {**emptied, "source_gone": True} if step.source_gone else emptied
+        if step.source_back:
+            kept = {k: v for k, v in kept.items() if k != "source_gone"}
         if _valued(kept) == _valued(record):
             continue
         if _valued(emptied) == _valued(record):

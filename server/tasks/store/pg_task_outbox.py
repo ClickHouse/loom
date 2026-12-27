@@ -38,9 +38,15 @@ from server.core.error_summary import error_summary
 from server.observability import pg_pipeline
 from server.tasks.store.rows import TaskEventRow
 
-# The columns task_events fills from its DDL defaults when a writer sets none: every row
-# of one insert carries the same columns.
-_DEFAULTS = {"user_id": "-", "session_id": "-", "source_class": ""}
+# The columns task_events fills from its DDL defaults when a writer sets none (an event's
+# line among them): every row of one insert carries the same columns.
+_DEFAULTS = {
+    "user_id": "-",
+    "session_id": "-",
+    "source_class": "",
+    "item_set_id": 0,
+    "kept_person": "",
+}
 _MAX_SEQ = 2**63 - 1  # not a setting: the largest Postgres bigint
 
 

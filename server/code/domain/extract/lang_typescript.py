@@ -55,7 +55,7 @@ backfill --paths-file`` over the TypeScript tree of a namespace.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
@@ -187,7 +187,8 @@ class _Walker:
     source: bytes
     mod: str
     imports: list[str] = field(default_factory=list)
-    _names: dict[str, int] = field(default_factory=dict)
+    _bases: list[tuple[int, str]] = field(default_factory=list)
+    _overloads: dict[int, bool] = field(default_factory=dict)
     # The local names a later `export { X, Y as Z }` clause or `export default X`
     # exports — a declaration of one is exported
     exported: set[str] = field(default_factory=set)
@@ -203,35 +204,57 @@ class _Walker:
         doc: str = "",
         has_body: bool = True,
         fn: Any = None,
-    ) -> str:
-        qname = "::".join((self.mod, *scope, name))
-        # a second `const x` in the same scope (block-scoped redeclarations
-        # in tests) keeps its own row rather than clobbering the first
-        seen = self._names.get(f"{qname}|{signature}", 0)
-        self._names[f"{qname}|{signature}"] = seen + 1
-        if seen:
-            name = f"{name}#{seen + 1}"
-            qname = "::".join((self.mod, *scope, name))
-        self.pf.symbols.append(
-            Symbol(
-                return_type=_return_type_of(fn, self.source, doc) if fn is not None else "",
-                qualified_name=qname,
-                name=name,
-                kind=kind,
-                signature=signature,
-                path=self.pf.path,
-                start_line=span.start_point[0] + 1,
-                end_line=span.end_point[0] + 1,
-                doc_comment=doc,
-                has_body=has_body,
-            )
+    ) -> None:
+        symbol = Symbol(
+            return_type=_return_type_of(fn, self.source, doc) if fn is not None else "",
+            qualified_name="::".join((self.mod, *scope, name)),
+            name=name,
+            kind=kind,
+            signature=signature,
+            path=self.pf.path,
+            start_line=span.start_point[0] + 1,
+            end_line=span.end_point[0] + 1,
+            doc_comment=doc,
+            has_body=has_body,
         )
-        return qname
+        self.pf.symbols.append(symbol)
+
+    def _is_overload(self, node: Any) -> bool:
+        """Only adjacent signatures in the same declaration list can share a body."""
+        if node.id in self._overloads:
+            return self._overloads[node.id]
+        if node.parent.type == "ambient_declaration":
+            return False
+        key = _overload_key(node, self.source)
+        if key is None:
+            return False
+        pending = [node.id]
+        item = node.parent if node.parent.type == "export_statement" else node
+        found = False
+        while (item := item.next_named_sibling) is not None:
+            if item.type in {"comment", "decorator"}:
+                continue
+            other = (
+                item.child_by_field_name("declaration") if item.type == "export_statement" else item
+            )
+            if other is None or _overload_key(other, self.source) != key:
+                break
+            if other.type not in {"function_signature", "method_signature"}:
+                found = other.child_by_field_name("body") is not None
+                break
+            pending.append(other.id)
+        # Scan a long set of overloads once, including one with no implementation.
+        self._overloads.update(dict.fromkeys(pending, found))
+        return found
 
     # ------------------------------------------------------------ program
     def walk_program(self, root: Any) -> None:
         for child in root.named_children:
             self._statement(child, ())
+        _number_duplicates(self.pf.symbols)
+        self.pf.inherits.extend(
+            (self.pf.symbols[i].qualified_name, base) for i, base in self._bases
+        )
 
     def _statement(self, node: Any, scope: tuple[str, ...]) -> None:
         t = node.type
@@ -300,6 +323,10 @@ class _Walker:
         `exports.f = …`."""
         expr = node.named_children[0] if node.named_children else None
         if expr is None:
+            return
+        # A namespace without an export can be wrapped in an expression statement.
+        if expr.type == "internal_module":
+            self._namespace(expr, scope, _comment_above(node, self.source), node)
             return
         body = _iife_body(expr)
         if body is not None:
@@ -451,7 +478,7 @@ class _Walker:
                 )
         elif t == "function_signature":
             name = node.child_by_field_name("name")
-            if name is not None:
+            if name is not None and not self._is_overload(node):
                 self._add(
                     scope,
                     node_text(name, self.source),
@@ -545,7 +572,8 @@ class _Walker:
         if not name:
             return
         heritage = next((c for c in node.named_children if c.type == "class_heritage"), None)
-        qname = self._add(scope, name, "class", "", stmt, doc)
+        index = len(self.pf.symbols)
+        self._add(scope, name, "class", "", stmt, doc)
         for clause in heritage.named_children if heritage is not None else []:
             # TypeScript wraps bases in extends_clause / implements_clause; the
             # JavaScript grammar puts the one base straight under class_heritage
@@ -553,7 +581,7 @@ class _Walker:
             for base in bases:
                 if base.type in _HERITAGE_BASE_TYPES:
                     base_text = node_text(base, self.source).split("<", 1)[0]
-                    self.pf.inherits.append((qname, base_text.replace(".", "::")))
+                    self._bases.append((index, base_text.replace(".", "::")))
         body = node.child_by_field_name("body")
         for member in body.named_children if body is not None else []:
             self._class_member(member, (*scope, name))
@@ -569,6 +597,8 @@ class _Walker:
     def _class_member(self, member: Any, scope: tuple[str, ...]) -> None:
         t = member.type
         span = _with_decorators(member)  # `@Get()` belongs to the method
+        if t == "method_signature" and self._is_overload(member):
+            return
         if t in {"method_definition", "abstract_method_signature", "method_signature"}:
             name = member.child_by_field_name("name")
             if name is not None:
@@ -778,17 +808,55 @@ def _with_decorators(member: Any) -> Any:
     return member if first is member else _Span(first, member)
 
 
-def _fold_overloads(symbols: list[Symbol]) -> list[Symbol]:
-    """An overload signature (`function f(x: string): string;`, no body) beside its
-    implementation is the same function — one unit, the implementation's row, so `f()`
-    is not ambiguous. A bodiless declaration with no implementation (an
-    interface method, an abstract method, a `declare function`) keeps its row."""
-    implemented = {s.qualified_name for s in symbols if s.kind == "function" and s.has_body}
-    return [
-        s
-        for s in symbols
-        if not (s.kind == "function" and not s.has_body and s.qualified_name in implemented)
-    ]
+def _overload_key(node: Any, source: bytes) -> tuple[str, str, bool, bool, bool] | None:
+    if node.type in {
+        "function_signature",
+        "function_declaration",
+        "generator_function_declaration",
+    }:
+        kind = "function"
+    elif node.type in {"method_signature", "method_definition"}:
+        kind = "method"
+    else:
+        return None
+    name = node.child_by_field_name("name")
+    if name is None:
+        return None
+    # An instance method is independent of a static method of the same name.
+    modifiers = {c.type for c in node.children if not c.is_named}
+    if modifiers & {"get", "set"}:
+        return None
+    export = node.parent.type == "export_statement"
+    default = export and any(c.type == "default" for c in node.parent.children)
+    # A string key and a plain property can name the same method. A computed
+    # identifier names a variable whose value the parser does not know.
+    if name.type == "computed_property_name":
+        keys = name.named_children
+        if len(keys) != 1 or keys[0].type not in {"string", "number"}:
+            kind = "computed"
+    return kind, _key_text(name, source), "static" in modifiers, export, default
+
+
+def _number_duplicates(symbols: list[Symbol]) -> None:
+    """Number repeated symbol ids in source order. Never take a literal name like "read#2"."""
+    names = {s.qualified_name for s in symbols}
+    if len(names) == len(symbols):
+        return
+    seen: set[str] = set()
+    next_suffix: dict[str, int] = {}
+    for i, symbol in enumerate(symbols):
+        identity = symbol.id
+        if identity not in seen:
+            seen.add(identity)
+            continue
+        qname = symbol.qualified_name
+        number = next_suffix.get(qname, 2)
+        while f"{qname}#{number}" in names:
+            number += 1
+        next_suffix[qname] = number + 1
+        symbols[i] = replace(
+            symbol, name=f"{symbol.name}#{number}", qualified_name=f"{qname}#{number}"
+        )
 
 
 def parse_typescript_text(path: str, source: bytes, lang: str, grammar: str) -> ParsedFile:
@@ -800,7 +868,6 @@ def parse_typescript_text(path: str, source: bytes, lang: str, grammar: str) -> 
     w = _Walker(pf=pf, source=source, mod=module_scope(path))
     w.exported = export_clause_names(source.decode("utf-8", "replace"))
     w.walk_program(tree.root_node)
-    pf.symbols = _fold_overloads(pf.symbols)
     if b"@Component" in source:
         from server.code.domain.extract.lang_angular import stamp_selectors
 
