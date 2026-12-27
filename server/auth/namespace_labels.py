@@ -53,7 +53,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Hashable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from itertools import batched
@@ -709,12 +709,13 @@ def _state_of(settings_rows: Sequence[Mapping[str, Any]]) -> _OrgState:
 # --- The read condition of a labelled table ---------------------------------------------
 
 # The scopes the current request built, by (org, targets, whether its reads may let in a
-# row whose label carries items), beside the principal they were built for: its reads of
-# one set of targets share one. Binding a principal binds a new, empty one
+# row whose label carries items, the per-item scope its item checks run under
+# (`item_view`)), beside the principal they were built for: its reads of one set of
+# targets share one. Binding a principal binds a new, empty one
 # (`context.set_current_auth`), which every task the request spawns shares; a principal
 # bound another way starts its own on first use.
 scope_memo: ContextVar[
-    tuple[object, dict[tuple[str, tuple[str, ...] | None, bool], LabelScope]] | None
+    tuple[object, dict[tuple[str, tuple[str, ...] | None, bool, Hashable], LabelScope]] | None
 ] = ContextVar("loom_label_scopes", default=None)
 # The gate's answer for each label namespace the current request's scopes asked about, by
 # (org, namespace, the request's reach): its scopes over other targets ask it no second
@@ -771,7 +772,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         scope_memo.set(bound)
         reach_memo.set({})
     memo = bound[1]
-    key = (org, targets, label_scope.lets_in_per_item())
+    key = (org, targets, label_scope.lets_in_per_item(), item_view())
     found = memo.get(key)
     if found is not None:
         _note_taken(found)
@@ -1399,15 +1400,16 @@ async def _per_item_sets(
 @dataclass(slots=True)
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
-    items, by org: whether each item's list admits it, and the items a collection limit
-    refuses it though their lists admit it (`clamped`). `loaded` counts the item rows the
-    request charged to `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held across one scope's
-    bound, load and check, so tasks of the request that build scopes at once load and check
-    each item once, within one bound."""
+    items, by org and the per-item scope the check ran under (`item_view`): whether each
+    item's list admits it, and the items a collection limit refuses it though their lists
+    admit it (`clamped`). `loaded` counts the item rows the request charged to
+    `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held across one scope's bound, load and check,
+    so tasks of the request that build scopes at once load and check each item once,
+    within one bound."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
-    items: dict[str, dict[ItemRef, bool]] = field(default_factory=dict)
-    clamped: dict[str, set[ItemRef]] = field(default_factory=dict)
+    items: dict[tuple[str, Hashable], dict[ItemRef, bool]] = field(default_factory=dict)
+    clamped: dict[tuple[str, Hashable], set[ItemRef]] = field(default_factory=dict)
     loaded: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -1439,6 +1441,15 @@ def renew_items_memo() -> None:
     of a list since changed. A request with no memo (no principal bound) keeps none."""
     if (bound := items_memo.get()) is not None:
         items_memo.set((bound[0], ItemMemo()))
+
+
+def item_view() -> Hashable:
+    """What of the request's per-item scope an item check depends on: the items it serves
+    and the limits that clamp them (`per_item_scope.current`). A read that checks items
+    under another scope than its request's (a snapshot reading its caller's own rows) is
+    answered neither by nor into what the request's scope learned."""
+    scope = per_item_scope.current()
+    return (scope.items, scope.clamp)
 
 
 def _memo() -> ItemMemo:
@@ -1594,9 +1605,9 @@ async def _checked(
     from server.auth.fail_closed import note_answered_unverified
 
     wanted = set(items)
-    memo = _memo()
-    known = memo.items.setdefault(org, {})
-    clamped = memo.clamped.setdefault(org, set())
+    memo, view = _memo(), (org, item_view())
+    known = memo.items.setdefault(view, {})
+    clamped = memo.clamped.setdefault(view, set())
     if new := sorted(wanted - known.keys()):
         found = None
         if (check := label_scope.item_check()) is not None:

@@ -3347,6 +3347,24 @@ async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = Non
     return int((row or {}).get("n") or 0)
 
 
+async def kept_row_count(org: str, shadow: str, *, ch: _CHClient | None = None) -> int:
+    """How many live rows of the derived shadow `shadow` carry a person's kept entry
+    (`label_scope.is_kept_entry`), with no read scope: the rows a namespace snapshot tells
+    its admin stay behind, without naming one."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} "
+        "AND namespace = {shadow:String} AND tombstoned_at IS NULL AND arrayExists("
+        "e -> startsWith(e, {person:String}) AND endsWith(e, {kept:String}), input_namespaces)",
+        {
+            "org": org,
+            "shadow": shadow,
+            "person": label_scope.PERSON_ENTRY_PREFIX,
+            "kept": label_scope.KEPT_SUFFIX,
+        },
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def live_row_counts_by_writer(
     org: str, namespace: str, *, not_by: Sequence[str], ch: _CHClient | None = None
 ) -> tuple[int, int]:

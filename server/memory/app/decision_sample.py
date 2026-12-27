@@ -19,7 +19,6 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import People, read_people
 from server.memory.domain.lineage import EXTRACTOR_AGENT, quotes_from_json
 from server.memory.domain.review_state import (
-    CORRECTABLE_FIELDS,
     ReviewOutcome,
     ReviewRecord,
     adopted,
@@ -38,9 +37,6 @@ from server.memory.store.rows import MemoryRow
 STATED_BASES: Final = frozenset({"stated", "field"})
 # Each people field a record holds, by the name a precision item's body gives it.
 _PEOPLE_KEYS: Final = {"decision_maker": "maker", "owner": "owner", "due": "due"}
-# The people fields a review can correct, by those names; a field outside them reads
-# `not_measured`.
-CHECKED_PEOPLE: Final = frozenset(k for f, k in _PEOPLE_KEYS.items() if f in CORRECTABLE_FIELDS)
 
 _Ref = tuple[str, str]
 
@@ -216,7 +212,6 @@ def corrected_people(records: Sequence[ReviewRecord], *, current_sha256: str) ->
 
 
 __all__ = [
-    "CHECKED_PEOPLE",
     "STATED_BASES",
     "MinedOn",
     "Review",

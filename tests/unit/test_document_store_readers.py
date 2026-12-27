@@ -257,8 +257,10 @@ NOT_READS: dict[str, frozenset[str]] = {
             "encode_row",
             "failed",
             "follow_clickhouse",
+            "heads_answer",  # whether the heads answer: the row it reads is not used
             "hold_for_republish",
             "hold_heads",
+            "heads_answer",  # whether Postgres answers for the org: no document
             "hold_tombstones",
             "locked_floors",
             "refuse_unstorable_keys",

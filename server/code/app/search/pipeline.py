@@ -139,6 +139,7 @@ async def search(
     result = CodeSearchResult(
         preview_reader=preview_reader,
         path_prefix=path_prefix,
+        page_offset=page_offset,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
     # Only the vector leg can use a second model from the deployment's allowlist.
@@ -268,7 +269,8 @@ async def search(
             ),
         )
         if preview:
-            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
+            head = ranked[0] if questions and probe and ranked else None
+            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity, head)
         section_tokens = await _serve_page(repo, org, ns, st, ranked, **page)
         # A later page needs the picked order but discards the first page's explanation.
         if not page_offset:

@@ -17,7 +17,10 @@ from server.code.domain.extract.treesitter import Symbol, node_text, symbol_id
 
 _DECLARATIONS = {"function_declaration", "generator_function_declaration"}
 # Bound repeated scope prefixes even in generated files with deeply nested bodies.
-_MAX_LOCAL_DEPTH = 16
+# not a setting: it decides which nested functions get symbol rows, stored rows follow
+# another value only after a backfill of their files, and `file_scopes` walks an owner
+# chain no deeper than it.
+MAX_LOCAL_DEPTH = 16
 
 
 @dataclass(frozen=True)
@@ -88,7 +91,7 @@ def local_functions(
     pending = [(q, n, 0) for q, n in roots if taken[q] == 1]
     while pending:
         parent, node, depth = pending.pop()
-        if depth >= _MAX_LOCAL_DEPTH:
+        if depth >= MAX_LOCAL_DEPTH:
             continue
         children = list(_children(node, source))
         counts = Counter(name for name, _ in children)

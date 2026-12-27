@@ -16,7 +16,7 @@ from server.core.input_bounds import ClosedModel
 from server.core.label_scope import RemovalRule, is_person_entry, removal_parts
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.per_item_scope import StoredLimit
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
     AttributionPreviewField,
     DryRunField,
@@ -1111,6 +1111,10 @@ class _SnapshotMemoryRow(BaseModel):
     # Kept so a restore is faithful. `version` and
     # `content_sha256` also make the payload a manifest of the namespace.
     version: int = 0
+    # The same version as decimal text, exact for a JavaScript caller (the number is above
+    # 2^53, which JSON.parse rounds): a restore matches the stored version by it, and by
+    # `version` in a payload without it.
+    version_text: str = Field(default="", pattern=r"^[0-9]{0,20}$")
     content_sha256: str = ""
     actor: str = ""
     source_class: str = ""
@@ -1173,6 +1177,11 @@ class _SnapshotMemoryRow(BaseModel):
     # long as they make it, and the payload's size bounds both.
     input_namespaces: list[_LabelEntry] = Field(default_factory=list, fail_fast=True)
     reach_removed: list[_RemovalEntry] = Field(default_factory=list, fail_fast=True)
+    # The deployment's tag over the row as the snapshot served it, '' where the deployment
+    # holds no sealing root: a restore here reinstates a row whose tag verifies with the
+    # entries it carries, after the source namespace is gone too. Any edit of the row
+    # breaks it.
+    seal: str = Field(default="", max_length=128)
 
     @field_validator("memory_id")
     @classmethod
@@ -1196,6 +1205,22 @@ class _SnapshotMemoryRow(BaseModel):
         if isinstance(v, bytes):
             return v.decode("utf-8", errors="replace")
         return v
+
+
+class _SnapshotItem(BaseModel):
+    """One item a labelled row carries: the mirror that holds the copy and its source
+    URI."""
+
+    mirror: str
+    source_uri: str
+
+
+class _SnapshotLabelledRow(_SnapshotMemoryRow):
+    """A row whose label carries items or the kept entry of a person: its entries and the
+    items they are checked through. A restore of an earlier release never reads this list,
+    so it never writes such a row without its entries."""
+
+    items: list[_SnapshotItem] = Field(default_factory=list, fail_fast=True)
 
 
 class _SnapshotTypeRow(BaseModel):
@@ -1263,8 +1288,21 @@ class NamespaceSnapshotOutput(AudienceEcho):
     audit_tail_count: int
     # Echoes the request; the payload carries no vectors either way.
     include_embeddings: bool
-    # Every non-tombstoned memory row, oldest first, whatever its status.
+    # Every non-tombstoned memory row the caller reads, oldest first, whatever its status,
+    # but those in `labelled_memories`.
     memories: list[_SnapshotMemoryRow] = Field(fail_fast=True)
+    # The rows whose label carries items or a person's kept entry, oldest first: by
+    # default the caller's own (`include_per_item`), with `true` every one the caller's
+    # per-item check admits, within the collections' `bulk_per_item`.
+    labelled_memories: list[_SnapshotLabelledRow] = Field(default_factory=list, fail_fast=True)
+    # Number of rows in `labelled_memories`.
+    labelled_memory_count: int = 0
+    # The rows of the namespace kept for a person that the payload does not hold. They stay
+    # in the namespace: no restore of this payload brings them back.
+    kept_left_out: int = 0
+    # The `include_per_item` entry: the rows the scope served, and how many the caller's
+    # per-item check admits that the payload leaves out.
+    applied: list[Applied] = Field(default_factory=list, fail_fast=True)
     # The namespace's per-tag configuration rows.
     types: list[_SnapshotTypeRow] = Field(fail_fast=True)
     # Active grants only; pending requests and revoked grants are left out.
@@ -1314,8 +1352,14 @@ class NamespaceRestoreOutput(BaseModel):
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
     # because only a person may change the one the target holds (`memory_protection`), and
     # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
-    # `grants_expired`, its grants past their expiry left out; on a replay, the counts its
-    # first restore recorded.
+    # `grants_expired`, its grants past their expiry left out. Each row is reinstated with
+    # the entries of the stored version its id, version and text match in a namespace the
+    # caller administers, else with those its seal covers; any other row is written as the
+    # caller's content (`written_as_content`), settled by the caller's per-item reads as a
+    # write is, `kept` and `labelled` counting those of them kept in the caller's own scope
+    # or labelled, and tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the
+    # rows not written because a person entry names another person. On a replay, the
+    # counts its first restore recorded.
     counts: dict[str, int]
 
 

@@ -345,7 +345,10 @@ sending `include_per_item: true` is served from the collection:
   `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
   document, so this limit binds the memories derived from the collection's documents
   ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
-  `true` serves none of those memories.
+  `true` serves none of those memories. A snapshot sent `true` holds another writer's
+  memory that carries a document of the collection only when this limit admits the
+  caller; the caller's own are held either way
+  ([per-item memories in a snapshot](memory/history-and-provenance.md#per-item-memories-in-a-snapshot)).
 
 Each takes `any`, every caller; `people`, a call with a person behind its credential: a
 person's sign-in, such as a CLI login, a token that reads as the person who created it,

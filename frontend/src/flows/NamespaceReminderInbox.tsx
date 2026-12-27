@@ -10,6 +10,7 @@ import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import { canUpdateNamespace, restrictedReason } from "../lib/namespaceUpdate";
+import { rowRole } from "../lib/role";
 import { useStore } from "../lib/state";
 import { useGrantRows } from "../lib/useGrantRows";
 
@@ -104,6 +105,7 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
 
   // The rule of the namespace settings dialog, in its words.
   const rows = grants.rows;
+  const row = rows?.find((r) => r.namespace === namespace);
   const reason = canUpdateNamespace(whoami, rows, scope, info)
     ? null
     : info.classification === "restricted"
@@ -115,7 +117,7 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
             holdsDirectRow(rows, namespace),
             false,
             namespace,
-            rows.find((r) => r.namespace === namespace)?.token_role,
+            row ? rowRole(whoami, row, rows) : null,
           );
 
   const save = async (to: string) => {
