@@ -171,6 +171,53 @@ test("a request about code is distinct from the status of the work", () => {
   }
 });
 
+test("a follow-up without a search subject keeps memory recall independent", () => {
+  for (const prompt of [
+    "Please find the bug and fix it.",
+    "Please rerun the relevant checks.",
+    "Go ahead and complete everything.",
+    "Investigate the bug and fix it.",
+    "Can you investigate why it failed and fix it?",
+    "Please continue with the remaining steps.",
+    "Could you fix it now?",
+    "Thanks! Can you run all the tests again?",
+    "Any idea what went wrong?",
+    "Why did that fail?",
+    "Please keep going!",
+    "Yes, could you please finish that up?",
+    "Is it done yet?",
+    "What is the status?",
+    "Diagnose the problem.",
+    "Find the root cause and fix the issue.",
+    "Investigate what went wrong and fix it.",
+    "Fix the issue.",
+    "Please run the tests again.",
+    "How many PRs are done?",
+    "Is this now complete?",
+    "Please finish the remaining work.",
+    "Please continue with the remaining tasks.",
+    "Are we done yet?",
+    "Please complete everything.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact }), null, prompt);
+  }
+  for (const prompt of [
+    "Fix the issue in parser.py.",
+    "Fix the bug. Reply with the retry code.",
+    "Find the bug and fix it.\nThe worker times out.",
+    "Diagnose the error in parseRequest.",
+    "Run the tests for the HTTP client.",
+    "What’s left in the code migration?",
+    "Find the bug and fix it (#123).",
+    "Find the bug and fix it. Run the tests.",
+    "Please continue. Run the tests.",
+    'Which file contains "Fix the issue"?',
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
 test("only a whole continuation skips the code lookup, leaving recall independent", () => {
   for (const prompt of [
     "Please continue.",
