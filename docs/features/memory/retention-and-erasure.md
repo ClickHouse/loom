@@ -634,6 +634,15 @@ deletes the receipts it finds, and its census counts those stamped up to the sec
 erasure was requested in, so reads after that second do not fail it; their receipts
 expire with the table or leave with the user's next erasure.
 
+Citation credits go the same way
+([citation credits](../../architecture/read-receipts.md#citation-credits)): a `user_id`
+erasure deletes the credits of the citations the user made, a `namespace` erasure those
+of the namespace's items, a person erasure those that name the person by an identifier
+that is no Loom user id, and all are kept for `retention_read_receipts_days`. A credit
+that lands after the census stays until the same re-verify deletes it. Deleting a
+document is no erasure: its credits stay until the retention drops them, and nothing
+reads them.
+
 A `user_id` erasure also retires the consolidated summaries built from the user's
 memories, under whatever identity wrote them
 ([which ones](../../architecture/memory-architecture.md#background-passes)), with what
@@ -959,15 +968,31 @@ flowchart TD
   `source_id` stay as written. `knowledge.reads` counts a `knowledge.get` call on a
   rewritten row under no document, a history rule's `args_equal` on a rewritten entry
   does not match the row, the mentor counts no large set and no tracker-tagged set for a
-  rewritten row, and the skill fetch counts leave it out.
+  rewritten row, and the skill fetch counts leave it out. A user erasure also rewrites,
+  on every other row of the org's request ledger, each entry of `args` under `subject`
+  or `read_user_id`, on the request side and the result side, whose value is a spelling
+  that names the user and nobody else, alone or after `user:`, in any letter case, and
+  the digest of that call's arguments (`_sha256`). Those spellings are the user's id
+  and, where exactly one account holds the id as its login handle or a verified email,
+  the login handle of that account, each address the directory ties to the id that no
+  other account holds, and, while the account holds a verified email, each address it
+  holds as a verified alias that no other account holds. The account is read whether it
+  is active or deactivated, and an email it stores unverified is in the list only while
+  it is active and no other person holds the address as a verified alias. Such a row
+  keeps its caller's `user_id` and `subject`, its `memory_key`, every other entry and
+  its cost. One mutation per ledger table rewrites both kinds of row and reads the
+  `args` of every row of the org, and the step's `rows_affected` counts both. The count
+  before the mutation reads them too, so it runs under the DDL statement deadline,
+  `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline when that is 0.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
-  `LOOM_MENTOR_TTL_SECONDS`, built from its read of the agent or, under a plain label
-  scope, from the deployment's read in `loom.stored_advice`, which expires 7 days after it
-  was computed.
-  Beside it the process keeps, under the claims of each token that asked and the host its
-  request came in on, the profile as that token is told it (its repository count and its
-  `code.*` call counts), for the same time at most.
+  `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent
+  (`loom.stored_advice` under a plain label scope, `loom.scoped_advice` under any other;
+  each row expires 7 days after it was computed), or from its own read when a step of it
+  failed, the caller's scope could not be worked out, or the org is past
+  `LOOM_LABEL_REMOVALS_MAX`. Beside it the process keeps, under the claims of each token
+  that asked and the host its request came in on, the profile as that token is told it
+  (its repository count and its `code.*` call counts), for the same time at most.
   A profile holds counts, hint codes and names from the server's configuration, and the
   stored read holds counts, flags and the server's own operation and fact names; neither
   holds a memory key or a value, so no step clears them, and their counts stay until the
@@ -1482,11 +1507,11 @@ ledger row does not record, and `idempotency.delete`, a user erasure's
 which mark nothing.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
-during an upgrade, and any erasure whose census a read receipt landed after. With
-`--resume` it deletes only their orphan row links, the read receipts that landed after
-their census and the rows of the history of shared copies stamped before it
-([maintenance](../../operations/maintenance.md#erasure)), and re-centres the clustered
-document copies a previous build's erasure left
+during an upgrade, and any erasure whose census a read receipt or citation credit
+landed after. With `--resume` it deletes only their orphan row links, the read receipts
+and citation credits that landed after their census and the rows of the history of
+shared copies stamped before it ([maintenance](../../operations/maintenance.md#erasure)),
+and re-centres the clustered document copies a previous build's erasure left
 ([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
@@ -1833,37 +1858,36 @@ versions' texts and quotes scrubbed and its pending proposals that quote or link
 person deleted, with its names, status and said time kept. Its owner and decision maker
 name the person too, by their quoted name or by the person's keys, so a decision that
 names them only there is kept unless `include_naming_decisions` is set, and the person's
-keys leave its owner and decision maker, so no read resolves it to the person. A decision found only by its owner or
-decision maker in a mirror the erasure includes or, for an org admin, in a namespace its
-preview did not search loses the person's keys and is kept whatever
-`include_naming_decisions` asks: the preview read no owner or decision maker there, so it
-listed none of them
-([decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
-It also erases, with every version, the documents, memories and shadow rows built from
-the person's items whose current text quotes the person's words from those items, or,
-for one its writer deleted,
-any version it still stores, and removes from the ones it keeps the earlier versions that
-quote them; `include_naming_decisions` extends both to
-the rows that only name the person. A derived row is judged against the person's words in
-the items it records as its sources only, so a row built from other items, from an item
-the request leaves out or only from the person's copies behind a mirror line the request
-leaves is kept, and a row written again after its judgement is judged again on its new
-text. The copies behind a mirror line the request includes count as the person's items:
-a row that quotes their words there is erased. It also purges the older versions
-of each other document in those namespaces that names the person by email, Slack member
-id or account in an older version though its current text no longer does, such as one
-edited at its source before the preview, which the preview does not list. Such a
-document deleted at its source is removed for good and can no longer be restored, unless
-its deleted text names the person by a name alone: that text stays and its older versions
-go. A document you leave out is never touched, and an older version that names the person
-by a name alone, which another person may share, is not followed. It takes the text out of
-the change-history rows the person's code-host logins wrote (each keeps its number, files
-and merge commit), with the decisions read back from those changes, and erases the
-person's words in the copies of each mirror line it includes. It keeps the person's turns
-out of every later sync, upload, turn backfill and move into those namespaces, and the
-person's change-history comments out of every later change-history pass. It does not
-remove the memories, documents or agent conversations the person wrote: a user erasure
-does. Mentions of the person by other speakers stay.
+keys leave its owner and decision maker, so no read resolves it to the person. A decision
+found only by its owner or decision maker in a mirror the erasure includes or, for an org
+admin, in a namespace its preview did not search loses the person's keys and is kept
+whatever `include_naming_decisions` asks: the preview read no owner or decision maker
+there, so it listed none of them ([decisions version by
+version](../../architecture/speaker-erasure.md#decisions-version-by-version)). It also
+erases, with every version, the documents, memories and shadow rows built from the
+person's items whose current text quotes the person's words from those items, or, for one
+its writer deleted, any version it still stores, and removes from the ones it keeps the
+earlier versions that quote them; `include_naming_decisions` extends both to the rows that
+only name the person. A derived row is judged against the person's words in the items it
+records as its sources only, so a row built from other items, from an item the request
+leaves out or only from the person's copies behind a mirror line the request leaves is
+kept, and a row written again after its judgement is judged again on its new text. The
+copies behind a mirror line the request includes count as the person's items: a row that
+quotes their words there is erased. It also purges the older versions of each other
+document in those namespaces that names the person by email, Slack member id or account in
+an older version though its current text no longer does, such as one edited at its source
+before the preview, which the preview does not list. Such a document deleted at its source
+is removed for good and can no longer be restored, unless its deleted text names the
+person by a name alone: that text stays and its older versions go. A document you leave
+out is never touched, and an older version that names the person by a name alone, which
+another person may share, is not followed. It takes the text out of the change-history
+rows the person's code-host logins wrote (each keeps its number, files and merge commit),
+with the decisions read back from those changes, and erases the person's words in the
+copies of each mirror line it includes. It keeps the person's turns out of every later
+sync, upload, turn backfill and move into those namespaces, and the person's
+change-history comments out of every later change-history pass. It does not remove the
+memories, documents or agent conversations the person wrote: a user erasure does. Mentions
+of the person by other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the

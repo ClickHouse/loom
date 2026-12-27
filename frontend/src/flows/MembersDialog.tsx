@@ -9,8 +9,9 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
+import { administersAccess, claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { useRepositoryRoleRead } from "../lib/useGrantRows";
 import { manageLine } from "../lib/callReason";
 import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
@@ -368,11 +369,14 @@ export function MembersDialog({
   startAdding = false,
 }: Props) {
   const whoami = useStore((s) => s.whoami);
-  // The role the token holds here by its claim, which the grant list does not carry: a scoped
-  // or delegated token's own, or a flat admin claim's where no grant row caps it.
-  const roleRead = useNamespaceRoleRead(namespace);
-  const held = roleRead.role;
   const isCode = kind === "code";
+  // The role the token holds here by its claim, which the grant list does not carry: a scoped
+  // or delegated token's own, or a flat admin claim's where no grant row caps it. On a
+  // repository, never an org or platform admin's own reach, which covers none.
+  const namespaceRead = useNamespaceRoleRead(namespace);
+  const repositoryRead = useRepositoryRoleRead(org, namespace, isCode);
+  const roleRead = isCode ? repositoryRead : namespaceRead;
+  const held = roleRead.role;
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
   const isCollection = isCollectionName(namespace);
   // A code index has two roles: readers (viewer) and maintainers (admin); an org admin or a
@@ -469,7 +473,12 @@ export function MembersDialog({
   // The person under every spelling a grant here or on a parent ties to whoami's.
   const me = mySpellings(whoami?.subject || "", [...(rows ?? []), ...(inherited ?? []).flatMap((p) => p.rows ?? [])]);
   const myRow = rows?.find((r) => namesMe(r, me));
-  const canManage = manage ?? holdsAdminGrant(whoami, myRow, held);
+  // A repository's readers are also an org admin's own token's to change: the server admits
+  // it to the ops that administer access there (`administersAccess`).
+  const canManage =
+    manage ??
+    (holdsAdminGrant(whoami, myRow, held, namespace, isCode ? org : undefined) ||
+      (isCode && administersAccess(whoami, org)));
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one.
   const copies = useImportedCopies(org, namespace, open && canManage);

@@ -35,6 +35,7 @@ WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discove
 # hold's own view lists them among the erasures waiting on it, since its release runs
 # them.
 DERIVED_SCOPES: Final = ("speaker_derived", "speaker_derived_scrub")
+DERIVED_ERASE, DERIVED_SCRUB = DERIVED_SCOPES
 _NOT_DERIVED: Final = "scope_type NOT IN {derived:Array(String)}"
 
 
@@ -276,7 +277,7 @@ async def derived_wait_counts(
             {
                 "org": org,
                 "ids": sorted(set(erasure_ids)),
-                "erase": DERIVED_SCOPES[0],
+                "erase": DERIVED_ERASE,
                 "kept": kept,
                 "per_item": per_item,
             },
@@ -310,7 +311,7 @@ async def derived_waiting(
                 "org": org,
                 "ns": sorted(set(namespaces)),
                 "id": erasure_id,
-                "erase": DERIVED_SCOPES[0],
+                "erase": DERIVED_ERASE,
                 "per_item": per_item,
                 "lim": limit,
             },

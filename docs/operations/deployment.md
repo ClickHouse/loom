@@ -355,7 +355,13 @@ back.
   replica seals under it. The check also fails while a value opens under neither root,
   naming it: a previous root that is not the one replaced opens none of the values under
   that one. Keep the previous root until each named value is entered again, or until the
-  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`.
+  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`. The reseal
+  does not reach a `namespace.snapshot` file: the seals of one taken under the replaced
+  root verify only while that root is `LOOM_SEALING_SECRET_PREVIOUS`. Once it is removed,
+  a memory of such a snapshot that no stored version matches restores as the restoring
+  caller's content: without its documents, labelled by what that caller read, and not at
+  all when only another person reads it. Take fresh snapshots before removing the
+  previous root.
 - **Before removing a previous root,** the operator who runs the tracker feed syncs it:
   the reseal and its check do not reach a feed's token, which is kept in the team's own
   record database, and `--check`, `--dry-run`, `--check-open` and `loom doctor` each say
@@ -778,9 +784,13 @@ the labels:
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
 ```
 
-It exits 0 when every read with a namespace of 25,000 rows passed, 1 when one failed,
-and 2 when it could not measure: too few probes, a refused precondition, an error, or no
-such namespace. After a pass its last line gives the largest
+A read the server sends nowhere under the cell's settings, such as a memory copy's read
+of more rows than `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` lets an index read, is printed
+`not sent` with the reason and is not measured; run the tool again after changing a
+setting a `not sent` line names. The tool exits 0 when every read with a
+namespace of 25,000 rows passed, or when the one read `--read` names is not sent; 1 when
+one failed; and 2 when it could not measure: too few probes, a refused precondition, an
+error, or no such namespace. After a pass its last line gives the largest
 `LOOM_NAMESPACE_SCAN_CEILING_ROWS` the passed reads cover. A deployment that holds
 `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` off turns it on only after a run without `--org`
 exits 0. Run it again at each upgrade, and with `--org` and `--namespace` for a namespace
@@ -1445,7 +1455,7 @@ search abstains.
 | `LOOM_MEMORY_SEARCH_MIN_SIMILARITY`           | `0.22`                                                                    | Fallback cosine floor under which hits are dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`        | `0.3`                                                                     | Fallback top-hit similarity under which a search abstains.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT`             | `0.0`                                                                     | Weight of provenance (`source_class`, `verified`) in ranking; `0` is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, out of `memory.ask` synthesis; they still appear as hits.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and raw conversation turns stored or queued as `external`, out of `memory.ask` synthesis; the rows still appear as hits.                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_ENTITY_EXTRACT_ENABLED`                 | `true`                                                                    | Background LLM entity tagging. Turn it off to save LLM spend on a quiet instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace LLM spend cap over the current hour and the 24 before it; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 

@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,6 +31,8 @@ from server.identity.api.models import (
 from server.identity.app import namespace as h
 from server.identity.app import namespace_snapshot
 from server.identity.app.directory import IdentityDirectory
+from server.memory.app import labels
+from server.memory.domain.labels import ItemEvidence, LabelSet
 from server.operations.base import Role
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -108,6 +111,10 @@ def wire(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(authz, "grant_role_for", _grant)
     monkeypatch.setattr(_audit, "emit", _no_audit)
     monkeypatch.setattr(_audit, "emit_strict", _no_audit)
+    # The restorer's run read nothing: a row no stored version or seal verifies is its
+    # content with the payload's namespace entries alone.
+    read = LabelSet((), (), "person", "person")
+    monkeypatch.setattr(labels, "restore_reads", AsyncMock(return_value=(read, ItemEvidence())))
     nc.reset()
 
     def _install(row: dict[str, Any] | None, caller: str, role: Role) -> _CH:
@@ -597,9 +604,9 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     )
     order: list[str] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, int]:
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
         order.append(f"memories:{len(rows)}")
-        return True, 0  # a batch's publication left to the delivery worker
+        return True, []  # a batch's publication left to the delivery worker
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         order.append(f"audit:{subject['counts']}")
@@ -628,8 +635,70 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
         inp.model_copy(update={"payload": payload})
     )
     assert out.restored is True and out.publication_pending is True
-    counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0}
+    # No stored version matches the row and it carries no seal: the caller's content.
+    counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0, "written_as_content": 1}
     assert order == ["memories:1", f"audit:{counts}"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_protection_leaves_out_is_not_counted_as_written(wire, monkeypatch) -> None:
+    """Fails when the answer counts a row as written as the caller's content while memory
+    protection left it out, before the restore wrote (`without_protected`) or while it
+    wrote (`insert_version_rows`): each such row is counted in `skipped_protected` alone."""
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import snapshot_rows
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    install(_deleted_row(active=True), "owner@x", Role.ADMIN)
+    set_current_auth(
+        AuthInfo(
+            subject="owner@x",
+            org=ORG,
+            namespaces=(NS,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+
+    async def _judged(rows: Any, *, ch: Any) -> tuple[list[Any], int]:
+        kept = [r for r in rows if r["memory_key"] != "before"]
+        return kept, len(rows) - len(kept)
+
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
+        return False, [r for r in rows if r["memory_key"] == "during"]
+
+    monkeypatch.setattr(snapshot_rows, "without_protected", _judged)
+    monkeypatch.setattr(snapshot_rows, "insert_version_rows", _insert)
+    inp = _restore_input()
+    memories = [
+        _SnapshotMemoryRow(
+            memory_id=f"3333333{i}-3333-3333-3333-333333333333",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            run_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value=f'"{key}"',
+            confidence=1.0,
+            source_trace="",
+            pinned=False,
+        )
+        for i, key in enumerate(("before", "during", "written"))
+    ]
+    payload = inp.payload.model_copy(update={"memories": memories, "memory_count": 3})
+    out = await namespace_snapshot.handle_namespace_restore(
+        inp.model_copy(update={"payload": payload})
+    )
+    assert out.counts == {
+        "memories": 3,
+        "types": 0,
+        "grants": 0,
+        "erased_skipped": 0,
+        "written_as_content": 1,
+        "skipped_protected": 2,
+    }
 
 
 # ------------------------------------------------- a required regression suite
@@ -667,9 +736,9 @@ def _held_restore(wire: Any, monkeypatch: pytest.MonkeyPatch, **memory: Any) -> 
     written: list[int] = []
     audited: list[dict[str, Any]] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, int]:
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
         written.append(len(rows))
-        return False, 0
+        return False, []
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         audited.append(subject)

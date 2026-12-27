@@ -2,12 +2,14 @@
 // decision an answer recorded, read as its memory.chain seed. Mirrors DecisionRow and
 // DecisionPrecedentsInput in server/memory/api/models_decision.py; imported by path, so it
 // rides in the Tasks chunk.
-import { post, type DecisionOrigin } from "../api";
+import { post, type DecisionOrigin, type DecisionPeople } from "../api";
 import { ApiError } from "../lib/errors";
 import { readChain } from "./chain";
 import type { Caller } from "./tasks";
 
-export interface DecisionRow {
+/** A decision as `DecisionRow` serves it; its people fields beside `decision_maker` are
+ *  absent when the record holds none, and from a server a release behind. */
+export interface DecisionRow extends DecisionPeople {
   memory_key: string;
   namespace?: string;
   scenario: string;

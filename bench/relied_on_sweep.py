@@ -328,13 +328,14 @@ def questions_digest(questions: Sequence[Mapping[str, Any]]) -> str:
 
 def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
     """An arm's rows as a report saved them: what `compare` reads, the kind, and the
-    returned keys, which a report of the comparison saves again."""
+    returned keys with their ranks, which a report of the comparison saves again."""
     return [
         Row(
             query=str(r["query"]),
             gold_keys=[],
             hit_rank=r["hit_rank"],
             returned=list(r["returned"]),
+            ranks=list(r["ranks"]),
             error=str(r["error"]),
             kind=str(r["kind"]),
         )
@@ -608,6 +609,7 @@ def gate_report(
                 "hit_rank": r.hit_rank,
                 "rr": round(r.rr, 4),
                 "returned": r.returned,
+                "ranks": r.ranks,
                 "error": r.error,
             }
             for r in s.rows

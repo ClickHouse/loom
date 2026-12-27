@@ -17,7 +17,8 @@ later pass over the edited text keeps; a preview that writes a row, counts or na
 copy its caller may not read, or answers for a source of another org or namespace; and
 a contact that reaches an address column. The ops' other wire cases are the unit tests'
 (`test_source_profile_extractors.py`), with the stores stubbed. Skips without
-LOOM_CH_HOST; the mirrored preview and the refusals also without LOOM_BASE_URL."""
+LOOM_CH_HOST; the mirrored preview and the refusals also without LOOM_BASE_URL, and on a
+server that does not enforce auth."""
 
 from __future__ import annotations
 
@@ -49,7 +50,7 @@ from tests.integration import _mirrored_copy
 from tests.integration._consolidation import process_stores
 from tests.integration._in_process import stores
 from tests.integration._mirrored_copy import document
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on, unique_org
 from tests.integration.test_source_profile import (
     ADDRESS_COLUMNS,
     LINK_TABLES,
@@ -252,7 +253,11 @@ async def test_a_mirrored_dry_run_tells_nothing_of_hidden_copies_or_other_scopes
     """A mirrored source holds 250 copies: the access list of 220 names the caller, a
     namespace admin, and that of 30 names someone else. The server under test previews
     200 of the 220 and nothing of the 30. A caller of another org is answered as for a
-    missing source, and one without the namespace is refused before any preview."""
+    missing source, and one without the namespace is refused before any preview. A
+    mirrored copy is served only to a signed-in caller, so the case needs a server that
+    enforces auth."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org = unique_org("extractors-mirror")
     secret = f"hidden-{uuid4().hex[:8]}"
     async with process_stores(control_plane_url):

@@ -2740,6 +2740,57 @@ def test_knowledge_source_list_unresolved(control_plane_url, mint_test_token, ch
         assert answered(named, eng) == answered(named, nobody)
 
 
+def test_knowledge_source_list_unresolved_lapsed(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`knowledge.source.list` with `unresolved`, over check rows that carry a removal
+    which lapsed. An admin of `eng` who does not read the removed namespace is shown no
+    count and no sample of a link whose row carries it, and a target only rows hidden from
+    it hold counts unresolved under the link's own address, while one a plain row holds
+    stays resolved; an admin who reads the removed namespace is shown the hidden link and
+    the held target resolved, so the report is no empty read."""
+    from tests.integration._sources import seed_source
+
+    base, tag, nonce = control_plane_url, uuid.uuid4().hex[:6], _canary()
+    org = unique_org("leak-unresolved-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    seed_source(ch_client, org, eng, "tracker")
+    entry = lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    hidden = f"issue://example/{nonce}"
+    held = f"https://wiki.example.com/{tag}/held"
+    plain = f"https://wiki.example.com/{tag}/plain"
+    rows = [
+        _check_row(org, eng, f"kb://{tag}/a.md", hidden, "unresolved", [])
+        | {"reach_removed": [entry]},
+        _check_row(org, eng, f"kb://{tag}/a.md", held, "resolved", [eng])
+        | {"holder_removed": [entry]},
+        _check_row(org, eng, f"kb://{tag}/b.md", plain, "resolved", [eng]),
+    ]
+    ch_client.insert(
+        "loom.link_target_checks", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    at = {"org": org, "namespace": eng, "unresolved": True}
+    # A list may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    def report(token: str) -> tuple[dict[str, Any], str]:
+        r = _post(base, token, "knowledge.source.list", at)
+        assert r.status_code == 200, r.text[:300]
+        (entry_of,) = r.json()["sources"]
+        return entry_of["unresolved"], r.text
+
+    admin = mint_test_token(org=org, namespaces=[eng], roles=["admin"], subject="ada")
+    shown, text = report(admin)
+    assert (shown["links"], shown["unresolved"]) == (2, 1), shown
+    assert [a for g in shown["groups"] for a in g["samples"]] == [held]
+    assert nonce not in text and removed not in text, text[:300]
+    both = mint_test_token(org=org, namespaces=[eng, removed], roles=["admin"], subject="ivy")
+    inside, _ = report(both)
+    assert (inside["links"], inside["unresolved"]) == (3, 1), inside
+    assert [a for g in inside["groups"] for a in g["samples"]] == [hidden]
+
+
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
 def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str
@@ -16539,6 +16590,79 @@ def test_relations_of_another_org_answer_as_a_missing_namespace(
     listed = {e["name"]: e for e in r.json()["entries"]}
     assert (listed["fixes"]["origin"], listed["fixes"]["aliases"]) == ("seed", [])
     assert listed["closes"]["inverse"] == "closed_by" and listed["closes"]["aliases"] == [spelling]
+
+
+def test_an_orgs_vocabulary_and_its_audit_rows_stay_in_the_org(
+    control_plane_url, mint_test_token
+) -> None:
+    """An org term reaches only its own org's namespaces. Another org's admin, in a
+    namespace of the same name, neither lists the term nor reads its audit row, and its org
+    ops aimed at the first org are refused; a namespace admin of the org itself reaches no
+    org write and no try of an org line; and `_org` is refused as a namespace to every
+    token. Fails when any refused answer names the term or its alias, or when another org
+    lists it."""
+    tag = uuid.uuid4().hex[:6]
+    org_a, org_b, ns = unique_org("orgvocab-leak"), unique_org("orgvocab-leak-x"), f"voc-{tag}"
+    owner = mint_test_token(
+        org=org_a, namespaces=["*"], roles=["org_admin", "admin"], subject=f"ada-{tag}"
+    )
+    ns_admin = mint_test_token(org=org_a, namespaces=[ns], roles=["admin"], subject=f"nat-{tag}")
+    other = mint_test_token(
+        org=org_b, namespaces=["*"], roles=["org_admin", "admin"], subject=f"bo-{tag}"
+    )
+    term, spelling = f"invoice_{tag}", f"bill_{tag}"
+    entry = {"kind": "entity_type", "name": term, "description": "A bill sent to a customer."}
+    r = _post(
+        control_plane_url,
+        owner,
+        "org.register_ontology",
+        {"org": org_a, **entry, "aliases": [spelling]},
+    )
+    assert r.status_code == 200, r.text[:300]
+
+    def ask(token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        return _post(control_plane_url, token, op, body)
+
+    def names(token: str, org: str) -> dict[str, str]:
+        r = ask(token, "namespace.list_ontology", {"org": org, "namespace": ns, "status": None})
+        assert r.status_code == 200, r.text[:300]
+        return {e["name"]: e["origin"] for e in r.json()["entries"]}
+
+    # Positive control: the org's own namespace inherits the term.
+    assert names(owner, org_a)[term] == "org"
+    assert term not in names(other, org_b)
+    for op, body in (
+        ("org.list_ontology", {"org": org_a, "status": None}),
+        ("org.register_ontology", {"org": org_a, **entry, "description": "Ours now."}),
+        ("org.export_ontology", {"org": org_a}),
+    ):
+        r = ask(other, op, body)
+        assert r.status_code in (403, 404), (op, r.status_code)
+        assert term not in r.text and spelling not in r.text, (op, r.text[:300])
+    for op, body in (
+        ("org.register_ontology", {"org": org_a, **entry, "description": "Mine now."}),
+        (
+            "namespace.try_ontology",
+            {"org": org_a, "namespace": ns, "entry": {**entry, "layer": "org"}},
+        ),
+    ):
+        assert ask(ns_admin, op, body).status_code == 403, op
+    for token, org in ((owner, org_a), (other, org_b)):
+        r = ask(token, "namespace.list_ontology", {"org": org, "namespace": "_org"})
+        assert r.status_code in (403, 422), (org, r.status_code)
+        assert term not in r.text
+
+    def audited(token: str, org: str) -> str:
+        r = ask(token, "audit.list", {"org": org, "namespace": ns, "limit": 100})
+        assert r.status_code == 200, r.text[:300]
+        return r.text
+
+    # Positive control: the org write's row is read with the namespace's audit.
+    deadline = time.monotonic() + 5
+    while term not in audited(owner, org_a) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert term in audited(owner, org_a)
+    assert term not in audited(other, org_b)
 
 
 # memory.record.query and memory.definitions.list at another time read the version

@@ -71,7 +71,7 @@ from server.memory.domain.lineage import (
     MemoryKey,
     Quote,
 )
-from server.memory.domain.quote_turns import said_time, speaker_keys
+from server.memory.domain.quote_turns import said_time, speaker_person_keys
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
@@ -408,6 +408,13 @@ async def link_scopes(org: str, scope: Scope) -> list[str] | None:
     return [ns for ns in listed if home in back.get(ns, ())]
 
 
+def compares_scopes(ctx: PlaceContext) -> bool:
+    """Whether `scope_match` compares a candidate of `ctx` with the decisions of other link
+    scopes: past the versions gate, with a model call, for a source whose decisions carry
+    no removals."""
+    return ctx.widened and ctx.classify is not None and not ctx.removals
+
+
 async def scope_match(
     ctx: PlaceContext,
     memory_key: str,
@@ -431,7 +438,7 @@ async def scope_match(
     scope, and no text of the candidate is kept there: the link is the caller's to send
     once the candidate is written."""
     classify = ctx.classify
-    if not ctx.widened or classify is None or not scopes or ctx.removals:
+    if classify is None or not compares_scopes(ctx) or not scopes:
         return None
     found = await _search_scopes(ctx.org, inp, scopes)
     if found is None:
@@ -901,7 +908,7 @@ async def _add_edge(
         doc_user_id=ctx.doc_user_id,
         said_at=said,
         speaker=tagged[0].speaker if tagged else "",
-        speaker_keys=speaker_keys(tagged, ctx.turn_map),
+        speaker_keys=speaker_person_keys(tagged, ctx.turn_map),
         record_ids=(record_id,),
         scope=ctx.scope.value,
         stance=stance,
@@ -935,6 +942,7 @@ __all__ = [
     "PlaceContext",
     "Placed",
     "ScopeMatch",
+    "compares_scopes",
     "link_scopes",
     "place_candidate",
     "place_change",

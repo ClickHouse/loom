@@ -43,7 +43,13 @@ against a local git origin, a stub gh, the CLI from this repository and a stub L
    - `ONTOLOGY_PATH`, the file (default `ontology.yaml`), and `LOOM_NAMESPACE`, the
      namespace whose vocabulary it is. Export the namespace's vocabulary to start the file:
      `loom ontology export --namespace billing -o ontology.yaml`.
-   - `ONTOLOGY_PRUNE: "true"` to retire the terms the file drops (off by default).
+   - `ONTOLOGY_PRUNE: "true"` to retire the terms the file drops (off by default). The
+     file's `scope`, when it has one, must then name the tokens' org and `LOOM_NAMESPACE`:
+     Loom refuses to prune a file exported from another namespace, and the jobs send no
+     retarget, which would retire every term the file does not list. Once an apply records
+     a commit, a plan or apply of such a file fails as soon as Loom holds a term the file
+     does not list that a prune would change (one the file dropped, or one added in Loom),
+     until its `scope` is set or `ONTOLOGY_PRUNE` is turned off.
 3. Add the repository variable `LOOM_BASE_URL`, the server (the jobs refuse to run without
    it). A repository holds one copy of the template, so one vocabulary file: a second copy
    would share the apply's concurrency group `ontology-apply`, the plan comment and the
@@ -115,7 +121,10 @@ The plan is one comment, edited at each run, and the job summary:
   compared with Loom as it is ("no earlier applied version"). So it is with an applied
   version that records no commit (an apply run with `--source` and no `--commit`), with a
   recorded commit this repository's history lacks, after a rewritten branch, and with a
-  file whose `scope` names another namespace, whose base Loom ignores.
+  file whose `scope` names another namespace, whose base Loom ignores. With
+  `ONTOLOGY_PRUNE` on, Loom also refuses each term that file's prune would change, and the
+  comment says to set its `scope` to the tokens' org and `LOOM_NAMESPACE` or set
+  `ONTOLOGY_PRUNE` to false.
 - One row per term the merge changes, refuses or leaves to Loom (same terms are counted),
   with each field's base, Loom and file values and what applying it does. Conflicts and
   refused terms come first. The comment holds at most 100 rows; the summary holds every
@@ -206,7 +215,9 @@ takes the same `take_file` and `keep_loom` inputs, but its form takes one line p
 so it resolves one term per input. For more, run the printed command, or push a follow-up
 commit whose message, or the body of the pull request that merges it, holds one
 `Loom-Ontology:` line per term. A term in both inputs keeps Loom's version. A refused term
-is fixed in the file and pushed again.
+is fixed in the file and pushed again; a prune refused for the file's `scope`, by setting
+`scope` to the tokens' org and `LOOM_NAMESPACE` or setting `ONTOLOGY_PRUNE` to false, as the
+summary says.
 
 The run that later applies the commit edits the failed run's comment to "Applied and
 recorded `3f2a1c9e4b7d`", as it does such a comment on every pull request whose commit it

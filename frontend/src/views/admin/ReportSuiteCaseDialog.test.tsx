@@ -120,7 +120,7 @@ describe("the suite picker of an opened report", () => {
   // cannot succeed, or as a namespace with no suite.
   it("a server without suites says it is a release behind", async () => {
     vi.mocked(listSuites).mockRejectedValue(
-      new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" }),
+      new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" }),
     );
     const dialog = await open();
     expect(within(dialog).getByRole("alert")).toHaveTextContent(

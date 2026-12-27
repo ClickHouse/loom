@@ -191,6 +191,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `chunk_vectors_4` | `MergeTree` | `(org, namespace, embedding_model, source_uri, chunk_idx, doc_version)` | `(org, namespace, embedding_model)` |  | 1 skip index (vector_similarity) |
 | `chunk_vectors_staging` | `MergeTree` | `(org, namespace, embedding_model, source_uri, chunk_idx, doc_version)` | `(org, namespace, embedding_model)` |  | 1 skip index (vector_similarity) |
 | `chunks` | `MergeTree` | `(org, namespace, embedding_model, source_uri, chunk_idx)` | `toYYYYMM(created_at)` |  | 5 skip index (bloom_filter, text) |
+| `citation_credits` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` |  | 2 skip index (bloom_filter, minmax) |
 | `code_answers` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, question_id)` |  |  |  |
 | `code_backport_gaps` | `ReplacingMergeTree(version)` | `(org, code_namespace, branch_namespace, pr_number)` |  |  |  |
 | `code_call_sites_unresolved` | `ReplacingMergeTree(version)` | `(org, namespace, callee_name, path, line, from_symbol_id)` |  |  | 1 skip index (bloom_filter); 1 projection |
@@ -210,6 +211,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_hnsw_staging` | `MergeTree` | `(org, namespace, embedding_model, base, scope, item_key, version)` | `(org, namespace, embedding_model, base, scope)` |  | 1 skip index (vector_similarity) |
 | `code_hook_events` | `ReplacingMergeTree` | `(org, namespace, ts, session_id, event_id)` | `toYYYYMM(ts)` | `toDateTime(ts) + toIntervalDay(180)` | 2 skip index (bloom_filter) |
 | `code_index_state` | `ReplacingMergeTree(version)` | `(org, namespace, state_key)` |  |  |  |
+| `code_ingest_refusals` | `ReplacingMergeTree(version)` | `(org, namespace, path)` |  |  |  |
 | `code_paths_batches` | `ReplacingMergeTree(version)` | `(org, namespace, batch_id)` | `toYYYYMM(created_at)` | `created_at + toIntervalDay(30)` |  |
 | `code_paths_parts` | `MergeTree` | `(org, namespace, batch_id, seq)` | `toYYYYMM(created_at)` | `created_at + toIntervalDay(7)` |  |
 | `code_pr_decision_reads` | `ReplacingMergeTree(version)` | `(org, namespace, pr_number, body_sha256, requeue)` |  |  | 1 skip index (set) |
@@ -468,6 +470,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `run_state` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  | `toDateTime(updated_at) + toIntervalDay(30)` | 1 skip index (bloom_filter) |
 | `runtime_overrides` | `ReplacingMergeTree(version)` | `(kind, key)` |  |  |  |
 | `scim_users` | `ReplacingMergeTree(version)` | `id` |  |  | 1 skip index (bloom_filter) |
+| `scoped_advice` | `ReplacingMergeTree(computed_at)` | `(org, namespace, kind, agent, window_seconds, scope)` |  | `toDateTime(computed_at) + toIntervalDay(7)` |  |
 | `search_misses` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(16)` |  |
 | `search_trace_log` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |
 | `security_canaries` | `MergeTree` | `(org, started_at, round_id, check)` | `toYYYYMM(started_at)` | `toDateTime(started_at) + toIntervalDay(400)` |  |

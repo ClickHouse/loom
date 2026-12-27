@@ -91,6 +91,7 @@ from server.knowledge.app import (
     field_masking,
     hidden_reads,
     hidden_visible,
+    item_links_write,
     key_outputs,
     legal_holds,
     link_targets,
@@ -3365,7 +3366,8 @@ async def _store_edit(
 
 async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
     """Store `live` again with the label columns `label` in its own namespace, its
-    revision's chunks relabelled at the new version, under the source's claim: a
+    revision's chunks relabelled at the new version and the links, facet values and record
+    it owns after it (`item_links_write.relabel_owner`), under the source's claim: a
     declassified document whose label still names a namespace. False, writing nothing,
     when another write has the source's claim, taken without waiting as a move takes its
     claims, or when the head moved since `live` was read. The target's regression suites
@@ -3397,6 +3399,7 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
             )
         except PublicationPending:  # committed: the delivery worker publishes it
             pass
+        await item_links_write.relabel_owner(org, ns, uri, label)
     return True
 
 
@@ -3969,7 +3972,7 @@ class _Bulk:
     # Each source's newest row read before the claims.
     priors: dict[str, DocumentRow]
     # Each source's head version read before `priors` (`documents.head_versions`); none
-    # for a source worker's batch, which brings its own read.
+    # for a source worker's batch, whose commit decides.
     committed: dict[str, int]
     # Each entry's resolved `derived_from` and `replaces` (`link_targets.resolve_many`);
     # None: neither sent.
@@ -3993,7 +3996,8 @@ class _Bulk:
     def now(self) -> datetime:
         """The time that stamps the call's versions: when its entries were embedded, as a
         single write stamps its version once embedded."""
-        assert self.embedded_at is not None, "a bulk write's time is read before its embedding"
+        if self.embedded_at is None:
+            raise RuntimeError("a bulk write's time is read before its embedding")
         return self.embedded_at
 
     @property
@@ -4032,9 +4036,6 @@ class SourceBatch:
     review_route: str
     # The turn's proof, held around the inserts, as `handle_knowledge_upsert`'s.
     commit_guard: Callable[[], AbstractAsyncContextManager[None]]
-    # Each entry's newest row, superseded included, which the write judges, and reads
-    # none of its own.
-    priors: Mapping[str, DocumentRow]
     # What the screen made of each entry, whose text, title and description the entry
     # sends: the write screens none again.
     screens: Mapping[str, screening.Screened]
@@ -4858,21 +4859,21 @@ async def _bulk_write(
     """knowledge.bulk_add's write: the call as `_store_bulk_under_claim` left it, with the
     entries stored.
 
-    With a `source`, `input` is a source worker's batch, and only then: the rows are
-    written as the worker's (`SYNC_WORKER_ACTOR`, the subject in each entry's metadata,
-    as `handle_knowledge_upsert`'s `author` writes them); `source.priors` and
-    `source.screens` stand for the write's own read and screen; the review judges the
-    entries as `source.review_route`; each check that concerns one entry is made in entry
-    order and cuts the batch at the first entry it refuses (`_source_checks`), which keeps
-    a `refused` outcome with its error's code while those after it get none; the
-    embedding call's length answer is raised as EmbedderInputTooLarge, and the model
-    gateway's refusal of it, a wait apart, writes nothing and answers each entry to write
-    `refused` with MODEL_CALL_REFUSED, and a call not sent for its endpoint is raised
-    (ModelEndpointInsecure); each row stores its access list and its extraction's marks;
-    the inserts run inside `source.commit_guard()`; and the entries of a commit whose rows
-    are in answer `published`. A failure of the whole call (the turn's guard, a store, the
-    provider, the org's documents limit) raises with nothing written. Without a `source`,
-    each of those checks refuses the whole call."""
+    With a `source`, `input` is a source worker's batch, and only then: the rows are written
+    as the worker's (`SYNC_WORKER_ACTOR`, the subject in each entry's metadata, as
+    `handle_knowledge_upsert`'s `author` writes them); their prior rows are read with
+    sequential consistency, and `source.screens` stands for the write's own screen; the
+    review judges the entries as `source.review_route`; each check that concerns one entry
+    is made in entry order and cuts the batch at the first entry it refuses
+    (`_source_checks`), which keeps a `refused` outcome with its error's code while those
+    after it get none; the embedding call's length answer is raised as
+    EmbedderInputTooLarge, and the model gateway's refusal of it, a wait apart, writes
+    nothing and answers each entry to write `refused` with MODEL_CALL_REFUSED, and a call
+    not sent for its endpoint is raised (ModelEndpointInsecure); each row stores its access
+    list and its extraction's marks; the inserts run inside `source.commit_guard()`; and the
+    entries of a commit whose rows are in answer `published`. A failure of the whole call
+    (the turn's guard, a store, the provider, the org's documents limit) raises with nothing
+    written. Without a `source`, each of those checks refuses the whole call."""
     _refuse_access_lists(input.entries)
     stamp = authorship(input)
     if source is not None:
@@ -4903,7 +4904,7 @@ async def _bulk_write(
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
     # The heads' versions first, as a single write reads them (`prepare_text`). A source
-    # worker's batch read its rows before this call: its commit decides.
+    # worker's batch reads none: its commit decides.
     committed = await documents_repo.head_versions(org, ns, uris) if source is None else {}
     priors = await _bulk_priors(input, uris, source)
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
@@ -4958,12 +4959,11 @@ async def _bulk_write(
 async def _bulk_priors(
     input: KnowledgeBulkAddInput, uris: list[str], source: SourceBatch | None
 ) -> dict[str, DocumentRow]:
-    """Each entry's newest row, superseded included, by source_uri: a source worker's
-    batch's own read (`source.priors`), else one read under the entries' guards."""
+    """Each entry's newest row, superseded included, by source_uri, from one read: a
+    source worker's batch's with sequential consistency, so a replica behind the turn's
+    own writes answers no older row, else under the entries' guards (`_guarded_reads`)."""
     # not served: a write's prior rows; the write serves no text
-    if source is not None:
-        return {u: source.priors[u] for u in uris if u in source.priors}
-    with _guarded_reads(input.entries):
+    with own_write_reads() if source is not None else _guarded_reads(input.entries):
         return {
             d.source_uri: d
             for d in await documents_repo.get_many_by_uris(

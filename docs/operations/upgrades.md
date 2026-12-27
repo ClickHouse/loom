@@ -885,9 +885,26 @@ keyed read serve them as before. A client of an earlier release that calls one o
 reads over HTTP without the field gets the same documents, and from `knowledge.search` an
 `include_per_item` entry.
 
+The SDKs' framework adapters read on their own through `automatic_read`, which sends
+`include_per_item` set to the client's `automatic_per_item`, `"own"` unless the
+application sets it, and the header `X-Loom-Read: automatic`. Their knowledge readers
+(the LangChain, LlamaIndex, Haystack and DSPy retrievers and the Google ADK memory
+service) then serve no mirrored copy, warn once per process that they left the copies the
+caller may read out, and serve them again with `automatic_per_item=True`
+(`automaticPerItem: true` in TypeScript) within each collection's `recall_per_item`
+limit ([per-item content in automatic
+reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+`loom history list --include-per-item` sends `include_per_item: true`. A list prints the
+count of keys an answer says it left out for want of the flag, and names the limit when
+an answer says a collection's limit withheld keys.
+
 No migration runs. During the rollout a replica of the previous build serves the pack's
-mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
-leaves nothing behind.
+mirrored passages, and the copies the adapters' knowledge readers leave out, as before,
+and names `include_per_item` in `ignored_args`. The adapters send the field on
+`knowledge.search` and `memory.search` alone, and no SDK raises when an answer of either
+names it, so their reads return what such a replica serves. An `automatic_read` of an op
+that checks the field, such as `knowledge.get`, raises `NotAppliedError` there. A
+rollback leaves nothing behind.
 
 ## Writes drawn from per-item reads
 
@@ -909,6 +926,14 @@ answer 503 `derivation_pending` and store nothing:
   writes are held for up to that window and the margin after the last beat of a process
   below 435. `Retry-After` names the wait. Neither a new run nor reading the mirror again
   passes it sooner.
+
+The holds cover only the reads recorded where a write looks for them: its run and the runs
+it continues or cites, its MCP session's run, and a bot's token run for the write's own
+delegator and audience. A read a process below 435 served that left no row there holds
+nothing: a person's read made in no run (the dashboard, the CLI, or an SDK call with no run
+header), or a bot's read under another delegator, audience or token. A content write drawn
+from such a read within `labels_token_run_window_s` after the rollout is stored for every
+reader of its target without those items, as the previous build stores it.
 
 ## Rows derived from a decision a provider's terms remove
 
@@ -1258,14 +1283,23 @@ reason `public_reserved`). An account whose login handle is already `public` sig
 nothing: a password sign-in answers 403 `AUTH_INSUFFICIENT`, reason `public_reserved`, an
 SSO or device sign-in shows a denied page, an OAuth token or refresh request answers
 `invalid_grant`, and its tokens, and the tokens delegated from them, are refused as a
-token for `everyone` is. Its subject stays revocable by name in each org (`loom
-revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`), which ends
-the tokens a replica of the previous release still serves. A new grant to its verified
-email is refused, since it would be written under the handle, and so is that person's
-`namespace.join` where it would write over a row the handle holds; the grants it holds
-keep serving its email, read through the directory as before. An instance import and a
+token for `everyone` is. Its subject stays revocable by name in each org
+(`loom revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`),
+which ends the tokens a replica of the previous release still serves. A new grant to its
+verified email is refused, since it would be written under the handle. A grant row under
+the handle is not that person's grant, and no read of the person's grants counts it:
+their `namespace.join`, `namespace.leave` and `namespace.cancel_request` leave it as it
+is, and their namespace lists name no role from it. A service account made under the
+handle inherits no grant, and with no verified email the account is not active for a
+consent, an invitation link or a connected account that names it. An invitation link the
+account made, a source or a copy rule it owns, and an audience or an access explanation
+that names it, read its grants under its verified email. An instance import and a
 snapshot restore leave out a grant they would write under `public` and count it as
-`grants_public_reserved`. No migration is involved.
+`grants_public_reserved`, and `loom sso link` carries no revoked grant to the handle and
+reads no row under an address `public` as an account's. With none carried, a grant once
+revoked under the old address of the account under the handle stops capping its tokens: a
+token minted for its new address that names the namespace keeps its claim. No migration is
+involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an
 account under another handle with the grants the rows hold:
@@ -1869,7 +1903,9 @@ a replica of the previous release streams is bounded by its reads alone, as it w
 the check holds for every answer once every replica runs this release. No step is needed.
 
 The chat app's check of a conversation just before it posts an answer holds whatever
-release the server runs: it reads only the platform and the audience the answer echoes.
+release the server runs: it reads the platform, the audience the answer echoes and, for a
+mapped private conversation, `identity.members_in`, which every server release the chat
+app supports serves.
 
 ## Keyword search in Chinese, Japanese and Thai
 
@@ -3769,6 +3805,11 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
+A rollback below migration 473 needs no step and no wait for `loom.scoped_advice`: the older
+build's mentor never reads it, an org's deletion reaches it under either build, and its
+rows, the mentor's counts with no memory content, expire 7 days after they were computed
+(rule 946).
+
 Before rolling back to a build that cannot read a saved local embedder, local LLM or
 embedding-only configuration, reset the model settings to the environment (Admin › Models,
 or `POST /v1/admin/models/reset`), once any model change in progress has finished: a
@@ -3842,18 +3883,18 @@ An erasure the previous build completes once entity types exist leaves the type 
 its scope, which hold entity names from the erased memories; once the newer build serves
 again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
 (rule 206).
-The knowledge gaps, read receipts, knowledge reports, corrections and link target
-checks steps below delete a table's rows twice: before the rollback, and again once
-every process of the newer build has exited and the send bound has passed since the last
-one exited. Removing a
+The knowledge gaps, read receipts, citation credits, knowledge reports, corrections and
+link target checks steps below delete a table's rows twice: before the rollback, and again
+once every process of the newer build has exited and the send bound has passed since the
+last one exited. Removing a
 replica from the load balancer alone does not stop its background workers, and a
 process leaves the list of live replicas before its shutdown drains send their last
 rows, so record when the last newer process exits. The send bound is 15 s plus the
 largest write limit among the newer processes (`LOOM_CH_TIMEOUT_WRITE_S`, or 60 s when
 that setting is zero) plus 5 s, 80 s by default (`send_bound_s` in
-`server/core/rmt_carry.py`). Knowledge-gap rows and read receipts are not guarded
-inserts, so elapsed time alone does not settle them, and a waited async insert whose
-query timed out or was killed leaves `system.processes` while its rows stay queued.
+`server/core/rmt_carry.py`). Knowledge-gap rows, read receipts and citation credits are
+not guarded inserts, so elapsed time alone does not settle them, and a waited async insert
+whose query timed out or was killed leaves `system.processes` while its rows stay queued.
 Before the second delete of those tables, confirm that on every ClickHouse replica
 neither `system.processes` nor `system.asynchronous_inserts` shows an insert into the
 table, and wait for one that does to end: killing it leaves its rows queued, and
@@ -3887,6 +3928,16 @@ person and audience columns
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on, and `audit_reads_required` is set back to the value it had
 (`loom settings history audit_reads_required`).
+Before rolling back to a build without citation credits (one before
+`476_citation_credits.sql`), run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.citation_credits SETTINGS max_table_size_to_drop = 0`,
+then run it again once every process of the newer build has exited, the send bound (80 s
+by default) has passed since the last one exited and the check above finds no insert
+into the table: that build's erasure has no step for the table, so an erasure it
+completes leaves the erased namespace's, user's or person's credits
+([read receipts](../architecture/read-receipts.md#citation-credits), rule 950). No
+setting is turned off first: the newer build writes no credit once it reads a live
+replica of that build.
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
@@ -4274,8 +4325,9 @@ reader of its namespace; a build below the block release reads a block under its
 namespace alone; a build below the writing release stores a bot's write without the label
 its reads call for; a build below the reading release serves labelled rows to every
 reader of the namespace. Before any rollback, run the check on the build you roll back
-from, with the target build's schema version (its `loom doctor --json` prints
-`schema_version`):
+from, with the target build's schema version: the number of its last migration, the
+highest-numbered file in that release's `schemas/migrations/`, which its processes write
+into `loom.instances` as `schema_version`:
 
 ```bash
 loom doctor --rollback-to 340
@@ -4363,6 +4415,16 @@ Follow its lines:
   for its person, or labelled for the readers its items admit, and such an answer, to
   every reader of the inbox. Under the Postgres memory authority it also reads the
   questions Postgres holds. Erase those questions first, or roll forward instead.
+- `rollback_link_check_labels`, for a target that has link target checks (migration 381)
+  and is below the release whose checks carry removals (migration 475), fails while a
+  check row carries one, its link's or its target holders'. The older build rewrites a
+  check row without them, and its unresolved report would count links some admins may
+  not see. Roll forward instead. Its read waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. A rollback it lets through finds no such
+  row, and once the newer build serves again it walks every namespace the older build's
+  worker checked once more ([links](../architecture/links.md#target-checks)). A target
+  without link target checks gets no such line: the table is truncated before that
+  rollback, as described above.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

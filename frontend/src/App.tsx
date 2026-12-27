@@ -50,7 +50,7 @@ import {
 import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
 import { allGrants } from "./lib/grantPages";
 import { mySpellings, namesMe } from "./lib/grantSubject";
-import { RANK, type MinRole } from "./lib/canCall";
+import { RANK, isMinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { VIEW_LOADERS, preloadView } from "./views/registry";
@@ -579,7 +579,7 @@ export default function App() {
               const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
               if (spellings.includes(granter.toLowerCase())) continue;
               const word = (role: string) => roleWord(row.kind, role);
-              if (RANK[row.role] >= RANK[asked as MinRole]) {
+              if (isMinRole(asked) && RANK[row.role] >= RANK[asked]) {
                 toast(
                   granter
                     ? `${granter} approved your ${word(asked)} request on ${ns}`

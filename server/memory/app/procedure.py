@@ -43,7 +43,17 @@ from server.memory.domain import fact_scope
 from server.memory.domain.pack_rule import PackRule, rule_of
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
-from server.memory.domain.procedure_graph import ProcedureGraph, utility_from_stats
+from server.memory.domain.procedure_graph import (
+    COUNT_MAX,
+    GraphValidationError,
+    ProcedureGraph,
+    check_counts,
+    localize,
+    normalize_graph,
+    render_local_context,
+    steps_to_graph,
+    utility_from_stats,
+)
 from server.memory.domain.provenance import fenced_class, is_declarable, strictest_of
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from server.memory.domain.trust import row_content_sha256
@@ -103,15 +113,57 @@ def _write_back_class(read_as: str) -> str | None:
     return read_as if is_declarable(read_as) else None
 
 
+# not a setting: the largest revision the run ledger's `revision` column stores
+_REVISION_MAX = 2**32 - 1
+
+
+def next_revision(revision: int) -> int:
+    """The revision a write stores after `revision`: the next number, and `revision`
+    itself at the largest the run ledger stores (`_REVISION_MAX`), so a revision a write
+    stores is one every read serves as the row holds it (`served_revision`)."""
+    return min(_REVISION_MAX, revision + 1)
+
+
+def _integer(held: Any, least: int, most: int) -> int:
+    """`held` where it is an integer from `least` to `most`, and `least` for anything
+    else. A boolean is no integer."""
+    whole = isinstance(held, int) and not isinstance(held, bool)
+    return held if whole and least <= held <= most else least
+
+
+def served_strings(held: Any) -> list[str]:
+    """The strings of the list `held` is, and none for anything that is no list."""
+    return [s for s in held if isinstance(s, str)] if isinstance(held, list) else []
+
+
+def _mapping(held: Any) -> dict[str, Any]:
+    """The mapping `held` is, and an empty one for anything else."""
+    return dict(held) if isinstance(held, dict) else {}
+
+
 def _run_counts(stats: Any) -> dict[str, int]:
     """The `{total, ok}` counts a procedure's value holds at `stats`, and nothing else of
     it: an answer serves no other key a row holds there, and a count that is no integer
-    as 0. A boolean is no count."""
+    from 0 to the largest a 64-bit integer holds (`COUNT_MAX`) as 0."""
     held = stats if isinstance(stats, dict) else {}
-    return {
-        k: n if isinstance(n := held.get(k), int) and not isinstance(n, bool) else 0
-        for k in ("total", "ok")
-    }
+    return {k: _integer(held.get(k), 0, COUNT_MAX) for k in ("total", "ok")}
+
+
+def served_revision(value: dict[str, Any]) -> int:
+    """The revision a procedure's `value` serves under: the integer it holds, from 1 to
+    the largest the run ledger stores (`_REVISION_MAX`), and 1 for anything else."""
+    return _integer(value.get("revision"), 1, _REVISION_MAX)
+
+
+def _status_of(value: dict[str, Any], run_stats: dict[str, int]) -> ProcedureStatus:
+    """The status of a procedure's `value` by the counts an answer serves (`run_stats`),
+    so the status and the counts name one total. `mined` is read from the `tags` the row
+    holds as a list, a string or an object, as the use guidance reads them
+    (`sql.PROCEDURE_GUIDANCE_FIELDS`), so a row that names it in a string or an object
+    stays a candidate though its answer serves no tags; `tags` of another type name none."""
+    held = value.get("tags")
+    tags = held if isinstance(held, list | str | dict) else []
+    return _procedure_status(value | {"run_stats": run_stats, "tags": tags})
 
 
 def _agent_of(name: Any) -> str | None:
@@ -161,12 +213,11 @@ def _rejected_revision(held: dict[str, Any]) -> dict[str, Any]:
     """A revision the gate rejected, as a match serves it and a refusal names it: the
     revision number, digest and reason Loom wrote, the two run counts of each side and the
     steps, and no other key the row holds there."""
-    steps = held.get("steps")
     return {
         **_own_fields(held, _REJECTED_FIELDS),
         "before": _run_counts(held.get("before")),
         "after": _run_counts(held.get("after")),
-        "steps": [s for s in steps if isinstance(s, str)] if isinstance(steps, list) else [],
+        "steps": served_strings(held.get("steps")),
     }
 
 
@@ -178,14 +229,79 @@ def rejected_revisions(value: dict[str, Any]) -> list[dict[str, Any]]:
     return [_rejected_revision(r) for r in entries if isinstance(r, dict)]
 
 
-def _stored_graph(value: dict[str, Any]) -> ProcedureGraph | None:
-    """The graph a procedure's `value` holds, read through the graph's model as
-    `procedure.locate` reads it, or none for a value that holds no graph or one the model
-    refuses."""
+def served_graph(value: dict[str, Any]) -> ProcedureGraph | None:
+    """The graph a procedure's `value` holds, read through the graph's model, or none for
+    a value that holds no graph, one the model refuses, or one with a number no answer
+    serves, which a write refuses in a caller's graph too (`check_counts`)."""
     try:
-        return ProcedureGraph.model_validate(value.get("graph"))
+        graph = ProcedureGraph.model_validate(value.get("graph"))
+        check_counts(graph)
+    except (pydantic.ValidationError, GraphValidationError):
+        return None
+    return graph
+
+
+def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
+    """The graph `procedure.locate` and a write over the row walk: the one a procedure's
+    `value` holds (`served_graph`) and, for a value that holds none, the linear graph of
+    its steps. None where the graph it holds cannot be read, or where the graph's model
+    refuses its steps (one longer than a node's text)."""
+    if value.get("graph") is not None:
+        return served_graph(value)
+    try:
+        return steps_to_graph(served_strings(value.get("steps")))
     except pydantic.ValidationError:
         return None
+
+
+def _unread_fields(value: dict[str, Any], walked: ProcedureGraph | None) -> list[str]:
+    """The fields of a procedure's `value` a read serves by a default, because the row
+    holds them in another shape than Loom writes: each of `revision`, `steps`, `tags` and
+    `metadata` the row holds (null holds nothing) that its reader does not return as the
+    row holds it, and, where no graph can be walked (`walked`, as `_walked_graph` reads
+    the value, is none), the `graph` the row holds or the `steps` of a row that holds
+    none. Each field is named once."""
+    reads: dict[str, Any] = {
+        "revision": served_revision(value),
+        "steps": served_strings(value.get("steps")),
+        "tags": served_strings(value.get("tags")),
+        "metadata": _mapping(value.get("metadata")),
+    }
+    fields = [
+        name
+        for name, read in reads.items()
+        if value.get(name) is not None and (type(value[name]), value[name]) != (type(read), read)
+    ]
+    unwalked = "graph" if value.get("graph") is not None else "steps"
+    if walked is None and unwalked not in fields:
+        fields.append(unwalked)
+    return fields
+
+
+def _unreadable(fields: list[str]) -> ValidationError:
+    """The 422 `procedure_unreadable` of a write over a procedure whose row holds
+    `fields` in another shape than Loom writes. It names the fields and repeats none of
+    the row's text. It names no next step, since none holds for every such row: a key no
+    name makes (`_procedure_memory_key`) is not one `procedure.add` writes, and a copied
+    row written again by `procedure.add` is stored as the caller's own text."""
+    listed = ", ".join(f"`{name}`" for name in fields)
+    return ValidationError(
+        f"the stored procedure cannot be read: it holds {listed} in another shape than Loom writes",
+        reason="procedure_unreadable",
+        fields=fields,
+    )
+
+
+def refuse_unreadable(value: dict[str, Any]) -> ProcedureGraph:
+    """Refuse a write over a procedure's `value` that a read serves by a default
+    (`_unread_fields`), whichever of the five fields it is, so no version is written over
+    a row the reads serve by a default. Answers the graph the write walks
+    (`_walked_graph`)."""
+    walked = _walked_graph(value)
+    fields = _unread_fields(value, walked)
+    if walked is None or fields:
+        raise _unreadable(fields)
+    return walked
 
 
 def _procedure_memory_key(name: str) -> str:
@@ -202,11 +318,6 @@ def _procedure_memory_key(name: str) -> str:
 
 async def handle_procedure_add(input: ProcedureAddInput) -> ProcedureAddOutput:
     from server.memory.app.write import handle_memory_set
-    from server.memory.domain.procedure_graph import (
-        GraphValidationError,
-        normalize_graph,
-        steps_to_graph,
-    )
 
     memory_key = _procedure_memory_key(input.name)
     # Every procedure gets a graph substrate: use the caller's graph when given
@@ -478,15 +589,15 @@ async def _matched(
         if input.templates_only and not is_template:
             continue
         run_stats = _run_counts(value.get("run_stats"))
-        # The status of the counts the match serves, so the two name one total.
-        status = _procedure_status(value | {"run_stats": run_stats})
+        status = _status_of(value, run_stats)
         if status == "candidate" and not input.include_candidates:
             continue
         if status == "quarantined" and not input.include_quarantined:
             continue
-        # The row's objects are served in Loom's own shape: the graph through its model,
-        # and of the others the fields Loom writes there.
-        graph = _stored_graph(value)
+        # The row's fields are served in Loom's own shape: the graph through its model,
+        # of the other objects the fields Loom writes there, and the default of a field
+        # the row holds in another shape.
+        graph = served_graph(value)
         nodes = graph.nodes if graph is not None else []
         fail_prone_steps = [n.text or n.id for n in nodes if n.fail_prone]
         overlap = 0.0
@@ -507,9 +618,9 @@ async def _matched(
             _ProcedureMatch(
                 name=str(value.get("name", hit.memory_key.replace(_PROCEDURE_KEY_PREFIX, ""))),
                 situation=str(value.get("situation", "")),
-                steps=list(value.get("steps", [])),
-                tags=list(value.get("tags", [])),
-                metadata=dict(value.get("metadata", {})),
+                steps=served_strings(value.get("steps")),
+                tags=served_strings(value.get("tags")),
+                metadata=_mapping(value.get("metadata")),
                 similarity=hit.similarity,
                 memory_key=hit.memory_key,
                 namespace=hit.namespace or input.namespace,
@@ -521,7 +632,7 @@ async def _matched(
                     _own_fields(mark, _QUARANTINE_FIELDS) if isinstance(mark, dict) else None
                 ),
                 fail_prone_steps=fail_prone_steps,
-                revision=int(value.get("revision", 1) or 1),
+                revision=served_revision(value),
                 tool_overlap=round(overlap, 4),
                 utility=utility,
                 goal_similarity=goal_sim,
@@ -626,7 +737,7 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
             _ProcedureSummary(
                 name=str(value.get("name", row.memory_key.replace(_PROCEDURE_KEY_PREFIX, ""))),
                 situation=str(value.get("situation", "")),
-                tags=list(value.get("tags", row_tags)),
+                tags=served_strings(value["tags"]) if "tags" in value else row_tags,
                 memory_key=row.memory_key,
                 created_at=row.created_at,
                 source_class=strictest_of(*map(_row_class, rows_read)),
@@ -709,7 +820,7 @@ async def handle_procedure_record_run(
             input.memory_key,
         )
     ).value
-    revision = int(value.get("revision", 1) or 1)
+    revision = served_revision(value)
     await procedure_ledger.record(
         org=input.org,
         namespace=input.namespace,
@@ -742,8 +853,8 @@ async def handle_procedure_record_run(
         memory_key=input.memory_key,
         version=0,
         run_stats={
-            "total": folded["total"] + pending_total,
-            "ok": folded["ok"] + pending_ok,
+            "total": min(COUNT_MAX, folded["total"] + pending_total),
+            "ok": min(COUNT_MAX, folded["ok"] + pending_ok),
             "unfolded": pending_total,
         },
     )
@@ -754,13 +865,6 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
     is at (matched by id or tool name), the transitions `hops` steps ahead
     with their condition / guidance / pitfalls and outcome counts, and the
     proven path from here. Read-only; nothing is executed or synthesised."""
-    from server.memory.domain.procedure_graph import (
-        ProcedureGraph,
-        localize,
-        render_local_context,
-        steps_to_graph,
-    )
-
     read = await _load_procedure_value(
         input.org,
         input.namespace,
@@ -770,12 +874,8 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         input.memory_key,
     )
     value = read.value
-    raw_graph = value.get("graph")
-    graph = (
-        ProcedureGraph.model_validate(raw_graph)
-        if isinstance(raw_graph, dict)
-        else steps_to_graph(list(value.get("steps", [])))
-    )
+    # A graph that cannot be read is located as an empty one: no node and no entry.
+    graph = _walked_graph(value) or ProcedureGraph()
     at = input.at or (input.recent_path[-1] if input.recent_path else "")
     ctx = localize(graph, at, hops=input.hops, recent_path=list(input.recent_path))
     name = str(value.get("name", ""))
@@ -810,8 +910,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
     return ProcedureLocateOutput(
         memory_key=input.memory_key,
         name=name,
-        # The status of the counts the answer serves, so the two name one total.
-        status=_procedure_status(value | {"run_stats": run_stats}),
+        status=_status_of(value, run_stats),
         matched=ctx.matched,
         active=ctx.active.model_dump() if ctx.active is not None else None,
         hops=[[t.model_dump() for t in layer] for layer in ctx.hops],

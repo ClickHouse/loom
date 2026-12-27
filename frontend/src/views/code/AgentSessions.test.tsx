@@ -295,9 +295,7 @@ describe("the session list", () => {
   it("keeps the rows when a Refresh answers that the server does not list sessions", async () => {
     const { rerender, props } = show();
     await screen.findByText("3 sessions");
-    vi.mocked(codeAgentSessions).mockRejectedValueOnce(
-      new ApiError({ status: 404, code: "NOT_FOUND", message: "Not Found" }),
-    );
+    vi.mocked(codeAgentSessions).mockRejectedValueOnce(new ApiError({ status: 404, message: "Not Found" }));
     rerender(<AgentSessions {...props} refresh={1} />);
     expect(await screen.findByText(/^Showing the last read; couldn't refresh the sessions: /)).toBeInTheDocument();
     expect(screen.getByText("3 sessions")).toBeInTheDocument();
@@ -336,9 +334,7 @@ describe("the session list", () => {
   });
 
   it("says a server that does not list sessions does not, with no error", async () => {
-    vi.mocked(codeAgentSessions).mockRejectedValue(
-      new ApiError({ status: 404, code: "NOT_FOUND", message: "Not Found" }),
-    );
+    vi.mocked(codeAgentSessions).mockRejectedValue(new ApiError({ status: 404, message: "Not Found" }));
     show();
     expect(await screen.findByText("This server does not list sessions yet.")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();

@@ -92,13 +92,19 @@ class MemoryExportEvidenceInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class MemoryExportEvidenceOutput(AudienceEcho):
-    # `kind: chunks`: live chunks ordered by session then chunk index, each with its links.
+    # `kind: chunks`: live chunks ordered by session then chunk index, each with its links
+    # to the rows you read; a chunk of a row you do not read is left out.
     chunks: list[EvidenceChunk] = Field(default_factory=list)
-    # `kind: digests`: the latest live digest per session, ordered by session id.
+    # `kind: digests`: the latest live digest per session, ordered by session id; a digest
+    # of a row you do not read is left out.
     digests: list[EvidenceDigest] = Field(default_factory=list)
-    # `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`.
+    # `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less
+    # those that name a row you do not read, or a session (`summary:<session>`, a key no live
+    # row holds) whose latest digest is not proved from rows you read.
     edges: list[EvidenceEdge] = Field(default_factory=list)
-    # True when more rows exist past this page.
+    # True when more items you read exist past this page; a page reads on past the items it
+    # leaves out, so when another follows it holds `limit` items, those in `held_high`
+    # included.
     has_more: bool = False
     # Pass as `cursor` for the next page; empty on the last page and always for digests.
     next_cursor: str = ""

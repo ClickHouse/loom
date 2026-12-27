@@ -14,14 +14,14 @@ from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.label_scope import LABELLED_BLOCKS_MIGRATION, WRITE_LABELS_MIGRATION
 from server.core.per_item_scope import LIMITS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
-from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
+from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION, ONTOLOGY_ORG_MIGRATION
 from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
-from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.recording_scope import (
@@ -579,6 +579,13 @@ def test_the_journal_files() -> None:
         "467_collection_per_item_limits.sql",
         "468_question_readers.sql",
         "469_memory_ivf.sql",
+        "470_ontology_org_gate.sql",
+        "471_code_ingest_refusals.sql",
+        "472_reserved_names_org_layer.sql",
+        "473_scoped_advice.sql",
+        "474_sql_views_leave_out_org_layer.sql",
+        "475_link_check_labels.sql",
+        "476_citation_credits.sql",
         "470_chunk_vector_tables.sql",
     ]
 
@@ -594,6 +601,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_PERSON_MIGRATION}_entity_person_erasure.sql").is_file()
     assert (MIGRATIONS / f"{LINK_CHECKS_MIGRATION}_link_target_checks.sql").is_file()
+    assert (MIGRATIONS / f"{LINK_CHECK_LABELS_MIGRATION}_link_check_labels.sql").is_file()
     assert (MIGRATIONS / f"{DERIVED_RULES_MIGRATION}_namespace_ontology_derived.sql").is_file()
     assert (MIGRATIONS / f"{SERVED_TEXT_MIGRATION}_served_text_derive_gate.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
@@ -606,6 +614,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_LAYER_MIGRATION}_ontology_layer_gate.sql").is_file()
+    assert (MIGRATIONS / f"{ONTOLOGY_ORG_MIGRATION}_ontology_org_gate.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_AUDIENCE_MIGRATION}_recording_audience_gate.sql").is_file()
     assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
     assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()

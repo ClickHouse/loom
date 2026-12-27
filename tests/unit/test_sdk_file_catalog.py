@@ -246,6 +246,8 @@ def test_a_module_and_its_declarations_must_agree_on_a_topic():
         "Which module validates a batch and stores its digest in the current ledger?",
         "What decodes a record and scans its header for ledger entries?",
         "Find the processor that normalizes records then sends them to the ledger.",
+        "Find the reconciliation process that checks each ledger for duplicates.",
+        "Locate the high-priority dispatch which sends records to a ledger.",
         "Which component prepares the output or appends it into an existing ledger?",
     ],
 )
@@ -262,6 +264,7 @@ def test_a_destination_alone_cannot_establish_the_module(question: str) -> None:
         "Which module validates a batch and updates the ledger in place?",
         "How do I write records to the ledger?",
         "Ledger and event handling",
+        "Find the ledger formatter that accepts a payment.",
         "Which file declares Ledger?",
     ],
 )
@@ -269,6 +272,12 @@ def test_a_direct_mention_can_still_identify_the_module(question: str) -> None:
     ledger = _file("pkg/ledger.py", _symbol("Ledger", "pkg.ledger::Ledger", kind="class"))
     catalog = _catalog(ledger, _file("pkg/writer.py", _symbol("process")))
     assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/ledger.py",)
+
+
+def test_a_declaration_can_support_the_subject_even_if_the_filename_comes_later():
+    module = _file("pkg/ledger.py", _symbol("ledger"), _symbol("reconciliation"))
+    query = "Find the reconciliation process that checks each ledger for duplicates."
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("pkg/ledger.py",)
 
 
 def test_another_filename_or_directory_can_be_the_more_specific_topic():
@@ -825,3 +834,163 @@ def test_implementation_in_a_qualified_name_does_not_change_a_definition_request
     api = _file("src/api.ts", _symbol("Reader", "implementation::Reader", kind="interface"))
     query = "Which file declares implementation.Reader?"
     assert _catalog(api).shortlist(query, expected_commit=_HEAD) == ("src/api.ts",)
+
+
+def _script(path="lib.ts"):
+    return {
+        **_file(path, _symbol("factory", "lib::factory")),
+        "local_functions": {"total": 1, "spans": [[0, "readFrame", 3, 5]]},
+    }
+
+
+def _scoped(*files):
+    catalog = from_files("org", "code-a", _reply(*files), include_links=True)
+    assert catalog
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "factory.readFrame",
+        "lib::factory::readFrame",
+        "factory::readFrame",
+        "Which file defines factory.readFrame?",
+        "Where is factory.readFrame implemented?",
+    ],
+)
+def test_nested_function_requires_a_qualified_name_and_an_explicit_link_request(query):
+    script = _script()
+    catalog = _scoped(script)
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib.ts",)
+    assert not catalog.shortlist(query, expected_commit="b" * 40)
+    assert not _catalog(script).shortlist(query, expected_commit=_HEAD)
+    assert "readFrame" not in catalog._owners
+    assert not catalog._links
+    for other in (
+        "readFrame",
+        "Where is readFrame implemented?",
+        "other.readFrame",
+        "factory.readframe",
+    ):
+        assert not catalog.shortlist(other, expected_commit=_HEAD)
+
+
+def test_returned_method_keeps_its_place_and_a_competing_address_has_no_winner():
+    script = {**_script(), "local_functions": {"total": 1, "spans": [[0, "open::readFrame", 3, 5]]}}
+    catalog = _scoped(script)
+    assert catalog.shortlist("factory.open.readFrame", expected_commit=_HEAD) == ("lib.ts",)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    quoted = _file("adapter.ts", _symbol("open::readFrame", "adapter::factory::open::readFrame"))
+    assert not _scoped(script, quoted).shortlist("factory.open.readFrame", expected_commit=_HEAD)
+    script["local_functions"]["total"] = 2
+    other = {**_script("lib.js"), "local_functions": script["local_functions"]}
+    catalog = _scoped(script, other)
+    assert len(catalog._locals) == 2
+    assert not catalog.shortlist("factory.open.readFrame", expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "cut",
+        [[0, "x"]],
+        [[True, "readFrame", 3, 5]],
+        [[1, "readFrame", 3, 5]],
+        [[0, "readFrame", True, 5]],
+        [[0, "readFrame", 1, 5]],
+        [[0, "readFrame", 3, 7]],
+        [[0, "readFrame", 4, 3]],
+        [[0, "readFrame", 3, 4]] * 2,
+        [[0, "a::", 3, 4]],
+        [[0, "x" * 2050, 3, 4]],
+        [[0, "readFrame", 3, 4]] * 8192,
+    ],
+)
+def test_incomplete_or_invalid_scope_lists_cannot_leave_an_apparent_unique_match(bad):
+    script = _script()
+    count = 1 + (len(bad) if isinstance(bad, list) else 1)
+    script["local_functions"]["total"] = count
+    other = {**_script("lib.js"), "local_functions": {"total": count, "spans": bad}}
+    catalog = _scoped(script, other)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert "factory" in catalog._owners
+
+
+@pytest.mark.parametrize("change", ["missing", "tier", "key", "kind", "script", "overload"])
+def test_unusable_scope_metadata_preserves_ordinary_owners(change):
+    file = _script()
+    owner = file["declarations"][0]
+    if change == "missing":
+        file.pop("local_functions")
+    elif change == "tier":
+        owner["tier"] = "scip"
+    elif change == "key":
+        owner["name"] = "another"
+    elif change == "kind":
+        owner["kind"] = "interface"
+    elif change == "script":
+        file["path"] = "lib.py"
+    elif change == "overload":
+        file["declarations"].append({**owner, "start_line": 1})
+    catalog = _scoped(file)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert owner["name"] in catalog._owners
+
+
+@pytest.mark.parametrize(
+    "change", ["missing", "partial", "conflict", "negative", "bool", "malformed"]
+)
+def test_sparse_scope_counts_cover_all_returned_files(change):
+    script = _script()
+    script["local_functions"]["total"] = 2
+    other = _script("other.ts")
+    other["local_functions"] = {"total": 2, "spans": [[0, "writeFrame", 3, 5]]}
+    assert _scoped(script, other).shortlist("factory.readFrame", expected_commit=_HEAD) == (
+        "lib.ts",
+    )
+    if change == "missing":
+        other.pop("local_functions")
+    elif change == "partial":
+        other["local_functions"].pop("spans")
+    elif change == "malformed":
+        other["local_functions"] = None
+    else:
+        other["local_functions"]["total"] = {"conflict": 3, "negative": -1, "bool": True}[change]
+    assert not _scoped(script, other)._locals
+
+
+@pytest.mark.parametrize("extension", [".vue", ".svelte", ".astro"])
+def test_component_and_script_scopes_share_the_same_count(extension):
+    script = _script()
+    script["local_functions"]["total"] = 2
+    component = _script("component" + extension)
+    component["local_functions"] = {"total": 2, "spans": [[0, "paintFrame", 3, 5]]}
+    component["declarations"][0]["qualified_name"] = "component::factory"
+    catalog = _scoped(script, component)
+    assert catalog.shortlist("factory.readFrame", expected_commit=_HEAD) == ("lib.ts",)
+    assert catalog.shortlist("factory.paintFrame", expected_commit=_HEAD) == (component["path"],)
+    component["local_functions"]["spans"][0][1] = "readFrame"
+    both = _scoped(script, component)
+    assert not both.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert both.shortlist("component::factory::readFrame", expected_commit=_HEAD) == (
+        component["path"],
+    )
+
+
+def test_partial_scopes_cannot_make_an_ordinary_qualified_match_unique():
+    script = _script()
+    public = _file(
+        "other.ts",
+        _symbol("readFrame", "other::factory::readFrame"),
+        _symbol("sendFrame", "other::sendFrame"),
+    )
+    query = "factory.readFrame"
+    assert _scoped(public).shortlist(query, expected_commit=_HEAD) == ("other.ts",)
+    assert not _scoped(public, script).shortlist(query, expected_commit=_HEAD)
+    script["local_functions"]["total"] = 2
+    incomplete = _scoped(public, script)
+    assert not incomplete.shortlist(query, expected_commit=_HEAD)
+    assert not incomplete.shortlist("Which file defines factory.readFrame?", expected_commit=_HEAD)
+    assert incomplete.shortlist("sendFrame", expected_commit=_HEAD) == ("other.ts",)

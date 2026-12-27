@@ -12,10 +12,13 @@ from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
 from server.code.app import read
 from server.code.app.index.denylist import under_prefixes
-from server.code.app.search.preview_delegation import delegate_slot, plain_preview
+from server.code.app.search.preview_delegation import delegate_slot, plain_preview, preview_prose
 from server.code.app.search.priors import is_generated_file, is_prose_path
+from server.code.app.search.shape import is_code_word
 from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.domain.anchor import bare_name
 from server.code.domain.deadline import Budget
+from server.code.domain.index.question_kind import mentions_incident
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN, is_test_unit_path
 from server.code.domain.index.test_gate import is_test_path
@@ -35,6 +38,21 @@ _PAGE_RESERVE_MS = 50  # not a setting: leave time for the freshness check
 _MAX_BYTES = 2_000_000  # not a setting: all three blob reads share this bound
 
 _WHERE = re.compile(r"\bwhere\s+(?:is|are|does|do)\b", re.I)
+# A brief statement of the goal can precede a single positive request.
+_TRACE = re.compile(
+    r"(?:(?:[\w-]+ ){1,4}(?:needs?|requires?|wants?|should|must) [\w -]+\. )?"
+    r"(?:please )?(?:trace|follow) (\w+) from [\w -]+? "
+    r"(?:through|via) [\w -]+? to [\w -]+[.?]?",
+    re.I,
+)
+# Both retrieval legs can match a stage the caller explicitly ruled out.
+_TRACE_EXCLUSION = re.compile(
+    r"\b(?:no|not|never|without|except|avoid(?:ing)?|skip(?:ping)?|omit(?:ting)?|"
+    r"(?:ignor|exclud)(?:e|ing)|"
+    r"and|or|then|why|what|how|where|which|who|leave|leaving|left|"
+    r"but|instead|versus|vs|(?:rather|other)\s+than)\b|n['’]t\b",
+    re.I,
+)
 # Test runners can use any source extension. Also protect mirrored test modules.
 _TEST_SUPPORT = re.compile(
     r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
@@ -68,12 +86,15 @@ def set_preview_intent(
     extra_terms: list[str] | None,
     kind_prior: str | None,
     connectivity: str,
+    head: CodeUnit | None,
 ) -> None:
     # Long location questions can take the issue route. Only hybrid questions
     # can use a wrapper's body to find its implementation.
     locations = 0
     if not (report or extra_terms or kind_prior) and connectivity == "off":
         locations = _location_questions(query)
+        if head and _named_trace(st, query, head):
+            st.result.preview_trace = head
     if st.shape == "hybrid" or locations:
         terms = plain_preview(st, query, report)
         st.result.preview_terms = terms if st.shape == "hybrid" else frozenset()
@@ -97,6 +118,78 @@ def preview_source_path(path: str) -> bool:
 
 def _source_function(unit: CodeUnit) -> bool:
     return unit.kind == "function" and unit.via == "both" and preview_source_path(unit.path)
+
+
+def _named_trace(st: _SearchState, query: str, head: CodeUnit) -> bool:
+    """Only keep a trace whose single named definition leads the fused ranking."""
+    if (
+        len(st.definition_rows) != 1
+        or st.result.retrieval_risk != "low"
+        or len(query) > 512
+        or not (match := _TRACE.fullmatch(query))
+        or not is_code_word(match[1])
+        or re.search(r"[\n\r/\\]|\.\w", query)
+        or _OTHER_INTENT.search(query)
+        or _TRACE_EXCLUSION.search(query)
+        or mentions_incident(query)
+        or not _source_function(head)
+        or bare_name(head.symbol) != match[1]
+    ):
+        return False
+    row = st.definition_rows[0]
+    prose = query[: match.start(1)] + query[match.end(1) :]
+    return (
+        bool(head.unit_id)
+        and str(row.get("chunk_id") or "") == head.unit_id
+        and row.get("path") == head.path
+        and row.get("scope") == head.symbol
+        and row.get("kind") == head.kind
+        and row.get("start_line") == head.start_line
+        and row.get("end_line") == head.end_line
+        and bool(preview_prose(st, prose, ""))
+    )
+
+
+def _trace_swap(
+    files: list[CodeUnit], other: CodeUnit, units: list[CodeUnit]
+) -> list[tuple[int, CodeUnit]]:
+    """Only a test mirroring the named implementation can yield its place in the trace."""
+    head = files[0]
+    name = bare_name(head.symbol)
+    stem, _, ext = head.path.rpartition(".")
+    directory, slash, base = stem.rpartition("/")
+    mirrors = {f"{stem}_test.{ext}", f"{directory}{slash}test_{base}.{ext}"}
+    tests = [i for i, u in enumerate(files) if is_test_path(u.path)]
+    if len(tests) != 1 or sum(bare_name(u.symbol) == name for u in units) != 1:
+        return []
+    slot = tests[0]
+    test = files[slot]
+    if (
+        test.path not in mirrors
+        or test.kind != "function"
+        or test.via != "both"
+        or bare_name(test.symbol) not in {"Test" + name, "test_" + name}
+        or other.via != "both"
+    ):
+        return []
+    # An unnamed preamble alone says nothing about the next implementation.
+    if other.kind == "other" and not other.symbol:
+        pos = units.index(other) + 1
+        if pos >= len(units) or units[pos].path != other.path:
+            return []
+        other = units[pos]
+    for u in (*files, other):
+        if u is test:
+            continue
+        if (
+            not bare_name(u.symbol).isidentifier()
+            or not 1 <= u.start_line <= u.end_line < 2**32
+            or not _source_function(u)
+            or u.path.rpartition("/")[0] != directory
+            or not u.path.endswith("." + ext)
+        ):
+            return []
+    return [(slot, other)]
 
 
 def _test_slots(
@@ -160,7 +253,9 @@ async def _locations(
     result: CodeSearchResult,
     limit: int,
 ) -> tuple[list[CodeUnit], int]:
-    extra = 2 if result.preview_locations else int(bool(result.preview_terms))
+    extra = (
+        2 if result.preview_locations else int(bool(result.preview_terms or result.preview_trace))
+    )
     ranked = _distinct_files(org, ns, units, limit + extra)
     files, others = ranked[:limit], ranked[limit:]
     cards: list[CodeUnit] = []
@@ -186,6 +281,8 @@ async def _locations(
         if delegate is not None
         else _test_slots(files, others, result.preview_locations)
     )
+    if result.preview_trace is files[0] and limit == _MAX_FILES and not swaps:
+        swaps = _trace_swap(files, others[0], units)
     for slot, replacement in swaps:
         card = _card(replacement)
         total = spent - estimate_unit_tokens(cards[slot]) + estimate_unit_tokens(card)
@@ -278,6 +375,7 @@ async def serve_preview(
     res.preview_terms = frozenset()
     res.preview_model = None
     res.preview_locations = 0
+    res.preview_trace = None
     if len(res.units) < max(len(ranked), len(res.pool)):
         res.retrieval_work["paths_omitted" if paths_only else "preview_omitted"] = 1
     res.pool = []

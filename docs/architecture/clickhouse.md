@@ -1341,7 +1341,16 @@ first when it resumes. No other request but `loom reconcile`'s restore reset (ab
 written over a drop that is to come: the others leave the namespace out, since the
 erasure's second `reset` is later than any they would have written. A namespace erasure
 waits what is left of 120 s since the last fill start of its own namespaces, drops their
-partitions and then deletes the namespace's state rows. A write, a move or a restore
+partitions and then deletes the namespace's state rows. A legal hold's release reads its
+documents' rows in the staging table and then the index table before its steps, and asks
+for the rebuild, which drops both, when either holds one. A fill statement that read
+their chunks before the steps can commit after that read, and the swap would move its
+staging rows into the index. So when that read finds none, the release reads both tables
+again after its steps. Its step `chunk_ivf.recentre` runs after `chunks.supersede` and,
+before it deletes anything, waits what is left of 120 s since the last fill start of the
+namespace, or of the org for a user's release: such a statement has committed by then,
+its rows in the staging table or, past a swap, the index table
+([legal holds](legal-holds.md#erasures-and-legal-holds)). A write, a move or a restore
 that an erasure overtook deletes or retires its chunks and then reads the state again,
 not from its cache, because its index rows went in first. Where the namespace's method
 is `hnsw` it writes a `reset`. Where the namespace has no index, because the erasure
@@ -2246,7 +2255,8 @@ and serves only each row's newest version.
 `memory_vectors` is the index table of `memory_embeddings`, with its state in
 `memory_vector_state` (`server/memory/domain/vector_index.py`). It shares the document
 index's build, its state slots and its checks (`server/core/vectors/index/`); what
-differs is below. Memory search reads it for a scope whose method is `hnsw`
+differs is below. Memory search, and a write's conflict check of the namespace's own
+rows, read it for a scope whose method is `hnsw`
 ([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
@@ -3121,6 +3131,13 @@ on read, from the two text columns, until a merge writes it. A length stored bef
 migration 460 counts a run of a script written without spaces as one word until
 `ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len` writes it again. The document
 frequencies are merged from the `chunk_term_freq` states.
+
+The ranked statement counts the query's terms in a chunk's words in one pass
+(`bm25.token_counts_sql`): the terms follow the words in one array, and `arrayEnumerateUniq`
+numbers each element among the equal ones before it, so a term's number is its count plus
+one. A lambda over the terms would copy the chunk's words once for each term, and a query of
+a few hundred terms would hold gigabytes over ten thousand chunks; the pass holds memory for
+the words and the terms. Session search counts its tokens the same way.
 
 Each server process caches a namespace's count and mean length, and each term's
 document frequency in a namespace, for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds. The

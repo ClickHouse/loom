@@ -327,7 +327,7 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
             MEMORY_INDEX,
             memory_repo._WALK_READS,
             [memory_repo._COUNTS[tail, True] for tail in tails],
-            memory_repo._cursor(""),
+            memory_repo.parse_cursor(""),
             memory_upto,
         ),
     ):

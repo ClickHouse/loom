@@ -3,16 +3,20 @@ candidates' rows, and when they hold fewer live peers than it weighs, nothing wi
 the scope's pinned rows past them. A writer narrowed to one user pays, in the conflict
 check, its own scoped read plus a read of the namespace's pinned rows' vectors, so at
 most about twice a namespace-wide writer's cost; and another user's pinned row blocks it
-whatever its vector row says and however many of the writer's rows sit closer. Measured
-from system.query_log on the configured ClickHouse; skips without LOOM_CH_HOST."""
+whatever its vector row says and however many of the writer's rows sit closer. On a
+scope whose graph or clusters serve, the check reads them once, then ranks the live heads
+of the keys they propose, inside one write's CPU budget. Measured from system.query_log on
+the configured ClickHouse; skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import os
 import secrets
 from typing import Any
 
 import pytest
 
+from server.core.vectors.index import domain as vi
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.settings import settings
 from tests.integration._resources import unique_org
@@ -396,3 +400,213 @@ async def test_a_foreign_pinned_row_blocks_a_narrowed_write_single_and_bulk(
     logged = [q["query"] for q in await _logged(ch, tag)]
     assert len([q for q in logged if "embedding.size0" in q]) == len(keys)
     assert not [q for q in logged if "qidx" in q or "length(e.embedding)" in q]
+
+
+# The rows of the indexed scope a write's conflict read is measured on: few here, and
+# 250,000 or 2,500,000 for the scope sizes its CPU budget is stated for.
+_INDEXED_ROWS = int(os.environ.get("LOOM_TEST_CONFLICT_ROWS") or 2_000)
+# The CPU one namespace-wide write's conflict read may spend on a scope its graph
+# serves: one read of the graph, one keyed rank of at most
+# `memory_conflict_candidates_max` keys and one keyed read of their memory rows.
+_CPU_BUDGET_S = 0.2
+# The topics the indexed scope's vectors gather around: a row's nearest neighbours are
+# its topic's, as in a real scope, so a graph passes its recall check.
+_TOPICS = 50
+# The row whose vector the measured write's is, and a topic whose rows carry a key
+# vector a hair from it: their key rows are the index's nearest rows to the write, and
+# none of them is a peer, since the check weighs value vectors.
+_PROBED, _DECOY = 47, 13
+# Another user's pinned rows, one in each of as many topics, none of them `_PROBED`'s:
+# a write that names its user reads them beside its own peers.
+_PINNED, _PINNED_USER = 5, "v"
+
+
+def _topic_vec(n: str, hair: str = "") -> str:
+    """Row `n`'s vector: its topic's centre and a smaller part of its own; with `hair`,
+    a far smaller part of row `hair`'s beside, which keeps it apart from row `n`'s and
+    from every other such vector, yet nearer row `n`'s than any row of its topic."""
+    centre = f"(cityHash64(({n}) % {_TOPICS}, j) % 2000) / 1000.0 - 1.0"
+    own = f"(cityHash64({n}, j, 1) % 2000) / 1000.0 - 1.0"
+    apart = f" + 0.02 * ((cityHash64({hair}, j, 2) % 2000) / 1000.0 - 1.0)" if hair else ""
+    return f"arrayMap(j -> toFloat32({centre} + 0.5 * ({own}){apart}), range({_DIM}))"
+
+
+async def _seed_topics(ch: Any, org: str, model: str, rows: int, user: str) -> None:
+    """`rows` live semantic memories of `user`, none pinned, numbered from 0, and
+    `_PINNED` pinned ones of `_PINNED_USER`, numbered past them in every
+    `_TOPICS // _PINNED`th topic from the first."""
+    past = _TOPICS * (rows // _TOPICS + 1)
+    await _seed_rows(ch, org, model, user, "number", rows)
+    pinned = f"{past} + number * {_TOPICS // _PINNED}"
+    await _seed_rows(ch, org, model, _PINNED_USER, pinned, _PINNED, pinned=True)
+
+
+async def _seed_rows(
+    ch: Any, org: str, model: str, user: str, n: str, rows: int, *, pinned: bool = False
+) -> None:
+    """`rows` live semantic memories of `user`, row `n` (an expression of `number`) under
+    key `k<n>`, each with its search document of `model`; the `_DECOY` topic's rows with
+    a key vector a hair from row `_PROBED`'s value vector, every other row with none."""
+    key = f"concat('k', toString({n}))"
+    decoy = f"({n}) % {_TOPICS} = {_DECOY}"
+    await ch.execute(
+        f"""
+        INSERT INTO loom.memory
+            (org, namespace, agent, user_id, session_id, memory_key, memory_type, value,
+             version, pinned)
+        SELECT '{org}', '{_NS}', 'bot', '{user}', '-', {key}, 'semantic',
+               concat('fact ', toString({n})), 1, {int(pinned)}
+        FROM numbers({rows})
+        """
+    )
+    await ch.execute(
+        f"""
+        INSERT INTO loom.memory_embeddings
+            (org, namespace, agent, user_id, session_id, memory_key, memory_type, scope,
+             content_excerpt, embedding_model, embedding_dim, embedding,
+             memory_key_embedding_dim, memory_key_embedding)
+        SELECT '{org}', '{_NS}', 'bot', '{user}', '-', {key}, 'semantic', 'private',
+               concat('fact ', toString({n})), '{model}', {_DIM}, {_topic_vec(n)},
+               if({decoy}, {_DIM}, 0),
+               if({decoy}, {_topic_vec(str(_PROBED), n)}, arrayWithConstant({_DIM}, 0))
+        FROM numbers({rows})
+        """
+    )
+
+
+# Each statement of an indexed conflict read, by a fragment only its text holds, before
+# and after the query log puts its parameters' values in.
+_INDEXED_READS = {
+    "rank": "(agent, user_id, session_id, memory_key) IN ",
+    "rows": "FROM loom.memory FINAL",
+    "pinned": "m.pinned = 1",
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("user", ["-", "u"], ids=["namespace-wide", "named-user"])
+@pytest.mark.parametrize("method", [vi.HNSW, vi.IVF])
+async def test_a_writes_conflict_read_on_an_indexed_scope_fits_its_cpu_budget(
+    monkeypatch: pytest.MonkeyPatch, method: str, user: str
+) -> None:
+    """A scope whose method row says `hnsw` or `ivf`, its graph built or its copy
+    clustered, its rows `user`'s but for a few pinned rows of another user: one write's
+    conflict read, as memory.set sends it for that user (`_writer_scope`,
+    `_scoped_and_pinned_peers`), reads the index once, ranks the live heads of at most
+    `memory_conflict_candidates_max` of the keys it proposed, and hands stage B no more
+    ids. A write that names its user, whose rows are nearly all the scope's, reads the
+    index too, and the namespace's pinned rows beside it, which hold the other user's.
+    The write's nearest peers are its own topic's, its exact match first, whatever key
+    rows sit nearer. Every statement named by the peer read's step in the query log is
+    one of those. Prints each read's rows, bytes and CPU.
+
+    `LOOM_TEST_CONFLICT_ROWS` sets the scope's size; CI runs 2,000 rows. The CPU budget
+    is asserted for a namespace-wide writer on `hnsw`, the method the budget at 250,000
+    rows is stated for: the graph read's cost follows its candidates, and no statement of
+    that read scans the scope but the read of the pinned rows past the candidates, which
+    reads the vectors of every granule that holds a pinned row and which this case's full
+    page leaves unsent. The other figures are printed:
+    - On `ivf` the read ranks the codes of every value row of the probed clusters,
+      which the scan threshold bounds. A copy below the threshold is read as one
+      cluster and the check scans the scope, so this case sets the threshold to half
+      the scope's rows, with about one topic a cluster. At the defaults a 250,000-row
+      scope is below the threshold, and past it 64 probes of about 10,000 rows rank
+      about 640,000 rows.
+    - A named user's read adds the read of the namespace's pinned rows, which reads the
+      vectors of every granule that holds one: here the other user's few rows, in one
+      granule, and with pins spread over every granule about a namespace-wide scan (the
+      first case of this file). It also adds two counts of the index's rows, which the
+      warm-up keeps, as a writer's later writes within a minute find them."""
+    from server.core.ch import set_query_tag
+    from server.embedding import get_embedder
+    from server.memory.app import conflicts
+    from server.memory.app.vector_index_build import MEMORY
+    from server.memory.domain.vector_index import MEMORY_INDEX
+    from server.memory.store.conflict_candidates import PEER_LIMIT
+    from tests.integration import _in_process, _vector_index
+
+    org = unique_org(f"conflict-{method}")
+    k = 20
+    monkeypatch.setattr(settings, "memory_conflict_candidates_max", k)
+    index = "loom.memory_ivf" if method == vi.IVF else "loom.memory_vectors"
+    reads = {"index": f"FROM {index} ", **_INDEXED_READS}
+    if user == "-":
+        del reads["pinned"]  # a namespace-wide writer's own read holds every pinned row
+    if method == vi.IVF:
+        # The copy clustered at any size, about one topic a cluster.
+        monkeypatch.setattr(settings, "vector_method_threshold_memory", _INDEXED_ROWS // 2)
+        monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", _INDEXED_ROWS // _TOPICS)
+    async with _in_process.stores() as ch:
+        model = get_embedder().model_name
+        await _seed_topics(ch, org, model, _INDEXED_ROWS, user)
+        await _vector_index.set_method(org, _NS, method, spec=MEMORY_INDEX)
+        if method == vi.IVF:
+            await _vector_index.memory_ivf_until_ready(org, _NS, turns=8 + _INDEXED_ROWS // 10_000)
+        else:
+            await _vector_index.build_until_ready(org, _NS, model=model, plane=MEMORY)
+        row = await ch.query_one(f"SELECT {_topic_vec(str(_PROBED))} AS v")
+        params = {
+            "org": org,
+            "ns": _NS,
+            "mt": "semantic",
+            "self_key": "new",
+            "emb": [round(float(x), 3) for x in row["v"]],
+            "max_dist": 2.0,
+            "dim": _DIM,
+        }
+        scope = conflicts._writer_scope(user)
+        assert scope is not None and scope.narrowed is (user != "-")
+
+        def read() -> Any:
+            return conflicts._scoped_and_pinned_peers(
+                ch, dict(params), scope, write_scope=EVERYWHERE_KEY, pinned=True
+            )
+
+        # The first read loads the method's state, the graph's or the copy's centroids,
+        # the fleet's and a named user's share of the scope, which the process keeps: the
+        # measured read sends the peer read's statements alone.
+        await read()
+        sent: list[tuple[str, dict[str, Any]]] = []
+        query_all = ch.query_all
+
+        async def recorded(sql: str, *args: Any, params: Any = None, **kw: Any) -> Any:
+            sent.append((sql, dict(params or {})))
+            return await query_all(sql, *args, params=params, **kw)
+
+        monkeypatch.setattr(ch, "query_all", recorded)
+        tag = f"it.conflict_indexed.{secrets.token_hex(4)}"
+        set_query_tag(tag)
+        try:
+            peers = await read()
+        finally:
+            set_query_tag("")
+            monkeypatch.setattr(ch, "query_all", query_all)
+        logged = await _logged(ch, f"{tag} {conflicts.PEER_STEP}")
+
+    for name, fragment in reads.items():
+        assert len([sql for sql, _ in sent if fragment in sql]) == 1, (name, [s for s, _ in sent])
+    (ranked,) = [p for sql, p in sent if reads["rank"] in sql]
+    (rows,) = [p for sql, p in sent if reads["rows"] in sql]
+    assert ranked["k"] == k and 0 < len(ranked["peer_keys"]) <= k
+    assert 0 < len(rows["ids"]) <= k
+    own = [r for r in peers if r["user_id"] == user]
+    assert own[0]["memory_key"] == f"k{_PROBED}" and len(own) == PEER_LIMIT
+    assert all(int(r["memory_key"][1:]) % _TOPICS == _PROBED for r in own), own
+    # The other user's pinned rows lie outside a named user's read, inside the reach.
+    foreign = [r for r in peers if r["user_id"] != user]
+    assert len(foreign) == (0 if user == "-" else _PINNED), foreign
+    assert all(r["pinned"] and r["user_id"] == _PINNED_USER for r in foreign), foreign
+
+    # Every statement the step names is counted: a state, centroid or count read the
+    # warm-up left uncached would be one more.
+    assert len(logged) == len(reads), [q["query"] for q in logged]
+    for q in logged:
+        name = next(name for name, fragment in reads.items() if fragment in q["query"])
+        print(
+            f"{method} {user} {name}: {q['read_rows']} rows, {q['read_bytes']} B, "
+            f"{int(q['cpu_us']) / 1e6:.3f} CPU-s"
+        )
+    cpu_s = sum(int(q["cpu_us"]) for q in logged) / 1e6
+    print(f"{method} {user}: {cpu_s:.3f} CPU-s on {_INDEXED_ROWS} rows")
+    if method == vi.HNSW and user == "-":
+        assert cpu_s <= _CPU_BUDGET_S, f"{cpu_s:.3f} CPU-s on {_INDEXED_ROWS} rows"

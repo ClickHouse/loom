@@ -173,7 +173,7 @@ from server.memory.domain.lineage import (
     quote_sha256,
 )
 from server.memory.domain.provenance import DeclaredSourceClass
-from server.memory.domain.quote_turns import locate_quotes, said_time, speaker_keys
+from server.memory.domain.quote_turns import locate_quotes, said_time, speaker_person_keys
 from server.memory.domain.review_state import standing_reject
 from server.memory.domain.trust import confirmed, row_content_sha256, verification_state
 from server.memory.store import (
@@ -848,10 +848,10 @@ async def _moved(
     revision, or a served row whose revision or label moved since. Mined under `head`'s
     label, the newer text would reach the readers a newer label leaves out. The wait is
     the document's own: the next run reads the new revision. None when nothing moved."""
-    from server.knowledge.app.document_reads import ordinary_read
+    from server.knowledge.app.document_reads import ordinary_row
 
     newest = max((c.revision for c in chunks), default=0)
-    _doc, now = await ordinary_read(address)
+    now = await ordinary_row(address)
     if newest <= head.revision and now is not None and _served_as(now) == _served_as(head):
         return None
     reason = "document_revised"
@@ -978,10 +978,12 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
     this document states whose set was never sent, which run no `decided_in` from it yet
     (`decision_lineage_links.unlinked`), and, for a run that places its candidates, its
     link scopes (`placing.link_scopes`; None when unread). Decisions that cannot be read
-    leave `state.unlinked` unread: none of this document's decisions the run leaves
-    standing sends its set (`_sends`), as that would clear the mark of one still to
-    compare, none is compared with the link scopes again, and a run that has link scopes
-    is refused, so a mining of the same revision compares them."""
+    leave `state.unlinked` unread, and none is compared with the link scopes again. A run
+    that has link scopes, or could not read them, then sends the set of none of this
+    document's decisions it leaves standing (`_marks_held`, `_sends`), as that would clear
+    the mark of one still to compare, and is refused, so a mining of the same revision
+    compares them; a run with none has nothing to compare and still sends the set of each
+    decision whose lineage it changed."""
     from server.memory.app import decision_lineage_links
 
     if not await decision_lineage_links.ready():
@@ -1002,7 +1004,7 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
 
     state.unlinked, scopes = await asyncio.gather(unlinked(), link_scopes())
     state.link_scopes = None if scopes is None else tuple(scopes)
-    if state.unlinked is None and state.link_scopes != ():
+    if _marks_held(state):
         report.refused.append(f"lineage links: failed: {_UNLINKED_UNREAD}")
 
 
@@ -1018,6 +1020,13 @@ _AS_WRITTEN: Final = frozenset({"written", "revised", "version"})
 _STANDING: Final = _AS_STORED | _AS_WRITTEN
 _SCOPES_UNREAD: Final = "its link scopes could not be read"
 _UNLINKED_UNREAD: Final = "the decisions with no link from this document could not be read"
+
+
+def _marks_held(state: _Kept) -> bool:
+    """Whether the run keeps the marks of this document's decisions it leaves standing:
+    it could not read which are linked, and it has link scopes or could not read them,
+    so a mining of the same revision compares them (`_link_state`, `_sends`)."""
+    return state.unlinked is None and state.link_scopes != ()
 
 
 def _unlinked(state: _Kept, memory_key: str) -> bool:
@@ -1047,9 +1056,9 @@ def _sends(state: _Kept, r: RecordReport) -> bool:
     """Whether the run sends the set of the decision of `r`: its lineage changed
     (`_LINKED_ACTIONS`), or it stands as stored with no set holding this document's link
     sent yet (`_unlinked`). Never one of this document's decisions the run leaves
-    standing while it could not read which are linked: its set would clear the mark a
+    standing while it keeps their marks (`_marks_held`): its set would clear the mark a
     later mining compares it by."""
-    if state.unlinked is None and r.action in _STANDING and r.memory_key in state.edges:
+    if _marks_held(state) and r.action in _STANDING and r.memory_key in state.edges:
         return False
     return r.action in _LINKED_ACTIONS or (
         r.action in _AS_STORED and _unlinked(state, r.memory_key)
@@ -1239,7 +1248,7 @@ async def _wanted_edges(
                 fresh,
                 said_at=said_time(quotes, loc.item_time if loc else None),
                 speaker=quotes[0].speaker if quotes else "",
-                speaker_keys=speaker_keys(quotes, loc.turn_map if loc else None),
+                speaker_keys=speaker_person_keys(quotes, loc.turn_map if loc else None),
                 stance="states",
             )
         if flags.whole or stored is None:
@@ -3038,12 +3047,15 @@ async def _match_scope(
     candidates and has link scopes: the run joins the two once it wrote `inp`
     (`_assert_links`). Why the comparison could not be made, for a mining of the same
     revision to make it (the link scopes unread, or the comparison's own deferral), else
-    None."""
-    if state.classify is None or state.link_scopes == ():
+    None. Unread link scopes defer only a candidate the comparison would be made for
+    (`placing.compares_scopes`)."""
+    if state.link_scopes == ():
+        return None
+    ctx = _place_context(org, t, source, section, texts, state, state.classify)
+    if not placing.compares_scopes(ctx):
         return None
     if state.link_scopes is None:
         return _SCOPES_UNREAD
-    ctx = _place_context(org, t, source, section, texts, state, state.classify)
     quotes = state.quotes.get(key, ())
     match = await placing.scope_match(ctx, key, inp, quotes, state.link_scopes, said_at=said_at)
     if isinstance(match, placing.ScopeMatch):

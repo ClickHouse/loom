@@ -1873,19 +1873,29 @@ async def governed_write[T](
         else:
             result = await write()
     if widening and (wrote is None or wrote(result)):
-        try:
-            if pg_conn is None:
-                await record(widening)
-            else:
-                # Under a savepoint: a refused insert would otherwise abort the caller's
-                # transaction, and the change with it.
-                async with pg_conn.transaction():
-                    await record(widening, pg_conn=pg_conn)
-        # ValueError: a body `canonical` refuses, which the change must not answer for now
-        except (GovernanceOutboxUnavailable, ValueError) as e:
-            FAILED["widening_after_write"] += 1
-            log.error("governance widening record not written for %s: %s", table, type(e).__name__)
+        await record_widening(widening, what=table, pg_conn=pg_conn)
     return result
+
+
+async def record_widening(
+    changes: Change | Sequence[Change], *, what: str, pg_conn: Any = None
+) -> None:
+    """The records of a widening change once its write returned, or inside `pg_conn`'s
+    transaction under a savepoint. One that fails leaves the change in place: it is logged
+    under `what` and counted (`FAILED["widening_after_write"]`), since the record it misses
+    is a restore's audit event of a widening and the change is already made."""
+    try:
+        if pg_conn is None:
+            await record(changes)
+        else:
+            # Under a savepoint: a refused insert would otherwise abort the caller's
+            # transaction, and the change with it.
+            async with pg_conn.transaction():
+                await record(changes, pg_conn=pg_conn)
+    # ValueError: a body `canonical` refuses, which the change must not answer for now
+    except (GovernanceOutboxUnavailable, ValueError) as e:
+        FAILED["widening_after_write"] += 1
+        log.error("governance widening record not written for %s: %s", what, type(e).__name__)
 
 
 # -- the guard -----------------------------------------------------------------------------
