@@ -57,6 +57,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `charts` | `list[AssistantChart]` | The charts the answer declared over its query results, in order. |
 | `charts_dropped` | `list[ChartDropped]` | The charts it declared and left out, each once, with why. |
 | `clarification` | `Clarification \| None` | What the answer asks in place of answering, under the clarify option: a question, its choices and the recommended one; null for an answer. |
+| `decision_history` | `list[DecisionHistory]` | The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
