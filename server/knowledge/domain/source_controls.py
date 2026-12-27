@@ -239,6 +239,7 @@ class Controls:
     def discloses(self) -> bool:
         """Whether a row drawn from the source's items may be disclosed."""
         return self.disclosure != "off"
+
     # The source's mining options as stored (`mining_options`), '' for none: carried as it
     # is, so a write of another control keeps them.
     mining_json: str = ""
