@@ -321,13 +321,13 @@ async def test_an_agent_at_home_can_follow_the_next_page_of_a_team_search(
 
 @pytest.mark.parametrize("transport", ["http", "coding"])
 @pytest.mark.parametrize("bodies", ["none", "full"])
-@pytest.mark.parametrize("chain", [False, True])
+@pytest.mark.parametrize("history_order", ["direct", "recent", "earliest"])
 async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
     control_plane_url: str,
     mint_test_token: Callable[..., str],
     transport: str,
     bodies: str,
-    chain: bool,
+    history_order: str,
 ) -> None:
     """Only the new decision mentions the alert. The old one can be below the
     precision floor, including when it is alone on the next page."""
@@ -336,6 +336,7 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
         org=at["org"], namespaces=[at["namespace"]], subject="team@loom.test", roles=["viewer"]
     )
     query = "AccountSweep"
+    chain = history_order != "direct"
     async with _client(control_plane_url, writer) as c:
 
         async def record(scenario: str, outcome: str, **fields: Any) -> str:
@@ -350,14 +351,13 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
             }
             return str((await _call(c, "decision.record", body))["memory_key"])
 
-        earliest = await record("An older database choice", "Brambledock")
-        old = (
-            await record(
-                "Choose the account ledger", "Use the accounting store.", supersedes=[earliest]
-            )
-            if chain
-            else earliest
-        )
+        # Swap the similarity of the two old decisions. A match on
+        # “account” can rank the oldest above its immediate successor.
+        remote = ("An older database choice", "Brambledock")
+        closer = ("Choose the account ledger", "Use the accounting store.")
+        oldest, middle = (closer, remote) if history_order == "earliest" else (remote, closer)
+        earliest = await record(*oldest)
+        old = await record(*middle, supersedes=[earliest]) if chain else earliest
         new = await record(query, "Use AccountSweep to store ledger entries.", supersedes=[old])
 
     async with _client(control_plane_url, reader) as c:
@@ -378,7 +378,10 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
             return result if len(result["results"]) == len(expected) else None
 
         together = await eventually(history, description="the current and superseded decisions")
-        assert [h["memory_key"] for h in together["results"]] == expected
+        assert together["results"][0]["memory_key"] == new
+        assert {h["memory_key"] for h in together["results"]} == set(expected)
+        if history_order != "earliest":
+            assert [h["memory_key"] for h in together["results"]] == expected
         current = await search({**args, "top_k": 3})
         assert [h["memory_key"] for h in current["results"]] == [new]
         for size in range(1, len(expected)):
@@ -392,14 +395,16 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
                 page = await search(follow)
                 hits.extend(page["results"])
             assert not page.get("cut")
-            assert [h["memory_key"] for h in hits] == expected
+            assert len(hits) == len(expected) and hits[0]["memory_key"] == new
+            by_key = {h["memory_key"]: h for h in hits}
+            assert by_key.keys() == set(expected)
+            if history_order != "earliest":
+                assert list(by_key) == expected
             for hit in hits:
                 assert bool(hit.get("content_excerpt")) == (bodies == "full")
-            for active, prior in zip(hits[:-1], hits[1:], strict=True):
-                assert (
-                    prior["status"] == "superseded"
-                    and prior["superseded_by"] == active["memory_key"]
-                )
+            for active, prior_key in zip(expected[:-1], expected[1:], strict=True):
+                prior = by_key[prior_key]
+                assert prior["status"] == "superseded" and prior["superseded_by"] == active
                 assert not prior.get("below_threshold")
 
 

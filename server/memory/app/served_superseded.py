@@ -100,21 +100,47 @@ def replaced_facts[RowT](
     `superseded_by` names, in the fact's namespace and, for a fact of one user, of that
     user. Rows are hits or their dumps. A step puts these after `kept`, so that a later cut
     to the first rows (`verdict_leads`) takes them before a current fact."""
+    found = _replaced_by(rows, kept, beside)
+    return [h for h in rows if id(h) in found]
+
+
+def after_successors[RowT](
+    rows: list[RowT], kept: Sequence[RowT], beside: Sequence[Any]
+) -> list[RowT]:
+    """A weak fact may rank above the decision that qualifies it. Delay
+    just that fact until the reader has seen its successor, even on a page
+    of one. Independent matches and unrelated rows keep their order."""
+    links = _replaced_by(rows, kept, beside)
+    if not links:
+        return rows
+    order = {id(row): (i, 0) for i, row in enumerate(rows)}
+    # Parents enter the walk before their children, including in a chain.
+    for old, newer in links.items():
+        if newer in order and order[old] < order[newer]:
+            position, depth = order[newer]
+            order[old] = (position, depth + 1)
+    return sorted(rows, key=lambda row: order[id(row)])
+
+
+def _replaced_by[RowT](
+    rows: Sequence[RowT], kept: Sequence[RowT], beside: Sequence[Any]
+) -> dict[int, int]:
+    """The identity of the first qualifying successor of each weak hit."""
     passed = {id(h) for h in kept}
     behind: dict[tuple[str, str], list[RowT]] = {}
     for h in rows:
         if id(h) not in passed and (successor := _text(h, "superseded_by")):
             behind.setdefault((_text(h, "namespace"), successor), []).append(h)
     if not behind:
-        return []
-    found: set[int] = set()
+        return {}
+    found: dict[int, int] = {}
     staying: list[Any] = [*beside, *kept]
     for h in staying:  # grows as it is read: a fact found below may have replaced another
         for old in behind.get((_text(h, "namespace"), _text(h, "memory_key")), ()):
             if id(old) not in found and speaks_for(h, old):
-                found.add(id(old))
+                found[id(old)] = id(h)
                 staying.append(old)
-    return [h for h in rows if id(h) in found]
+    return found
 
 
 def speaks_for(successor: Any, old: Any) -> bool:

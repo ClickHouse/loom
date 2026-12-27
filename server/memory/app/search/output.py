@@ -73,7 +73,7 @@ from server.memory.app.search.tiers import (
 from server.memory.app.search_pages import parked_notes
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.app.serve_line import drop_unsettled
-from server.memory.app.served_superseded import replaced_facts
+from server.memory.app.served_superseded import after_successors, replaced_facts
 from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
 from server.memory.domain import code_change, record_kinds
 from server.memory.domain.context_block import keeps_served_place
@@ -164,30 +164,38 @@ def page_expired_output() -> MemorySearchOutput:
     )
 
 
-def _successor_positions(
+def _history_tail(
     input: MemorySearchInput, first_page: list[_MemorySearchHit], tail: list[_MemorySearchHit]
-) -> dict[str, list[int]]:
-    """Keep the positions of qualifying answers for historical hits on later pages.
+) -> tuple[list[_MemorySearchHit], dict[str, list[int]]]:
+    """Keep a requested history behind its qualifying answers on later pages.
     The parked scope rows already hold their keys and identities.
     """
     check = input._answer_candidate
     if not input.include_superseded or check is None:
-        return {}
+        return tail, {}
     if not any(h.superseded_by for h in tail):
-        return {}
+        return tail, {}
     # A first-page decision can itself point to the answer that qualified it.
     rows = (*first_page, *tail)
     needed = {(h.namespace, h.superseded_by) for h in rows if h.superseded_by}
-    positions = []
-    for index, hit in enumerate(rows):
-        if (hit.namespace, hit.memory_key) not in needed:
+    answers: set[int] = set()
+    for hit in rows:
+        if not hit.superseded_by and (hit.namespace, hit.memory_key) not in needed:
             continue
         named = bool(hit.score_components.get("named_match")) and not (
             hit._code_settled or code_change.moved_for_stale_code(hit)
         )
         if hit.governed or check(hit, 1.0 if hit.below_threshold else 0.0, named):
-            positions.append(index)
-    return {"answer_positions": positions}
+            answers.add(id(hit))
+    previous = [h for h in first_page if id(h) in answers]
+    previous.extend(replaced_facts(first_page, previous))
+    ordered = after_successors(tail, [h for h in tail if id(h) in answers], previous)
+    positions = [
+        i
+        for i, hit in enumerate((*first_page, *ordered))
+        if id(hit) in answers and (hit.namespace, hit.memory_key) in needed
+    ]
+    return ordered, {"answer_positions": positions}
 
 
 def _earlier_successors(
@@ -1150,6 +1158,7 @@ async def _finish_search_output(
                 tail = await attach_search_guidance(input, ctx.page_tail, snapshot_only=True)
                 tail_degraded = _degradations.current()
             if tail:
+                tail, history = _history_tail(input, _output.results, tail)
                 _content = _pages.encode_page(
                     query=input.query,
                     top_k=int(input.top_k),
@@ -1166,7 +1175,7 @@ async def _finish_search_output(
                     type_check=_output._pass_type_check,
                     demote_tags=input.demote_tags,
                     counted_notes=_output._counted_notes,
-                    extra=_successor_positions(input, _output.results, tail),
+                    extra=history,
                 )
                 _blob_key = await _pages.store_page(
                     get_client(), **_pages.page_owner(input), content=_content

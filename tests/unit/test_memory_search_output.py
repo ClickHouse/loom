@@ -652,7 +652,7 @@ def decision_versions(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("size", [1, 2, 3])
-@pytest.mark.parametrize("path", ["direct", "weak", "chain"])
+@pytest.mark.parametrize("path", ["direct", "weak", "chain", "oldest_first"])
 async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -667,7 +667,8 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
         return []
 
     qualifies = path != "weak"
-    if path == "chain":
+    chain = path in ("chain", "oldest_first")
+    if chain:
         decision_versions["new"] = "first"
         world.heads["new"] = {"status": "superseded"}
     monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0 if qualifies else 0.6)
@@ -685,10 +686,10 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
         ),
         replace(
             new,
-            status="superseded" if path == "chain" else "active",
+            status="superseded" if chain else "active",
             memory_type="decision",
-            distance={"direct": 0.11, "weak": 0.65, "chain": 0.88}[path],
-            rank_score=0.12 if path == "chain" else new.rank_score,
+            distance=0.88 if chain else (0.11 if qualifies else 0.65),
+            rank_score=0.12 if chain else new.rank_score,
             content_excerpt="The active engine uses new embedded stores.",
         ),
         replace(
@@ -700,6 +701,13 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
             content_excerpt="The previous store was centralized.",
         ),
     ]
+    if path == "oldest_first":
+        current, middle, oldest = world.hits_by_ns["ns"]
+        world.hits_by_ns["ns"] = [
+            current,
+            replace(oldest, rank_score=0.12, distance=0.88),
+            replace(middle, rank_score=0.10, distance=0.90),
+        ]
     page = ""
     found, shown = [], []
     for _ in range(3):
