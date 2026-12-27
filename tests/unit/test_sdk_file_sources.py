@@ -2101,3 +2101,105 @@ def test_a_delimiter_in_the_reader_does_not_prove_which_input_reaches_the_check(
     q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
     for selector in (local, deferred):
         assert not selector.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "Please",
+        "Will you",
+        "Could you please",
+        "I would like to",
+        "I'd like to",
+        "I’d like to",
+        "I’m trying to",
+        "I'm looking to",
+        "I am trying to",
+    ],
+)
+def test_request_openings_cannot_turn_a_destination_into_the_subject(opening: str) -> None:
+    sources = {"src/ledger.py": "def ledger(): pass\n", "src/handler.py": "def persist(): pass\n"}
+    catalog = _catalog(sources)
+    query = f"{opening} find the batch exporter that writes to the ledger."
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "opening", ["Can you", "Could you please", "I would like to", "I’m trying to"]
+)
+def test_request_openings_do_not_compete_with_terms_in_the_passage(opening: str) -> None:
+    sources = {**_SOURCES, "src/empty.py": "def helper(): pass\n# Please try looking here\n"}
+    catalog = _catalog(sources)
+    query = f"{opening} locate the pending notification queue that resumes delivery after a temporary outage"
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    calls = []
+
+    def read(commit, paths):
+        calls.append((commit, paths))
+        return sources
+
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert lazy
+    for view in (local, lazy):
+        assert not view.shortlist(query, expected_commit="c" * 40)
+        assert not view.shortlist(query + (" " + "x" * 240), expected_commit=_COMMIT)
+        assert not calls
+        assert view.shortlist(query, expected_commit=_COMMIT) == ("src/worker.py",)
+        assert view.shortlist(query, expected_commit=_COMMIT) == ("src/worker.py",)
+        assert not view.shortlist(
+            query + " and the unrelated payment gateway", expected_commit=_COMMIT
+        )
+    assert calls == [(_COMMIT, tuple(sources))]
+
+
+@pytest.mark.parametrize("opening", ["Could you", "I’d like to", "I am looking to"])
+async def test_request_openings_keep_the_wire_query_for_a_supported_pair(opening: str) -> None:
+    query = f"{opening} follow the invoice currency from checkout through the pending notification queue."
+    catalog = _catalog(_QUEUE)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(_QUEUE)
+    assert await _select(_preview(), query) == _PAIR
+    calls = []
+
+    def read(commit, paths):
+        calls.append((commit, paths))
+        return _QUEUE
+
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert lazy
+    assert not await lazy._preview_pair(query, "other", "code-a", _preview())
+    assert not await lazy._preview_pair(query, "org", "code-b", _preview())
+    stale = _preview() | {"as_of": {"commit": "b" * 40, "status": "fresh"}}
+    assert not await lazy._preview_pair(query, "org", "code-a", stale)
+    assert not calls
+    assert await lazy._preview_pair(query, "org", "code-a", _preview()) == _PAIR
+    assert calls == [(_COMMIT, tuple(_QUEUE))]
+    denied = query.replace("follow", "follow without using")
+    assert not await _select(_preview(), denied)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Please parse_message",
+        "I am looking to a different source.",
+        "Could you not find the client?",
+        "Please please locate the client.",
+        "I am looking to find_us",
+        "Can you find.client",
+        "Could you FindClient",
+        "Please find " + ("x" * 245),
+        "Please find\nExtra lines",
+        "Please find a named naïve client",
+    ],
+)
+def test_request_openings_cannot_shorten_other_inputs(query: str) -> None:
+    from loom.file_intent import command_text
+
+    assert command_text(query) == query

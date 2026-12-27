@@ -23,7 +23,7 @@ from loom.file_defaults import Interface, default_paths, default_request, read_i
 from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
-from loom.file_intent import sentences
+from loom.file_intent import command_text, sentences
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_omissions import can_omit, omission_paths, omission_sites
@@ -968,7 +968,7 @@ class DeferredSources:
             return self._local.shortlist(query, expected_commit=expected_commit)
         if type(query) is not str or expected_commit != self._catalog.commit:
             return ()
-        query = query.strip()
+        query = command_text(query.strip())
         if not query or len(query) > 256:
             return ()
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
@@ -980,6 +980,7 @@ class DeferredSources:
     async def _preview_pair(
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
+        query = command_text(query)
         request = _pair_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
@@ -1273,6 +1274,7 @@ class SourceCatalog:
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
         """Confirm a live pair without introducing any file outside the preview."""
+        query = command_text(query)
         request = _pair_request(self.catalog, query, org, namespace, preview)
         return self._confirm_pair(query, request) if request else ()
 
@@ -1305,7 +1307,7 @@ class SourceCatalog:
         """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
-        query = query.strip()
+        query = command_text(query.strip())
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths

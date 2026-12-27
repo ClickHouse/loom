@@ -11,6 +11,7 @@ from typing import Any
 
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
+from loom.file_intent import command_text
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
@@ -126,7 +127,7 @@ class FileCatalog:
         """
         if type(query) is not str or expected_commit != self.commit:
             return ()
-        query = query.strip()
+        query = command_text(query.strip())
         if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
             return ()
         paths = self.source_paths
@@ -177,7 +178,7 @@ class FileCatalog:
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Return candidate paths or () to ask the live index. No network or model calls."""
-        query = query.strip()
+        query = command_text(query.strip())
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
         name, implementation = definition_reference(query)
