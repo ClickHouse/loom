@@ -6,7 +6,10 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
 import type { CodeRepoSummary } from "../api/code";
 import { kindOf } from "./namespace";
 import { useWriterReason } from "./callReason";
+import { canWrite, needsRole } from "./namespaceRole";
 import { sharedCodeRepos } from "./sharedReads";
+import { useStore } from "./state";
+import { useRepositoryRoleRead } from "./useGrantRows";
 
 /** A `code.repos` row's `repo` as `owner/name`: its last two `/`-separated parts, so a
  *  repository on another host reads as one on GitHub does. */
@@ -64,14 +67,25 @@ export function callerActor(whoami: WhoAmI | null): string | null {
   return `${whoami.is_service_account === true ? "process:" : "human:"}${whoami.subject}`;
 }
 
-/** `useWriterReason` beside a repository's trunk code namespace `trunk` (`repository` its
- *  `owner/name`). A repository grants no writer: a write on its trunk needs its maintainer,
- *  and one in another namespace keeps that namespace's reason. With `trunk` "" it is
- *  `useWriterReason`. */
-export function useTrunkWriterReason(trunk: string, repository: string): (namespace: string) => string | null {
+/** `useWriterReason` beside a repository's trunk code namespace `trunk` of `org`
+ *  (`repository` its `owner/name`). A repository grants no writer: a write on its trunk needs
+ *  its maintainer, by the repository's own role (`useRepositoryRoleRead`), which an org or
+ *  platform admin's own reach never gives, and the line names the repository in its words.
+ *  One in another namespace keeps that namespace's reason. With `trunk` "" it is
+ *  `useWriterReason`, and reads no repository's role. */
+export function useTrunkWriterReason(
+  org: string,
+  trunk: string,
+  repository: string,
+): (namespace: string) => string | null {
+  const whoami = useStore((s) => s.whoami);
   const writerReason = useWriterReason();
+  const { role } = useRepositoryRoleRead(org, trunk, trunk !== "");
   return useCallback(
-    (ns: string) => (trunk !== "" && ns === trunk ? writerReason(ns, repository, true) : writerReason(ns)),
-    [writerReason, trunk, repository],
+    (ns: string) => {
+      if (trunk === "" || ns !== trunk) return writerReason(ns);
+      return canWrite(role) ? null : needsRole("writer", repository, whoami, role, true);
+    },
+    [writerReason, whoami, role, trunk, repository],
   );
 }

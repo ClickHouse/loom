@@ -7,7 +7,7 @@ import {
   type NamespaceInfo,
   type WhoAmI,
 } from "../api";
-import { RANK } from "./canCall";
+import { RANK, allows } from "./canCall";
 import {
   adminEverywhere,
   adminOn,
@@ -114,6 +114,21 @@ export function roleOnRepository(
   return mine && held === null && hasPlatformAdminClaim(whoami) ? "viewer" : held;
 }
 
+/** The caller's role on the namespace of a list_mine `row` of `org`: a repository's own
+ *  (`roleOnRepository`) for a row of kind `code`, else `roleOnNamespace`. A list of the
+ *  namespaces the caller administers reads each row through it (the Audit log's Reads
+ *  filter, Health's Sources, a tracker's read namespaces). */
+export function roleOnRow(
+  whoami: WhoAmI | null,
+  mine: MyNamespaceEntry[] | null,
+  row: Pick<MyNamespaceEntry, "namespace" | "kind">,
+  org: string,
+): HeldRole | null {
+  return row.kind === "code"
+    ? roleOnRepository(whoami, mine, row.namespace, org)
+    : roleOnNamespace(whoami, mine, row.namespace);
+}
+
 /** The caller administers `namespace`, whose own grant list (`grants.list`) the screen read,
  *  rather than `namespace.list_mine`: an admin claim that reaches the namespace (`adminOn`),
  *  or an active admin grant row. That list does not carry the role a token holds by its
@@ -207,7 +222,7 @@ export function restrictedMisses(
   if (!whoami?.namespaces?.includes(namespace)) misses.push("name");
   if (rolesUnseen(whoami)) misses.push("unseen");
   else if (!(role === "admin" ? hasAdminClaim(whoami) : hasWriterClaim(whoami))) misses.push("claim");
-  const reaches = !!grant && grant.role in RANK && RANK[grant.role as keyof typeof RANK] >= RANK[role];
+  const reaches = !!grant && grant.role !== "jwt" && allows(role, grant.role);
   if (!(reaches && grant.status !== "pending" && !grant.inherited)) misses.push("grant");
   return misses;
 }
@@ -215,16 +230,36 @@ export function restrictedMisses(
 // Matches server.identity.app.namespace_autoregister.AUTO_REGISTER_TAG.
 export const AUTO_REGISTER_TAG = "auto-registered";
 
+/** Whether the caller administers the namespace of `row`, as the ops behind its settings
+ *  ask (`namespace.register`'s update path, `namespace.delete`). A restricted row goes by
+ *  its own gate (`restrictedMisses`). A repository (a row of kind `code`) goes by the
+ *  repository's own role (`roleOnRepository`): an org or platform admin's own reach covers
+ *  none, neither op administers access, and a role not known there is not admin. Any other
+ *  row goes by `isNamespaceAdmin`. */
+export function administersNamespace(
+  whoami: WhoAmI | null,
+  mine: MyNamespaceEntry[] | null,
+  scope: { org: string; namespace: string },
+  row: Pick<NamespaceInfo, "classification" | "kind"> | null,
+): boolean {
+  const { org, namespace } = scope;
+  if (row?.classification === "restricted") return restrictedMisses(whoami, mine, scope).length === 0;
+  if (row?.kind === "code") return roleOnRepository(whoami, mine, namespace, org) === "admin";
+  return isNamespaceAdmin(whoami, mine, namespace);
+}
+
+/** Whether the caller may change the settings of the namespace of `row`: whoever
+ *  administers it (`administersNamespace`), and off a restricted row the owner a first
+ *  write named, by the server's answer, which ends once someone joins. The settings
+ *  dialog, the cost cap and the reminder inbox ask it. */
 export function canUpdateNamespace(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
   scope: { org: string; namespace: string },
-  row: Pick<NamespaceInfo, "classification" | "completes_registration"> | null,
+  row: Pick<NamespaceInfo, "classification" | "kind" | "completes_registration"> | null,
 ): boolean {
-  const { namespace } = scope;
-  if (row?.classification === "restricted") return restrictedMisses(whoami, mine, scope).length === 0;
-  // The server's answer for the owner a first write named, which ends once someone joins.
-  return isNamespaceAdmin(whoami, mine, namespace) || !!row?.completes_registration;
+  if (administersNamespace(whoami, mine, scope, row)) return true;
+  return row?.classification !== "restricted" && !!row?.completes_registration;
 }
 
 /** What the owner a first write named may do there, for its settings and its row. */

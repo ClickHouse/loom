@@ -155,10 +155,37 @@ describe("useTrunkWriterReason", () => {
         myNamespaces: [row],
       });
     signIn({ roles: ["USER"] }, trunk);
-    const flat = renderHook(() => useTrunkWriterReason("code-shop", "acme/shop")).result.current;
+    const flat = renderHook(() => useTrunkWriterReason("acme", "code-shop", "acme/shop")).result.current;
     expect(flat("code-shop")).toBe("Needs maintainer on acme/shop. A maintainer of it can grant that.");
     signIn({ roles: [], ns_roles: { "code-shop": "viewer" } }, { ...trunk, role: "admin", token_role: "viewer" });
-    const scoped = renderHook(() => useTrunkWriterReason("code-shop", "acme/shop")).result.current;
+    const scoped = renderHook(() => useTrunkWriterReason("acme", "code-shop", "acme/shop")).result.current;
     expect(scoped("code-shop")).toBe(`Needs maintainer on acme/shop. This token acts as reader there: ${LIMITS}`);
+  });
+
+  // Fails if a trunk's write is read by the namespace's role: an org admin's own reach
+  // covers no repository, so its claim would open a write the server refuses a reader.
+  it("reads the repository's own role on a trunk, and the namespace's role anywhere else", () => {
+    const trunk = { ...entry("code-shop", "code"), status: "active" as const };
+    const signIn = (row: MyNamespaceEntry) =>
+      useStore.setState({
+        whoami: {
+          authenticated: true,
+          subject: "ada@example.com",
+          org: "acme",
+          roles: ["ORG_ADMIN"],
+          namespaces: [],
+          reads_org: true,
+        },
+        identity: { org: "acme", namespace: "code-shop", agent: "loom-ui" },
+        myNamespaces: [row, entry("team", "memory")],
+      });
+    signIn(trunk);
+    const reader = renderHook(() => useTrunkWriterReason("acme", "code-shop", "acme/shop")).result.current;
+    expect(reader("code-shop")).toBe("Needs maintainer on acme/shop. A maintainer of it can grant that.");
+    // A memory namespace the same token reads as a viewer by grant: its reach administers it.
+    expect(reader("team")).toBeNull();
+    signIn({ ...trunk, role: "admin" });
+    const maintainer = renderHook(() => useTrunkWriterReason("acme", "code-shop", "acme/shop")).result.current;
+    expect(maintainer("code-shop")).toBeNull();
   });
 });

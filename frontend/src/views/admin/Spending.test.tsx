@@ -439,6 +439,78 @@ describe("Spending cap editor on a restricted namespace", () => {
     render(<Spending />);
     expect(await screen.findByRole("button", { name: /Edit cap/ })).toBeInTheDocument();
   });
+
+  // An org admin's own token, which names no namespace: its reach covers no repository.
+  const ownOrgAdmin = {
+    authenticated: true,
+    subject: "o@example.com",
+    org: "dev",
+    namespaces: [],
+    roles: ["ORG_ADMIN"],
+    reads_org: true,
+  };
+  const repositoryRow = (): NamespaceInfo => ({ ...nsRow("team-a"), classification: "standard", kind: "code" });
+  const repositoryGrant = (role: "viewer" | "admin") =>
+    Object.assign([{ ...viewerGrant, role, kind: "code" as const }], { token_roles_read: true });
+
+  // Fails if the cap edit reads the claim as a role on a repository: namespace.register
+  // refuses a caller who is not its maintainer.
+  it("shows Edit cap unavailable on a repository to an org admin who is a reader by grant", async () => {
+    useStore.setState({ whoami: ownOrgAdmin, myNamespaces: repositoryGrant("viewer") });
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+    vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+    render(<Spending />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit cap/ })).toHaveAccessibleDescription(
+        "Needs maintainer on team-a. A maintainer of it can grant that.",
+      ),
+    );
+    expect(screen.getByRole("button", { name: /Edit cap/ })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(screen.getByRole("button", { name: /Edit cap/ }));
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant edits the cap.
+  it("keeps Edit cap on a repository for an org admin who is a maintainer by grant", async () => {
+    useStore.setState({ whoami: ownOrgAdmin, myNamespaces: repositoryGrant("admin") });
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+    vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+    render(<Spending />);
+    await waitFor(() => expect(api.getNamespace).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).not.toHaveAttribute("aria-disabled"));
+  });
+
+  // Fails if a repository's role is taken from the admin claim, which reads no grant rows:
+  // the cap edit then names a role its maintainer holds, or offers one the server refuses.
+  it.each([
+    ["loading", () => new Promise<never>(() => {}), "Your role on this namespace is still loading."],
+    ["failed", () => Promise.reject(new Error("down")), "Couldn't check your access to team-a."],
+  ] as const)(
+    "says a repository's role is unread while list_mine is %s for an org admin's own token, and opens nothing",
+    async (_label, read, line) => {
+      vi.mocked(api.listMine).mockImplementation(read as never);
+      useStore.setState({ whoami: ownOrgAdmin, myNamespaces: null });
+      vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+      vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+      render(<Spending />);
+      await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).toHaveAccessibleDescription(line));
+      await userEvent.click(screen.getByRole("button", { name: /Edit cap/ }));
+      expect(screen.queryByRole("spinbutton")).toBeNull();
+      vi.mocked(api.listMine).mockImplementation(async () => []);
+    },
+  );
+
+  // Pins the other side: the page's own list_mine answers a maintainer grant, and the cap
+  // edit is available.
+  it("reads a repository's role from the page's own list_mine when the store holds none", async () => {
+    vi.mocked(api.listMine).mockResolvedValue(repositoryGrant("admin") as never);
+    useStore.setState({ whoami: ownOrgAdmin, myNamespaces: null });
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+    vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+    render(<Spending />);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).not.toHaveAttribute("aria-disabled"));
+    vi.mocked(api.listMine).mockImplementation(async () => []);
+  });
 });
 
 describe("Spending daily budget meter", () => {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isAuthDisabled, isProxyMode, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { canCallPage } from "./callReason";
-import { OP_MIN_ROLE, RANK, canCall, canCallCodeRepos, isMinRole, type GatedOp } from "./canCall";
+import { OP_MIN_ROLE, RANK, allows, canCall, canCallCodeRepos, isMinRole, type GatedOp } from "./canCall";
 import { roleOnNamespace } from "./namespaceRole";
 import { type RepoRow, canCallOn } from "./namespaceUpdate";
 import { must } from "../test/must";
@@ -104,6 +104,31 @@ describe("canCall, and canCallPage for an op only a page asks about", () => {
     expect(canCallPage("blacklist.add", "writer")).toBe(true);
     expect(canCallPage("blacklist.remove", "writer")).toBe(false);
     expect(canCallPage("blacklist.remove", "admin")).toBe(true);
+  });
+});
+
+describe("allows: a held role against the role asked", () => {
+  it("admits a known role at or above the one asked, and neither no role nor an unknown one", () => {
+    expect(allows("viewer", "viewer")).toBe(true);
+    expect(allows("writer", "admin")).toBe(true);
+    expect(allows("admin", "writer")).toBe(false);
+    expect(allows("viewer", "none")).toBe(false);
+    expect(allows("viewer", null)).toBe(false);
+  });
+
+  // Fails when another module compares two entries of the rank table with `>=` itself: a
+  // copy can leave out the unknown role or the role the server answered as none.
+  it("is the only place two entries of the rank table are compared with >=", () => {
+    const sources = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.{ts,tsx}"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    expect(Object.keys(sources).length).toBeGreaterThan(50);
+    const copies = Object.entries(sources)
+      .filter(([path, text]) => path !== "./canCall.ts" && />=\s*RANK\[/.test(text))
+      .map(([path]) => path);
+    expect(copies).toEqual([]);
   });
 });
 

@@ -51,8 +51,8 @@ import { Unavailable } from "../components/ui";
 import { cascadeKind } from "../lib/deletedDocuments";
 import { NONE_DELETED } from "../lib/deletedMemories";
 import { DeletedMemoryFooter, useDocumentsOfDecisions, useRetiredDecisionIds } from "./recent/DeletedMemoryFooter";
-import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
-import { useRepositoryRoleRead } from "../lib/useGrantRows";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { useRoleRead } from "../lib/useGrantRows";
 import { isMemoryNamespace } from "../lib/namespace";
 import { type GatedNamespaceOp, callReason, canCallPage, codeMember, needsLine } from "../lib/callReason";
 import {
@@ -304,13 +304,11 @@ function MemoryList({
   // to fall short (`needsLine`) reads the viewer's empty state. The checklist, which adds a
   // memory itself, shows only where Add memory is available, so it never shows and then goes.
   // On a repository's trunk the role is the repository's own, as its Access tab reads it: an
-  // org or platform admin's own reach covers no repository.
-  const namespaceRead = useNamespaceRoleRead(identity.namespace);
-  const repositoryRead = useRepositoryRoleRead(identity.org, identity.namespace, !!repository);
-  const roleRead = repository ? repositoryRead : namespaceRead;
+  // org or platform admin's own reach covers no repository, and a reason names its maintainer.
+  const roleRead = useRoleRead(identity.org, identity.namespace, !!repository);
   const role = roleRead.role;
   const whoami = useStore((s) => s.whoami);
-  const why = (op: GatedNamespaceOp) => callReason(op, roleRead, whoami, identity.namespace);
+  const why = (op: GatedNamespaceOp) => callReason(op, roleRead, whoami, identity.namespace, repository || undefined);
   // A repository's member may add there whatever its role (`codeMember`): the server decides.
   const addReason = codeMember(roleRead, identity.namespace) ? null : why("memory.set");
   const readOnly = addReason !== null && needsLine("memory.set", roleRead, whoami, identity.namespace) !== null;

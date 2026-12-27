@@ -492,4 +492,41 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(selector()).toHaveAccessibleDescription(line);
     expect(save()).toHaveAccessibleDescription(line);
   });
+
+  // Fails if the line reads an org admin's claim as a role on a repository: its own reach
+  // covers none, and the server refuses the register a reader sends.
+  it("an org admin who is a reader by grant on a repository is not offered the save", async () => {
+    stored = { ...base, namespace: "code-shop", kind: "code", reminder_inbox: "ops" };
+    owned = [inbox("ops"), inbox("alerts")];
+    const reader: MyNamespaceEntry = {
+      namespace: "code-shop",
+      role: "viewer",
+      status: "active",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      kind: "code",
+    };
+    act(() => {
+      useStore.setState({
+        identity: { org: "acme", namespace: "code-shop", agent: "loom-ui" },
+        whoami: { ...person, roles: ["ORG_ADMIN"], namespaces: [], reads_org: true },
+        myNamespaces: Object.assign([reader], { token_roles_read: true }),
+      });
+    });
+    render(<NamespaceReminderInbox org="acme" namespace="code-shop" phone={false} />);
+    await screen.findByText("Weekly reminder: ops", undefined, WAIT);
+    await settle();
+    const line = "Needs maintainer on code-shop. A maintainer of it can grant that.";
+    expect(selector()).toBeDisabled();
+    expect(selector()).toHaveAccessibleDescription(line);
+    for (const button of [save(), turnOff() as HTMLElement]) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(line);
+      await userEvent.click(button);
+    }
+    await settle();
+    expect(registered()).toHaveLength(0);
+  });
 });
