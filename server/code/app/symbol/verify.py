@@ -36,6 +36,7 @@ from server.code.app.symbol.resolve import (
 from server.code.domain.index.verdicts import is_abstain, verify_verdict
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
+from server.code.store.index.symbol_rank import _bare_name
 from server.core.errors import NotFoundError
 from server.observability import degradations
 
@@ -503,7 +504,9 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
         # for a macro, template, lambda or dispatch to hide behind. A mention
         # without an edge stays not_established, with the reason.
         if input.kind == "calls" and objects:
-            bare = want.split("::")[-1]
+            # Job.run can appear as job.run() or run() in the caller. Only
+            # the negative proof uses the leaf. The walk still needs the owner.
+            bare = _bare_name(want)
             with code_span("verify.body_check", seeds=min(len(seeds), 3)) as sp:
                 bodies, complete = await _subject_bodies(repo, org, ns, seeds[:3])
                 mentioned = any(_name_in_body(b, bare) for b in bodies)
@@ -611,15 +614,14 @@ async def _verify_defines(
     and does not (refuted), or cannot say (not indexed, parse error)."""
     if not input.object:
         raise NotFoundError("defines needs an object symbol")
-    want = input.object.split("::")[-1]
     with code_span("verify.resolve_subject", kind=input.kind):
         for tier in ("scip", "treesitter"):
             for row in await repo.live_symbols_for_path(org, ns, input.subject, tier):
                 qn = str(row["qualified_name"])
-                if str(row["name"]) == want and (
+                if (
                     qn == input.object
                     or qn.endswith("::" + input.object)
-                    or "::" not in input.object
+                    or ("::" not in input.object and str(row["name"]) == input.object)
                 ):
                     return CodeVerifyOutput(
                         verdict="confirmed",
