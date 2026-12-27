@@ -2950,7 +2950,7 @@ refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A 
 before this one names `per_item_outcome` in `ignored_args`, on the bulk ops too, where it
 is a top-level field.
 
-A build before `label_scope.LINE_PER_ITEM_MIGRATION` (migration 464) reads a task row, a
+A build before `label_scope.LINE_PER_ITEM_MIGRATION` (migration 466) reads a task row, a
 task event, a run, a run intent, a run board row and a run check without their line, so it
 would serve a kept line's text and copy a row forward without its line: a task write, a
 run board write, a `run.complete` or a `run.intent` whose line carries an item is refused

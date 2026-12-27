@@ -48,7 +48,7 @@ RUN_STATE_COLUMNS: tuple[str, ...] = (
     "last_activity_at",
     "doing",
     "last_action",
-    # The line `doing` and `last_action` were stored with (migration 464).
+    # The line `doing` and `last_action` were stored with (migration 466).
     "item_set_id",
     "kept_person",
     "started_at",

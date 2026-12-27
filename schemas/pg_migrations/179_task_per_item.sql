@@ -1,4 +1,4 @@
--- The Postgres half of schemas/migrations/464_task_per_item.sql under the Postgres memory
+-- The Postgres half of schemas/migrations/466_task_per_item.sql under the Postgres memory
 -- authority: a task row's line. The outbox row holds the whole event as JSON, so an
 -- event's line reaches loom.task_events with no column here. `task.counts` keeps summing
 -- loom.task_counts, whose triggers count every row, and subtracts per group the labelled

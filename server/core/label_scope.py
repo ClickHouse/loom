@@ -89,10 +89,10 @@ PER_ITEM_MIGRATION: Final = 435
 # since every build at or above it keeps a row's items on each write over that row.
 PER_ITEM_WRITE_MIGRATION: Final = 463
 # The migration that gives task rows, task events, runs, run intents and run board rows
-# their line (schemas/migrations/464_task_per_item.sql): a task outcome or run line carries
+# their line (schemas/migrations/466_task_per_item.sql): a task outcome or run line carries
 # an item once every live build serves a kept line's placeholder and leaves out a refused
 # one.
-LINE_PER_ITEM_MIGRATION: Final = 464
+LINE_PER_ITEM_MIGRATION: Final = 466
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
