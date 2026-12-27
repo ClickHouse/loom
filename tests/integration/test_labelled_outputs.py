@@ -263,17 +263,21 @@ async def test_a_cited_documents_title_reads_masked_to_a_holder_whose_grant_lack
 ) -> None:
     """Fails when the rows view answers a cited document's title with a value the document
     holds under a field class to a holder of the declassify role whose grant lacks the
-    class, or when it withholds the title from an admin, who reads every class."""
+    class, when it withholds the title from an admin, who reads every class, or when a
+    title under the answer's bound in characters and over it in bytes is not answered as
+    stored: a statement that cuts it inside a character answers text that is not UTF-8,
+    which the driver hands over as the hex of its bytes."""
     w = world
     uri, value = "doc://made-up/one", "ACME-7"
-    await _classed_document(w, ch_client, monkeypatch, uri, f"Call with {value}", value)
+    title = f"Call with {value} " + "é" * 120  # 137 characters, 257 bytes
+    await _classed_document(w, ch_client, monkeypatch, uri, title, value)
     await _run(w, "lo-classed", "r1")
     await _remember(w, "lo-classed", "digest", derived_from=[f"knowledge:r1/{uri}"])
 
     holder = _person(w, "holder@example.com", "r1")
     (row,) = (await w.ok(holder, LIST, {"namespace": "r1", "view": "rows"}))["rows"]
     assert row["derived_from"] == [
-        {"kind": "knowledge", "namespace": "r1", "id": uri, "title": f"Call with {value}"}
+        {"kind": "knowledge", "namespace": "r1", "id": uri, "title": title}
     ], row
 
     member = "member@example.com"
@@ -286,11 +290,13 @@ async def test_a_cited_documents_title_reads_masked_to_a_holder_whose_grant_lack
     token = _person(w, member, "r1", role="viewer")
     listed = await _listed(w, token, "r1", "rows")
     assert listed.status_code == 200, listed.text[:400]
-    assert value not in listed.text, listed.text[:400]
+    for spelling in (value, value.encode().hex()):
+        assert spelling not in listed.text, listed.text[:400]
     (row,) = listed.json()["rows"]
     assert (row["title"], row["run"]) == ("digest", "lo-classed"), row
+    masked = f"Call with {MASKED} " + "é" * 120
     assert row["derived_from"] == [
-        {"kind": "knowledge", "namespace": "r1", "id": uri, "title": f"Call with {MASKED}"}
+        {"kind": "knowledge", "namespace": "r1", "id": uri, "title": masked}
     ], row
     # The document holds the value in this world: a fetch masks it for the same reader.
     fetched = await w.ok(token, "knowledge.get", {"namespace": "r1", "source_uri": uri})

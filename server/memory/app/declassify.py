@@ -183,10 +183,9 @@ async def answers_for_target(org: str, target: str) -> bool:
 
 
 def _cut_title(title: str) -> bool:
-    """Whether a statement may have cut `title` at TITLE_MAX, so that it can end inside a
-    value. A cut by bytes that falls inside a character leaves up to three bytes short of
-    the bound."""
-    return len(title.encode("utf-8", "replace")) > TITLE_MAX - 4
+    """Whether a statement may have cut `title` at TITLE_MAX characters, so that it can end
+    inside a value."""
+    return len(title) >= TITLE_MAX
 
 
 @dataclass
@@ -265,12 +264,12 @@ class Reader:
         document's as a read of the document serves it, each spelling of a value it holds
         under a field class hidden from the request reading MASKED, under the namespace
         that stores it; a memory's or a block's key as stored, which holds no facet value.
-        A statement cuts a title at TITLE_MAX (bytes in ClickHouse, characters in
-        Postgres), so one that long in bytes is masked as a text cut at its end. At most
-        two reads of values (`field_masking.masked_texts`): one for the titles under the
-        bound and one for those at it, each of the documents stored where a name is
-        hidden, none elsewhere. Raises `FieldClassesUnavailable` where the classes cannot
-        be read: a list and a dry run store nothing, so they serve nothing."""
+        A statement cuts a title at TITLE_MAX characters, so one that long is masked as a
+        text cut at its end. At most two reads of values (`field_masking.masked_texts`):
+        one for the titles under the bound and one for those at it, each of the documents
+        stored where a name is hidden, none elsewhere. Raises `FieldClassesUnavailable`
+        where the classes cannot be read: a list and a dry run store nothing, so they
+        serve nothing."""
         out = [r.title for r in rows]
         documents = [i for i, r in enumerate(rows) if r.table == "loom.documents"]
         for cut in (Cut.NONE, Cut.END):

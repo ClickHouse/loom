@@ -1,12 +1,12 @@
 """The selection of a declassification: one decision statement per rewritten table under
 each selector's predicate, read with sequential consistency, the rewritten tables and the
-others together the labelled tables, ids that never name a row's content, a filter field a
-table lacks leaving it out, every head read from Postgres under its authority, a declared
-write's head read by the id its audit row names, a cap that refuses, a row whose label
-carries items left out, a lapsed rule that narrows the entries a row must carry, a lapsed
-page that holds each row to the entries paired with its own namespace, a review read
-to the newest write it marked, and the orgs whose namespaces ask for review but those a
-pass refuses."""
+others together the labelled tables, ids that never name a row's content, a title cut by
+characters, a filter field a table lacks leaving it out, every head read from Postgres
+under its authority, a declared write's head read by the id its audit row names, a cap
+that refuses, a row whose label carries items left out, a lapsed rule that narrows the
+entries a row must carry, a lapsed page that holds each row to the entries paired with its
+own namespace, a review read to the newest write it marked, and the orgs whose namespaces
+ask for review but those a pass refuses."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from server.core.errors import ScopeTooLargeError
 from server.core.label_scope import SummaryEntry
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify
+from server.memory.domain.labels import TITLE_MAX
 from server.memory.store import declassify as store
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -84,6 +85,17 @@ def test_a_block_and_a_document_are_matched_by_ids_that_name_no_content() -> Non
         for sql in (store.select_sql(t, "1"), store._page_sql(t, "1")):
             assert f"{t.id_column} AS item_id" in sql
             assert "block_key AS item_id" not in sql and "source_uri AS item_id" not in sql
+
+
+def test_every_statement_cuts_a_title_by_characters() -> None:
+    """Fails when a ClickHouse statement cuts a title by bytes: a cut inside a character
+    answers text that is not UTF-8, which the driver hands over as the hex of its bytes."""
+    for t in store.TABLES.values():
+        for sql in (store.select_sql(t, "1"), store._page_sql(t, "1")):
+            assert f"substringUTF8({t.title_sql}, 1, {TITLE_MAX}) AS title" in sql
+    for h in store._HEAD_OF.values():
+        assert h.columns.count(f", 1, {TITLE_MAX}) AS title") == 1
+        assert "substringUTF8(" in h.columns and " substring(" not in h.columns
 
 
 def test_a_run_of_no_run_selects_the_rows_written_in_none() -> None:

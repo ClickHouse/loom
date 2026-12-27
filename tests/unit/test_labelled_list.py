@@ -896,7 +896,7 @@ async def test_a_listed_document_and_a_dry_runs_are_titled_as_a_read_of_them_ser
     classed = classed_world(monkeypatch, _declares("team"))
     for uri, value in ((ONE, "ACME-7"), (TWO, "ACME-7731"), (THREE, "ACME-7731"), (FOUR, "ACME-7")):
         classed.value(uri, value, ns="team~derived")
-    at_bound = ("Minutes " * 24) + "of ACME-"  # 200 bytes: it ends inside the value
+    at_bound = ("Minutes " * 24) + "of ACME-"  # 200 characters: it ends inside the value
     found = [
         _document(ONE, "Plan for ACME-7"),
         _document(TWO, at_bound),
@@ -927,13 +927,13 @@ async def test_a_listed_document_and_a_dry_runs_are_titled_as_a_read_of_them_ser
     assert [items for items, _, _ in classed.reads] == reads
 
 
-def test_a_title_reads_as_cut_from_three_bytes_short_of_the_statements_bound() -> None:
-    """Fails when a title a statement may have cut is masked as a whole value: a cut by
-    bytes inside a character leaves up to three bytes short of the 200, and a cut by
-    characters never leaves fewer bytes."""
+def test_a_title_reads_as_cut_from_the_statements_bound_in_characters() -> None:
+    """Fails when a title a statement may have cut is masked as a whole value, or a
+    shorter one as a cut text: the statements cut at 200 characters, whatever their
+    bytes."""
     cut = declassify._cut_title
-    assert [cut("x" * n) for n in (196, 197, 200)] == [False, True, True]
-    assert [cut("é" * 98), cut("é" * 98 + "x"), cut("é" * 200)] == [False, True, True]
+    assert [cut("x" * n) for n in (199, 200)] == [False, True]
+    assert [cut("é" * n) for n in (199, 200)] == [False, True]
 
 
 async def test_a_declared_document_is_titled_as_a_read_of_it_serves_it(
