@@ -364,8 +364,20 @@ def candidate_method_keys(
     # The struct rows of the bound types, for the embeds their signatures list (`type T
     # struct{+Base}`) — cross-file promotion; Their `type` rows too, for a named
     # container's element
+    factories = typer.factory_types()
+    own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
     for tname in typer.type_names():
-        for sid, qn, kind in name_table.get(tname, []):
+        rows = name_table.get(tname, [])
+        if tname in factories:
+            target = f"{own}::{tname}"
+            # Imported calls acquire their return types after this read. They must
+            # not inherit a local namesake's embeds through the bare-name table.
+            if typer._import_aliases and any(
+                kind in ("struct", "type") and qn != target for _, qn, kind in rows
+            ):
+                continue
+            rows = [r for r in rows if r[1] == target]
+        for sid, qn, kind in rows:
             if kind in ("struct", "type") and sid not in local:
                 keys.append((qn, sid))
     # Package-level consts / vars the file's receivers name but the tree does not type —

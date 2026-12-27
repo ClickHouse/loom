@@ -5,9 +5,20 @@ in a package the file does not import is placed by clause."""
 
 from __future__ import annotations
 
+import pytest
+
 from server.code.app.index.ingest_parse import parse_file
-from server.code.domain.extract.edges_treesitter import callee_targets, extract_edges_and_misses
-from server.code.domain.extract.go_implementors import go_clauses_of, type_alias_target
+from server.code.domain.extract.edges_treesitter import (
+    callee_targets,
+    collect_call_names,
+    extract_edges_and_misses,
+)
+from server.code.domain.extract.go_implementors import (
+    candidate_method_keys,
+    go_clauses_of,
+    struct_embeds,
+    type_alias_target,
+)
 from server.code.domain.extract.go_receivers import GoReceiverTyper, go_value_spelling
 from server.code.domain.extract.lang_go import go_module_index, go_package_context
 from server.code.domain.extract.name_scope import gate_name_table
@@ -87,9 +98,9 @@ _FILES = {
 }
 
 
-def _module():
-    parsed = {p: parse_file(p, src) for p, src in _FILES.items() if p.endswith(".go")}
-    index = go_module_index({"go.mod": _FILES["go.mod"].decode()})
+def _module(files=_FILES):
+    parsed = {p: parse_file(p, src) for p, src in files.items() if p.endswith(".go")}
+    index = go_module_index({"go.mod": files["go.mod"].decode()})
     table: dict[str, list[tuple[str, str, str]]] = {}
     for pf in parsed.values():
         for s in pf.symbols:
@@ -124,6 +135,159 @@ def test_a_call_receiver_is_typed_by_the_callees_return() -> None:
         (6, "proto.proto::ColArr::Append", 0.9),  # col := (&proto.ColStr{}).Array()
     }
     assert [m.callee_name for m in misses] == []
+
+
+def test_a_same_file_factory_binds_the_next_method_on_its_result() -> None:
+    files = {
+        "go.mod": b"module example.com/print\n",
+        "printer.go": b"""package print
+type Printer struct{}
+func (p *Printer) Print(text string) int { return p.Page().Text(text).Flush() }
+func (p *Printer) Text(text string) *Page { return p.Page().Text(text) }
+func (p *Printer) Draw(draw Draw) *Page { return p.Page().Draw(draw) }
+func (p *Printer) Page() *Page { return &Page{} }
+""",
+        "page.go": b"""package print
+type Page struct{}
+type Draw func(*Page)
+func (p *Page) Text(text string) *Page { return p }
+func (p *Page) Draw(draw Draw) *Page { draw(p); return p }
+func (p *Page) Flush() int { return 0 }
+""",
+        "other/page.go": b"""package other
+type Page struct{}
+func (p *Page) Text(text string) *Page { return p }
+""",
+    }
+    parsed, table, index = _module(files)
+    _, targets, _, edges, misses = _derive(parsed, table, index, "printer.go")
+    assert "p.Page" not in targets  # the signature is in this file
+    assert {(e.line, e.to_qualified_name, e.confidence) for e in edges} == {
+        (3, "/.print::Printer::Page", 0.9),
+        (3, "/.print::Page::Text", 0.9),
+        (3, "/.print::Page::Flush", 0.6),
+        (4, "/.print::Printer::Page", 0.9),
+        (4, "/.print::Page::Text", 0.9),
+        (5, "/.print::Printer::Page", 0.9),
+        (5, "/.print::Page::Draw", 0.9),
+    }
+    assert not misses
+
+
+def test_factory_results_belong_to_the_declared_owner_at_each_call() -> None:
+    pf = parse_file(
+        "codec.go",
+        b"""package codec
+func (c Encoder) New() *Writer { return nil }
+func (c Decoder) New() Reader { return Reader{} }
+func (c Encoder) Reset() { c.New().Reset() }
+func (c Decoder) Reset() { c.New().Reset() }
+func New() *Unrelated { return nil }
+""",
+    )
+    typer = GoReceiverTyper(pf)
+    assert typer.type_of(4, "c.New()") == "Writer"
+    assert typer.type_of(5, "c.New()") == "Reader"
+    assert typer.type_of(0, "c.New()") == ""
+    assert typer.type_of(5, "New()") == "Unrelated"
+
+
+@pytest.mark.parametrize("declaration", ["type Sheet struct{Good}", "type Sheet = Good"])
+@pytest.mark.parametrize("attach", ["none", "local", "imported", "call"])
+@pytest.mark.parametrize("foreign_first", [False, True])
+def test_factory_result_can_use_only_its_packages_embeds_and_aliases(
+    declaration, attach, foreign_first
+) -> None:
+    prefix = b'import "example.com/print/other"\n' if attach in ("imported", "call") else b""
+    files = {
+        "go.mod": b"module example.com/print\n",
+        "printer.go": b"package print\n"
+        + prefix
+        + b"""type Printer struct{}
+func (p *Printer) Print() int { return p.Page().Flush() }
+func (p *Printer) Page() *Sheet { return &Sheet{} }
+type Good struct{}
+func (Good) Flush() int { return 0 }
+""",
+        "other/page.go": b"""package other
+type Bad struct{}
+type Sheet struct{Bad}
+func (Bad) Flush() int { return 2 }
+""",
+        "page.go": f"package print\n{declaration}\ntype Bad struct{{}}\nfunc (Bad) Flush() int {{ return 1 }}\n".encode(),
+    }
+    if attach == "local":
+        files["printer.go"] += b"func (p *Printer) Attach(x Sheet) {}\n"
+    if attach == "imported":
+        files["printer.go"] += b"func Attach(x other.Sheet) int { return x.Flush() }\n"
+    if attach == "call":
+        files["printer.go"] += b"func Attach() int { return other.New().Flush() }\n"
+        files["other/page.go"] += b"""type Good struct{}
+func (Good) Flush() int { return 3 }
+func New() *Sheet { return &Sheet{} }
+"""
+    if not foreign_first:
+        files = dict(reversed(list(files.items())))
+    parsed, table, index = _module(files)
+    pf = parsed["printer.go"]
+    names = collect_call_names(pf)
+    rows = {s.id: s for f in parsed.values() for s in f.symbols}
+    table = {name: entries for name, entries in table.items() if name in names}
+    keys = candidate_method_keys(pf, table)
+    ctx = {
+        "go_packages": go_package_context(pf, index),
+        "go_struct_embeds": {
+            q: struct_embeds(rows[k].signature) for q, k in keys if rows[k].kind == "struct"
+        },
+        "go_type_aliases": {
+            q: type_alias_target(rows[k].signature) for q, k in keys if rows[k].kind == "type"
+        },
+    }
+    returns = {"other.New": "Sheet"} if attach == "call" else None
+    edges, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
+    if attach == "call":
+        assert not any(e.line == 8 and e.to_qualified_name.endswith("::Good::Flush") for e in edges)
+        return
+    if attach == "imported":
+        assert GoReceiverTyper(pf).type_of(4, "p.Page()") == ""
+        assert any(e.line == 8 and e.to_qualified_name == "other.other::Bad::Flush" for e in edges)
+        return
+    assert {(e.to_qualified_name, e.confidence) for e in edges if e.line == 3} == {
+        ("/.print::Printer::Page", 0.9),
+        ("/.print::Good::Flush", 0.9),
+    }
+    assert [q for q, _ in keys] == ["/.print::Sheet"]
+
+
+@pytest.mark.parametrize(
+    "factory,use",
+    [
+        ("func (d Decoder) New() *Reader", "c.New().Reset()"),
+        ("func (c Encoder) New(size int) *Reader", "c.New(3).Reset()"),
+        ("func (c Encoder) New() *Reader", "c.New(3).Reset()"),
+        ("func (c Encoder) New() (*Reader, error)", "c.New().Reset()"),
+        ("func (c Encoder) New() []Reader", "c.New().Reset()"),
+        ("func (c Encoder) New() *ext.Reader", "c.New().Reset()"),
+        ('import . "example.com/ext"\nfunc (c Encoder) New() *Reader', "c.New().Reset()"),
+        ("func (c Encoder) New() *Reader", "other.New().Reset()"),
+        ("func (c Encoder) New() *Reader", "{ c := other; c.New().Reset() }"),
+        ("func (c Encoder) New() *Reader", "if ok { c := other; c.New().Reset() }"),
+        ("func (c Encoder) New() *Reader", "func(c Decoder) { c.New().Reset() }(other)"),
+        (
+            "func (c Encoder) New() *Reader",
+            "c.New().Reset(); if ok { c := other; c.New().Reset() }",
+        ),
+        (
+            "func (c Encoder) New() *Reader",
+            "c.New().Reset(); if ok { c := other; (c.New()).Reset() }",
+        ),
+        ("func (c Encoder) New() *Reader\nfunc (c Encoder) New() *Writer", "c.New().Reset()"),
+    ],
+)
+def test_factory_typing_needs_one_direct_proven_receiver_and_result(factory, use) -> None:
+    source = f"package codec\n{factory}\nfunc (c Encoder) Reset() {{ {use} }}\n"
+    pf = parse_file("codec.go", source.encode())
+    assert GoReceiverTyper(pf).type_of(source.count("\n"), "c.New()") == ""
 
 
 def test_a_package_is_known_by_its_clause() -> None:
