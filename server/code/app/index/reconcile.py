@@ -150,10 +150,11 @@ async def find_stale_paths(
     With `in_scope`, also the paths at head the index has no row for (`missing`), leaving
     out each path `refusals` records at the same blob — a file an earlier backfill read and
     ingest refused (a binary, a file of no language) stays out until its bytes change — and
-    the indexed paths `in_scope` refuses (`dropped`), which are judged gone: the entry's
+    the indexed paths `in_scope` excludes (`dropped`), which are judged gone: the entry's
     rules, not the row, say what its namespace holds, so a row an earlier build wrote under
-    a wider profile does not keep its path settled. The refusals that no longer answer for a
-    path at head are `retired`."""
+    a wider profile does not keep its path settled. A refusal of a path the head no longer
+    holds, that has a row or that the scope excludes is `retired`; one of a path at another
+    blob waits for the backfill."""
     if diff_files is None:
         from server.code.app.index.gitrepo import diff_files as _df
 
