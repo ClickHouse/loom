@@ -47,8 +47,8 @@ export const PROTECTED_MESSAGE =
  * What to report of a save whose answer kept the turn where the history does not read it
  * back (its `withheld.kept_in` names another namespace than `namespace`, or another user
  * than `userId` when given); undefined when it did not. The history's reads are made on the
- * client's own: under All Readable they serve the token's own kept turns whatever user
- * they name, so it passes no user there. The SDK's `keptElsewhere` and `keptMessage` make
+ * client's own: under Own Only and All Readable they serve the token's own kept turns
+ * whatever user they name, so it passes a user under None alone. The SDK's `keptElsewhere` and `keptMessage` make
  * the same check and say the same, but the published SDK this node bundles does not
  * export them.
  */
@@ -171,7 +171,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
       },
       this.scope,
     );
-    const user = this.reads.perItem === true ? undefined : (this.scope.userId ?? "-");
+    const user = this.reads.perItem === false ? (this.scope.userId ?? "-") : undefined;
     const kept = keptWarning(answer, this.agent.namespace, user);
     if (kept) this.reads.warn(kept, "saveContext");
   }

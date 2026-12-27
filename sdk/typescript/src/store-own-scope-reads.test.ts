@@ -324,42 +324,48 @@ describe("the kept warning", () => {
   }
 
   it("each store's save warns when it was kept where the store does not read it", async () => {
-    expect(await warners(withheld())).toEqual(["LoomStore", "LoomMemoryStore", "LoomMemoryStorage", "Session"]);
-    // Kept in the namespace: below `true` the LangGraph store, which reads under no user,
+    const all = ["LoomStore", "LoomMemoryStore", "LoomMemoryStorage", "Session"];
+    expect(await warners(withheld(), undefined, false)).toEqual(all);
+    // Kept in the namespace: at `false` the LangGraph store, which reads under no user,
     // misses a row kept under any; the Mastra storage reads only its resource's user.
-    expect(await warners(withheld("support"))).toEqual(["LoomStore"]);
+    expect(await warners(withheld("support"), undefined, false)).toEqual(["LoomStore"]);
     const person = withheld("support", {}, "alice@example.com");
-    expect(await warners(person)).toEqual(["LoomStore", "LoomMemoryStorage"]);
-    expect(await warners(withheld("support", {}, "-"))).toEqual(["LoomMemoryStorage"]);
+    expect(await warners(person, undefined, false)).toEqual(["LoomStore", "LoomMemoryStorage"]);
+    expect(await warners(withheld("support", {}, "-"), undefined, false)).toEqual(["LoomMemoryStorage"]);
     // A session that names a user: `resume()`'s pack reads its flush's memories under that
     // user alone. "-" names none.
-    expect(await warners(person, "alice")).toEqual(["LoomStore", "LoomMemoryStorage", "Session"]);
-    expect(await warners(withheld("support"), "alice")).toEqual(["LoomStore"]);
-    expect(await warners(person, "-")).toEqual(["LoomStore", "LoomMemoryStorage"]);
+    expect(await warners(person, "alice", false)).toEqual(["LoomStore", "LoomMemoryStorage", "Session"]);
+    expect(await warners(withheld("support"), "alice", false)).toEqual(["LoomStore"]);
+    expect(await warners(person, "-", false)).toEqual(["LoomStore", "LoomMemoryStorage"]);
   });
 
-  it("at true the LangGraph store reads back a save kept in its namespace under any user", async () => {
-    expect(await warners(withheld(), undefined, true)).toEqual([
-      "LoomStore",
-      "LoomMemoryStore",
-      "LoomMemoryStorage",
-      "Session",
-    ]);
-    // Its reads, made on the client's own, serve the token's own kept rows whatever user
-    // they name; the others read as they do below `true`.
-    const person = withheld("support", {}, "alice@example.com");
-    expect(await warners(withheld("support"), undefined, true)).toEqual([]);
-    expect(await warners(person, undefined, true)).toEqual(["LoomMemoryStorage"]);
-    expect(await warners(person, "alice", true)).toEqual(["LoomMemoryStorage", "Session"]);
-  });
+  it.each<AutomaticPerItem>(["own", true])(
+    "at %s the LangGraph store reads back a save kept in its namespace under any user",
+    async (setting) => {
+      expect(await warners(withheld(), undefined, setting)).toEqual([
+        "LoomStore",
+        "LoomMemoryStore",
+        "LoomMemoryStorage",
+        "Session",
+      ]);
+      // Its reads, made on the client's own, serve the token's own kept rows whatever user
+      // they name; the others read as they do at `false`.
+      const person = withheld("support", {}, "alice@example.com");
+      expect(await warners(withheld("support"), undefined, setting)).toEqual([]);
+      expect(await warners(person, undefined, setting)).toEqual(["LoomMemoryStorage"]);
+      expect(await warners(person, "alice", setting)).toEqual(["LoomMemoryStorage", "Session"]);
+    },
+  );
 
   it.each<[AutomaticPerItem, string | undefined, string, number]>([
-    // Below `true` its reads take no row filed under another user than its own.
-    ["own", "alice", "alice@example.com", 1],
-    ["own", "alice", "alice", 0],
+    // At `false` its reads take no row filed under another user than its own.
+    [false, "alice", "alice@example.com", 1],
+    [false, "alice", "alice", 0],
     [false, undefined, "alice", 1],
     [false, undefined, "-", 0],
-    // At `true` they serve the token's own kept rows whatever user they name.
+    // At `"own"` and `true` they serve the token's own kept rows whatever user they name.
+    ["own", "alice", "alice@example.com", 0],
+    ["own", undefined, "alice", 0],
     [true, "alice", "alice@example.com", 0],
     [true, undefined, "alice", 0],
   ])(

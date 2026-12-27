@@ -177,17 +177,21 @@ def _own_kept(cls: CensusClass | None, sent: per_item_scope.Sent, **facts: objec
     return resolve(cls, sent, RequestFacts(**{**base, **facts})).own_kept  # type: ignore[arg-type]
 
 
-def test_an_automatic_read_that_checks_items_by_a_person_carries_its_kept_rows() -> None:
+def test_an_automatic_read_that_serves_its_own_per_item_rows_carries_its_kept_rows() -> None:
     ana = ANA
     assert _own_kept(READ, True) == ana
     assert _own_kept(BULK, True) == ana
     assert _own_kept(RECALL, True) == ana
-    # A kept row's label carries items: a read that checks none could serve no such row,
-    # so it does not pay for the term.
-    assert _own_kept(BULK, "own") is None
-    assert _own_kept(READ, "own") is None
-    assert _own_kept(BULK, None) is None
+    # A kept row is a per-item row the caller's writer wrote: a read that serves its own
+    # such rows serves it.
+    assert _own_kept(BULK, "own") == ana
+    assert _own_kept(READ, "own") == ana
+    assert _own_kept(RECALL, "own") == ana
+    assert _own_kept(BULK, None) == ana
+    # A read that serves no per-item row could serve no such row, so it does not pay for the
+    # term.
     assert _own_kept(READ, False) is None
+    assert _own_kept(BULK, False) is None
     assert _own_kept(RECALL, None) is None
     assert _own_kept(RENDERED, True) is None
     # Nor does a read the client did not make on its own, or one by a caller whose writes

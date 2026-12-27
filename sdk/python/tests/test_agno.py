@@ -386,13 +386,13 @@ def test_every_read_is_an_automatic_read_and_a_kept_save_warns() -> None:
     ]
 
 
-@pytest.mark.parametrize(("setting", "warned"), [("own", 1), (False, 1), (True, 0)])
-def test_a_memory_kept_under_the_persons_user_warns_below_true_alone(
+@pytest.mark.parametrize(("setting", "warned"), [("own", 0), (False, 1), (True, 0)])
+def test_a_memory_kept_under_the_persons_user_warns_at_false_alone(
     setting: AutomaticPerItem, warned: int
 ) -> None:
-    """Below `True` the database's reads take no row filed under another user than its
-    own; at `True`, made on the client's own, they read the token's own kept rows of the
-    namespace back whatever user they name."""
+    """At `False` the database's reads take no row filed under another user than its own;
+    at `"own"` and `True`, made on the client's own, they read the token's own kept rows of
+    the namespace back whatever user they name."""
     kept = {"withheld": {"kept_in": {"namespace": "support", "user_id": "alice@example.com"}}}
 
     def reply(op: str, body: dict[str, Any]) -> dict[str, Any]:

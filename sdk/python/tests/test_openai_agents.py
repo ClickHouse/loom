@@ -961,11 +961,11 @@ def test_an_addition_warns_only_when_kept_where_the_session_does_not_read_it(
     assert warned("hi") == []
     assert asyncio.run(session.get_items()) == [_msg("user", "hi")]
     assert agent.reads == ["memory.list"]
-    # Under the person's user: below `True` the session's reads, which name its user, do not
-    # find it; at `True`, made on the client's own, they read its own kept rows back whatever
-    # user they name.
+    # Under the person's user: at `False` the session's reads, which name its user, do not
+    # find it; at `"own"` and `True`, made on the client's own, they read its own kept rows
+    # back whatever user they name.
     kept_in.update(user_id="alice@example.com")
-    assert len(warned("again")) == (0 if setting is True else 1)
+    assert len(warned("again")) == (1 if setting is False else 0)
     kept_in.update(namespace="personal")
     assert [" in namespace 'personal' " in message for message in warned("more")] == [True]
 

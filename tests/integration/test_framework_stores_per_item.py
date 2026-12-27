@@ -8,30 +8,40 @@ content, so every setting serves it.
 
 On a server that requires sign-in, person x reads a mirrored copy whose list names x and z
 and saves through a store. Where person r, whom the list leaves out, reads the namespace,
-the save is kept for x: its answer names x's scope, the store reads it back at `True` alone
-and under another user than the one it is filed under, a LangGraph save warns of it below
-`True` alone, and r reads it not at all. Where
-only x and z read the namespace, the save is stored labelled, under the user the store
-names, and read back at `"own"`, which serves the per-item rows the store's token wrote,
-and at `True`; a row z saved after reading the copy is read by x's stores at `True`
-alone. A read at `True` checks those rows' items against the mirror, so its
+the save is kept for x: its answer names x's scope, the store reads it back at `"own"` and
+`True`, under another user than the one it is filed under, and not at `False`, a LangGraph
+save at `"own"` warns of nothing, and r reads it not at all. Where only x and z read the
+namespace, the save is stored labelled, under the user the store names, and read back the
+same way. A row z saved after reading the copy is read by none of x's stores at `"own"` or
+`False` (the LangGraph store's get, list and bulk get, the OpenAI Agents session, Agno) and
+by each at `True`. A read at `True` checks those rows' items against the mirror, so its
 answer carries `mirrored` and sets the stores' session protection; no answer to a read at
 `"own"` or `False` carries it. A store's delete reaches a row kept for x.
 
+With `bulk_per_item: off` on the copy's collection the stores read x's kept save back the
+same; with `recall_per_item: off` as well, a read at `True` reads back x's kept and labelled
+saves and none of z's, and names the recall limit, while x's own search, which the client
+did not make on its own, serves z's row. A previous release's stores, which send neither the
+setting nor the mark, read x's labelled saves and none of z's, unmarked.
+
 The TypeScript stores run the first cases in `sdk/typescript/test/integ/store-per-item.test.ts`,
-the Java chat memories and the n8n chat memory in their own suites. The OpenAI Agents session
-appends through `memory.append_batch`, which only the Postgres memory authority serves, so
-its case runs in the Postgres job; its reads are checked over the wire in
-`sdk/python/tests/test_openai_agents.py` and `sdk/typescript/src/store-own-scope-reads.test.ts`."""
+and their kept save there too, driven from here (`npm` and the SDK's dependencies installed).
+The Java chat memories and the n8n chat memory run against a recorded server in their own
+suites. The OpenAI Agents session appends through `memory.append_batch`, which only the
+Postgres memory authority serves, so its case runs in the Postgres job; its reads are checked
+over the wire in `sdk/python/tests/test_openai_agents.py` and
+`sdk/typescript/src/store-own-scope-reads.test.ts`."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
+import re
+import shutil
 import uuid
 import warnings
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,7 +54,7 @@ from loom.integrations.langgraph import LoomStore
 from loom.integrations.strands import LoomMemoryStore
 from loom.session_protection import SessionProtection
 
-from tests.integration._eventually import eventually
+from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._resources import grant_rows, register_rows, unique_org
 
 SETTINGS: list[per_item.AutomaticPerItem] = ["own", False, True]
@@ -255,7 +265,8 @@ STORE_NS = ("trips",)
 @dataclass(frozen=True)
 class _World:
     """An org on a server that requires sign-in, holding a mirrored copy in `KEPT` whose list
-    names x and z, with person tokens of x, z and r, each of its own sign-in session."""
+    names x and z, with person tokens of x, z and r, each of its own sign-in session, and of
+    the curator who administers `KEPT` where it is a collection."""
 
     base: str
     org: str
@@ -263,10 +274,23 @@ class _World:
     tokens: Mapping[str, str]
 
 
+async def _call(base: str, token: str, op: str, **body: Any) -> dict[str, Any]:
+    """`op`'s answer to `body`, sent with `token` and no read mark."""
+    async with httpx.AsyncClient(base_url=base, timeout=30) as client:
+        r = await client.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, f"{op}: {r.text[:400]}"
+    answer: dict[str, Any] = r.json()
+    return answer
+
+
 @asynccontextmanager
-async def _world(label: str, mint: Callable[..., str]) -> AsyncIterator[_World]:
+async def _world(
+    label: str, mint: Callable[..., str], *, collection: bool = False
+) -> AsyncIterator[_World]:
     """x, z and r with a contact address each; x and z write `KEPT` and `LABELLED`, r reads
-    `KEPT`; the copy in `KEPT`, which a search for `secret` finds."""
+    `KEPT`; the copy in `KEPT`, which a search for `secret` finds. With `collection`, the
+    curator makes `KEPT` a collection before anyone else holds a grant there and grants its
+    readers, so the copy's per-item limits can be set (`_limits`)."""
     base = os.environ.get("LOOM_BASE_URL") or pytest.skip("LOOM_BASE_URL not set")
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.core import pg
@@ -293,19 +317,6 @@ async def _world(label: str, mint: Callable[..., str]) -> AsyncIterator[_World]:
                 for p in ("x", "z", "r")
             ],
         )
-        granted = {"status": "active", "granted_at": now, "granted_by": "ops", "revoked_at": None}
-        roles = [("x", KEPT, "writer"), ("x", LABELLED, "writer"), ("z", KEPT, "writer")]
-        roles += [("z", LABELLED, "writer"), ("r", KEPT, "viewer")]
-        await grant_rows(
-            ch,
-            [
-                {"org": org, "namespace": ns, "subject": p, "role": role, "version": 1, **granted}
-                for p, ns, role in roles
-            ],
-        )
-        await mirrored.install(
-            org, KEPT, secret, AccessList(emails=(_email("x"), _email("z"))), embed=secret
-        )
 
         def person(subject: str, role: str) -> str:
             return mint(
@@ -319,7 +330,32 @@ async def _world(label: str, mint: Callable[..., str]) -> AsyncIterator[_World]:
             )
 
         tokens = {"x": person("x", "writer"), "z": person("z", "writer")}
-        yield _World(base, org, secret, {**tokens, "r": person("r", "viewer")})
+        tokens |= {"r": person("r", "viewer"), "curator": person("curator", "admin")}
+        granted = {"status": "active", "granted_at": now, "granted_by": "ops", "revoked_at": None}
+        roles = [("x", KEPT, "writer"), ("x", LABELLED, "writer"), ("z", KEPT, "writer")]
+        roles += [("z", LABELLED, "writer"), ("r", KEPT, "viewer")]
+        if collection:
+            # The server announces a grant it writes, which a collection's reads rely on.
+            on_kept = {"org": org, "namespace": KEPT}
+            await _call(base, tokens["curator"], "collection.create", **on_kept)
+            for p, _ns, role in [held for held in roles if held[1] == KEPT]:
+                await _call(
+                    base, tokens["curator"], "grants.create", **on_kept, subject=p, role=role
+                )
+            roles = [held for held in roles if held[1] != KEPT]
+        await grant_rows(
+            ch,
+            [
+                {"org": org, "namespace": ns, "subject": p, "role": role, "version": 1, **granted}
+                for p, ns, role in roles
+            ],
+        )
+        if collection:
+            await acl_change_adopted_async()
+        await mirrored.install(
+            org, KEPT, secret, AccessList(emails=(_email("x"), _email("z"))), embed=secret
+        )
+        yield _World(base, org, secret, tokens)
     finally:
         try:
             await ch.disconnect()
@@ -430,35 +466,53 @@ async def _stored_labelled(world: _World, key_part: str) -> None:
     assert found == [(f"{LABELLED}~derived", "-")], found
 
 
+def _holds(
+    world: _World, tmp_path: Path
+) -> Callable[[str, per_item.AutomaticPerItem, str], Awaitable[bool]]:
+    """Whether x's LangGraph store at a setting reads a key of `STORE_NS` in a namespace back,
+    by its get and by its search, which lists the keys and gets them in bulk; each read with
+    a session protection of its own, which only a read at `True` sets."""
+
+    async def holds(namespace: str, setting: per_item.AutomaticPerItem, key: str) -> bool:
+        family = tmp_path / f"{namespace}-{setting}-{key}-{uuid.uuid4().hex[:6]}"
+        async with _store_agent(world, "x", namespace, setting, family, "langgraph") as a:
+            store = LoomStore(a)
+            got = await store.aget(STORE_NS, key) is not None
+            listed = key in [i.key for i in await store.asearch(STORE_NS)]
+        assert got is listed, (namespace, setting, key)
+        return got
+
+    return holds
+
+
+async def _put(world: _World, who: str, namespace: str, key: str, tmp_path: Path) -> None:
+    """`who`'s LangGraph store at `"own"` puts `key` in `namespace`, drawn from the copy `who`
+    read, and warns of no save it reads back."""
+    family = tmp_path / f"put-{who}-{namespace}-{key}"
+    async with _store_agent(world, who, namespace, "own", family, "langgraph") as a:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", per_item.LoomKeptWriteWarning)
+            await LoomStore(a).aput(STORE_NS, key, {"note": "partner discount"})
+
+
 async def test_the_langgraph_store_reads_back_a_save_kept_or_labelled_for_its_person(
     sent: list[_Sent], tmp_path: Path, mint_test_token: Callable[..., str]
 ) -> None:
     async with _world("stores-kept-langgraph", mint_test_token) as world:
         await _read_copy(world, "x")
+        holds = _holds(world, tmp_path)
 
-        async def holds(namespace: str, setting: per_item.AutomaticPerItem, key: str) -> bool:
-            family = tmp_path / f"{namespace}-{setting}-{key}"
-            async with _store_agent(world, "x", namespace, setting, family, "langgraph") as a:
-                store = LoomStore(a)
-                got = await store.aget(STORE_NS, key) is not None
-                listed = key in [i.key for i in await store.asearch(STORE_NS)]
-            assert got is listed, (namespace, setting, key)
-            return got
-
-        # Filed under x's user, read under none: below True the store warns of the save.
-        with pytest.warns(per_item.LoomKeptWriteWarning, match="under user 'x'"):
-            async with _store_agent(world, "x", KEPT, "own", tmp_path / "kept", "langgraph") as a:
-                await LoomStore(a).aput(STORE_NS, "kept-plan", {"note": "partner discount"})
+        # Filed under x's user, read under none: at "own" the store reads its kept saves back
+        # under any user, so it warns of none.
+        await _put(world, "x", KEPT, "kept-plan", tmp_path)
         assert _kept_in(_saved(sent, "memory.set")) == {"namespace": KEPT, "user_id": "x"}
-        # Back at True alone.
-        assert [await holds(KEPT, s, "kept-plan") for s in SETTINGS] == [False, False, True]
-        # At True the store reads its kept saves back under any user, so it warns of none.
-        async with _store_agent(world, "x", KEPT, True, tmp_path / "again", "langgraph") as a:
-            store = LoomStore(a)
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", per_item.LoomKeptWriteWarning)
-                await store.aput(STORE_NS, "kept-again", {"note": "partner discount"})
-            assert await store.aget(STORE_NS, "kept-again") is not None
+        # Back at "own" and True, not at False.
+        assert [await holds(KEPT, s, "kept-plan") for s in SETTINGS] == [True, False, True]
+        # At False the store reads no kept save, so it warns of one.
+        family = tmp_path / "kept-false"
+        with pytest.warns(per_item.LoomKeptWriteWarning, match="under user 'x'"):
+            async with _store_agent(world, "x", KEPT, False, family, "langgraph") as a:
+                await LoomStore(a).aput(STORE_NS, "kept-false", {"note": "partner discount"})
         assert _kept_in(_saved(sent, "memory.set")) == {"namespace": KEPT, "user_id": "x"}
         await _reads_none(world, "r", KEPT)
         # Deleted at "own", the kept row is gone: the delete reaches it under x's user.
@@ -466,8 +520,7 @@ async def test_the_langgraph_store_reads_back_a_save_kept_or_labelled_for_its_pe
             await LoomStore(a).adelete(STORE_NS, "kept-plan")
         assert not await holds(KEPT, True, "kept-plan")
 
-        async with _store_agent(world, "x", LABELLED, "own", tmp_path / "l", "langgraph") as a:
-            await LoomStore(a).aput(STORE_NS, "labelled-plan", {"note": "partner discount"})
+        await _put(world, "x", LABELLED, "labelled-plan", tmp_path)
         assert _kept_in(_saved(sent, "memory.set")) is None
         await _stored_labelled(world, "labelled-plan")
         # x's token wrote the labelled row: "own" serves it, False does not.
@@ -476,15 +529,13 @@ async def test_the_langgraph_store_reads_back_a_save_kept_or_labelled_for_its_pe
 
         # z read the copy too: z's save is labelled for the readers its list admits.
         await _read_copy(world, "z")
-        async with _store_agent(world, "z", LABELLED, "own", tmp_path / "z", "langgraph") as a:
-            await LoomStore(a).aput(STORE_NS, "z-plan", {"note": "partner discount"})
+        await _put(world, "z", LABELLED, "z-plan", tmp_path)
         assert _kept_in(_saved(sent, "memory.set")) is None
         await _stored_labelled(world, "z-plan")
-        # z's row is per-item content x did not write: "own" serves it to x not at all, and
-        # each read that serves it is marked.
-        assert not await holds(LABELLED, "own", "z-plan")
+        # z's row is per-item content x did not write: no read of x's at "own" or False serves
+        # it, and each read at True that serves it is marked.
         before = len(sent)
-        assert await holds(LABELLED, True, "z-plan")
+        assert [await holds(LABELLED, s, "z-plan") for s in SETTINGS] == [False, False, True]
         marked = {s.op for s in sent[before:] if s.answer.get("mirrored")}
         assert marked == {"memory.get", "memory.list", "memory.bulk_get"}, marked
     _unmarked_below_true(sent)
@@ -521,21 +572,35 @@ async def test_the_openai_agents_session_reads_back_an_item_kept_for_its_person(
     async with _world("stores-kept-openai", mint_test_token) as world:
         await _read_copy(world, "x")
 
-        async def items(setting: per_item.AutomaticPerItem) -> list[Any]:
-            family = tmp_path / f"read-{setting}"
-            async with _store_agent(world, "x", KEPT, setting, family, "openai-agents") as a:
+        async def items(namespace: str, setting: per_item.AutomaticPerItem) -> list[Any]:
+            family = tmp_path / f"read-{namespace}-{setting}-{uuid.uuid4().hex[:6]}"
+            async with _store_agent(world, "x", namespace, setting, family, "openai-agents") as a:
                 return await LoomSession(a, "trip-42").get_items()
 
-        async with _store_agent(world, "x", KEPT, "own", tmp_path / "w", "openai-agents") as a:
-            if not (await a.capabilities()).has("memory.append_batch"):
-                pytest.skip(
-                    "the session appends through memory.append_batch, which this server"
-                    " does not serve"
-                )
-            await LoomSession(a, "trip-42").add_items([item])
+        async def add(who: str, namespace: str, added: Any) -> None:
+            family = tmp_path / f"add-{who}-{namespace}"
+            async with _store_agent(world, who, namespace, "own", family, "openai-agents") as a:
+                if not (await a.capabilities()).has("memory.append_batch"):
+                    pytest.skip(
+                        "the session appends through memory.append_batch, which this server"
+                        " does not serve"
+                    )
+                await LoomSession(a, "trip-42").add_items([added])
+
+        await add("x", KEPT, item)
         assert _kept_in(_saved(sent, "memory.append_batch")) == {"namespace": KEPT, "user_id": "x"}
-        assert [await items(s) for s in SETTINGS] == [[], [], [item]]
+        assert [await items(KEPT, s) for s in SETTINGS] == [[item], [], [item]]
         await _reads_none(world, "r", KEPT)
+        # Labelled where only x and z read: x's item comes back at "own" and True, and z's,
+        # appended to the same session after z read the copy, at True alone.
+        own = {"role": "user", "content": "Quote the partner discount"}
+        other = {"role": "user", "content": "Confirm the partner discount"}
+        await add("x", LABELLED, own)
+        assert _kept_in(_saved(sent, "memory.append_batch")) is None
+        await _read_copy(world, "z")
+        await add("z", LABELLED, other)
+        assert _kept_in(_saved(sent, "memory.append_batch")) is None
+        assert [await items(LABELLED, s) for s in SETTINGS] == [[own], [], [own, other]]
         # Popped at True, the item is gone: the delete reaches the kept row.
         async with _store_agent(world, "x", KEPT, True, tmp_path / "p", "openai-agents") as a:
             session = LoomSession(a, "trip-42")
@@ -554,30 +619,265 @@ async def test_the_agno_database_reads_back_a_memory_kept_for_its_person(
 
     async with _world("stores-kept-agno", mint_test_token) as world:
         await _read_copy(world, "x")
-        protection = SessionProtection.create(base=tmp_path / "agno")
 
-        def run() -> None:
-            with SyncAgent(
+        def database(
+            who: str, namespace: str, setting: per_item.AutomaticPerItem, protection: Any
+        ) -> SyncAgent:
+            return SyncAgent(
                 org=world.org,
-                namespace=KEPT,
+                namespace=namespace,
                 agent="agno",
                 base_url=world.base,
-                api_key=world.tokens["x"],
-                automatic_per_item=True,
+                api_key=world.tokens[who],
+                automatic_per_item=setting,
                 session_protection=protection,
-            ) as agent:
+            )
+
+        def save(who: str, namespace: str, memory_id: str) -> Any:
+            """`who`'s database at "own" upserts the memory, and warns of no save it reads
+            back; the save's `withheld.kept_in`."""
+            protection = SessionProtection.create(base=tmp_path / f"save-{who}-{memory_id}")
+            with database(who, namespace, "own", protection) as agent:
                 # The database names x in another case than the handle a kept save is filed
-                # under, a user its reads do not match: at True they read the save back as
-                # x's own, and checking it against the mirror marks their answers.
+                # under, a user its reads do not match: at "own" and True they read the save
+                # back as the token's own.
                 db = LoomMemoryDb(agent, user_id="X")
-                db.upsert_user_memory(UserMemory(memory="Partner discount", memory_id="seat"))
-                kept_in = _kept_in(_saved(sent, "memory.set"))
-                assert kept_in == {"namespace": KEPT, "user_id": "x"}
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", per_item.LoomKeptWriteWarning)
+                    db.upsert_user_memory(
+                        UserMemory(memory="Partner discount", memory_id=memory_id)
+                    )
+            return _kept_in(_saved(sent, "memory.set"))
+
+        def read(namespace: str, setting: per_item.AutomaticPerItem) -> list[str]:
+            """The memory ids x's database lists at `setting`, each also got by its id;
+            checking a per-item row against the mirror marks only a read at True."""
+            protection = SessionProtection.create(
+                base=tmp_path / f"read-{namespace}-{setting}-{uuid.uuid4().hex[:6]}"
+            )
+            with database("x", namespace, setting, protection) as agent:
+                db = LoomMemoryDb(agent, user_id="X")
+                ids = sorted(str(m.memory_id) for m in db.get_user_memories())
+                for memory_id in ("seat", "x-seat", "z-seat"):
+                    memory = db.get_user_memory(memory_id)
+                    assert (memory is not None) is (memory_id in ids), (namespace, setting, ids)
+            assert protection.protected is (setting is True), (namespace, setting)
+            return ids
+
+        def clear() -> None:
+            """At True the database clears the kept memory it reads back."""
+            protection = SessionProtection.create(base=tmp_path / "clear")
+            with database("x", KEPT, True, protection) as agent:
+                db = LoomMemoryDb(agent, user_id="X")
                 memory = db.get_user_memory("seat")
                 assert isinstance(memory, UserMemory) and memory.memory == "Partner discount"
                 db.clear_memories()
                 assert db.get_user_memories() == []
+            assert protection.protected
 
-        await asyncio.to_thread(run)
-        assert protection.protected
+        kept_in = await asyncio.to_thread(save, "x", KEPT, "seat")
+        assert kept_in == {"namespace": KEPT, "user_id": "x"}
+        assert [await asyncio.to_thread(read, KEPT, s) for s in SETTINGS] == [
+            ["seat"],
+            [],
+            ["seat"],
+        ]
         await _reads_none(world, "r", KEPT)
+        # Labelled where only x and z read: x's memory comes back at "own" and True, and z's,
+        # saved after z read the copy, at True alone.
+        assert await asyncio.to_thread(save, "x", LABELLED, "x-seat") is None
+        await _read_copy(world, "z")
+        assert await asyncio.to_thread(save, "z", LABELLED, "z-seat") is None
+        assert [await asyncio.to_thread(read, LABELLED, s) for s in SETTINGS] == [
+            ["x-seat"],
+            [],
+            ["x-seat", "z-seat"],
+        ]
+        await asyncio.to_thread(clear)
+
+
+# ------------------------------------------------- collection limits and earlier releases
+
+
+def _per_item_entry(answer: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The answer's `include_per_item` entry of `applied`; None when it has none."""
+    found = [e for e in answer.get("applied") or () if e.get("field") == "include_per_item"]
+    assert len(found) <= 1, found
+    return found[0] if found else None
+
+
+async def _limits(world: _World, **limits: str) -> None:
+    """The curator sets per-item limits on `KEPT`, the collection the copy is in."""
+    on_kept = {"org": world.org, "namespace": KEPT}
+    stored = await _call(
+        world.base, world.tokens["curator"], "collection.settings_set", **on_kept, **limits
+    )
+    assert {name: stored[name] for name in limits} == limits, stored
+
+
+async def _saves(world: _World, tmp_path: Path) -> None:
+    """x's kept save in `KEPT` and labelled one in `LABELLED`, and z's labelled one there,
+    each saved after its writer read the copy."""
+    await _read_copy(world, "x")
+    await _put(world, "x", KEPT, "kept-plan", tmp_path)
+    await _put(world, "x", LABELLED, "labelled-plan", tmp_path)
+    await _read_copy(world, "z")
+    await _put(world, "z", LABELLED, "z-plan", tmp_path)
+    await _stored_labelled(world, "labelled-plan")
+    await _stored_labelled(world, "z-plan")
+
+
+async def test_a_collection_limit_leaves_another_writer_s_save_out_of_the_stores_reads_at_true(
+    sent: list[_Sent], tmp_path: Path, mint_test_token: Callable[..., str]
+) -> None:
+    async with _world("stores-limits", mint_test_token, collection=True) as world:
+        await _saves(world, tmp_path)
+        holds = _holds(world, tmp_path)
+
+        # A limit binds no read of the caller's own rows: the kept save comes back the same.
+        await _limits(world, bulk_per_item="off")
+        assert [await holds(KEPT, s, "kept-plan") for s in SETTINGS] == [True, False, True]
+
+        # Under the recall limit too, which binds every read the client makes on its own, a
+        # read at True serves x's own saves and none of z's, and names the recall limit.
+        await _limits(world, recall_per_item="off")
+        assert await holds(KEPT, True, "kept-plan")
+        before = len(sent)
+        assert await holds(LABELLED, True, "labelled-plan")
+        assert not await holds(LABELLED, True, "z-plan")
+        reads = [s for s in sent[before:] if s.per_item is True]
+        assert {s.op for s in reads} == {"memory.get", "memory.list", "memory.bulk_get"}, reads
+        for s in reads:
+            entry = _per_item_entry(s.answer) or {}
+            assert (entry.get("setting"), entry.get("reason")) == ("recall_per_item", "clamped"), s
+
+        # x's own search, which the client did not make on its own, takes no recall limit.
+        async def searched() -> list[str]:
+            answer = await _call(
+                world.base,
+                world.tokens["x"],
+                "memory.search",
+                org=world.org,
+                namespace=LABELLED,
+                agent="*",
+                query="partner discount",
+                top_k=20,
+                include_per_item=True,
+            )
+            return [hit["memory_key"] for hit in answer["results"] if "z-plan" in hit["memory_key"]]
+
+        assert await eventually(searched, max_wait=60, description="z's save found by x's search")
+    _unmarked_below_true(sent)
+
+
+def _sent_as_previous_release(monkeypatch: pytest.MonkeyPatch, build: str | None) -> None:
+    """Every op request from here on goes as the previous release's client sends it: with
+    neither the read mark nor `include_per_item`, and `build` as its `X-Loom-SDK` (None for
+    none, as the Java client sends)."""
+    send = httpx.AsyncClient.send
+
+    async def previous(
+        self: httpx.AsyncClient, request: httpx.Request, **kw: Any
+    ) -> httpx.Response:
+        json_body = request.headers.get("content-type", "").startswith("application/json")
+        if request.method == "POST" and "/v1/" in request.url.path and json_body:
+            dropped = {"x-loom-read", "x-loom-sdk", "content-length"}
+            headers = {k: v for k, v in request.headers.items() if k.lower() not in dropped}
+            headers |= {"X-Loom-SDK": build} if build else {}
+            body = json.loads(request.content)
+            body.pop("include_per_item", None)
+            request = httpx.Request(
+                "POST",
+                request.url,
+                headers=headers,
+                content=json.dumps(body).encode(),
+                extensions=request.extensions,
+            )
+        return await send(self, request, **kw)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", previous)
+
+
+def _previous_build(client: str) -> str:
+    """The `X-Loom-SDK` value of `client`'s build in the release already out
+    (`tests/fixtures/previous_release.json`)."""
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "previous_release.json"
+    return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
+
+
+# The previous release's client builds that read memory rows on their own: the Python
+# SDK's (its stores), the TypeScript SDK's (its stores and the n8n Chat Memory sub-node's)
+# and none, as the Java SDK sends. The server scopes a read by its op, the build and what
+# it sent, so each reads through the LangGraph store's requests.
+PREVIOUS_CLIENTS = ["loom-py", "loom-ts", None]
+
+
+@pytest.mark.parametrize("client", PREVIOUS_CLIENTS)
+async def test_a_previous_release_s_store_reads_its_own_labelled_save_and_none_of_another_writer_s(
+    client: str | None,
+    sent: list[_Sent],
+    tmp_path: Path,
+    mint_test_token: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A previous release's client sends neither the setting nor the mark: its `memory.get`
+    is an earlier client's read and its `memory.list` and `memory.bulk_get` bulk reads that
+    send no setting, each served the caller's own labelled rows and none another writer
+    drew from the copy, unmarked. The sessions' and the Java chat memories' transcripts are
+    conversation turns, which carry no label, and a session's pack, a recall read that
+    sends no setting, serves no per-item row."""
+    async with _world("stores-previous", mint_test_token) as world:
+        await _saves(world, tmp_path)
+        _sent_as_previous_release(monkeypatch, _previous_build(client) if client else None)
+        before = len(sent)
+        holds = _holds(world, tmp_path)
+        # The store's setting goes unsent, so its reads set no session protection.
+        assert await holds(LABELLED, "own", "labelled-plan")
+        assert not await holds(LABELLED, "own", "z-plan")
+        reads = sent[before:]
+        assert {s.op for s in reads} >= {"memory.get", "memory.list", "memory.bulk_get"}, reads
+        assert all((s.mark, s.per_item) == (None, UNSENT) for s in reads), reads
+        assert not [s.op for s in reads if s.answer.get("mirrored")], reads
+
+
+# The TypeScript SDK, whose stores run from here with npm once its dependencies are installed.
+TYPESCRIPT_SDK = Path(__file__).resolve().parents[2] / "sdk" / "typescript"
+NPM = shutil.which("npm")
+
+
+@pytest.mark.skipif(
+    NPM is None or not (TYPESCRIPT_SDK / "node_modules").is_dir(),
+    reason="needs npm and the TypeScript SDK's dependencies (npm --prefix sdk/typescript ci)",
+)
+async def test_the_typescript_store_reads_back_a_save_kept_for_its_person(
+    tmp_path: Path, mint_test_token: Callable[..., str]
+) -> None:
+    """The LangGraph.js store's kept save in `sdk/typescript/test/integ/store-per-item.test.ts`,
+    on x's token after x read the copy."""
+    async with _world("stores-kept-ts", mint_test_token) as world:
+        await _read_copy(world, "x")
+        env = {k: v for k, v in os.environ.items() if k not in ("LOOM_API_KEY", "FORCE_COLOR")}
+        env |= {
+            "LOOM_BASE_URL": world.base,
+            "LOOM_ORG": world.org,
+            "LOOM_KEPT_NAMESPACE": KEPT,
+            "LOOM_KEPT_TOKEN": world.tokens["x"],
+            "NO_COLOR": "1",
+        }
+        run = await asyncio.create_subprocess_exec(
+            str(NPM),
+            "run",
+            "test:integ",
+            "--",
+            "test/integ/store-per-item.test.ts",
+            "-t",
+            "kept",
+            cwd=TYPESCRIPT_SDK,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        out, _ = await asyncio.wait_for(run.communicate(), 300)
+    printed = out.decode(errors="replace")
+    assert run.returncode == 0, printed[-4000:]
+    assert re.search(r"Tests\s+1 passed", printed), printed[-4000:]

@@ -1036,13 +1036,13 @@ documents the caller may read warns once per process with `loom.LoomPerItemWarni
 reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
 store and `Session`) read back their own rows through it too, but for Haystack's get of
-a document by its URI. At `True` the LangGraph store, the OpenAI Agents session and Agno
-also read back a row kept for the token's person under any user.
+a document by its URI. At `"own"` and `True` the LangGraph store, the OpenAI Agents
+session and Agno also read back a row kept for the token's person under any user.
 
 A store or session warns with `loom.LoomKeptWriteWarning` of a save the answer kept where
 it does not read it back: in another namespace, or under another user than it reads
-under. The LangGraph store, the OpenAI Agents session and Agno compare the user only
-below `True`. `Session` compares the session's user at every setting, since `resume()`
+under. The LangGraph store, the OpenAI Agents session and Agno compare the user only at
+`False`. `Session` compares the session's user at every setting, since `resume()`
 packs a flush's memories under it. The warning names the first line outside the SDK that
 led to the save, which a `SyncAgent` raises in the thread that made the call once it
 returns, and the default `warnings` filter shows it once for each message and line
@@ -1053,11 +1053,11 @@ row the answer kept outside that scope, and warns as the stores do with
 `loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`. Pass `user_id` for a
 store whose reads are scoped to that user. One that reads back through `memory.get`,
 `memory.list` or `memory.bulk_get` passes
-`loom.per_item.read_back_user(automatic_per_item, user_id)`, None at `True`: an automatic
-read of those ops at `True` reads the token's own kept rows whatever user it names, on a
-server of the SDK's release or later. An older server reads them only under the person's
-user, and against it such a store at `True` neither reads such a save back under another
-user nor warns of it.
+`loom.per_item.read_back_user(automatic_per_item, user_id)`, None at `"own"` and `True`:
+an automatic read of those ops at either setting reads the token's own kept rows whatever
+user it names, on a server of the SDK's release or later. An older server reads them only
+under the person's user, and against it such a store at `"own"` or `True` neither reads
+such a save back under another user nor warns of it.
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 

@@ -20,11 +20,12 @@ wrote it. Of the rows other writers drew from per-item documents, a memory recal
 those the check admits at `True` alone. A save that drew on per-item content can be kept
 for the caller's person, filed under that person's user, as the write's answer says
 (`withheld.kept_in`). A `memory.get`, `memory.list` or `memory.bulk_get` the client makes
-on its own at `True` reads the caller's own kept rows of the namespace back whatever user
-it names; below `True` it takes none filed under another user (`read_back_user`). A row
-kept in another namespace than the store reads, or under another user than a reader of one
-user reads (`memory.get` and the rest below `True`, or a recall through `memory.search` or
-`context.pack` under a named user), is never read back, so the writer warns of it
+on its own at `"own"` or `True` reads the caller's own kept rows of the namespace back
+whatever user it names; at `False` it takes none filed under another user
+(`read_back_user`). A row kept in another namespace than the store reads, or under another
+user than a reader of one user reads (`memory.get` and the rest at `False`, or a recall
+through `memory.search` or `context.pack` under a named user), is never read back, so the
+writer warns of it
 (`warn_kept`, `LoomKeptWriteWarning`). The warning names the first line outside the SDK
 that led to the save, the application's or the framework's that called the store, and the
 default warnings filter shows it once per message and line. A `SyncAgent` call runs on the
@@ -163,10 +164,10 @@ def kept_elsewhere(
 def read_back_user(setting: AutomaticPerItem, user_id: str) -> str | None:
     """The user a writer that reads its rows back through `memory.get`, `memory.list` or
     `memory.bulk_get` under `user_id` passes to `kept_elsewhere` and `warn_kept`, given the
-    client's `automatic_per_item`: none at `True`, where those reads serve the token's own
-    kept rows whatever user they name; `user_id` below it, where they take none filed under
-    another user."""
-    return None if setting is True else user_id
+    client's `automatic_per_item`: `user_id` at `False`, where those reads take no row
+    filed under another user; none at `"own"` and `True`, where they serve the token's own
+    kept rows whatever user they name."""
+    return user_id if setting is False else None
 
 
 def kept_message(writer: str, kept: list[Mapping[str, Any]]) -> str:

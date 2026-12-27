@@ -304,39 +304,40 @@ A save that drew on per-item content can be kept in another namespace, or under 
 user, than the store reads; the write's answer then names where in its
 `withheld.kept_in`. A new row Loom keeps for a person is stored under that person's
 `user_id`, so an erasure of that user reaches it. An automatic `memory.get`,
-`memory.list` or `memory.bulk_get` at `True` by a token that reads as a person also
-reads the rows that token kept for the person in the namespace, whatever user it names.
-A key held both by the user it names and in a row kept for the person answers once, with
-the named user's row: `memory.get` serves that row whenever it finds one, and
-`memory.list` lists and counts the key once. A `memory.delete` of the key by that token,
-automatic or not, removes the token's kept row of the key under the same agent and
-session as well as the named user's row. So the LangGraph stores, which read under no
-user (`-`), the OpenAI Agents sessions, Agno and n8n read such a row back at `True`. A
-delete of one key with no read first (the LangGraph stores' `delete`, Agno's
-`delete_user_memory`) removes it at every setting. The OpenAI Agents sessions' pop and
-clear, Agno's clear and the n8n chat memory's clear delete only the rows their reads
-serve, so they remove it at `True` alone. Below `True` their reads take no row filed
-under another user than theirs, so they compare the user as well as the namespace; at
-`True` they compare the namespace alone. Those reads need a server of the SDK's release
-or later: an older server reads a kept row only under the person's user, and against it
-these stores at `True` neither read such a save back nor warn of it. A reader that
-recalls under one user reads back only the rows kept under that user, at every setting:
-the TypeScript Strands store searches under its scope's `userId` when it names one,
-`Session`'s `resume()` packs a flush's memories under the session's user when it names
-one, and Mastra reads only the rows of its resource's user. The Python Strands store and
-Haystack compare the namespace alone. A store warns of a save kept in another namespace,
-or under another user than it compares, naming how many rows were kept, each namespace
-and user they were kept under, and the ways forward the answer offers. Python issues
-`loom.LoomKeptWriteWarning`, a `UserWarning` that names the first line outside the SDK
-that led to the save: yours, or the framework's where the framework calls the store. A
-`SyncAgent` call runs on the agent's own thread, so the thread that made the call raises
-the warning once it returns. The default `warnings` filter shows it once for each
-message and line. TypeScript emits a process warning of type `LoomKeptWriteWarning` at
-each such save, or logs one where there is no `process`. The n8n node writes it to the
-execution's memory log and the n8n log. A row kept where the store reads is not warned
-of: the store reads it back at `True`, as above. A session's transcript turns and the
-Java conversation window's turns (`conversation.append`) are stored in their thread,
-where `history()` and the window read them, so they warn of nothing.
+`memory.list` or `memory.bulk_get` at `"own"` or `True` by a token that reads as a
+person also reads the rows that token kept for the person in the namespace, whatever
+user it names. A key held both by the user it names and in a row kept for the person
+answers once, with the named user's row: `memory.get` serves that row whenever it finds
+one, and `memory.list` lists and counts the key once. A `memory.delete` of the key by
+that token, automatic or not, removes the token's kept row of the key under the same
+agent and session as well as the named user's row. So the LangGraph stores, which read
+under no user (`-`), the OpenAI Agents sessions, Agno and n8n read such a row back at
+`"own"` and `True`. A delete of one key with no read first (the LangGraph stores'
+`delete`, Agno's `delete_user_memory`) removes it at every setting. The OpenAI Agents
+sessions' pop and clear, Agno's clear and the n8n chat memory's clear delete only the
+rows their reads serve, so they remove it at `"own"` and `True`, not at `False`. At
+`False` their reads take no row filed under another user than theirs, so they compare
+the user as well as the namespace; at `"own"` and `True` they compare the namespace
+alone. Those reads need a server of the SDK's release or later: an older server reads a
+kept row only under the person's user, and against it these stores at `"own"` or `True`
+neither read such a save back nor warn of it. A reader that recalls under one user reads
+back only the rows kept under that user, at every setting: the TypeScript Strands store
+searches under its scope's `userId` when it names one, `Session`'s `resume()` packs a
+flush's memories under the session's user when it names one, and Mastra reads only the
+rows of its resource's user. The Python Strands store and Haystack compare the namespace
+alone. A store warns of a save kept in another namespace, or under another user than it
+compares, naming how many rows were kept, each namespace and user they were kept under,
+and the ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
+`UserWarning` that names the first line outside the SDK that led to the save: yours, or
+the framework's where the framework calls the store. A `SyncAgent` call runs on the
+agent's own thread, so the thread that made the call raises the warning once it returns.
+The default `warnings` filter shows it once for each message and line. TypeScript emits
+a process warning of type `LoomKeptWriteWarning` at each such save, or logs one where
+there is no `process`. The n8n node writes it to the execution's memory log and the n8n
+log. A row kept where the store reads is not warned of: the store reads it back at
+`"own"` and `True`, as above. A session's transcript turns and the Java conversation
+window's turns (`conversation.append`) are stored in their thread, where `history()` and
+the window read them, so they warn of nothing.
 
 Once an answer carries `mirrored`, which Loom sets on the answer of a request that read
 a mirror (documents served through their own access lists), a session's later automatic
@@ -347,17 +348,18 @@ row's per-item entries against the mirrors that hold its documents, so its answe
 carry `mirrored`. At `"own"` a read checks those documents only to serve the rows the
 token wrote, and at `False` its answer serves none of those rows, though a `memory.list`
 that counts what it leaves out checks them at either setting: none of those checks sets
-the mark. A `memory.get`, `memory.list` or `memory.bulk_get` that serves a row another
-principal kept or labelled from such documents marks its answer as well. The n8n Loom
-Chat Memory keeps the same state for each conversation, in the workflow's static data:
-once an answer to it, or to a Loom node that names the same Session ID and User ID,
-carries `mirrored`, it neither reads nor saves any more turns of that conversation, and
-loads an empty history in their place. It records a protected conversation's use (a
-refused read or turn, or such an answer) at most once a day and forgets the conversation
-30 days after the use it last recorded. n8n saves an active workflow's static data whole
-when an execution that changed it ends, so of two executions that overlap, the one that
-ends last decides what is kept: a conversation the other protected in the meantime saves
-its turns again until an answer marks it once more.
+the mark. At `True` a `memory.get`, `memory.list` or `memory.bulk_get` that serves a row
+another principal kept or labelled from such documents marks its answer as well; at
+`"own"` and `False` a store's reads serve no such row. The n8n Loom Chat Memory keeps the
+same state for each conversation, in the workflow's static data: once an answer to it, or
+to a Loom node that names the same Session ID and User ID, carries `mirrored`, it neither
+reads nor saves any more turns of that conversation, and loads an empty history in their
+place. It records a protected conversation's use (a refused read or turn, or such an
+answer) at most once a day and forgets the conversation 30 days after the use it last
+recorded. n8n saves an active workflow's static data whole when an execution that changed
+it ends, so of two executions that overlap, the one that ends last decides what is kept: a
+conversation the other protected in the meantime saves its turns again until an answer
+marks it once more.
 
 ## LangChain
 

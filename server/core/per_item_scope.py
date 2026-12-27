@@ -31,15 +31,15 @@ own, else the deployment default) is `any`, `people` or `off`, and a read the li
 refuses (`refusing`, `admits`) leaves out that collection's per-item content, which the
 answer's entry then names as `clamped` with the limit's name (`note_clamped`).
 
-An automatic read that checks items (`Items.ADMITTED`, as `true` does) by a caller that
-reads as a person carries that person's kept rows of the caller's writer actor
-(`PerItemScope.own_kept`): a write kept for its person is filed under the person's user,
-so a framework store that reads under another user, or under none, would not read its own
-save back. A kept row's label carries the items it was drawn from, so a read that checks
-none could serve no such row. `memory.get`, `memory.bulk_get` and `memory.list` read
-those rows of the namespace's derived shadow whatever user they name, and so do the reads
-built on them (`procedure.list`, a procedure's value); every other read leaves the field
-unread.
+An automatic read that serves the caller's own per-item rows (`Rows.OWN`, as `"own"`
+does, or `Rows.ADMITTED`, as `true` does) by a caller that reads as a person carries that
+person's kept rows of the caller's writer actor (`PerItemScope.own_kept`): a write kept
+for its person is filed under the person's user, so a framework store that reads under
+another user, or under none, would not read its own save back. A kept row's label carries
+the items it was drawn from, so a read that serves no per-item row could serve no such
+row. `memory.get`, `memory.bulk_get` and `memory.list` read those rows of the namespace's
+derived shadow whatever user they name, and so do the reads built on them
+(`procedure.list`, a procedure's value); every other read leaves the field unread.
 
 Under a scope that counts, each read that counts what it leaves out says so
 (`note_left_out`), and the answer then carries one `include_per_item` entry in its
@@ -177,8 +177,8 @@ class PerItemScope:
     # The answer carries the `include_per_item` entry of `applied`.
     counts: bool = False
     requested: Sent = None
-    # The caller's own kept rows, carried by every automatic read that checks items
-    # (`Items.ADMITTED`); None for any other read.
+    # The caller's own kept rows, carried by every automatic read that serves the caller's
+    # own per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
     # (`checking_rows`), or while a request that serves its own rows alone checks the
@@ -210,7 +210,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
             own_actor=facts.own_actor,
             counts=counts,
             requested=sent,
-            own_kept=facts.own_kept if facts.automatic and items is Items.ADMITTED else None,
+            own_kept=facts.own_kept if facts.automatic and rows is not Rows.NONE else None,
         )
 
     if cls is CensusClass.RENDERED:

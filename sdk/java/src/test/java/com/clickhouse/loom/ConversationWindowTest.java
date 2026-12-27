@@ -412,6 +412,21 @@ class ConversationWindowTest {
   }
 
   @Test
+  void aMirroredReadProtectsTheConversation() {
+    RecordingStore store = new RecordingStore();
+    ConversationWindow guarded = windowWithStore(store, NotStored.FAIL);
+    guarded.replace("t", List.of(U1));
+    loom.mirrored = true;
+
+    // The read returns what it read once the store holds the protection.
+    assertEquals(List.of(U1), guarded.read("t"));
+    assertEquals(SessionProtectionStore.State.PROTECTED, store.state);
+    assertThrows(
+        AutomaticCaptureSuppressedException.class, () -> guarded.replace("t", List.of(U1, A1)));
+    assertEquals(1, loom.calls("conversation.append").size());
+  }
+
+  @Test
   void aPointerMoveIsRefusedOnceProtected() {
     RecordingStore store = new RecordingStore();
     ConversationWindow guarded = windowWithStore(store, NotStored.FAIL);

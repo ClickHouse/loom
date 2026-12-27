@@ -23,10 +23,10 @@
  * serves those the check admits at `true` alone. A save that drew on per-item content can
  * be kept for the caller's person, filed under that person's user, as the write's answer
  * says (`withheld.kept_in`). A `memory.get`, `memory.list` or `memory.bulk_get` the client
- * makes on its own at `true` reads the caller's own kept rows of the namespace back
- * whatever user it names; below `true` it takes none filed under another user
+ * makes on its own at `"own"` or `true` reads the caller's own kept rows of the namespace
+ * back whatever user it names; at `false` it takes none filed under another user
  * (`readBackUser`). A row kept in another namespace than the store reads, or under another
- * user than a reader of one user reads (`memory.get` and the rest below `true`, a recall
+ * user than a reader of one user reads (`memory.get` and the rest at `false`, a recall
  * through `memory.search` or `context.pack` under a named user, or a store that checks the
  * user of each row it reads), is never read back, so the writer warns of it (`warnKept`,
  * `LoomKeptWriteWarning`).
@@ -146,12 +146,12 @@ export function keptElsewhere(answer: unknown, namespace: string, userId?: strin
 /**
  * The user a writer that reads its rows back through `memory.get`, `memory.list` or
  * `memory.bulk_get` under `userId` passes to `keptElsewhere` and `warnKept`, given the
- * client's `automaticPerItem`: none at `true`, where those reads serve the token's own kept
- * rows whatever user they name; `userId` below it, where they take none filed under
- * another user.
+ * client's `automaticPerItem`: `userId` at `false`, where those reads take no row filed
+ * under another user; none at `"own"` and `true`, where they serve the token's own kept
+ * rows whatever user they name.
  */
 export function readBackUser(setting: AutomaticPerItem, userId: string): string | undefined {
-  return setting === true ? undefined : userId;
+  return setting === false ? userId : undefined;
 }
 
 /**
