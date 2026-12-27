@@ -1886,23 +1886,35 @@ keeps no document.
   refuses. Each live end it resolves is the copy kept, an entity end none. The item's
   namespace widens this read's scope alone, so the links `not_linked` counts do not
   depend on it.
-- `not_linked` reads all its candidates first, a page of 1,000 at a time in key order
-  (`witness_candidates`): the live documents of the namespaces searched and of the
-  mirrors holding copies of sources registered there, under the label scope, the
-  withhold bound of unverified copies (`copy_freshness.withheld`) and the filters a
-  document row answers as its chunks do. A copy whose stamps could not be read stays a
-  candidate, since a leg that reads them later may serve it. The source filter's homes
-  (`documents.source_homes_term`, the legs' term), the tag filter and the URI prefixes
-  are exact; a date bound passes a document dated by its write time, and one of the
-  kinds an unset `date` compares by creation whose creation time passes, and a creation
-  bound passes one that records no creation time, so the candidates are never fewer
-  than the legs read. A candidate past twenty pages, read by a page of one, refuses
-  before any link is read. Then each page's candidates the reader may read seed one
-  `node_links` call with `want` 0, which stops a candidate at its first whole link, each
-  keyed as a links read keys an item (`with_keys`); seeds that share an address key (two
-  copies of one address) are read in separate calls (`disjoint`), since a call gives a
-  key's rows to one seed. More holders than `knowledge_links_traverse_max_nodes`
-  refuses.
+- `not_linked` reads all its candidates first, in two reads, each a page of 1,000 at a
+  time in key order (`witness_candidates`). The first reads the live documents of the
+  namespaces searched, under the label scope, the withhold bound of unverified copies
+  (`copy_freshness.withheld`) and the filters a document row answers as its chunks do. A
+  copy whose stamps could not be read stays a candidate, since a leg that reads them
+  later may serve it. The source filter's homes (`documents.source_homes_term`, the legs'
+  term), the tag filter and the URI prefixes are exact; a date bound passes a document
+  dated by its write time, and one of the kinds an unset `date` compares by creation
+  whose creation time passes, and a creation bound passes one that records no creation
+  time, so the candidates are never fewer than the legs read. A candidate past twenty
+  pages, read by a page of one, refuses before any mirror or link is read. The second
+  reads the mirrors holding copies of sources registered there, under the same scope,
+  bound and filters and the two terms a mirror's discovery statements take: the
+  `source-id:` tags of the sources the reader's plan binds and the source filter keeps,
+  and, outside the Postgres authority, the stored keys that may admit the reader
+  (`ReadPlan.discovery_keys`). Each page of it is checked as it is read
+  (`item_links_read.visible`), and only the copies the check keeps are candidates: the
+  bound counts the documents of the first read and those copies, and the first copy kept
+  past it refuses, so the bound falls after the check. The pages of the second read run
+  within the time one caller-shaped read may run (`ch_caller_shaped_max_execution_s`,
+  else the read class timeout); a page that would start past it refuses with the same
+  reason. No mirror is read where the plan binds no such source, failed or could not be
+  read, and a plan that fails while a mirror is read leaves every mirrored copy out. Then
+  each page's candidates the reader may read seed one `node_links` call with `want` 0,
+  which stops a candidate at its first whole link, each keyed as a links read keys an
+  item (`with_keys`), the copies the second read kept with no second check; seeds that
+  share an address key (two copies of one address) are read in separate calls
+  (`disjoint`), since a call gives a key's rows to one seed. More holders than
+  `knowledge_links_traverse_max_nodes` refuses.
 
 Every refusal names the field, the bound and the narrowing to send. `search.query`
 compiles the filters before it prepares the knowledge scope (`compile_links`), so a
