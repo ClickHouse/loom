@@ -26,7 +26,15 @@ from server.core.errors import (
     RateLimitedError,
     ValidationError,
 )
-from server.core.read_envelope import Applied, Coverage, LegCoverage, ReplyBudget, bind_budget
+from server.core.read_envelope import (
+    Applied,
+    Coverage,
+    LegCoverage,
+    ReplyBudget,
+    bind_budget,
+    fanout_leg,
+    present_coverage,
+)
 from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import facet_reads, parked_reads
@@ -683,6 +691,52 @@ async def test_a_page_whose_refs_fill_top_k_keeps_the_cursor(
     assert len(page.knowledge["results"]) == 3
     [row] = blobs
     assert row["blob"]["cursor"] == CURSOR and row["blob"]["refs"] == []
+
+
+async def test_a_page_that_reads_its_documents_from_refs_alone_restates_their_answers_leg(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A cut of a listing whose knowledge leg left namespaces unread parks the leg beside
+    the cursor. Fails when the list holds no such leg, when a page whose refs fill `top_k`,
+    which runs no search past the cursor, answers the leg searched and itself complete, or
+    when a page that does run that search answers another leg than the run's own."""
+    unread = ["ops", "labs"]
+    answer = _listing_answer()
+    answer.coverage = present_coverage(
+        [fanout_leg("knowledge", unread, hits=2)], empty=False, view="full"
+    )
+    with parked.ref_book(), bind_budget(ReplyBudget(900, "call")):
+        parked.note("knowledge", "r2", parked.chunk_ref(NS, "doc://b", 0, 4, 6, None))
+        park = parked.parker("search.query")(answer, _auth(), _call(reply_chars=900))
+        assert await park([{"ref": "r2"}], 1) is not None
+    blob = blobs.pop()["blob"]
+    assert blob["legs"] == {
+        "knowledge": {"state": "partial", "reason": "fanout_limit", "namespaces": unread}
+    }
+
+    async def leg_of(top_k: int) -> tuple[LegCoverage, bool]:
+        """The knowledge leg of the list's page under the first call's `top_k`, and whether
+        the page is complete."""
+        held = {**blob, "args": {**blob["args"], "top_k": top_k}}
+        page = await parked.search_query_recent_page(_call(), ("page/x", 0, held))
+        assert page is not None and page.coverage is not None
+        [knowledge] = [leg for leg in page.coverage.legs if leg.leg == "knowledge"]
+        return knowledge, page.coverage.complete
+
+    listing = _Listing(monkeypatch)
+    knowledge, complete = await leg_of(1)
+    assert listing.searched == 0
+    assert (knowledge.state, knowledge.reason, knowledge.namespaces, knowledge.hits) == (
+        "partial",
+        "fanout_limit",
+        unread,
+        1,
+    )
+    assert complete is False
+    # With room past the ref, the page's own search of the scope answers the leg.
+    knowledge, _ = await leg_of(3)
+    assert listing.searched == 1
+    assert (knowledge.state, knowledge.reason, knowledge.hits) == ("searched", None, 2)
 
 
 async def test_a_page_whose_run_past_the_cursor_fails_names_no_next_page(
