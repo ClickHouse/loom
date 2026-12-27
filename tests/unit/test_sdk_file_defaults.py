@@ -23,6 +23,11 @@ _QUERY = (
     "How does the Relay signature keep the exact message type? "
     "Trace its default type argument to the declaration that allows extra fields of type number."
 )
+_PRECISE = (
+    "Why does the generic call signature for Relay preserve the precise type of the message "
+    "I provide? Follow its default type argument to the definition which permits additional "
+    "keys whose values have type number."
+)
 
 
 def _file(path: str, text: str, *rows: tuple[str, str, int, int]) -> dict[str, Any]:
@@ -72,6 +77,16 @@ def _rows(first: str = _GATE, second: str = _PACKET) -> list[dict[str, Any]]:
     "query",
     [
         _QUERY,
+        _PRECISE,
+        "How does the default TypeScript signature of Relay retain the message type? "
+        "Trace its default generic type argument to the declaration.",
+        "How does Relay's call signature keep the type of the message I pass in? "
+        "Trace its default type argument to the declaration that supports extra properties "
+        "with values of type number.",
+        "How does the Relay signature return the precise type of the argument? "
+        "Follow its default type argument to its definition.",
+        "Trace Relay's default type argument to the declaration that accepts other fields "
+        "whose values are of type number.",
         "In TypeScript, why does the Relay signature return the same input type? "
         "Follow its default type argument to the definition.",
         "Trace Relay's default type argument to its declaration.",
@@ -123,6 +138,35 @@ def test_the_entire_request_must_describe_the_same_pair(query: str) -> None:
     source = _listing(_rows()).with_sources(texts, expected_commit=_SHA)
     assert source is not None
     assert not source.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("message", "result"),
+        ("message", "message or payload"),
+        ("message I provide", "message it produces"),
+        ("type of the message", "type of the response to the message"),
+        ("preserve", "narrow"),
+        ("for Relay", "for Relay and Packet"),
+        ("for Relay", "for Packet"),
+        ("generic", "generic overloaded"),
+        ("its default", "Packet's default"),
+        ("its default", "its first default"),
+        ("type argument", "type constraint"),
+        ("to the definition", "from the definition"),
+        ("permits", "forbids"),
+        ("additional keys", "required keys"),
+        ("values", "keys"),
+        ("type number", "type unknown"),
+        ("type number", "type number or string"),
+        ("type number", "type number and show its users"),
+    ],
+)
+def test_the_roles_and_constraints_must_agree(old: str, new: str) -> None:
+    source = _listing(_rows()).with_sources({_FIRST: _GATE, _SECOND: _PACKET}, expected_commit=_SHA)
+    assert source is not None
+    assert not source.shortlist(_PRECISE.replace(old, new), expected_commit=_SHA)
 
 
 @pytest.mark.parametrize(
