@@ -655,9 +655,14 @@ def _backport_refused(i: int, part: str, text: str) -> ValidationError:
 
 @functools.lru_cache(maxsize=256)
 def _backport_regex(pattern: str) -> Any:
-    """A backport rule's pattern compiled under RE2, once a process: ValidationError for
-    one RE2 refuses or that compiles past its bounds (`reference_rules.compile_pattern`)."""
-    return reference_rules.compile_pattern(pattern, where="pattern")
+    """A backport rule's pattern compiled under RE2, once a process, or the text of the
+    refusal of one RE2 refuses or that compiles past its bounds
+    (`reference_rules.compile_pattern`): the cache keeps a refusal too, so a stored rule
+    this build cannot compile is not compiled again at every derive wave."""
+    try:
+        return reference_rules.compile_pattern(pattern, where="pattern")
+    except ValidationError as e:
+        return e.message.removeprefix("pattern: ")
 
 
 def check_backports(rules: Sequence[BackportRule]) -> None:
@@ -679,10 +684,9 @@ def check_backports(rules: Sequence[BackportRule]) -> None:
         for part, pattern in patterns.items():
             if pattern is None:
                 continue
-            try:
-                regex = _backport_regex(pattern)
-            except ValidationError as e:
-                raise _backport_refused(i, part, e.message.removeprefix("pattern: ")) from None
+            regex = _backport_regex(pattern)
+            if isinstance(regex, str):
+                raise _backport_refused(i, part, regex)
             if part == rule.reference and "n" not in regex.groupindex:
                 raise _backport_refused(i, part, "holds no group named n for the original's number")
 
@@ -701,11 +705,9 @@ def compiled_backports(rules: Sequence[BackportRule]) -> tuple[CompiledBackport,
     out = []
     for rule in rules:
         parts = {"head_branch": rule.head_branch, "title": rule.title}
-        try:
-            patterns = {part: _backport_regex(p) for part, p in parts.items() if p is not None}
-        except ValidationError:
-            patterns = None
-        out.append(CompiledBackport(rule, patterns))
+        patterns = {part: _backport_regex(p) for part, p in parts.items() if p is not None}
+        loaded = not any(isinstance(r, str) for r in patterns.values())
+        out.append(CompiledBackport(rule, patterns if loaded else None))
     return tuple(out)
 
 
@@ -746,6 +748,8 @@ def backport_links(
     whose labels it carries and that this build cannot compile decides nothing: it is
     counted `backport_rule_unloadable`, no later rule is tried, and BACKPORT_ASSERTER is
     held, so the stored link stays until a build that runs the rule derives it."""
+    if not rules:
+        return Contribution()
     head = str(inp.metadata.get(HEAD_REF_KEY) or "")
     title = _TITLE_NUMBER.sub("", inp.title, count=1)
     held = frozenset(t.casefold() for t in inp.tags)

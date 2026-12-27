@@ -5720,17 +5720,17 @@ deployment's operator creates and installs:
   nothing: no later rule is tried, and the stored `field:backports` link is kept as
   stored, as an extractor's links are when this build does not run it. A read of the
   pull request's own links takes at most 64 of the addresses it is aliased by
-  (`store.item_links.ALIASES_READ_MAX`),
-  its own lookup alias among them, in key order, so with the commit bound raised past
-  63 a link toward one of its commits, the merge and head commits included, may show
-  on the linking item alone. While the fleet the kind's gate reads cannot be read
-  (`source_profile.kind_gate`), a derive of a github item writes nothing and its record
-  reads `pending`, since a derive under either answer would retract the links and
-  aliases the other asserts. An issue's facts, and so the links of its own, are read
-  again only when its listing names it again, once its `updated_at` moves, as its
-  closing does; a mark taken back that does not move it leaves its link until the
-  issue's next change. A revalidation of an open pull request reads its commits past
-  the detail's own page only when its text changed and it is written again.
+  (`store.item_links.ALIASES_READ_MAX`), its own lookup alias among them, in key order,
+  so with the commit bound raised past 63 a link toward one of its commits, the merge
+  and head commits included, may show on the linking item alone. While the fleet the
+  kind's gate reads cannot be read (`source_profile.kind_gate`), a derive of a github
+  item writes nothing and its record reads `pending`, since a derive under either answer
+  would retract the links and aliases the other asserts. An issue's facts, and so the
+  links of its own, are read again only when its listing names it again, once its
+  `updated_at` moves, as its closing does; a mark taken back that does not move it
+  leaves its link until the issue's next change. A revalidation of an open pull request
+  reads its commits past the detail's own page only when its text changed and it is
+  written again.
 - **Turning pull requests on and off.** The first turn that reads a repository's pull
   requests, after `pulls` is set or the installation gains the permission, lists the
   repository whole from its first issue (`phase: list`), since its listing of changes
@@ -6010,17 +6010,19 @@ deployment's operator creates and installs:
   and the revalidation of the open ones read it again. A present issue
   answers its state, `#<number> <title>`, its link and its revision as the turn stamps
   the copy, ignore lists' digest included, so an unchanged issue reads unchanged; its
-  text (body and comments composed as a turn composes them) is read only when asked for
-  and when the issue's revision differs from the copy's. A 404 or 410 reads `gone` and a transfer
-  `moved`, which ask the source's sync to run; only the sync's own lookup retires a
-  copy. A 403 that is no rate limit reads `no_access`. A rate limit answers
-  `fresh_unavailable: rate_limited`; a refused credential, an installation that holds
-  more than reads and any other failure answer `unavailable`, and the copy is served as
-  stored. A read costs the lookup, and the comment query when the text is read; the
-  installation's token is minted at most once every 30 minutes for each org and
-  credential in a process and kept only in its memory, and a refused credential drops
-  it, so the next read mints the token again and checks the permissions again. Nothing
-  is written. A build with no `github` reader answers `no_binding`.
+  text (body and comments composed as a turn composes them, the comments read up to
+  200 KB where a turn reads up to the document's bound) is read only when it is asked
+  for, which a fresh read does only for a copy written without a revision. A 404 or 410
+  reads `gone` and a transfer `moved`, which ask the source's sync to run; only the
+  sync's own lookup retires a copy. A 403 that is no rate limit reads `no_access`. A
+  rate limit answers `fresh_unavailable: rate_limited`; a refused credential, an
+  installation that holds more than reads and any other failure answer `unavailable`,
+  and the copy is served as stored. A read costs the lookup, and the comment query when
+  the text is read; the installation's token is minted at most once every 30 minutes for
+  each org and credential in a process, concurrent reads that find none joining one
+  mint, and kept only in its memory, and a refused credential drops the token it
+  refused, so the next read mints the token again and checks the permissions again.
+  Nothing is written. A build with no `github` reader answers `no_binding`.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An

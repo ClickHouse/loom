@@ -6249,3 +6249,72 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     if base.get("lag"):
         # N-1 is searched again until it names the scan, and no more.
         assert old.searched_at[-1] == sets[0] + base["lag"]
+
+
+_TOOLS = [{"name": "loom_memory_get"}]
+
+
+def _base_mcp(supported: list[str]) -> Callable[..., SimpleNamespace]:
+    """A base build's `/mcp` without the stateless revision: a revision header it does not
+    serve is refused 400 with -32022 naming `supported`, and a session lists its tools."""
+
+    def answer(json: dict[str, Any], headers: dict[str, str]) -> SimpleNamespace:
+        if headers.get("MCP-Protocol-Version", "") not in ("", *supported):
+            refused = {"code": -32022, "data": {"supported": supported}}
+            return SimpleNamespace(status_code=400, json=lambda: {"error": refused}, headers={})
+        if json["method"] == "initialize":
+            result: dict[str, Any] = {"protocolVersion": json["params"]["protocolVersion"]}
+        else:
+            result = {"tools": _TOOLS}
+        sent = {"Mcp-Session-Id": headers.get("Mcp-Session-Id", "")}
+        return SimpleNamespace(status_code=200, json=lambda: {"result": result}, headers=sent)
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("base_serves", "supported", "failures"),
+    [
+        # A base build without the revision refuses it naming the session revisions,
+        # then serves the same client's session.
+        (False, ["2025-11-25", "2025-06-18"], 0),
+        # A refusal that names the revision it refused tells the client nothing.
+        (False, ["2026-07-28", "2025-11-25"], 1),
+        # A base build that serves the revision answers as N does.
+        (True, ["2026-07-28", "2025-11-25"], 0),
+    ],
+)
+def test_a_stateless_client_is_served_by_n_and_falls_back_on_a_base_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_serves: bool,
+    supported: list[str],
+    failures: int,
+) -> None:
+    if base_serves:
+        (tmp_path / "server" / "transport").mkdir(parents=True)
+        (tmp_path / "server" / "transport" / "mcp_modern.py").write_text("")
+    base = _base_mcp(["2026-07-28", *supported] if base_serves else supported)
+    calls: list[tuple[str, str]] = []
+
+    def post(url: str, json: dict[str, Any], headers: dict[str, str], **_: Any) -> Any:
+        calls.append((url, json["method"]))
+        if url.startswith("http://n.invalid"):
+            result = {"tools": _TOOLS, "resultType": "complete"}
+            return SimpleNamespace(status_code=200, json=lambda: {"result": result}, headers={})
+        return base(json, headers)
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[assignment]
+        "N-1": SimpleNamespace(tree=tmp_path, url="http://base.invalid"),
+        "N": SimpleNamespace(tree=tmp_path, url="http://n.invalid"),
+    }
+    scenario.token = "token"
+    scenario.failures = []
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario.mcp_revisions_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    fell_back = [m for url, m in calls if url.startswith("http://base.invalid")]
+    assert fell_back == (
+        ["tools/list"] if base_serves else ["tools/list", "initialize", "tools/list"]
+    )

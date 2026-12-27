@@ -281,6 +281,10 @@ class RequestWork:
     row_labels: dict[tuple[str, str, str], list[dict[str, Any]]] = field(
         default_factory=dict, repr=False
     )
+    # The MCP revision an HTTP request spoke, and a stateless client's version, on the
+    # request's owner bag (`note_mcp_request`): every entry's ledger row names them.
+    mcp_revision: str = ""
+    mcp_client_version: str = ""
     # Unique to this bag, the request or worker pass it was bound for, as the key of state
     # only its own calls share (`share_key`). It equals only itself, and no other object can
     # be it while a key holds it. Not an init field: no caller can pass another bag's key,
@@ -340,6 +344,20 @@ def http_owner(scope: MutableMapping[str, Any]) -> Iterator[None]:
         _current.reset(local_token)
         _request_began.reset(began_token)
         _http_owner.reset(owner_token)
+
+
+def note_mcp_request(revision: str, client_version: str) -> None:
+    """Note the MCP revision this HTTP request speaks and a stateless client's version on
+    its owner bag, which outlives each entry's own (`begin`); nothing outside one."""
+    owner = _http_owner.get()
+    if owner is not None:
+        owner.mcp_revision, owner.mcp_client_version = revision, client_version
+
+
+def owner_work() -> RequestWork | None:
+    """The HTTP request's owner bag (`http_owner`), None outside one or when diagnostics
+    hide the bags."""
+    return None if codes_only() else _http_owner.get()
 
 
 def request_began() -> float:
