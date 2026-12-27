@@ -5,11 +5,13 @@ names x and l, and writes into `eng`, which r reads too.
 The shared version is written first, by x before any read, under `-` or under x's own
 user. x's next write of the key is kept: it is stored beside the shared version, which the
 answer names (`shared_unchanged`), r keeps reading the shared one, and x reads the kept one
-by key. A delete by x served the kept version removes it alone. x's compare-and-set
-naming the kept version revises it and stays kept; naming the shared version, it is x's
-newer kept version, or, from a session of x's that read nothing, the key's current version
-for every reader, with x's kept version left live. The same revision sent `labelled`
-becomes the key's one current version, which r reads none of.
+by key, by id and in a list, which names the key once. A delete by x served the kept
+version removes it alone. x's compare-and-set naming the kept version revises it and stays
+kept; naming the shared version, it is x's newer kept version, or, from a session of x's
+that read nothing, the key's current version for every reader, with x's kept version left
+live. r's compare-and-set is held to the shared version, the only one r is served. The
+same revision sent `labelled` becomes the key's one current version, which r reads none
+of.
 
 A document and a working-memory block take the same sides: x's kept `knowledge.upsert`
 leaves the shared document served to r, and bot w's later upsert from outside Loom revises
@@ -23,7 +25,9 @@ from typing import Any
 
 import pytest
 
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import served_content_sha256
+from tests.integration._resources import grant_rows
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -96,6 +100,68 @@ async def test_a_delete_served_the_kept_version_removes_it_alone(
     assert (await writes.w.ok("xw", "memory.delete", body))["tombstoned"]
     assert await _sides(writes, "close") == [(ENG, user, SHARED, False)]
     assert await _value(writes, "r", "close", user_id=user) == SHARED
+
+
+async def test_x_reads_the_kept_version_by_id_and_lists_the_key_once(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """The kept version is a revision of the shared one's memory, under one identity: one
+    memory id, read by each reader as the version it is served, and a list of that
+    identity serves x the kept version alone and counts the key once."""
+    shared = await _kept_beside_shared(writes, "close", "x")
+    for who, value in (("xw", KEPT), ("r", SHARED)):
+        got = await writes.w.ok(who, "memory.get_by_id", {"memory_id": shared["memory_id"]})
+        assert (got["found"], got["value"]) == (True, value), who
+        body = {"namespace": ENG, "agent": AGENT, "user_id": "x"}
+        listed = await writes.w.ok(who, "memory.list", body)
+        assert [e["value"] for e in listed["entries"] if e["memory_key"] == "close"] == [value]
+        counted = await writes.w.ok(who, "memory.list", {**body, "count_only": True})
+        assert counted["total"] == 1, who
+
+
+async def test_rs_compare_and_set_is_held_to_the_shared_version(
+    writes: Writes,  # noqa: F811
+    mint_test_token: Any,
+) -> None:
+    """r, given write access, is served the shared version alone: naming the kept
+    version's hash is a stale compare, and naming the shared one revises it and leaves x's
+    kept version as it was."""
+    w = writes.w
+    granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
+    row = {"org": w.org, "namespace": ENG, "subject": "r", "role": "writer", "version": 2}
+    await grant_rows(w.store, [{**row, **granted, "revoked_at": None}])
+    w.tokens["rw"] = mint_test_token(
+        org=w.org,
+        namespaces=[ENG, R1],
+        roles=["writer"],
+        subject="r",
+        is_service_account=False,
+        session_id="s-r-writer",
+        first_party=True,
+    )
+    await _kept_beside_shared(writes, "close", "-")
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "close"}
+    stale = await w.http.post(
+        "/v1/memory.set",
+        json={
+            "org": w.org,
+            **body,
+            "value": f"{SHARED} From r.",
+            "if_match_sha256": served_content_sha256(KEPT),
+        },
+        headers={"Authorization": f"Bearer {w.tokens['rw']}"},
+    )
+    assert stale.status_code == 409, stale.text
+    changed = {
+        **body,
+        "value": f"{SHARED} From r.",
+        "if_match_sha256": served_content_sha256(SHARED),
+    }
+    await w.ok("rw", "memory.set", changed)
+    assert await _sides(writes, "close") == sorted(
+        [(ENG, "-", f"{SHARED} From r.", False), (SHADOW, "x", KEPT, True)]
+    )
+    assert await _value(writes, "xw", "close", user_id="x") == KEPT
 
 
 async def test_a_second_write_and_a_compare_and_set_of_the_kept_version_stay_kept(

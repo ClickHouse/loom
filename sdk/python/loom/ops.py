@@ -23963,7 +23963,7 @@ class WayForward(TypedDict, total=False):
 
 
 class SharedUnchanged(TypedDict, total=False):
-    "The shared version of a key a kept write left as it was."
+    "The shared version of a memory key a kept write left as it was."
 
     memory_id: Required[str]
     key: Required[str]

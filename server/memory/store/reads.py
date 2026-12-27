@@ -2809,6 +2809,36 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+def _one_version_per_key(
+    label: LabelScope, identity: Identity, scope: ReadFilters, params: dict[str, Any]
+) -> list[str]:
+    """The condition `list_by_namespace` and `count_by_namespace` share that keeps one live
+    version of each key under an identity, for a request that may read a kept version
+    (`label_scope.reads_kept`): a person's kept version and the shared one can both be live
+    under one identity, one under the target and one under its shadow, and a list serves
+    the one `get_by_key` serves (`WILDCARD_KEY_ORDER`), picked among the key's live
+    versions before any filter. A deleted row is listed as it is. No condition for any
+    other request, whose label scope admits one live version of a key under an identity."""
+    if not label_scope.reads_kept(label, [identity.namespace]):
+        return []
+    keyed = [
+        "org = {org:String}",
+        label_scope.namespaces_sql(label, params),
+        "status != 'rejected'",
+        "tombstoned_at IS NULL",
+    ]
+    _identity_where(identity, keyed, params)
+    keyed.extend(scope_where(scope, params))
+    return [
+        "(tombstoned_at IS NOT NULL"
+        " OR (namespace, memory_key, agent, user_id, session_id, version) IN ("
+        " SELECT namespace, memory_key, agent, user_id, session_id, version"
+        f" FROM loom.memory FINAL WHERE {' AND '.join(keyed)}"
+        f" ORDER BY {WILDCARD_KEY_ORDER}"
+        " LIMIT 1 BY memory_key, agent, user_id, session_id))"
+    ]
+
+
 # A deleted row, or one past an expiry that deletes it, which the sweep has not reached yet:
 # `expiry.awaits_delete` over the row.
 _DELETED_SQL = (
@@ -2913,6 +2943,9 @@ async def list_by_namespace(
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
+    A key the request reads two live versions of under one identity, a person's kept
+    version and the shared one, lists the one memory.get serves (`_one_version_per_key`).
+
     Filters:
       - memory_type: exact match (e.g. "preference", "procedural")
       - pinned_only: only rows where pinned=1
@@ -2997,6 +3030,7 @@ async def list_by_namespace(
         params["repo_tags"] = list(repo_tags)
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
+    where.extend(_one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,
@@ -3262,7 +3296,9 @@ async def live_keys(
     """The identity and key of every row memory.list serves with every identity at "*" and
     superseded and duplicate rows included, as one statement reads them, under the same
     label scope: no deleted row, no rejected row and no proposed row, which is on trial.
-    At most `limit` + 1, so a caller can tell it was cut."""
+    A key live under both names of one identity (a person's kept version beside the shared
+    one) is named once, as the list serves one of them. At most `limit` + 1, so a caller
+    can tell it was cut."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
@@ -3281,6 +3317,7 @@ async def live_keys(
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY agent, user_id, session_id, memory_key
+        LIMIT 1 BY agent, user_id, session_id, memory_key
         LIMIT {{limit:UInt32}}
         """,
         params=params,
@@ -3358,6 +3395,7 @@ async def count_by_namespace(
         where.append("status != 'proposed'")  # as list_by_namespace
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
+    where.extend(_one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,

@@ -273,6 +273,16 @@ KEPT_DOCUMENT_BESIDE_SHARED_TEXT: Final = (
     "person's kept version and the version every other reader reads each stay as they are. "
     "Nothing was stored; write it at another source_uri."
 )
+# The same refusal to a request that does not read the version the row would land on: it
+# names nothing of that version, not whose it is or that it is kept.
+HELD_APART_TEXT: Final = (
+    "This write would be stored where a version of the key that this request does not read "
+    "is held. Nothing was stored; write it under another key."
+)
+DOCUMENT_HELD_APART_TEXT: Final = (
+    "This document would be stored where a version of it that this request does not read "
+    "is held. Nothing was stored; write it at another source_uri."
+)
 KEPT_SETS_UNREAD_TEXT: Final = (
     "The label sets of this key's versions could not be read, so whether one is a person's "
     "kept version is unknown; nothing was changed. Retry."
@@ -1451,15 +1461,17 @@ async def kept_user(ctx: WriteContext | None, label: LabelSet | None, user_id: s
 
 
 def refuse_over_other_side(
-    pair: Pair[Any], head: Any, label: LabelSet | None, *, text: str = KEPT_BESIDE_SHARED_TEXT
+    pair: Pair[Any], head: Any, label: LabelSet | None, *, document: bool = False
 ) -> None:
     """Refuse a keyed write whose row would land on the live `head` under its name and
-    identity, one row key, when that would rewrite a version it does not revise (422
-    `kept_beside_shared`, saying `text`): a kept row over the shared version, and any row
-    over a kept version other than the request's own (`pair.kept`), or over its own one
-    when the request compared against the shared version and its row is not kept. A
-    request's own kept version takes its kept revision and its labelled one. Nothing is
-    stored, and each version stays as it was."""
+    identity, one row key, when that would rewrite a version it does not revise: a kept
+    row over the shared version, and any row over a kept version other than the request's
+    own (`pair.kept`), or over its own one when the request compared against the shared
+    version and its row is not kept. A request's own kept version takes its kept revision
+    and its labelled one. Nothing is stored, and each version stays as it was. The
+    refusal is 422 `kept_beside_shared`, or `held_apart` when the request does not read
+    `head` (`Pair.admitted`): that one confirms a version it does not read holds the row
+    key, and names nothing else of it. `document` words it for a document's address."""
     if head is None or rules.column(head, "tombstoned_at") is not None:
         return
     kept = is_kept(label)
@@ -1468,6 +1480,10 @@ def refuse_over_other_side(
             return
     elif not kept:
         return
+    if not pair.admitted((head,)):
+        text = DOCUMENT_HELD_APART_TEXT if document else HELD_APART_TEXT
+        raise ValidationError(text, reason="held_apart")
+    text = KEPT_DOCUMENT_BESIDE_SHARED_TEXT if document else KEPT_BESIDE_SHARED_TEXT
     raise ValidationError(text, reason="kept_beside_shared")
 
 
@@ -2194,16 +2210,24 @@ def _reader() -> tuple[str, Rows]:
 
 
 def _unknown_sets(scope: LabelScope, heads: Sequence[Any]) -> dict[str, set[int]]:
-    """By shadow, the label sets of `heads` its loader could not know to be kept or not: in
-    a shadow it read short (`scope.capped`, past `namespace_labels.SETS_READ_MAX`) or could
-    not read (`shadows_unread`), each one neither readable nor known kept."""
+    """By shadow, the label sets of `heads` whose entries the scope's loader did not read,
+    each neither readable nor known kept, so whether it is kept is unknown: one a shadow's
+    loaded sets lack (`scope.loaded`), past `namespace_labels.SETS_READ_MAX` in a shadow
+    read short or stored since the loaded copy was cached (on another replica than the
+    writer's, until the label set watermark moves), and any of a shadow whose sets could
+    not be read. A shadow no loader read, as under a request with no caller, takes no
+    read."""
     unknown: dict[str, set[int]] = {}
     for row in heads:
         shadow = str(rules.column(row, "namespace") or "")
         label = int(rules.column(row, "label_set_id", 0) or 0)
         if not label or not naming.is_shadow(shadow):
             continue
-        if shadow not in scope.capped and not scope.shadows_unread:
+        loaded = scope.loaded.get(shadow)
+        if loaded is None:
+            if shadow not in scope.capped and not scope.shadows_unread:
+                continue
+        elif label in loaded:
             continue
         if label not in scope.shadows.get(shadow, ()) and label not in scope.kept.get(shadow, ()):
             unknown.setdefault(shadow, set()).add(label)
@@ -2258,15 +2282,10 @@ def held_kept(scope: LabelScope, heads: Sequence[Any]) -> LabelScope:
     return _with_kept(scope, more) if more else scope
 
 
-async def block_pair[R](org: str, rows: Sequence[R], scope: LabelScope) -> Pair[R]:
-    """A working-memory block's rows of `org` under its namespace and shadow, split as
-    `key_pair` splits a memory key's versions (`_split`)."""
-    return await _split(org, rows, scope)
-
-
 def held_block_pair[R](rows: Sequence[R], scope: LabelScope) -> Pair[R]:
-    """`block_pair` inside the block's transaction, where no statement may run: the kept
-    sets among the rows are known from their own entries (`held_kept`)."""
+    """A working-memory block's rows split as `pair_versions` splits them, inside the
+    block's transaction, where no statement may run: the kept sets among the rows are
+    known from their own entries (`held_kept`)."""
     person, per_item = _reader()
     current = held_kept(scope, rows)
     return rules.pair_of(rows, current, person=person, per_item=per_item)
@@ -2294,10 +2313,11 @@ async def _split_all[K, R](
     }
 
 
-async def _split[R](
+async def pair_versions[R](
     org: str, rows: Sequence[R], scope: LabelScope, *, own_actor: str = "", table: str = ""
 ) -> Pair[R]:
-    """`_split_all` of one key's or address's live versions `rows`."""
+    """`_split_all` of one key's, address's or working-memory block's live versions
+    `rows`."""
     return (await _split_all(org, {0: rows}, scope, own_actor=own_actor, table=table))[0]
 
 
@@ -2350,7 +2370,9 @@ async def split_key(
     side. The version served, a writer's own too, is noted for the request's audit rows
     that name it (`audit_label.note`)."""
     current = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
-    pair = await _split(identity.org, rows, current, own_actor=own_actor, table="loom.memory")
+    pair = await pair_versions(
+        identity.org, rows, current, own_actor=own_actor, table="loom.memory"
+    )
     if pair.served is not None:
         audit_label.note(pair.served)
     return pair
@@ -2398,7 +2420,7 @@ async def record_pair(
         org, namespace, schema_name, memory_key, identity=identity, ch=ch
     )
     current = await label_scope.scope(org, [naming.target_of(namespace)])
-    return await _split(org, rows, current)
+    return await pair_versions(org, rows, current)
 
 
 async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[D]:
@@ -2407,7 +2429,7 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     a memory key's versions, a person's kept version on the kept side. The served one is
     noted for the request's audit rows that name it (`audit_label.note`)."""
     current = await label_scope.scope(org, [naming.target_of(namespace)])
-    pair = await _split(org, rows, current)
+    pair = await pair_versions(org, rows, current)
     if pair.served is not None:
         audit_label.note(pair.served)
     return pair

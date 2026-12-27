@@ -944,19 +944,21 @@ class LabelScope:
     collection limit of its clamp refuses (`ItemsChecked.clamped`): they are read on the
     rows `own_actor`, the request's writer, wrote, by a statement over a table that names
     its writer (`OWN_ACTOR_COLUMNS`), and are no part of `shadows`, so a reader of the
-    readable sets alone never serves them. `kept` maps a shadow to every loaded set whose
-    entries hold a kept entry, readable by the request or not: a keyed write never removes
-    a version of one of them in passing (`server.memory.domain.labels.pair_of`). `org` and
-    `admit` (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX`
-    ids, or of a capped one, apply the same rule in SQL over `loom.label_sets`; without
-    `admit` (the sets are not stored in ClickHouse) a term binds the ids the scope holds,
-    and a capped shadow serves only those. `shadows_unread` says the label sets, or the
-    grant of a namespace one names, could not be read, so `shadows` may lack a set the
-    request reads: a read serves fewer rows, while a caller that keeps the readable sets
-    past the request (an erasure's plan) refuses instead. `uncounted` says the request's
-    audience cut label sets of a shadow whose rows no read counts, so each read that takes
-    the scope reads partial for the audience. The condition reads none of `shadows_unread`,
-    `uncounted` and `kept`, so `cache_key` leaves them out."""
+    readable sets alone never serves them. `loaded` maps each shadow the loader read to the
+    id of every set it loaded, and `kept` to those whose entries hold a kept entry, readable
+    by the request or not: a keyed write never removes a version of one of them in passing
+    (`server.memory.domain.labels.pair_of`), and a set a shadow's `loaded` lacks is read by
+    its id before a pair is split. `org` and `admit` (what the request holds) let the term
+    of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in
+    SQL over `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a
+    term binds the ids the scope holds, and a capped shadow serves only those.
+    `shadows_unread` says the label sets, or the grant of a namespace one names, could not
+    be read, so `shadows` may lack a set the request reads: a read serves fewer rows, while
+    a caller that keeps the readable sets past the request (an erasure's plan) refuses
+    instead. `uncounted` says the request's audience cut label sets of a shadow whose rows
+    no read counts, so each read that takes the scope reads partial for the audience. The
+    condition reads none of `shadows_unread`, `uncounted`, `loaded` and `kept`, so
+    `cache_key` leaves them out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -971,6 +973,7 @@ class LabelScope:
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
+    loaded: Mapping[str, frozenset[int]] = field(default_factory=dict)
     kept: Mapping[str, frozenset[int]] = field(default_factory=dict)
 
     @property
@@ -1446,6 +1449,20 @@ def reads_shadows(
     mode = _stricter(per_item, _ceiling.get())
     writer = _render(scope, per_item, "", table).writer
     return [shadow.name for shadow in _readable_shadows(scope, targets, mode, writer)]
+
+
+def reads_kept(scope: LabelScope, targets: Iterable[str]) -> bool:
+    """Whether the request may read a kept version in one of `targets`' shadows: it reads
+    one of the shadow's loaded kept sets, or the shadow's sets were read short (`capped`),
+    so its term may admit a kept set the loader did not reach. A key may then hold two
+    versions the request reads under one identity: its person's kept version and the
+    shared one."""
+    for target in targets:
+        shadow = naming.shadow_of(target)
+        kept = scope.kept.get(shadow, frozenset())
+        if shadow in scope.capped or not kept.isdisjoint(scope.shadows.get(shadow, ())):
+            return True
+    return False
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole

@@ -2740,19 +2740,22 @@ never by `user_id`, so a shared row stored under the person's own `user_id` stay
 entry, whether the request reads it or not, so a writer whose scope does not admit a
 person's kept entry (a service token writing under that person's identity, or a request
 sent with `include_per_item: false`) still finds the kept version on the kept side. The
-kept sets are found once when a shadow's sets are loaded (`ShadowSets.kept`), and each
-request's scope reads them from that copy.
+kept sets, and the ids of every set loaded (`ShadowSets.ids`, `LabelScope.loaded`), are
+found once when a shadow's sets are loaded (`ShadowSets.kept`), and each request's scope
+reads them from that copy.
 
-A shadow past `SETS_READ_MAX` sets is loaded only in part (`LabelScope.capped`), and a
-shadow whose sets could not be read is loaded not at all, so its scope can miss a kept
-set. `labels.with_capped_kept` closes that gap before any pair is split: it reads the
-entries of the heads' set ids the scope neither loaded nor knows kept, in one primary-key
-statement (`namespace_labels.sets_by_id`) in the org its caller names, since a
-working-memory or document head carries no org and a scope whose sets went unread names
-none, and adds each kept one to the pair's scope. A failed read, or a call that names no
-org, refuses the call 503 `label_state_unavailable` (`retry_after_s` 5) with nothing
-changed: a version no read proved unkept is neither removed in passing nor refused as
-kept. A shadow loaded whole takes no statement, and a call over many keys
+A shadow past `SETS_READ_MAX` sets is loaded only in part (`LabelScope.capped`), a shadow
+whose sets could not be read is loaded not at all, and a copy loaded before a set was
+stored lacks it: on another replica than the writer's, until the label set watermark
+moves (`acl_watermark_poll_seconds`) or the copy's TTL passes. Each can miss a kept set.
+`labels.with_capped_kept` closes that gap before any pair is split: it reads the entries
+of the heads' set ids the shadow's loaded sets lack, in one primary-key statement
+(`namespace_labels.sets_by_id`) in the org its caller names, since a working-memory or
+document head carries no org and a scope whose sets went unread names none, and adds each
+kept one to the pair's scope. A failed read, or a call that names no org, refuses the call
+503 `label_state_unavailable` (`retry_after_s` 5) with nothing changed: a version no read
+proved unkept is neither removed in passing nor refused as kept. A head whose set the
+loaded copy holds takes no statement, and a call over many keys
 (`key_pairs`, `served_by`: `memory.import`'s key heads, the documents a source claims)
 reads all their heads' unknown sets in one statement. A Postgres working-memory
 transaction, where no statement may run, judges a set it does not know by the entries
@@ -2767,24 +2770,45 @@ function under `server/` that calls `pair_of` without either.
   that version and the shared one, under any per-item mode but `none`; a read sent with
   `include_per_item: false` is served the shared version and names nothing of the kept
   one. Every other reader is served the shared version. A kept version of a
-  writer identity is served to that writer identity alone.
+  writer identity is served to that writer identity alone. A kept version stored under
+  the identity of the shared one is a revision of that memory and keeps its `memory_id`,
+  so `memory.get_by_id` serves each reader the version of the id it is served, as
+  `memory.get` does by key. `memory.list`, its count and `memory.keys` name such a key
+  once: for a request that reads a kept set (`label_scope.reads_kept`), the list keeps
+  the version `memory.get` serves among the key's live versions under each identity
+  (`ORDER BY` the served order, `LIMIT 1 BY` the identity and key), before any filter.
+  `memory.search` ranks each stored version by its own text, so a person whose kept
+  version and the shared one both match a query can get a hit for each: picking one would
+  take a keyed read of every hit's versions on each search.
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.
 - **Delete.** `memory.delete` and `knowledge.delete` served a kept version remove that
-  version alone, and the shared one stays for every other reader. Served the shared
-  version, or none, they leave the kept version live.
+  version alone, and the shared one stays for every other reader. A memory's kept version
+  deleted while a version of its key stays live takes only its own vectors and chunks:
+  the key's procedure run ledger, its record and the summaries built from it rest on the
+  shared version and stay as they are. Served the shared version, or none, they leave the
+  kept version live.
 - **One row key.** A table's row key holds one version, so a kept version beside a shared
   one needs another row key. A `memory.set` settled kept over a version of another user is
   filed under its person's `user_id` and reads the key there. A keyed write whose row would
   land under the same row key on a version it does not revise, a kept row over the shared
   version, or any row over a kept version other than the request's own, is refused 422
-  `kept_beside_shared` with nothing stored: `memory.set`, `knowledge.upsert` and
-  `working_memory.set` alike. A person's own kept version takes their kept revision and
-  their labelled one, which drops its kept entry. A knowledge document is one row at its
-  address whatever its user, so a kept revision over a labelled shared document under the
-  shadow is refused with a message that names another `source_uri` instead of another
-  `user_id`.
+  `kept_beside_shared` with nothing stored: `memory.set`, `knowledge.upsert`,
+  `working_memory.set` and the copies alike. A person's own kept version takes their kept
+  revision and their labelled one, which drops its kept entry. A knowledge document is one
+  row at its address whatever its user, so a kept revision over a labelled shared document
+  under the shadow is refused with a message that names another `source_uri` instead of
+  another `user_id`. When the request is not served the version its row would land on,
+  another person's kept version or a shared version its scope does not admit, the refusal
+  is 422 `held_apart` and names nothing of that version: not its content, its label,
+  whose it is or that it is kept. It still tells the caller that the row key holds a
+  version it does not read, which is the one exception to a hidden version never being
+  named. A caller reaches it only by writing under that version's identity (for a kept
+  version, its person's own `user_id`) or at a document's address, which is one row
+  whatever its user. Storing the row would remove a version this design never removes in
+  passing, and answering as stored without storing would lose the write unannounced, so
+  the refusal is the narrowest answer left.
 - **Compare-and-set.** A person who reads both versions may name either one's hash in
   `memory.set`'s `if_match_sha256`, whichever is served. A kept write filed under its
   person's `user_id` is compared against the version it was served under the `user_id` the
@@ -2794,9 +2818,10 @@ function under `server/` that calls `pair_of` without either.
   write the person's reads attribute becomes their newer kept version, and the shared one
   stays current for everyone else; an unattributed write becomes the key's current version
   for every reader, and the earlier kept version stays the person's, unchanged.
-- **Answer.** A kept row's `withheld` names the shared version it left as it was,
-  `shared_unchanged` with its `memory_id` and `key`: the version the write was served, or,
-  for a write filed under its person, the version under the `user_id` the request named.
+- **Answer.** A kept memory's `withheld` names the shared version of its key it left as
+  it was, `shared_unchanged` with its `memory_id` and `key`: the version the write was
+  served, or, for a write filed under its person, the version under the `user_id` the
+  request named. A kept document or block answers it null.
 
 `memory.update_by_id`, `memory.update`, `memory.amend`, `memory.record.write` and
 `decision.record` compute no per-item outcome: each revises its row in place under that
@@ -2820,7 +2845,7 @@ names no item and stores nothing:
    ceiling, and a row kept for a writer identity, the call answers as for a missing row
    (`updated: false`). A row shared already is resent only by a caller served it.
 3. The caller writes the row's target: 403 `AUTH_INSUFFICIENT` with reason
-   `writer_required` otherwise, a writer grant revoked since the row was kept included.
+   `writer_required` otherwise, including a writer grant revoked after the row was kept.
    This is the one org-wide id refusal that is not answered as for a missing row: only
    the row's own person, who is served the row by its id, is told, so it confirms nothing
    the caller does not hold. A row kept in a personal collection is refused 403
@@ -2849,7 +2874,11 @@ writes the row again under its own label.
 
 A build without kept sides serves a person the newest version they are admitted to and
 still supersedes a kept version under the other name when it writes the shared one, until
-every replica runs this build.
+every replica runs this build. Its working-memory read serves a block's newest row, a
+tombstone included, and a delete tombstones at a version above every row of the block. So
+on that build a person reads their block as missing in both directions: after their kept
+block is deleted, until the shared block is written again, and after the shared block is
+deleted, which hides their live kept block until it is written again.
 
 ## Working memory
 

@@ -267,12 +267,13 @@ async def test_a_read_by_id_that_names_no_org_refuses_rather_than_read_a_rows_or
 
 
 def test_a_shadows_loaded_sets_name_their_kept_ones_once() -> None:
-    """`ShadowSets.kept`, found as the sets are loaded, is what each request's scope reads
-    (`LabelScope.kept`)."""
+    """`ShadowSets.ids` and `ShadowSets.kept`, found as the sets are loaded, are what each
+    request's scope reads (`LabelScope.loaded`, `LabelScope.kept`)."""
     from server.auth.namespace_labels import ShadowSet, ShadowSets
 
     held = ShadowSets((ShadowSet(SHARED_SET, ("r1#0",)), ShadowSet(KEPT_SET, KEPT_ENTRIES)))
     assert held.kept == frozenset({KEPT_SET}) and ShadowSets().kept == frozenset()
+    assert held.ids == frozenset({SHARED_SET, KEPT_SET}) and ShadowSets().ids == frozenset()
     assert held == ShadowSets(held.sets)
 
 
@@ -297,6 +298,26 @@ async def test_a_shadow_loaded_whole_takes_no_statement(
     for pair in await _pairs(monkeypatch, shared, kept):
         assert pair.kept_side == (kept,) and pair.others(T) == ()
     assert by_id.calls == []
+
+
+@pytest.mark.parametrize("cached", [(SHARED_SET,), ()])
+async def test_a_kept_set_stored_since_the_shadow_was_loaded_is_read_by_id(
+    loaded: Any,
+    by_id: _SetsById,
+    shared: Any,
+    kept: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    cached: tuple[int, ...],
+) -> None:
+    """A shadow loaded whole before x's kept set was stored (on another replica, its copy
+    stays until the label set watermark moves) lacks that set: the kept head's set is read
+    by id, so the head stays on the kept side, also when the copy held no set at all."""
+    loaded.rows[:] = [r for r in loaded.rows if r["label_set_id"] in cached]
+    scope = await _loaded_scope(monkeypatch, cap=50)
+    assert scope.capped == frozenset() and scope.loaded == {SHADOW: frozenset(cached)}
+    for pair in await _pairs(monkeypatch, shared, kept):
+        assert pair.kept_side == (kept,) and pair.others(T) == ()
+    assert by_id.calls == [(SHADOW, (KEPT_SET,))] * 3
 
 
 async def test_an_unknown_set_that_holds_no_kept_entry_stays_on_the_shared_side(
@@ -435,15 +456,23 @@ def test_a_write_whose_row_would_rewrite_a_version_it_does_not_revise_is_refused
         # Compared against the shared version, a row that is not kept never replaces the
         # kept one.
         (compared, kept, shared_label),
-        # Another person's kept version, and one a request reading no per-item rows is not
-        # served, are never the version a write lands on.
-        (rules.pair_of([shared, kept], _scope(KEPT_SET), person="y@example.com"), kept, None),
-        (rules.pair_of([shared, kept], _scope(KEPT_SET), person=X, per_item=Rows.NONE), kept, None),
     ]
     for p, head, label in refused:
         with pytest.raises(ValidationError) as raised:
             labels.refuse_over_other_side(p, head, label)
         assert raised.value.extra == {"reason": "kept_beside_shared"}
+    # Another person's kept version, and one a request reading no per-item rows is not
+    # served, are never the version a write lands on, and the refusal names nothing of it.
+    hidden = [
+        rules.pair_of([shared, kept], _scope(KEPT_SET), person="y@example.com"),
+        rules.pair_of([shared, kept], _scope(KEPT_SET), person=X, per_item=Rows.NONE),
+    ]
+    for p in hidden:
+        for document in (False, True):
+            with pytest.raises(ValidationError) as raised:
+                labels.refuse_over_other_side(p, kept, None, document=document)
+            assert raised.value.extra == {"reason": "held_apart"}
+            assert "kept" not in str(raised.value) and "person" not in str(raised.value)
 
 
 def test_a_compare_and_set_naming_the_shared_hash_revises_the_shared_version(

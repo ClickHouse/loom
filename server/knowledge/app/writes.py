@@ -2406,9 +2406,7 @@ async def _labelled(
     store_in = write_labels.store_namespace(input.namespace, label)
     # A kept document leaves the shared one as it was, and no document removes a kept one.
     head = next((d for d in pair.live if d.namespace == store_in), None)
-    write_labels.refuse_over_other_side(
-        pair, head, label, text=write_labels.KEPT_DOCUMENT_BESIDE_SHARED_TEXT
-    )
+    write_labels.refuse_over_other_side(pair, head, label, document=True)
     elsewhere = pair.others(store_in, kept=write_labels.is_kept(label))
     await _judge_removed(input.org, pair.admitted(elsewhere), ctx.op.name)
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()

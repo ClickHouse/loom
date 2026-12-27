@@ -185,18 +185,12 @@ def _tombstoned(row: dict[str, Any]) -> bool:
 async def _pair(
     org: str, rows: Sequence[dict[str, Any]], scope: LabelScope
 ) -> Pair[dict[str, Any]]:
-    """The block's live rows of `org` split by `scope` (`labels.block_pair`): the served
+    """The block's live rows of `org` split by `scope` (`labels.pair_versions`): the served
     one is the newest live row it admits under either name, a person's kept row on the
     pair's kept side. A tombstone retires the row of its own name alone, as a Postgres
     delete removes it: a person whose kept block is deleted reads the shared one again,
     and one whose shared block is deleted reads their kept one."""
-    return await labels.block_pair(org, [r for r in rows if not _tombstoned(r)], scope)
-
-
-def _held_pair(rows: Sequence[dict[str, Any]], scope: LabelScope) -> Pair[dict[str, Any]]:
-    """`_pair` inside the block's transaction (`labels.held_block_pair`), whose rows hold
-    no tombstone."""
-    return labels.held_block_pair(rows, scope)
+    return await labels.pair_versions(org, [r for r in rows if not _tombstoned(r)], scope)
 
 
 def _deleted(pair: Pair[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
@@ -541,7 +535,7 @@ async def _write_pg(
     settled: dict[tuple[str, int] | None, LabelSet] = {}
 
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[LabelSet]:
-        pair = _held_pair(rows, scope)
+        pair = labels.held_block_pair(rows, scope)
         head = pair.served
         # Before what may refuse over the head: the label's settle, and the change, whose
         # message names the block's key.
@@ -620,7 +614,7 @@ async def _delete_pg(input: Any) -> bool:
     scope = await _scope(input)
 
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[bool]:
-        pair = _held_pair(rows, scope)
+        pair = labels.held_block_pair(rows, scope)
         gone = {r["namespace"] for r in _deleted(pair)}
         if not gone:
             raise _NoBlock

@@ -783,15 +783,16 @@ async def test_a_delete_that_would_remove_only_a_kept_block_it_is_not_served_rem
 async def test_a_write_over_another_persons_kept_block_under_its_name_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A teammate's labelled write would land on x's kept block under the shadow: 422
-    `kept_beside_shared`, nothing stored."""
+    """A teammate's labelled write would land on x's kept block under the shadow, which the
+    teammate does not read: 422 `held_apart`, naming nothing of it, nothing stored."""
     ch = _CH([_row("c", 10, "the team's plan"), _row(SHADOW, 12, "my plan", entries=KEPT)])
     _kept_env(monkeypatch, ch, person="y@example.com")
     with pytest.raises(ValidationError) as raised:
         await wm.handle_working_memory_set(
             WorkingMemorySetInput(**IDENTITY, content="ours"), label=_label(*R1)
         )
-    assert raised.value.extra == {"reason": "kept_beside_shared"}
+    assert raised.value.extra == {"reason": "held_apart"}
+    assert "kept" not in str(raised.value)
     assert ch.events == []
 
 

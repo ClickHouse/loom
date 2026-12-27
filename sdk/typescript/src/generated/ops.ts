@@ -9871,7 +9871,7 @@ export interface Withheld {
   items?: string[] | null;
   /** How many items the row carries; set with items. */
   items_total?: number | null;
-  /** The key's shared version, which this kept memory left as it was for its other readers; null when there is none. */
+  /** For a kept memory, the key's shared version, which it left as it was for its other readers; null when there is none, and for a document or a block. */
   shared_unchanged?: SharedUnchanged | null;
 }
 

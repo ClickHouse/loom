@@ -177,7 +177,7 @@ class KeptIn(BaseModel):
 
 
 class SharedUnchanged(BaseModel):
-    """The shared version of a key a kept write left as it was."""
+    """The shared version of a memory key a kept write left as it was."""
 
     memory_id: str = Field(description="The shared version's memory id.")
     key: str = Field(description="Its key.")
@@ -216,8 +216,8 @@ class Withheld(BaseModel):
     shared_unchanged: SharedUnchanged | None = Field(
         default=None,
         description=(
-            "The key's shared version, which this kept memory left as it was for its other "
-            "readers; null when there is none."
+            "For a kept memory, the key's shared version, which it left as it was for its "
+            "other readers; null when there is none, and for a document or a block."
         ),
     )
 

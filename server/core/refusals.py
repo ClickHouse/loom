@@ -366,6 +366,12 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         "first with `memory.update_by_id` and `per_item_outcome: labelled`.",
     ),
     *_rows(
+        "held_apart",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Write it under another key or `source_uri`.",
+    ),
+    *_rows(
         "share_changes",
         status=422,
         code="VALIDATION_FAILED",

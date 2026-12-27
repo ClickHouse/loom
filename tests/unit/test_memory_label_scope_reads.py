@@ -125,6 +125,38 @@ async def test_the_list_and_its_count_test_the_removals_after_the_merge(
         assert statement.params["ls_u0"] == [ENTRY] and statement.params["lk_n"] == [NS]
 
 
+@pytest.mark.parametrize("reads_kept", [True, False])
+async def test_a_list_names_once_a_key_its_request_reads_a_kept_version_of(
+    monkeypatch: pytest.MonkeyPatch, reads_kept: bool
+) -> None:
+    """Fails when a list or its count, for a request that reads a person's kept set, serves
+    both the kept version of a key and the shared one under one identity, or picks one
+    other than the version memory.get serves (`WILDCARD_KEY_ORDER`); or when a request
+    that reads no kept set pays for the pick."""
+    kept, shadow = 22, shadow_of(NS)
+    scope = LabelScope(
+        targets=(NS,),
+        shadows={shadow: (kept,)},
+        kept={shadow: frozenset({kept} if reads_kept else ())},
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordingCH(strict=False)
+    await memory_reads.list_by_namespace(_identity(), scope=WHOLE_NAMESPACE, ch=ch)
+    await memory_reads.list_by_namespace(_identity(), scope=WHOLE_NAMESPACE, preview=True, ch=ch)
+    await memory_reads.count_by_namespace(_identity(), scope=WHOLE_NAMESPACE, ch=ch)
+    assert len(ch.calls) == 3
+    pick = (
+        f"ORDER BY {memory_reads.WILDCARD_KEY_ORDER}"
+        " LIMIT 1 BY memory_key, agent, user_id, session_id"
+    )
+    for statement in ch.calls:
+        assert (pick in statement.sql) is reads_kept, statement.sql
+
+
 async def test_a_preview_page_fetches_its_located_versions_by_names_alone(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:

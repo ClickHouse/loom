@@ -1331,6 +1331,10 @@ async def handle_memory_delete(
     the removed value that no other served row of the key inside the request's read scope
     holds are retired, as memory.delete_version retires them.
 
+    A delete served a person's kept version removes that version alone. While a version of
+    its key stays live, the shared one, only the kept version's own vectors and chunks go:
+    the key's run ledger, record and summaries are the shared version's.
+
     Every refusal (a 4xx: the head at another version, a lock, a row that is not the
     caller's, a memory only a person may delete) is raised before the tombstone is sent,
     so a caller reads one as nothing removed (`pipeline._refused`).
@@ -1407,25 +1411,51 @@ async def handle_memory_delete(
     version = version_over(existing)
     async with _removal("memory.delete", existing, {"ids": _ids([existing, *others])}):
         await _write_tombstone_row(existing, version=version, refuse_value=True)
+        # A kept version deleted beside a live version of its key leaves the key's own
+        # state, its run ledger, its record and the summaries built from it, to that one.
+        key_live = served_kept and await _key_still_live(existing)
         try:
             await _retire_followers(
                 existing,
                 version=version,
                 op="memory.delete",
                 only_its_chunks=expected_version is not None,
+                key_live=key_live,
             )
         finally:
             # The tombstone is in: a retry finds no live row and returns found=False, so
             # the event is recorded whatever fails while retiring what was derived from it.
             if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
                 note_webhook_shape()
-        tombstoned, downgraded = await _retire_other_names(existing, others, pair)
+        # A kept delete removes nothing else (`others` is empty).
+        tombstoned, downgraded = (
+            (0, 0) if key_live else await _retire_other_names(existing, others, pair)
+        )
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
         dependents_tombstoned=tombstoned,
         dependents_downgraded=downgraded,
     )
+
+
+async def _key_still_live(existing: Any) -> bool:
+    """Whether the key of `existing`, a kept version just tombstoned, still has a live
+    version under its target or the target's shadow, whoever it is stored under: the
+    shared one every other reader reads. A failed read answers that it has, so nothing
+    the key still rests on is retired on a guess."""
+    import server.memory.store as memory_repo
+
+    try:
+        live = await memory_repo.live_source_keys(
+            existing.org, existing.namespace, [existing.memory_key]
+        )
+    except Exception as e:  # noqa: BLE001 — the tombstone stands; the key's state stays
+        log.warning(
+            "memory.delete: key liveness of %s unread: %s", existing.memory_key, error_summary(e)
+        )
+        return True
+    return bool(live)
 
 
 async def _retire_other_names(
@@ -2303,13 +2333,15 @@ async def _retire_followers(
     op: str,
     only_its_chunks: bool = False,
     keep_runs: bool = False,
+    key_live: bool = False,
 ) -> None:
     """Retire what follows the row a tombstone at `version` removed, the summaries of its
     key aside: its vectors, its chunks, a procedure's run ledger at its key (unless
     `keep_runs`: a caller that may keep another row at the key leaves the ledger to its
     purge, which takes the procedure's own runs) and a decision's record. The ledger and
     the record are the key's, written under its target whichever name the row is stored
-    under."""
+    under, so with `key_live` (a person's kept version removed while the shared one
+    stays) both stay."""
     import server.memory.store as memory_repo
 
     await _retire_searched(existing, version=version, only_its_chunks=only_its_chunks)
@@ -2318,9 +2350,10 @@ async def _retire_followers(
 
     target = naming.target_of(existing.namespace)
     # A procedure's run ledger goes with it, unless the caller leaves it to its purge of
-    # the key (`keep_runs`). Best-effort: the tombstone above is the erasure of record; a
-    # ledger failure is logged, not raised, and namespace erasure sweeps it anyway.
-    if existing.memory_type == "procedural" and not keep_runs:
+    # the key (`keep_runs`) or the key stays live (`key_live`). Best-effort: the tombstone
+    # above is the erasure of record; a ledger failure is logged, not raised, and namespace
+    # erasure sweeps it anyway.
+    if existing.memory_type == "procedural" and not (keep_runs or key_live):
         try:
             await memory_repo.delete_procedure_runs_by_key(
                 existing.org, target, existing.memory_key
@@ -2333,9 +2366,10 @@ async def _retire_followers(
                 error_summary(e),
             )
     # A kind's record is retired once its writer's row is gone, or reads of the record
-    # (a run's decisions on run.get) keep serving the text the writer deleted; under
-    # Postgres the tombstone's publication retires it (`pg_publish.retire_kind_records`).
-    if existing.memory_type in KIND_TYPES and not pg.enabled():
+    # (a run's decisions on run.get) keep serving the text the writer deleted, but not
+    # while the key's shared version stays (`key_live`); under Postgres the tombstone's
+    # publication retires it (`pg_publish.retire_kind_records`).
+    if existing.memory_type in KIND_TYPES and not key_live and not pg.enabled():
         try:
             await memory_repo.tombstone_kind_records(
                 existing.org,

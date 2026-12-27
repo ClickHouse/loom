@@ -215,7 +215,7 @@ def _put_args(identity: Mapping[str, Any], block_key: str, row: Mapping[str, Any
 async def heads(identity: Mapping[str, Any], block_key: str) -> list[dict[str, Any]]:
     """The block's rows under its namespace and the namespace's derived shadow, with their
     label columns and entries, for the request's label scope to split
-    (`labels.block_pair`, whose kept side is served to the person its entries name); none
+    (`labels.pair_versions`, whose kept side is served to the person its entries name); none
     for a missing block or a key no row can hold."""
     if unstorable_key(identity, block_key):
         return []
