@@ -16,9 +16,10 @@ _ACTION = re.compile(
     r"(?: from (?:the |an? )?([a-z]+))? before (?:matching|testing|checking) "
     r"(?:the |an? )?([a-z]+)[?.]?$"
 )
+_OMISSION = r"(?:omits|lacks)"
 _ABSENT = re.compile(
     r"(?i:if|when) (?:my|our|the|an?) ([a-z]+) (pattern|template|reference|regexp?|expression) "
-    r"(?:omits|lacks) (?:the |an? )?([a-z]+)"
+    rf"{_OMISSION} (?:the |an? )?([a-z]+)"
 )
 _PRESENT = re.compile(
     r"(?:my|our|the|an?) ([a-z]+) (?:with|that (?:includes|contains|has)) "
@@ -33,9 +34,9 @@ def slice_request(query: str) -> tuple[str, str, str] | None:
     part, value = action[1] or action[2], action[4]
     prefix = query[: action.start()]
     report, _, question = prefix.rpartition(". ")
-    condition, _, result = report.partition(", ")
-    missing, present = _ABSENT.fullmatch(condition), _PRESENT.fullmatch(result)
-    if missing or present:
+    if re.match(rf"(?:if|when) .*\b{_OMISSION}\b", report, re.I):
+        condition, _, result = report.partition(", ")
+        missing, present = _ABSENT.fullmatch(condition), _PRESENT.fullmatch(result)
         if (
             not missing
             or not present

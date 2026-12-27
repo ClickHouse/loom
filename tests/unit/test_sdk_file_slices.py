@@ -248,6 +248,10 @@ _CONDITIONAL = (
     "query",
     [
         _CONDITIONAL,
+        "When the path matcher ignores the extension, a request with an extension matches. " + _ASK,
+        "When the path has an extension, a request with an extension matches. " + _ASK,
+        "The path matcher accepts a request with an extension even though the pattern lacks "
+        "an extension. " + _ASK,
         _CONDITIONAL.replace("includes one", "contains an extension").replace(
             "checking", "testing"
         ),
@@ -256,7 +260,7 @@ _CONDITIONAL = (
         "Where does it strip the extension before testing the path?",
     ],
 )
-def test_the_missing_part_and_the_part_present_on_the_request_agree(query):
+def test_the_report_and_the_requested_slice_agree(query):
     catalog, sources = _files(_DISPATCH)
     assert not catalog.shortlist(query, expected_commit=_HEAD)
     assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(sources)
@@ -264,6 +268,23 @@ def test_the_missing_part_and_the_part_present_on_the_request_agree(query):
     deferred = catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD)
     for local in (eager, deferred):
         assert local and local.shortlist(query, expected_commit=_HEAD) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "When the path has an extension, a request with one matches.",
+        "When the path input omits the extension, a request with an extension matches.",
+        "When the path matcher lacks the extension, a request with an extension matches.",
+    ],
+)
+def test_matching_words_cannot_supply_a_missing_condition_or_operand(report):
+    source = _DISPATCH.replace("    if m.kind", "    // omits, lacks\n    if m.kind")
+    catalog, sources = _files(source)
+    query = report + " " + _ASK
+    assert not catalog.source_paths_for(query, expected_commit=_HEAD)
+    eager = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert eager and not eager.shortlist(query, expected_commit=_HEAD)
 
 
 def test_a_token_can_carry_the_same_checksum_its_reference_lacks():
