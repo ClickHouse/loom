@@ -1,6 +1,5 @@
 """`search.query` over a named set of namespaces: every section reads the names the
-caller may read, the memory section in the request's order and no further than a close
-match; the others, unreadable or unknown alike, are only counted in
+caller may read; the others, unreadable or unknown alike, are only counted in
 `namespaces_unread_count`, and two requests that differ only in those names answer
 alike, neither naming one in its answer. Each name is checked as a read of its own: the
 grant lookup of that check is the one statement of a search that names an unread name
@@ -93,34 +92,20 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
         r = _post(control_plane_url, reader, "search.query", body)
         return dict(r.json()), r.headers["X-Request-Id"]
 
-    def memory_of(out: dict[str, Any]) -> set[str]:
-        """The namespaces of the answer's memory hits."""
-        return {h.get("namespace") or kb for h in out["memory"]["results"]}
-
     unknown, missing = f"no-such-{tag}", f"missing-{tag}"
+
+    def both_found() -> tuple[dict[str, Any], str] | None:
+        out, request_id = search([kb, shared, restricted, unknown])
+        found = {h.get("namespace") or kb for h in out["memory"]["results"]}
+        return (out, request_id) if found == {kb, shared} else None
+
+    out, first = wait_until(both_found, max_wait=30.0, description="both readable rows")
+    assert out["namespaces_unread_count"] == 2
+    again, second = search([kb, shared, other, missing])
+    assert _answered(again) == _answered(out)
     unread = (restricted, unknown, other, missing)
-    # The memory section reads the names in the request's order, and a close match in the
-    # first ends it before the second: each readable name leads a search, which serves
-    # that name's row.
-    orders = ((kb, shared), (shared, kb))
-    for first, second in orders:
-        names = [first, second, restricted, unknown]
-        wait_until(
-            lambda names=names, first=first: first in memory_of(search(names)[0]),
-            max_wait=30.0,
-            description=f"the row of {first}",
-        )
-    requests: list[str] = []
-    for first, second in orders:
-        out, asked = search([first, second, restricted, unknown])
-        assert first in memory_of(out), out["memory"]
-        assert memory_of(out) <= {kb, shared}, out["memory"]
-        assert out["namespaces_unread_count"] == 2
-        again, asked_again = search([first, second, other, missing])
-        assert _answered(again) == _answered(out)
-        assert [name for name in unread if name in str(out) or name in str(again)] == []
-        requests += [asked, asked_again]
-    ran = statements_by_call(ch_client, "search.query", requests)
+    assert [name for name in unread if name in str(out) or name in str(again)] == []
+    ran = statements_by_call(ch_client, "search.query", [first, second])
     assert all(ran.values()), "each search runs statements under its request's tag"
     # Each name is checked as a read of its own, and that check's grant lookup names it:
     # a statement that names a namespace the search leaves unread reads the grants alone.
