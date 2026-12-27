@@ -2045,7 +2045,7 @@ The run lists for the operator (`re-issue`):
   opted-out person's purge, a source removal or retirement and the rest. Each retires what
   was derived from the removed rows through its own path, and this build has no replay of
   it;
-- every erasure, but a session erasure, of an org with a legal hold that the run did not
+- every erasure, a session erasure apart, of an org with a legal hold that the run did not
   make again: each one that completed after the hold, by its receipt or by the erasure
   ledger under the Postgres authority, and each one with no completion, which may have
   been running when the hold was placed: one the journal records with no receipt and,

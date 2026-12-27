@@ -5390,7 +5390,7 @@ def test_no_step_of_a_session_erasure_owns_a_table_a_legal_hold_names(
     Postgres head's among them, is one the hold filter names, and the read of a session
     scope's holders answers none before it sends a statement."""
     from server.erasure.store import census as erasure_census
-    from server.erasure.store import mutations, steps_held
+    from server.erasure.store import mutations, steps_held, steps_pg
 
     class _Unread:
         def __getattr__(self, name: str) -> Any:
@@ -5400,6 +5400,12 @@ def test_no_step_of_a_session_erasure_owns_a_table_a_legal_hold_names(
     owners = erasure_census.step_owners("session")
     owned = {table.removeprefix("pg:") for tables in owners.values() for table in tables}
     assert owned and not owned & set(mutations.DOC_FILTER_KINDS)
+    # The Postgres tables among them, against those an erasure keeps a held document's
+    # rows and originals in: a session step owns one only under the Postgres authority.
+    listed = [table for tables in owners.values() for table in tables]
+    in_postgres = {table.removeprefix("pg:") for table in listed if table.startswith("pg:")}
+    assert bool(in_postgres) is authority
+    assert not in_postgres & (steps_pg._PG_HELD_TABLES | steps_pg._PG_HELD_BLOB_TABLES)
     scope = '{"namespace": "a", "session_id": "s1"}'
     holders = steps_held.scope_holders("org-a", "session", scope, ch=_Unread())  # type: ignore[arg-type]
     assert asyncio.run(holders) == ([], {})
@@ -6028,14 +6034,13 @@ def _held_back(
     monkeypatch: pytest.MonkeyPatch, held: str, *, authority: bool = True, scope: str = "user_id"
 ) -> Any:
     """A ClickHouse restore whose journal holds a legal hold's record of `org-a`, placed
-    after the point, and, unless `held` is "completed", the request record of erasure
-    `_HELD` of that org. Under the Postgres authority the ledger lists `_HELD` as
-    completed two minutes after the hold, as open or, with "named", as one to request
-    again, and `_OTHER` of `org-b` as open; `scope` is the scope type of `_HELD`.
-    `run` is one `loom reconcile` over it, its exit code and its journal side; `order`
-    the replays, requeues and publications of knowledge documents; `completed` what each
-    applied run's record says; the hold's row is in the restored store once
-    `placed_again` is set."""
+    after the point, and the request record of erasure `_HELD` of that org. Under the
+    Postgres authority the ledger lists `_HELD` as completed two minutes after the hold,
+    as open or, with "named", as one to request again, and `_OTHER` of `org-b` as open;
+    `scope` is the scope type of `_HELD`. `run` is one `loom reconcile` over it, its exit
+    code and its journal side; `order` the replays, requeues and publications of
+    knowledge documents; `completed` what each applied run's record says; the hold's row
+    is in the restored store once `placed_again` is set."""
     from types import SimpleNamespace
 
     from server.cli import journal_replay
@@ -6063,9 +6068,7 @@ def _held_back(
         kind="erasure.request",
         record_id=governance_journal.erasure_record_id(_HELD),
     )
-    rows = [{**hold, "org": "org-a", "namespace": "a"}]
-    if held != "completed":
-        rows.append({**request, "org": "org-a"})
+    rows = [{**hold, "org": "org-a", "namespace": "a"}, {**request, "org": "org-a"}]
     st = MemoryJournalStore()
     genesis = genesis_pending(
         journal_env(monkeypatch), coverage_start="2026-01-01T00:00:00.000000Z"
@@ -6443,7 +6446,9 @@ def test_a_reconcile_holds_back_no_session_erasure_for_a_legal_hold(
     new request. A dry run writes nothing. An applied run hands the waiting-row write no
     erasure, replays the completed one or requeues the open one ahead of the open erasure
     of `org-b`, counts each in its record, prints the named one for a new request, and
-    publishes the knowledge documents it held."""
+    publishes the knowledge documents it held. An applied run whose replay of the
+    completed one does not complete, or whose requeue of the open one raises, exits 1,
+    holds nothing back and publishes no knowledge document."""
     from server.erasure.store import ledger
 
     world = _held_back(monkeypatch, held, scope="session")
@@ -6460,11 +6465,12 @@ def test_a_reconcile_holds_back_no_session_erasure_for_a_legal_hold(
     monkeypatch.setattr(ledger, "leave_to_reconcile", leave)
     monkeypatch.setattr(cli_restore, "_restore_mark", restore_mark)
     skipped = ("erasure.request", "skipped")
+    from_ledger = [(*skipped, "run from the erasure ledger")]
     # The journal's record of `_HELD`, what an applied run runs of it, and the erasures
     # and the open erasures that run's record counts.
     request, ran, erasures, open_erasures = {
-        "completed": ([], [("replay", _HELD)], 1, 1),
-        "open": ([(*skipped, "run from the erasure ledger")], [("requeue", _HELD)], 0, 2),
+        "completed": (from_ledger, [("replay", _HELD)], 1, 1),
+        "open": (from_ledger, [("requeue", _HELD)], 0, 2),
         "named": ([(*skipped, "named by the reconcile for a new request")], [], 0, 1),
     }[held]
 
@@ -6490,6 +6496,20 @@ def test_a_reconcile_holds_back_no_session_erasure_for_a_legal_hold(
     assert [(c["erasures"], c["open_erasures"]) for c in counted] == [(erasures, open_erasures)]
     assert (f"  erasure {_HELD} (session): completed\n" in out) is (held == "completed")
     assert ("the recovery worker resumes: 1, " in out) is (held == "named")
+    # A replay of the completed one that does not complete, or a requeue of the open one
+    # that raises, ends the run with 1: nothing is held back, and no knowledge document
+    # is published.
+    failing = {
+        "completed": ("replay", AsyncMock(return_value="memory.tombstone: TIMEOUT")),
+        "open": ("requeue", AsyncMock(side_effect=RuntimeError("the drill stops this step"))),
+    }.get(held)
+    if failing is None:
+        return
+    monkeypatch.setattr(replay, *failing)
+    world.order.clear()
+    code, journal = world.run()
+    assert code == 1
+    assert ("publish", "") not in world.order and journal.held == {}
 
 
 def test_a_journal_replayed_alone_holds_back_no_session_erasure_for_a_legal_hold(
