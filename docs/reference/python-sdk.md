@@ -1033,8 +1033,9 @@ The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's doc
 store and `Session`) read back their own rows through it too, but for Haystack's get of
 a document by its URI, and warn with `loom.LoomKeptWriteWarning` of a save the answer
 kept in another namespace, or under another user, than they read. The warning names the
-first line outside the SDK that led to the save, and the default `warnings` filter shows
-it once for each message and line
+first line outside the SDK that led to the save, which a `SyncAgent` raises in the thread
+that made the call once it returns, and the default `warnings` filter shows it once for
+each message and line
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
 A store of your own makes the same check with
 `loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each

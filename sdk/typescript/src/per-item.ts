@@ -135,12 +135,14 @@ export function keptElsewhere(answer: unknown, namespace: string, userId?: strin
 
 /**
  * What `writer` says of the rows its save kept where it does not read them back
- * (`keptElsewhere`): how many, where they are kept and the ways forward the answer offers.
- * `kept` holds at least one row; an empty one throws a `LoomError`.
+ * (`keptElsewhere`): how many, each place they are kept and the ways forward the answer
+ * offers. `kept` holds at least one row; an empty one throws a `LoomError`.
  */
 export function keptMessage(writer: string, kept: Kept[]): string {
   if (!kept.length) throw new LoomError("keptMessage needs a row keptElsewhere returned");
-  const where = kept[0].kept_in;
+  const places = new Set(
+    kept.map(({ kept_in: where }) => `namespace '${where.namespace}' under user '${where.user_id}'`),
+  );
   const ways = new Set<string>();
   for (const withheld of kept) {
     for (const way of Array.isArray(withheld.ways_forward) ? withheld.ways_forward : []) {
@@ -150,9 +152,8 @@ export function keptMessage(writer: string, kept: Kept[]): string {
     }
   }
   const rows = kept.length === 1 ? "1 saved row was" : `${kept.length} saved rows were`;
-  const text =
-    `${writer}: ${rows} kept in namespace '${where.namespace}' under user '${where.user_id}', ` +
-    "a scope it does not read back";
+  const scopes = places.size === 1 ? "a scope" : "scopes";
+  const text = `${writer}: ${rows} kept in ${[...places].join(" and ")}, ${scopes} it does not read back`;
   return ways.size ? `${text}; ways forward: ${[...ways].join(", ")}` : text;
 }
 

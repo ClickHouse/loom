@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, LoomKeptWriteWarning, per_item
+from loom import Agent, LoomKeptWriteWarning, SyncAgent, per_item
 from loom.integrations import langgraph as lg
 from loom.integrations.strands import LoomMemoryStore
 
@@ -311,7 +311,24 @@ Answer = dict[str, Any] | Callable[[dict[str, Any]], dict[str, Any]]
 Sent = list[tuple[str, dict[str, Any], str | None]]
 
 
-def _agent(setting: per_item.AutomaticPerItem, answers: dict[str, Answer]) -> tuple[Agent, Sent]:
+# How every client here is built, but its `automatic_per_item`.
+_CLIENT: dict[str, Any] = {
+    "org": "acme",
+    "namespace": "support",
+    "agent": "bot",
+    "base_url": "http://x",
+    "api_key": "k",
+    "coalesce_sets": False,
+    "pacing": False,
+    "mentor_brief": False,
+    "auto_run": False,
+    "retry": {"max_attempts": 1},
+}
+
+
+def _mock(answers: dict[str, Answer]) -> tuple[httpx.AsyncClient, Sent]:
+    """An HTTP client whose server answers each op with its entry of `answers`, `{}` for the
+    rest, and the requests it is sent."""
     sent: Sent = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -321,22 +338,12 @@ def _agent(setting: per_item.AutomaticPerItem, answers: dict[str, Answer]) -> tu
         answer = answers.get(op, {})
         return httpx.Response(200, json=answer(body) if callable(answer) else answer)
 
-    agent = Agent(
-        org="acme",
-        namespace="support",
-        agent="bot",
-        base_url="http://x",
-        api_key="k",
-        automatic_per_item=setting,
-        coalesce_sets=False,
-        pacing=False,
-        mentor_brief=False,
-        auto_run=False,
-        retry={"max_attempts": 1},
-    )
-    agent.transport._client = httpx.AsyncClient(
-        base_url="http://x", transport=httpx.MockTransport(respond)
-    )
+    return httpx.AsyncClient(base_url="http://x", transport=httpx.MockTransport(respond)), sent
+
+
+def _agent(setting: per_item.AutomaticPerItem, answers: dict[str, Answer]) -> tuple[Agent, Sent]:
+    agent = Agent(automatic_per_item=setting, **_CLIENT)
+    agent.transport._client, sent = _mock(answers)
     return agent, sent
 
 
@@ -513,6 +520,13 @@ def test_the_message_names_the_rows_where_they_are_kept_and_the_ways_forward() -
         "LoomStore: 1 saved row was kept in namespace 'personal' under user 'alice', a scope it "
         "does not read back"
     )
+    # Rows kept in different places name each place once.
+    assert per_item.kept_message(
+        "LoomStore", [_withheld(), _withheld(user_id="bob"), _withheld()]
+    ) == (
+        "LoomStore: 3 saved rows were kept in namespace 'personal' under user 'alice' and "
+        "namespace 'personal' under user 'bob', scopes it does not read back"
+    )
     with pytest.raises(ValueError, match="kept_elsewhere"):
         per_item.kept_message("LoomStore", [])
 
@@ -592,6 +606,25 @@ def test_a_kept_warning_names_the_first_line_outside_the_sdk() -> None:
         store.close()
     found = [w.filename for w in caught if w.category is LoomKeptWriteWarning]
     assert found == [__file__] * 6
+
+
+def test_a_sync_agent_raises_a_kept_warning_in_the_thread_that_called() -> None:
+    # The flush runs on the SyncAgent's loop thread, whose stack holds no line of this file:
+    # this thread raises the warning once the call returns, as an error under that filter.
+    turn = {"role": "user", "content": "hi"}
+    client, sent = _mock({"memory.set_from_messages": {"written": [{"withheld": _withheld()}]}})
+    with warnings.catch_warnings(record=True) as caught, SyncAgent(**_CLIENT) as agent:
+        warnings.simplefilter("always")
+        agent.transport._client = client
+        with agent.session("thread-1", transcript=False, flush_every=1) as session:
+            session.append(turn)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", LoomKeptWriteWarning)
+                with pytest.raises(LoomKeptWriteWarning):
+                    session.append(turn)
+            assert session.buffered == []
+    assert [w.filename for w in caught if w.category is LoomKeptWriteWarning] == [__file__]
+    assert [op for op, _, _ in sent] == ["memory.set_from_messages"] * 2
 
 
 def test_a_kept_warning_raised_as_an_error_resends_no_flush() -> None:

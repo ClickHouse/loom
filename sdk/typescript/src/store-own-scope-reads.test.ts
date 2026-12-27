@@ -289,6 +289,11 @@ describe("the kept warning", () => {
     expect(keptMessage("LoomStore", [withheld()])).toBe(
       "LoomStore: 1 saved row was kept in namespace 'personal' under user 'alice', a scope it does not read back",
     );
+    // Rows kept in different places name each place once.
+    expect(keptMessage("LoomStore", [withheld(), withheld("personal", {}, "bob"), withheld()])).toBe(
+      "LoomStore: 3 saved rows were kept in namespace 'personal' under user 'alice' and namespace 'personal' " +
+        "under user 'bob', scopes it does not read back",
+    );
     expect(() => keptMessage("LoomStore", [])).toThrow(LoomError);
   });
 

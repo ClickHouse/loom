@@ -253,16 +253,16 @@ rows count as its own follows the token: the rows its token wrote or labelled. W
 `"own"`, the store reads back the per-item rows its token saved in its namespace and
 under the user it reads, and none that another writer kept in the same scope; a save
 kept anywhere else warns, as below. `False` reads back none, and `True` reads every one
-the token's per-item check admits. The reads behind a store's clear, pop, delete and update
-take the setting too, but for Haystack's (below), so at `False` they do not reach a kept
-row: a cleared session keeps it, and it comes back once the setting serves it. At `False`, Agno's upsert of a
-kept memory's id writes it as asked with a new `created_at`. Haystack's
-`LoomDocumentStore` lists its documents (`knowledge.list`) with the setting, then gets
-each one by its URI (`knowledge.get`) unmarked and with no `include_per_item`, as it does
-before a write or a delete: the SDK raises when a server a release behind leaves that
-field of a `knowledge.get` unapplied. That get serves the token's kept documents at every
-setting, so `FAIL`, `SKIP` and the default `NONE` never write over a kept document and
-`delete_documents` finds one.
+the token's per-item check admits. The reads behind a store's clear, pop, delete and
+update take the setting too, but for Haystack's (below), so at `False` they do not
+reach a kept row: a cleared session keeps it, and it comes back once the setting serves
+it. At `False`, Agno's upsert of a kept memory's id writes it as asked with a new
+`created_at`. Haystack's `LoomDocumentStore` lists its documents (`knowledge.list`)
+with the setting, then gets each one by its URI (`knowledge.get`) unmarked and with no
+`include_per_item`, as it does before a write or a delete: the SDK raises when a server
+a release behind leaves that field of a `knowledge.get` unapplied. That get serves the
+token's kept documents at every setting, so `FAIL`, `SKIP` and the default `NONE` never
+write over a kept document and `delete_documents` finds one.
 
 | Adapter                              | Reads of its own rows                                                                |
 | ------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -285,16 +285,18 @@ Mastra and n8n under theirs, the TypeScript Strands store under its scope's `use
 when it names one, and `Session`'s `resume()` reads a flush's memories under the
 session's user when it names one. The Python Strands store and Haystack compare the
 namespace alone. The store does not read such a row back, so it warns of the save,
-naming how many rows were kept, the namespace and user they were kept under, and the
+naming how many rows were kept, each namespace and user they were kept under, and the
 ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
 `UserWarning` that names the first line outside the SDK that led to the save: yours, or
-the framework's where the framework calls the store. The default `warnings` filter shows
-it once for each message and line. TypeScript emits a process warning of type
-`LoomKeptWriteWarning` at each such save, or logs one where there is no `process`. The
-n8n node writes it to the execution's memory log and the n8n log. A row kept where the
-store reads is read back and not warned of. A session's transcript turns and the Java
-conversation window's turns (`conversation.append`) are stored in their thread, where
-`history()` and the window read them, so they warn of nothing.
+the framework's where the framework calls the store. A `SyncAgent` call runs on the
+agent's own thread, so the thread that made the call raises the warning once it returns.
+The default `warnings` filter shows it once for each message and line. TypeScript emits
+a process warning of type `LoomKeptWriteWarning` at each such save, or logs one where
+there is no `process`. The n8n node writes it to the execution's memory log and the n8n
+log. A row kept where the store reads is read back and not warned of. A session's
+transcript turns and the Java conversation window's turns (`conversation.append`) are
+stored in their thread, where `history()` and the window read them, so they warn of
+nothing.
 
 Once an answer carries `mirrored`, which Loom sets on the answer of a request that read
 a mirror (documents served through their own access lists), a session's later automatic
