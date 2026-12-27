@@ -779,15 +779,25 @@ def _place_and_service(amount: re.Match[str]) -> tuple[str, str]:
     return place, scope
 
 
+def _located_pair(text: str) -> tuple[re.Match[str], re.Match[str], bool] | None:
+    """Compare both locations without counting the date of the change as a site."""
+    dated = _ON_DATE.search(text)
+    readings = text[: dated.start()] if dated else text.rstrip(".!? ")
+    amounts = _LOCATED_AMOUNT.finditer(readings)
+    first, last = next(amounts, None), next(amounts, None)
+    if not first or not last or next(amounts, None):
+        return None
+    return first, last, bool(dated)
+
+
 def _earlier_qualifier(text: str) -> bool:
     """A deadline can belong to the old amount alone. Only a known
     deployment or numbered site can carry over to a new measurement."""
     if not (_CHANGE_WORD.search(text) and _FOR_WORD.search(text) and _QUALIFIER.search(text)):
         return False
-    amounts = _LOCATED_AMOUNT.finditer(text.rstrip(".!? "))
-    first, last = next(amounts, None), next(amounts, None)
-    if not first or not last or next(amounts, None):
+    if not (pair := _located_pair(text)):
         return False
+    first, last, _ = pair
     gap = text[first.end() : last.start()]
     old, new = (first, last) if _NOW.fullmatch(gap) or _TO.fullmatch(gap) else (last, first)
     place, _ = _place_and_service(old)
@@ -805,14 +815,10 @@ def _shared_place(text: str) -> str:
     qualify either amount, in either order. Two sites or services stay separate."""
     if not _CHANGE_WORD.search(text) or not _QUALIFIER.search(text):
         return text
-    # A final calendar date can qualify the change at a single site.
-    # Keep it on the claim, outside both site names.
-    dated = _ON_DATE.search(text)
-    readings = text[: dated.start()] if dated else text.rstrip(".!? ")
-    amounts = _LOCATED_AMOUNT.finditer(readings)
-    first, last = next(amounts, None), next(amounts, None)
-    if not first or not last or next(amounts, None):
+    if not (pair := _located_pair(text)):
         return text
+    first, last, dated = pair
+    readings = first.string
     # A site on the subject already qualifies the reading.
     if _reading_site(_SENTENCE_GAP.split(text[: first.end("value")])[-1]):
         return text
@@ -1022,13 +1028,14 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
         current = _stated_change(match)
         if current != match[0]:
             previous.append(match["old"])
-            # A limit of 40 on March 12 can repeat the old limit of 12.
-            # In a schedule the day belongs to the new value itself.
+            # A date can repeat the old amount in an undated comparison.
+            # Keep it when both claims give dates, or when comparing times.
             subject = match["subject"] or match.string[: match.start()]
             if (
                 _QUANTITY.search(subject)
                 and (dated := _CHANGE_DATE.match(match.string, match.end()))
                 and not _TIME.search(dated["value"])
+                and not _ON_DATE.search(peer)
             ):
                 date = dated["date"]
         return current

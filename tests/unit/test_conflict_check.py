@@ -1192,6 +1192,54 @@ async def test_a_deadline_on_the_old_delay_does_not_move_to_the_new_one(
 ) -> None:
     changed = "The retry delay " + change.format(when=when) + "."
     note = f"The retry delay is 1ms for billing {when}."
+    await _expect_dispute(env, reverse, threshold, changed, note)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry delay was 2ms {when}. It is now 1ms for billing on {day}.",
+            "The retry delay is 1ms {when} for billing on {day}.",
+        ),
+        (
+            "The retry delay changed from 2ms {when} to 1ms for billing on {day}.",
+            "The retry delay is 1ms for billing {when} on {day}.",
+        ),
+    ],
+)
+@pytest.mark.parametrize("when", ["at 10:00", "before launch", "until Monday", "on March 11"])
+@pytest.mark.parametrize("day", ["March 12", "March 12, 2025", "2025-03-12"])
+async def test_a_date_on_the_new_amount_keeps_the_earlier_deadline(
+    env: NS, reverse: bool, threshold: float, first: str, second: str, when: str, day: str
+) -> None:
+    await _expect_dispute(
+        env, reverse, threshold, first.format(when=when, day=day), second.format(when=when, day=day)
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize("day", ["March 13", "March 13, 2025", "2025-03-13"])
+@pytest.mark.parametrize("site", ["", " in production"])
+@pytest.mark.parametrize("peer", ["changed from 2ms to 1ms", "is 1ms"])
+async def test_a_date_on_each_claim_can_be_the_dispute(
+    env: NS, reverse: bool, threshold: float, day: str, site: str, peer: str
+) -> None:
+    await _expect_dispute(
+        env,
+        reverse,
+        threshold,
+        f"The retry delay changed from 2ms to 1ms{site} on March 12.",
+        f"The retry delay {peer}{site} on {day}.",
+    )
+
+
+async def _expect_dispute(
+    env: NS, reverse: bool, threshold: float, changed: str, note: str
+) -> None:
     old, new = (note, changed) if reverse else (changed, note)
     env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.08)]
     result = await _check(
