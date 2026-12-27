@@ -661,10 +661,22 @@ async def _go_lane_context(
             await repo.name_candidates(org, ns, type_names[:400]),
             "go",
         )
+    from server.code.domain.extract.go_receivers import factory_receivers, verified_method_keys
+
     wanted = candidate_method_keys(pf, name_table)
+    factories = await off_loop(factory_receivers, pf, name_table) if b")." in pf.source else {}
+    extra: list[tuple[str, str]] = []
+    if factories:
+        existing = set(wanted) | verified_method_keys(pf, [])
+        extra = list(dict.fromkeys(k for _, k in factories.values() if k not in existing))
+    # Verify method paths in the same batch. Never displace or add type evidence.
+    keys = (wanted + extra)[:500]
+    rows = await repo.symbols_by_keys(org, ns, keys) if keys else []
+    verified = verified_method_keys(pf, rows) if factories else set()
+    if extra:
+        original = set(wanted[:500])
+        rows = [r for r in rows if (r["qualified_name"], r["symbol_id"]) in original]
     if wanted:
-        # At most 500 keys a file, so one file's read stays bounded
-        rows = await repo.symbols_by_keys(org, ns, wanted[:500])
         lane_context["go_method_sigs"] = {
             str(r["symbol_id"]): str(r.get("signature") or "") for r in rows
         }
@@ -696,12 +708,10 @@ async def _go_lane_context(
             for r in rows
             if r.get("kind") == "type" and type_alias_target(str(r.get("signature") or ""))
         }
-    if b")." in pf.source:
-        from server.code.domain.extract.go_receivers import factory_receivers
-
-        sites = await off_loop(factory_receivers, pf, name_table)
-        if sites:
-            lane_context.setdefault("go_type_elems", {}).update(sites)
+    if factories:
+        lane_context.setdefault("go_type_elems", {}).update(
+            {site: t for site, (t, k) in factories.items() if k in verified}
+        )
     return lane_context
 
 

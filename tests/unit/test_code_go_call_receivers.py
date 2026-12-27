@@ -23,6 +23,7 @@ from server.code.domain.extract.go_receivers import (
     GoReceiverTyper,
     factory_receivers,
     go_value_spelling,
+    verified_method_keys,
 )
 from server.code.domain.extract.lang_go import go_module_index, go_package_context
 from server.code.domain.extract.name_scope import gate_name_table
@@ -115,11 +116,27 @@ def _module(files=_FILES):
 def _derive(parsed, table, index, path):
     pf = parsed[path]
     packages = go_package_context(pf, index)
+    candidates = factory_receivers(pf, table)
+    verified = verified_method_keys(
+        pf,
+        [
+            dict(
+                qualified_name=s.qualified_name,
+                symbol_id=s.id,
+                kind=s.kind,
+                tier="treesitter",
+                signature=s.signature,
+                path=s.path,
+            )
+            for f in parsed.values()
+            for s in f.symbols
+        ],
+    )
     ctx = {
         "go_packages": packages,
         "go_clauses": go_clauses_of(packages, table),
         "go_method_sigs": {},
-        "go_type_elems": factory_receivers(pf, table),
+        "go_type_elems": {site: t for site, (t, key) in candidates.items() if key in verified},
     }
     returns = {
         s.qualified_name: s.return_type for f in parsed.values() for s in f.symbols if s.return_type
@@ -197,7 +214,7 @@ func New() *Unrelated { return nil }
             ("w", "/.codec::Writer::Reset", "function"),
         ]
     }
-    typer.type_elems.update(factory_receivers(pf, table))
+    typer.type_elems.update({site: t for site, (t, key) in factory_receivers(pf, table).items()})
     assert typer.type_of(4, "c.New()") == "Writer"
     assert typer.type_of(5, "c.New()") == "Reader"
     assert typer.type_of(0, "c.New()") == ""
@@ -327,7 +344,24 @@ func (p Printer) Next() *Page {{return nil}}
         return index
 
     monkeypatch.setattr(ingest_edges, "_go_module_index", modules)
-    ctx = await ingest_edges._go_lane_context(object(), "o", "n", pf, table)
+    method = next(s for s in parsed["page.go"].symbols if s.name == "Flush")
+
+    class Repo:
+        async def symbols_by_keys(self, org, ns, keys):
+            assert keys == [(method.qualified_name, method.id)]
+            return [
+                dict(
+                    qualified_name=method.qualified_name,
+                    symbol_id=method.id,
+                    tier="treesitter",
+                    kind=method.kind,
+                    path=method.path,
+                    signature=method.signature,
+                )
+            ]
+
+    ctx = await ingest_edges._go_lane_context(Repo(), "o", "n", pf, table)
+    assert "go_method_sigs" not in ctx
     assert ctx["go_type_elems"] == {(3, "p.Next()"): "Page"}
     edges, _ = extract_edges_and_misses(pf, table, None, None, ctx)
     assert {(e.to_qualified_name, e.confidence) for e in edges if e.line == 3} == {
@@ -582,3 +616,53 @@ func (Good) Flush() int {return 4}
     if disclose:
         expected |= {"/.print::Sheet", "other.other::Sheet"}
     assert {qn for qn, _ in candidate_method_keys(pf, table)} == expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "lib/forms/print.py",
+        "lib.forms/types.go",
+        "lib/forms/file_linux.go",
+        "lib/forms/file_test.go",
+        "lib/forms/_other.go",
+        "",
+    ],
+)
+async def test_method_name_alone_cannot_prove_the_declaration_path(monkeypatch, path):
+    from server.code.app.index import ingest_edges
+
+    pf = parse_file(
+        "lib/forms/printer.go",
+        b"""package print
+type Printer struct{}
+func (p Printer) Print(){p.Next().Flush()}
+func (p Printer) Next() *Page {return nil}
+""",
+    )
+    qn = "lib.forms.print::Page::Flush"
+    table = {"Flush": [("wrong", qn, "function")]}
+
+    async def modules(*args):
+        return []
+
+    monkeypatch.setattr(ingest_edges, "_go_module_index", modules)
+
+    class Repo:
+        async def symbols_by_keys(self, org, ns, keys):
+            assert keys == [(qn, "wrong")]
+            return [
+                dict(
+                    tier="treesitter",
+                    kind="function",
+                    qualified_name=qn,
+                    symbol_id="wrong",
+                    path=path,
+                    signature="func (p Page) Flush()",
+                )
+            ]
+
+    ctx = await ingest_edges._go_lane_context(Repo(), "o", "n", pf, table)
+    assert not ctx.get("go_type_elems")
+    table["Flush"].append(("bad", qn, "field"))
+    assert not factory_receivers(pf, table)

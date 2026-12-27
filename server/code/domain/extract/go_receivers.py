@@ -21,7 +21,7 @@ Pure over the parse; no I/O. Imported by `edges_treesitter` at call time.
 
 from __future__ import annotations
 
-from collections import Counter
+import posixpath
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -157,14 +157,37 @@ def _factory_receivers(
     return sites
 
 
+def verified_method_keys(pf: ParsedFile, rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """A dotted scope may also describe a Python module or a different Go directory."""
+    from server.code.domain.index.overlay_merge import build_constrained
+
+    here = posixpath.dirname(pf.path)
+    confirmed = {(s.qualified_name, s.id) for s in pf.symbols if s.kind == "function"}
+    for row in rows:
+        path = str(row.get("path") or "")
+        if (
+            row.get("tier") == "treesitter"
+            and row.get("kind") == "function"
+            and path.endswith(".go")
+            and path != pf.path
+            and not path.endswith("_test.go")
+            and not posixpath.basename(path).startswith((".", "_"))
+            and posixpath.dirname(path) == here
+            and row.get("signature")
+            and not build_constrained(path, (row,))
+        ):
+            confirmed.add((row["qualified_name"], row["symbol_id"]))
+    return confirmed
+
+
 def factory_receivers(
     pf: ParsedFile, table: dict[str, list[tuple[str, str, str]]]
-) -> dict[tuple[int, str], str]:
+) -> dict[tuple[int, str], tuple[str, tuple[str, str]]]:
     """A method on this receiver returns T. Require the next method on T itself.
 
     Loading more bare type rows can change promotion for unrelated receivers.
     A sibling alias may also use a different import for the same qualifier.
-    Keep the existing reads and bind only a direct declaration in this package.
+    Return the direct method key so the caller can check its declaration path.
     """
     if not pf.tree or pf.tree.root_node.has_error or not pf.symbols:
         return {}
@@ -186,17 +209,16 @@ def factory_receivers(
         return {}
     sites = _factory_receivers(pf, methods)
     own = pf.symbols[0].qualified_name.partition("::")[0]
-    targets = Counter(
-        qn
-        for method in {name for _, t, name in sites.values() if t}
-        for _, qn, kind in table.get(method, ())
-        if kind == "function"
-    )
-    return {
-        (line, callee + "()"): t
-        for line, (callee, t, method) in sites.items()
-        if t and targets[f"{own}::{t}::{method}"] == 1
-    }
+    targets: dict[str, str] = {}
+    for method in {name for _, t, name in sites.values() if t}:
+        for sid, qn, kind in table.get(method, ()):
+            targets[qn] = sid if kind == "function" and qn not in targets else ""
+    candidates = {}
+    for line, (callee, result, method) in sites.items():
+        qn = f"{own}::{result}::{method}"
+        if result and (found := targets.get(qn)):
+            candidates[line, callee + "()"] = result, (qn, found)
+    return candidates
 
 
 def _callee_of(call: Any, source: bytes) -> str:
