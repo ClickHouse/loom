@@ -475,14 +475,9 @@ async def serve_parked_rows(
     return list(zip(served_at, hits, strict=True)), len(rows) - len(hits)
 
 
-async def _shape_page_hits(
-    hits: list[_MemorySearchHit], input: MemorySearchInput
-) -> tuple[int, int, int]:
-    """Shape a page's served rows as the first page shaped its own: their tags on the
-    call's own switch, a governed definition's body as a unit, `bodies` and the
-    explanation default. The unit counts (`_expand_unit_bodies`)."""
-    # A later page keeps its order, but a newly stale fact can lose
-    # the precision exception that a name match would otherwise give it.
+async def _recheck_named_hits(hits: list[_MemorySearchHit], input: MemorySearchInput) -> None:
+    """A stale name cannot support a weaker hit on a later page, even
+    if the original answer itself fits in an earlier reply."""
     named = [h for h in hits if h.score_components.get("named_match")]
     if named:
         mark_not_current(named, await settled_first.caller_of(input))
@@ -493,6 +488,14 @@ async def _shape_page_hits(
                 or hit.code_state in code_change.STALE
             ):
                 hit._code_settled = True
+
+
+async def _shape_page_hits(
+    hits: list[_MemorySearchHit], input: MemorySearchInput
+) -> tuple[int, int, int]:
+    """Shape a page's served rows as the first page shaped its own: their tags on the
+    call's own switch, a governed definition's body as a unit, `bodies` and the
+    explanation default. The unit counts (`_expand_unit_bodies`)."""
     # A parked page was serialised without tags unless the first call asked; fill on this
     # call's own switch.
     await _fill_hit_tags(hits, input)
@@ -702,6 +705,7 @@ async def _parked_slice(
     if not checking_history:
         await flag_replaced(input, hits)
         _note_row_labels(input.namespace, hits)
+    await _recheck_named_hits(hits, input)
     return hits, (j if j < len(rows) else -1), dropped
 
 

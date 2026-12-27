@@ -961,6 +961,80 @@ async def test_a_later_page_rechecks_an_answer_the_reader_already_saw(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("kept", [0, 1, 2])
+@pytest.mark.parametrize("changed", [False, True])
+async def test_a_reply_cut_keeps_a_decision_chain_across_read_windows(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    kept: int,
+    changed: bool,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "chain", 4)
+    first, _, _, old = world.hits_by_ns["ns"]
+    # The weakest link is the one that the current decision replaced.
+    # An earlier decision can rank high enough to precede its successor.
+    world.hits_by_ns["ns"] = [first]
+    for i, score in enumerate([0.49, 0.46, 0.43, 0.40, 0.37, 0.34]):
+        key = f"p{i}"
+        world.hits_by_ns["ns"].append(
+            replace(
+                old,
+                memory_key=key,
+                content_excerpt=f"earlier path {key}",
+                distance=1 - score,
+                rank_score=score,
+                content_sha256=key,
+            )
+        )
+        decision_versions[key] = f"p{i + 1}" if i < 5 else "first"
+        world.heads[key] = {"status": "superseded"}
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=7,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    out = await handle_search(asked)
+    assert len(out._memory_hits) == 7
+    monkeypatch.setattr(parked, "current_budget", lambda: SimpleNamespace(chars=2000))
+    more = await parked.park(
+        op="search.query", auth=None, input=asked, result=out, kept=kept, dropped=7 - kept
+    )
+    assert more
+    if changed:
+        world.heads["p3"].update(status="deleted")
+    seen = [h.memory_key for h in out._memory_hits[:kept]]
+    for _ in range(7):
+        if not more:
+            break
+        request = SearchInput.model_validate(more.arguments)
+        page = await handle_search(request)
+        seen.extend(h.memory_key for h in page._memory_hits)
+        more = await parked.park(
+            op="search.query",
+            auth=None,
+            input=request,
+            result=page,
+            kept=len(page._memory_hits),
+            dropped=0,
+        )
+    assert not more
+    expected = ["first", "p5", "p4"]
+    if not changed:
+        expected += ["p3", "p2", "p1", "p0"]
+    assert seen == expected
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("kept", [0, 1, 2, 3])
 @pytest.mark.parametrize(
     "state", ["live", "edited", "deleted", "scoped", "include_scoped", "stale"]
@@ -1012,7 +1086,9 @@ async def test_a_short_reply_checks_history_even_when_the_answer_fitted(
 
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("ranked", [False, True])
-@pytest.mark.parametrize("edit", ["active", "conflicted", "deleted", "strong"])
+@pytest.mark.parametrize(
+    "edit", ["active", "conflicted", "deleted", "strong", "code", "other_repo", "proposed"]
+)
 async def test_a_previous_answer_must_still_qualify_by_name_or_score(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -1058,7 +1134,19 @@ async def test_a_previous_answer_must_still_qualify_by_name_or_score(
         )
         assert cut
         arguments = cut.arguments
-    world.heads[key].update(version=2, status="conflicted" if strong else edit)
+    if edit == "code":
+        from server.memory.app.search import guidance
+
+        async def changed(org: str, rows: list[dict[str, Any]]) -> list[str]:
+            return ["changed" if row.get("content_sha256") == "a" * 64 else "fresh" for row in rows]
+
+        monkeypatch.setattr(guidance, "guidance_code_states", changed)
+    elif edit in ("other_repo", "proposed"):
+        world.heads[key].update(
+            version=2, tags=[ELSEWHERE] if edit == "other_repo" else [HERE, UNDECIDED]
+        )
+    else:
+        world.heads[key].update(version=2, status="conflicted" if strong else edit)
     shown = []
     for _ in range(4):
         page = await handle_search(

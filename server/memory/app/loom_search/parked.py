@@ -106,6 +106,7 @@ from server.live.app import broker, handles
 from server.memory.api.models_loom_search import LiveSearchHit, SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput, TypeCheck
 from server.memory.app import search_pages
+from server.memory.app.loom_search.answer_first import answer_candidate
 from server.memory.app.loom_search.fanout import (
     conversation_words,
     cut_memory,
@@ -121,6 +122,7 @@ from server.memory.app.search.output import (
     parked_type_check,
     serve_parked_rows,
 )
+from server.memory.app.served_superseded import after_successors, supports_history
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.memory.domain.fact_scope import rank_reasons
 from server.memory.domain.search_types import PageFilters, RecentNote
@@ -357,7 +359,24 @@ def catalog_ref(namespace: str, card_type: str, card_key: str, item_key: str) ->
 # ------------------------------------------------------------------------------ parking
 
 
-def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
+def _memory_order(asked: BaseModel, result: SearchOutput, kept: int) -> list[Any]:
+    """A reply cut reads the remaining rows in bounded windows. Put a
+    weak predecessor after the result it needs, even across windows.
+    Leave the part that already fit and date-ordered listings alone."""
+    hits = result._memory_hits
+    if not isinstance(asked, SearchInput) or result._recent is not None or kept >= len(hits):
+        return hits
+    tail = hits[kept:]
+    if not any(h.superseded_by for h in tail):
+        return hits
+    query = result._memory_page[0] if result._memory_page else asked.query
+    check = answer_candidate(result._memory_home or asked.namespace, query.strip())
+    answers = [h for h in tail if supports_history(h, check, explain=asked.explain)]
+    earlier = [*result._memory_history, *hits[:kept]]
+    return hits[:kept] + after_successors(tail, answers, earlier)
+
+
+def _served_items(op: str, input: BaseModel, result: Any, kept: int) -> list[tuple[str, Any]]:
     """The items of `result` as the reply serves them, each with its section: a memory hit
     as its search model, any other as the handler answered it, in the order the reply
     shape's paths count them. No items of an answer that is no output model, such as a
@@ -377,7 +396,7 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     if not isinstance(result, SearchOutput):
         return []
     rows = (result.memory or {}).get("results") or []
-    models = list(result._memory_hits)
+    models = _memory_order(input, result, kept)
     out: list[tuple[str, Any]] = [
         ("memory", models[i] if i < len(models) else None) for i in range(len(rows))
     ]
@@ -614,7 +633,7 @@ def _dropped_refs(
     that can be read again by key; None when the items are not the answer that was cut."""
     if not dropped:
         return []
-    items = _served_items(op, result)
+    items = _served_items(op, input, result, kept)
     if len(items) != kept + dropped:
         return None
     book = _BOOK.get()
