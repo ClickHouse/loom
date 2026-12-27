@@ -11,10 +11,12 @@ const DECISION = {
   decision_maker: "",
   made_at: "2026-12-01T10:00:00Z",
 };
-// memory.chain's answer for a key with no row the caller can read, and an older replica's
-// answer for an op it does not serve.
+// memory.chain's answer for a key with no row the caller can read, and the answers of a
+// replica that does not serve the op: a bare 404 of an older build, and `UNKNOWN_OP`.
 const MISSING = () => Response.json({ detail: { code: "NOT_FOUND", message: "no live row" } }, { status: 404 });
 const NOT_SERVED = () => Response.json({ detail: "Not Found" }, { status: 404 });
+const UNKNOWN_OP = () =>
+  Response.json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, { status: 404 });
 
 /** `answers` in turn, and the op and body of each call, without the `consumer` every
  *  dashboard call names. */
@@ -57,9 +59,13 @@ describe("readDecision", () => {
     expect(sent()).toHaveLength(1);
   });
 
-  // A replica a release behind answers a bare 404: a second send may reach one of this release.
-  it("an op the replica does not serve is sent once more", async () => {
-    const sent = wire(NOT_SERVED, () =>
+  // A replica that does not serve the op answers a bare 404 or `UNKNOWN_OP`: a second send
+  // may reach one of this release.
+  it.each([
+    ["a bare 404", NOT_SERVED],
+    ["`UNKNOWN_OP`", UNKNOWN_OP],
+  ])("an op the replica does not serve (%s) is sent once more", async (_name, absent) => {
+    const sent = wire(absent, () =>
       Response.json({ seed: "decision:redis", seed_decision: DECISION, nodes: [], edges: [] }),
     );
     expect(await readDecision(SCOPE, "decision:redis")).toEqual(DECISION);
@@ -73,7 +79,8 @@ describe("readDecision", () => {
     expect(sent()).toHaveLength(2);
   });
 
-  // Only the bare 404 an older replica answers is sent again: a coded refusal is the server's.
+  // Only the answer of a replica that does not serve the op is sent again: any other coded
+  // refusal is the server's.
   it("a 404 with another code is an error, sent once", async () => {
     const sent = wire(() => Response.json({ detail: { code: "ORG_NOT_FOUND", message: "no org" } }, { status: 404 }));
     await expect(readDecision(SCOPE, "decision:redis")).rejects.toBeInstanceOf(ApiError);

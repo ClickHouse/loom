@@ -383,8 +383,8 @@ describe("QuestionPanel", () => {
     expect(within(answer).getAllByText(/^Kept in your own scope/)).toHaveLength(1);
   });
 
-  // Fails when the person a question is kept for is not told that the inbox's other readers
-  // cannot see it, or when a reader it is not kept for is told so.
+  // Fails when the person a question is kept for is not told where it is kept and who reads
+  // it, or when a reader it is not kept for is told so.
   it("a question kept for the viewer says once where it is kept", () => {
     mount(question({ kept_for_you: true }));
     expect(within(sectionOf("For")).getByText(QUESTION_KEPT)).toBeInTheDocument();
