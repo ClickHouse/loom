@@ -112,10 +112,37 @@ def test_dotted_citations_keep_the_scope_and_member() -> None:
 def test_dotted_citations_do_not_retry_a_fragment_of_a_name_or_path() -> None:
     ex = cit.extract(
         "pkg::Job.run:: and org/lib.Job::Job.run, tests/test_job.py::TestJob::test_run, "
+        "dir/sub-name.Job::Job.run, dir/sub+name.Job::Job.run, dir/@name.Job::Job.run, "
         "std::vector.size() and lib.Job::Job::run."
     )
     assert [c.text for c in ex.citations] == ["tests/test_job.py", "lib.Job::Job::run"]
     assert ex.skipped == [{"kind": "name", "text": "std::vector.size", "reason": "external_scope"}]
+
+
+def test_dotted_citations_keep_java_identifiers_whole() -> None:
+    ex = cit.extract(
+        "lib.Job::Job.$run(), lib.Job::Job.run$fast(), lib.Job::Job.分配(). "
+        "Skip $helper(), lib.Job::Job.7run, lib.Job::Job.cafe\u0301fast() and std::vector.$size()."
+    )
+    assert [c.text for c in ex.citations] == [
+        "lib.Job::Job.$run",
+        "lib.Job::Job.run$fast",
+        "lib.Job::Job.分配",
+    ]
+    assert [skip["text"] for skip in ex.skipped] == ["std::vector.$size"]
+
+
+def test_pytest_node_ids_cite_the_test_file_and_leave_module_names_alone() -> None:
+    ex = cit.extract(
+        "test_job.py::TestJob::test_run and `test_job.py::test_run[1]`, "
+        "job_test.py::test_run, company.py::test_lookup and test_job.py::helper()."
+    )
+    assert [(c.kind, c.text, c.form, c.occurrences) for c in ex.citations] == [
+        ("path", "test_job.py", "basename", 2),
+        ("path", "job_test.py", "basename", 1),
+        ("name", "company.py::test_lookup", "", 1),
+        ("name", "test_job.py::helper", "", 1),
+    ]
 
 
 def test_extract_limit_and_counts() -> None:
