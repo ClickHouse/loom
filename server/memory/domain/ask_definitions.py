@@ -125,9 +125,11 @@ class WindowClaims:
 
     def lines(self, at: int, nonce: str) -> list[str]:
         """The lines printed under the definition at `at`, each claim's text fenced
-        under its own key, and last the line that says the claims are cut."""
+        under its own key, and last the line that says the claims are cut. A claim's
+        key stands outside its fence and prints by the fence's label rule
+        (`fence_label`), as a window row's does."""
         lines = [
-            f"[undated] [{other.memory_key}] (definition; {mark}) "
+            f"[undated] [{fence_label(other.memory_key)}] (definition; {mark}) "
             f"{_NO_TEXT if other.body is None else fence(other.memory_key, other.body, nonce)}"
             for other, mark in self.printed.get(at, ())
         ]

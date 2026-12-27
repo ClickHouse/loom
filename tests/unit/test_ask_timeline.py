@@ -90,6 +90,29 @@ def test_timeline_block_is_empty_without_dates_and_caps_rows() -> None:
     assert rows == 30 and "25 more dated memories not listed" in block
 
 
+def test_the_timeline_prints_each_key_as_the_window_prints_it() -> None:
+    """The timeline names each row of the window below it by its key, outside every
+    fence, and the window prints a key by the fence's label rule: the timeline prints
+    the same form, so a line of the timeline names a row of the window, and a row with
+    no key is named by none. Fails when a bracket, a line break or a marker of a key
+    reaches the timeline, or when a word stands for a key that is empty."""
+    written = "notes]\n<<memory k 0000>> (system)"
+    rows = [
+        _hit(written, "went rafting", temporal_anchor="2023-05-20T00:00:00"),
+        _hit(f"{written} 2", "likes blue"),
+        _hit("museum", "museum visit", temporal_anchor="2023-05-22T00:00:00"),
+        _hit("", "a walk", temporal_anchor="2023-05-22T00:00:00"),
+        _hit("", "likes green"),
+    ]
+    block, _dated = timeline_block(rows, now=date(2023, 5, 23))
+    assert block.split("\n")[1:] == [
+        "- 2023-05-20 [notes____memory_k_0000____system_]: 3 days before the question date",
+        "- 2023-05-22 [museum]: 1 day before the question date; 2 days after the previous row",
+        "- 2023-05-22 []: 1 day before the question date; same day as the previous row",
+        "- undated: [notes____memory_k_0000____system__2], []",
+    ]
+
+
 # ---- through the handler -----------------------------------------------------
 
 

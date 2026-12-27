@@ -12,6 +12,7 @@ from typing import Any, Literal
 from server.memory.app.ask.prompts import _INFERENCE_MARK, _WORLD_KNOWLEDGE_MARK
 from server.memory.domain import provenance
 from server.memory.domain.ask_definitions import other_claims
+from server.memory.domain.prompt_fence import fence_label
 
 AnswerGrounding = Literal["", "memory", "mixed"]
 
@@ -231,7 +232,9 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
     """The grounding memories the answer cites — as "[key]", "(#key, #key2)" or
     a bare "#key" — in grounding order, a definition's other claims after it. Empty
     when nothing matches (caller falls back to citing every grounding memory rather
-    than nothing)."""
+    than nothing). A key is cited as stored or as the prompt prints it, by the fence's
+    label rule (`prompt_fence.fence_label`), and is returned as stored; two keys the
+    prompt prints alike are both cited by that form."""
     # Normalise the marker text: gpt-4o-mini-class models write
     # "[#user_task_deadline]" or "[`key`]" for a key shown as "[key]" — most
     # cheap answers carry a "#" prefix, which would read as "cited nothing" and
@@ -255,6 +258,6 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
     for m in memories:
         # A definition's other claims are printed under it, each under its own key.
         for k in (getattr(m, "memory_key", "") or "", *(o.memory_key for o in other_claims(m))):
-            if k and k in marked and k not in out:
+            if k and k not in out and (k in marked or fence_label(k) in marked):
                 out.append(k)
     return out

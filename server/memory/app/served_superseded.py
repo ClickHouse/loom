@@ -72,12 +72,15 @@ def _is_superseded_fact(h: Any) -> bool:
     )
 
 
-def superseded_label(m: Any) -> str:
+def superseded_label(m: Any, *, label: Callable[[str], str] = str) -> str:
     """The inline note a superseded memory line carries so a reader states
     the value as history, never as current: `[superseded <date>; replaced by
     <key>]` — the date and the successor only when the row knows them. A hit of a search
     at another time (`matched_on`) shows no date: its `superseded_at` is when the key's
-    next version was committed, not when the fact was replaced. `m` is a hit or its dump."""
+    next version was committed, not when the fact was replaced. `m` is a hit or its dump.
+    `label` is how the successor's key prints: as stored for a reader that reads the
+    successor by it, and by the fence's label rule (`prompt_fence.fence_label`) on a
+    line of a prompt, where a key is its writer's text outside every fence."""
     if isinstance(m, Mapping):
         m = SimpleNamespace(**m)
     if str(getattr(m, "status", "") or "") != "superseded":
@@ -86,7 +89,7 @@ def superseded_label(m: Any) -> str:
     by = str(getattr(m, "superseded_by", "") or "")
     parts = ["superseded" + (f" {at}" if at else "")]
     if by:
-        parts.append(f"replaced by {by}")
+        parts.append(f"replaced by {label(by)}")
     return "[" + "; ".join(parts) + "]"
 
 

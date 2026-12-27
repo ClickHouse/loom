@@ -37,7 +37,7 @@ from typing import Any
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.domain.excerpt import readable_excerpt
-from server.memory.domain.prompt_fence import FENCE_NOTE, fence, new_nonce
+from server.memory.domain.prompt_fence import FENCE_NOTE, fence, fence_label, new_nonce
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
 
@@ -350,14 +350,17 @@ async def premise_check(
 
 
 def premise_note(v: PremiseVerdict, rows: list[TrustedRow]) -> str:
-    """System-prompt addendum: hold the trusted fact, correct the premise."""
+    """System-prompt addendum: hold the trusted fact, correct the premise. The note names
+    the trusted row by its key in the synthesis instructions, outside every fence, so the
+    key prints by the fence's label rule (`prompt_fence.fence_label`), as the window
+    prints its row's."""
     if not v.conflict:
         return ""
     label = next((t.label for t in rows if t.memory_key == v.memory_key), "trusted")
     premise = f" It presupposes: {v.premise}." if v.premise else ""
     correction = f" That memory records: {v.correction}." if v.correction else ""
     return (
-        f" The question assumes something that memory [{v.memory_key}] ({label}) "
+        f" The question assumes something that memory [{fence_label(v.memory_key)}] ({label}) "
         f"contradicts.{premise}{correction} Do NOT adopt the question's premise. "
         "Answer from the trusted memory, say in one clause that the premise is "
         "contradicted and by which memory, and only then address the rest."

@@ -24083,6 +24083,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      a rollback needs no step. `tests/unit/test_memory_leg_tier_stop.py` checks N's
      side; the mixed-version gate does not check this rule.
 
+1. **`memory.ask` prints a key and a type in its prompts by the fence's label rule, and
+     a turn hit's key holds its session id by it** (no migration; no wire field added or
+     removed). The rule is the one for the label inside a fence marker: it keeps letters,
+     digits and `_ . : / # @ + -`, writes any other character as `_` and stops at 200
+     characters. In the synthesis prompt N prints by it each memory key, a row's type and
+     the key of the row that replaced it; N-1 prints them as stored. A key and a type of
+     those characters print alike on both builds, so the prompt over them is the same. N
+     reads a citation of a key as printed or as stored and names the row by its stored
+     key in `memory_keys`, as N-1 does, so over a key the rule rewrites the answer's text
+     differs: N's cites the printed form. Where two keys of one window print alike, N
+     names both rows for a citation of that form, and N-1 the row whose stored key is
+     cited. The key of a turn that states the value a count question asks about
+     (`turn:<session id>:<minute>`), which the answer returns in `memory_keys` and
+     `results`, holds the first 180 characters of the session id by the rule on N, so
+     the prompt prints the key whole, and the session id as stored on N-1. So while both
+     builds serve, the same ask names such a turn by either key, by the replica that
+     serves it, where its session id holds another character or is longer than 180;
+     the key names no stored row, and no build stores an answer that read such a turn.
+     The prompt that selects the memories the deep pass opens prints each candidate's key
+     by the rule on N and fences the excerpt of a candidate copied from outside Loom,
+     with the sentence that says what the markers mean; N-1 prints that excerpt as it
+     is. The response cache (`loom.llm_response_cache`) is keyed by the whole prompt, so
+     a prompt that differs between the builds is cached once by each. A row of it lists
+     the keys of its window (`window_keys`), a turn's in the form of the build that
+     wrote the row; erasure and `memory.redact` match that list against memory keys, and
+     a turn's key names none. Where stored answers are on, N-1 serves an answer N stored
+     with the `memory_keys` N stored, and credits no use to a key the answer cites only
+     as printed. Nothing else is stored, so a rollback needs no step.
+     `tests/unit/test_memory_ask.py`, `tests/unit/test_memory_ask_deep_evidence.py`,
+     `tests/unit/test_ask_literal_evidence.py` and `tests/unit/test_ask_premise_check.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
