@@ -485,6 +485,8 @@ async def _brought(
         {"session_id": "s2"},
         {"tags": ["kind:summary"]},
         {"reviewed_only": True},
+        # The pair is written under no run: a search under a run brings neither.
+        {"run_id": "r2"},
     ],
     ids=str,
 )
