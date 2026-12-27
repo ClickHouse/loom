@@ -1243,10 +1243,13 @@ UTF-8), over the names the server listed, before any client prefix
 the model-tool form (`input_schema`) alike. Arm B's hash covers the recorded listing
 followed by the residual tools.
 
-**What the plan pins.** The model, its effort and the loop limits, the system prompt,
-the items (by a hash of their records, gold included), the strata, the hold-out and the
-A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge under
-`--judge-model`), the budget against the high estimate, and per cohort the recorded,
+**What the plan pins.** The plan format's version (`plan_version`), the model, its effort
+and the loop limits, the system prompt, the items (by a hash of their records, gold
+included), the strata, the hold-out and the A/A sample, the arms and trials, the margin,
+the trust thresholds (`gate.trust_thresholds`, from `--trust-thresholds`), the judge (the
+`longmemeval` judge under `--judge-model`, its fingerprint as `judge.fingerprint` and the
+provenance of the judged items' gold as `judge.gold`), the budget against the high
+estimate, and per cohort the recorded,
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
 offered before a tool search, the surface text, each `arm_text` text by its hash, the
 recordings file, the A5 record, the hash of each arm's system prompt, the hashes of
@@ -1255,7 +1258,10 @@ recordings file, the A5 record, the hash of each arm's system prompt, the hashes
 hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
-holds. Every line prints together, and the exit code is 2.
+holds. Every line prints together, and the exit code is 2. An items file with a judged
+item whose gold no person wrote or verified, or that has no evidence, or neither an
+answer nor nuggets and is not a no-answer item, is refused alone, with that item's line,
+as the items load ([gold a person wrote or verified](#gold-a-person-wrote-or-verified)).
 
 - No margin, or no budget.
 - A model the price table lacks, or a high estimate above the budget.
@@ -1274,12 +1280,13 @@ holds. Every line prints together, and the exit code is 2.
 - A gated plan, one with `--judge-j`, with fewer than 50 `linked_multi_hop` items, or
   whose strata leave that stratum out: the linked multi-hop failure rate is measured
   on no fewer.
-- At `check` only: a plan flag given with another value than the plan's; any entry that
-  comes out otherwise when the plan is composed again from its own arguments at this
-  checkout and on these inputs (a hand edit, or a changed prompt, price, item, listing,
-  recording or A5 record); arm B's tools other than the recorded listing plus the residual
-  tools; and with `--base-url`, a cohort whose client fetches another listing than the
-  recorded one, or whose fetch fails. The refusals above apply to the plan's own entries.
+- At `check` only: a plan of another `plan_version`, refused alone; a plan flag given
+  with another value than the plan's; any entry that comes out otherwise when the plan is
+  composed again from its own arguments at this checkout and on these inputs (a hand
+  edit, or a changed prompt, price, item, listing, recording or A5 record); arm B's tools
+  other than the recorded listing plus the residual tools; and with `--base-url`, a cohort
+  whose client fetches another listing than the recorded one, or whose fetch fails. The
+  refusals above apply to the plan's own entries.
 
 **The run.** `run` checks the plan as `check --base-url` does, then refuses before any
 model request unless the bench server's request ledger records each call's prompt and

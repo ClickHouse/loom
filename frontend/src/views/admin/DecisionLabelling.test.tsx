@@ -1118,12 +1118,12 @@ describe("Decision labelling, admin", () => {
     for (const n of ["100", "12", "37", "3", "1"]) expect(within(meetings).getByText(n)).toBeInTheDocument();
     expect(screen.getByText(/^Reported/)).toBeInTheDocument();
     const figures = screen.getByRole("table", { name: "Meetings figures" });
-    const recall = within(figures).getByText("Decision recall").closest("[role=row], tr") as HTMLElement;
-    expect(within(recall).getByText("50%")).toBeInTheDocument();
-    expect(within(recall).getByText("35%–65%")).toBeInTheDocument();
-    expect(within(recall).getByText("20 of 40")).toBeInTheDocument();
-    expect(within(recall).getByText("Below the gate")).toBeInTheDocument();
     const row = (name: string) => within(within(figures).getByText(name).closest("[role=row], tr") as HTMLElement);
+    const recall = row("Decision recall");
+    expect(recall.getByText("50%")).toBeInTheDocument();
+    expect(recall.getByText("35%–65%")).toBeInTheDocument();
+    expect(recall.getByText("20 of 40")).toBeInTheDocument();
+    expect(recall.getByText("Below the gate")).toBeInTheDocument();
     expect(row("Due precision").getByText("Not measured")).toBeInTheDocument();
     for (const name of ["Decision-maker precision", "Lineage precision", "Lineage recall"])
       expect(row(name).getByText("Too few")).toBeInTheDocument();

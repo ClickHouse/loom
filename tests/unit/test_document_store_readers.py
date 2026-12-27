@@ -686,6 +686,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/authority_mover.py": "offline",
     # A restore's note of the settings that shape a table's definition names the table.
     "server/cli/backup.py": "text",
+    # `loom doctor --rollback-to` counts the live documents a live kept copy in the
+    # target's shadow stands beside at the same address; it names no document.
+    "server/cli/doctor_rollback.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its

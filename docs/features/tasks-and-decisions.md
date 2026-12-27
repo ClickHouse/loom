@@ -1091,8 +1091,9 @@ reviews. A row is served, judged and kept by `origin`, `has_check_flags` and `pa
 speaks for its decision, which may be a later one than the item that lists it: its origin, its quote, its check flags
 and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. An item
 that only proposes a change to the decision lists it only when no other live source of the decision passes the list's
-`origin`, window and `source_uri`. A read that could not decide the actions, the read of that source among them,
-offers none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+`origin` and `source_uri` and, for an unconfirmed decision, has an item time inside the window or none. A read that
+could not decide the actions, the read of that source among them, offers none and names
+`decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Decisions** tab reads this list, with its count
 ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,
@@ -2403,8 +2404,8 @@ A rule's own `mode` (`inherit`, `shadow`, `enforce`) overrides the deployment's,
 Moving a rule to enforce is the owner's step, taken after reading `policy.decisions`.
 
 In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and the review draft
-of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
-that widens what agents may do also writes a `policy.widened` audit row.
+of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an
+operator can always fix a rule. A change that widens what agents may do also writes a `policy.widened` audit row.
 
 | Operation          | Role   | Does                                                                   |
 | ------------------ | ------ | ---------------------------------------------------------------------- |

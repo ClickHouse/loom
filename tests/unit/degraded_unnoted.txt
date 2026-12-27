@@ -41,6 +41,7 @@ server/code/app/common.py::schedule_code_trace._write::1                        
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
 server/code/app/file_declarations.py::_outline::1                                      answer  # an incomplete scope list leaves the choice to live search (docs/guides/code-tools.md): a scoped read past its row or byte limit reads the declarations alone, as a capped one does, and a nested name is left to live search
 server/code/app/file_links.py::linked_files::1                                         answer  # links are leads (docs/guides/code-tools.md): left out, no row gets a links list; a note would drop the listing's declarations (keepable) and make the SDK catalog refuse the reply
+server/code/app/file_links.py::linked_files::timeout::1                                deadline  # past the listing budget left for links: links are leads, so no row gets a links list and the declarations are served whole
 server/code/app/grep.py::_cover_batch_chunks::timeout::1                               deadline  # cut at what the caller's deadline_ms left; partial_reason names the scan
 server/code/app/grep.py::_extra_related_source::timeout::1                             deadline  # cut at what the caller's deadline_ms left; partial_reason names the stage
 server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so
@@ -279,6 +280,7 @@ server/knowledge/app/item_links_write.py::behind::1                             
 server/knowledge/app/item_links_write.py::carry_on_move::1                             write  # a moved document's links and aliases written again where it went: the move stands and answers, and the failure is logged
 server/knowledge/app/item_links_write.py::catch_up::1                                  logged_only_nonanswer  # the sync turn's links catch-up, stopped by a failure a retry may pass or by its home unread: counted deferred, a failed wave marks its copies pending, and every later turn takes them up again with the source's other pending records
 server/knowledge/app/item_links_write.py::on_wave::1                                   write  # a stored write's item links: the write stands, the failure is counted deferred and its records read pending, so a later derive states them again; a deleted document's links are retracted by its pending record at the next sync turn the server runs for the source that wrote it (catch_up), and one no source wrote, or of a source assigned to a worker subject, keeps them until its address is written again or purged
+server/knowledge/app/item_links_write.py::relabel_owner::1                             write  # the rows a declassified document owns, written again with its head's new label: the relabelled head stands, the failure is logged, and a row left under its old label keeps the entries and removals the head dropped, so it serves fewer readers, never more
 server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
 server/knowledge/app/leak_probe.py::probe::1                                           fail_closed  # the last commit's leak probe: an unreadable read fails document_permissions as leak_probe:unread, which the report records and which owes no requalify; the commit stands
 server/knowledge/app/links_expand.py::prepare::1                                       noted_by_caller  # `decorate` notes search: links_expand_dropped from the failure `Expanding` carries (`_failed`) if the answer holds a knowledge hit, or answers the leg cut off at the op's deadline
@@ -708,6 +710,7 @@ server/memory/app/graph_write_marks.py::_record_write::1                        
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
 server/memory/app/graph_write_marks.py::track._begin::1                                write
 server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the delete answers as for a missing key
+server/memory/app/handlers.py::_key_still_live::1                                      write  # a kept delete's key state: an unread liveness keeps the ledger, record and summaries, as a live shared version does; the tombstone stands
 server/memory/app/handlers.py::_restore_newer_chunks::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::2                                write
 server/memory/app/handlers.py::_restore_newer_chunks::3                                write

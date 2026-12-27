@@ -256,7 +256,7 @@ class World:
             # A draw's reads of the links wait on no other replica's writes.
             assert not sequential_reads_active()
             w.candidate_calls.append(
-                {"asserter": asserter, "arms": list(arms), "drawn": list(drawn)}
+                {"asserter": asserter, "arms": list(arms), "drawn": list(drawn), "per": per}
             )
             links = sorted(w.candidates, key=_key)
             return [
@@ -541,13 +541,20 @@ async def test_sample_skips_drawn_and_invisible(world: World) -> None:
     # The version holds one sample, so the draw opens the second start and the third,
     # then the first in place of the two that read to the end, which takes both samples
     # still wanted and reads to the end too; a link drawn already, or examined in a round
-    # before, is not read again.
+    # before, is not read again. Every arm reads PER_START links for each sample of the
+    # round's largest share.
     assert world.candidate_calls == [
-        {"asserter": ASSERTER, "arms": [Position(B), Position(C)], "drawn": ["00000000000000aa"]},
+        {
+            "asserter": ASSERTER,
+            "arms": [Position(B), Position(C)],
+            "drawn": ["00000000000000aa"],
+            "per": link_audits.PER_START,
+        },
         {
             "asserter": ASSERTER,
             "arms": [Position(A)],
             "drawn": ["00000000000000aa", "00000000000000b1"],
+            "per": 2 * link_audits.PER_START,
         },
     ]
     [shown] = answer.samples
@@ -629,8 +636,9 @@ async def test_a_draw_from_fewer_starts_than_samples_keeps_the_count_asked(
 
     assert len({s.sample_id for s in answer.samples}) == 10
     assert {s.owner.address for s in answer.samples} == {owner}
-    # One arm takes the ten in one statement.
+    # One arm takes the ten in one statement, reading PER_START links for each.
     assert [len(c["arms"]) for c in world.candidate_calls] == [1]
+    assert [c["per"] for c in world.candidate_calls] == [10 * link_audits.PER_START]
 
 
 async def test_the_starts_of_a_draw_are_the_same_under_every_label_scope(

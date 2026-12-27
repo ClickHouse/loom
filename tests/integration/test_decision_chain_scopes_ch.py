@@ -231,6 +231,7 @@ async def test_the_walk_counts_and_edges_are_the_same_with_the_decision_leg(
     from server.memory.app import decision_history
     from server.memory.app.ops import handle_memory_link
     from server.memory.app.write import handle_memory_set
+    from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
 
     org, company, team = scopes
     key = await _revised(org, company, team)
@@ -259,7 +260,7 @@ async def test_the_walk_counts_and_edges_are_the_same_with_the_decision_leg(
     def walked(out: Any) -> tuple[Any, ...]:
         nodes = [(n.memory_key, n.hop) for n in out.nodes if not n.namespace and not n.version_id]
         edges = [(e.from_key, e.to_key, e.relation) for e in out.edges]
-        others = [x for x in edges if x[2] not in decision_history.CHAIN_RELATIONS]
+        others = [x for x in edges if x[2] not in CHAIN_RELATIONS]
         return nodes, others, out.not_shown
 
     with_leg = await _chain(org, team, key, [team, company])

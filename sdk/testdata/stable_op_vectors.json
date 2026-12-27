@@ -208,6 +208,7 @@
               "owner_basis": "stated",
               "owner_resolved": true,
               "version": "x",
+              "state": "current",
               "line": "x"
             }
           }
@@ -379,6 +380,21 @@
           "question": "Which deploys do you mean?",
           "recommended": 0
         },
+        "decision_history": [
+          {
+            "versions": [
+              {
+                "citation": 1,
+                "memory_key": "x",
+                "namespace": "x",
+                "version": "x",
+                "said_at": "x",
+                "state": "current",
+                "line": "x"
+              }
+            ]
+          }
+        ],
         "completion": {
           "cost_usd": 1.0,
           "cost_status": "reported",
@@ -1795,7 +1811,11 @@
               "items": [
                 "x"
               ],
-              "items_total": 1
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
             },
             "withheld_from_readers": 1,
             "source_uri": "x",
@@ -1838,7 +1858,11 @@
               "items": [
                 "x"
               ],
-              "items_total": 1
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
             },
             "withheld_from_readers": 1,
             "label_checked": true,
@@ -6700,7 +6724,11 @@
               "items": [
                 "x"
               ],
-              "items_total": 1
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
             },
             "withheld_from_readers": 1,
             "label_checked": true,
@@ -7242,7 +7270,11 @@
           "items": [
             "x"
           ],
-          "items_total": 1
+          "items_total": 1,
+          "shared_unchanged": {
+            "memory_id": "x",
+            "key": "x"
+          }
         },
         "withheld_from_readers": 1,
         "audience": "x",
@@ -8878,7 +8910,11 @@
           "items": [
             "x"
           ],
-          "items_total": 1
+          "items_total": 1,
+          "shared_unchanged": {
+            "memory_id": "x",
+            "key": "x"
+          }
         },
         "withheld_from_readers": 1,
         "label_checked": true,

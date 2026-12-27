@@ -2,12 +2,14 @@
 alias write, each owner's new versions before its tombstones, so one owner's swap lands
 in one part and one view block. A source's retraction forms its parts at its own
 bounds, not the server's million rows, and sizes each page of items so its largest
-statement writes about as many rows as a page allows."""
+statement writes about as many rows as a page allows. A record's relabel reads the record
+it writes again on every replica's writes."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from server.core.ch import sequential_reads_active
 from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
 from server.knowledge.domain.item_links import (
     FACET_TABLE,
@@ -23,6 +25,7 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.store.item_links import (
     RETRACT_BLOCK_BYTES,
     RETRACT_BLOCK_ROWS,
+    relabel_record,
     retract_source_rows,
 )
 from server.settings.catalog import links_per_item_cap
@@ -121,6 +124,28 @@ async def test_a_source_retraction_forms_parts_at_its_block_bounds_with_no_token
         (bounds, False, None, None),
         *[(bounds, False, "", "kb://docs/e.md")] * 4,
     ]
+
+
+async def test_a_record_relabel_reads_the_record_on_every_replicas_writes() -> None:
+    """The statement writes again the record its inner read selects: a replica behind the
+    record's newest version would write an older one past every version."""
+    sequential: list[bool] = []
+
+    class Client:
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> int:
+            sequential.append(sequential_reads_active())
+            return 0
+
+    await relabel_record(
+        "acme",
+        "pub",
+        "kb://docs/d.md",
+        label_set_id=4,
+        reach_removed=[],
+        now_ns=1,
+        ch=Client(),  # type: ignore[arg-type]
+    )
+    assert sequential == [True]
 
 
 def test_a_first_page_fits_items_at_the_caps_upper_bound() -> None:

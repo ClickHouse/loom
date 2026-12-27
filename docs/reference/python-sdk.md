@@ -488,7 +488,11 @@ server), the `quote` a doc, memory or live citation ends with
 ([quotes](../architecture/assistant.md#quotes)), and for a citation of a decision
 `decision`, the server's dict ([decision
 citations](../architecture/assistant.md#decision-citations); None for any other citation
-and from an older server); `.verified` holds the verified ones), and its `support`
+and from an older server); `.verified` holds the verified ones),
+`decision_history`, the change history of each decision it cites two or more versions
+of, as the server's dicts
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`()` from an older server), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,
@@ -595,9 +599,10 @@ silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
 it once the answer's `completion.feedback_recorded` is True. The label is stored under the
 person the token stands for (or acts for) and replaces their earlier label on the run. A
 run the caller cannot read, of another org, past retention or with no record raises the
-404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than
-`completion.feedback_note_chars` (the server's `answer_feedback_note_chars`, 2,000 by
-default) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
+404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than the server's
+`answer_feedback_note_chars` at submit (2,000 by default; `completion.feedback_note_chars`
+is its value when the answer finished, so a later change of the setting can move the
+bound) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
 returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`),
 `recorded_at`, `drafts_opened` (the review drafts a person's `wrong` filed or found on
 the cited items) and `answer_report` (whether the label waits for the namespace's admins).

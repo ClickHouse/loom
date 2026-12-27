@@ -208,11 +208,13 @@ covers while one replica is down, or set while a live process may run a release 
 ignores it. `WARN` with their sentences while any holds, `PASS`
 otherwise ([required receipts](../architecture/read-receipts.md#required-receipts)).
 `vector_copy` reads `complete` once the migration ledger records
-`chunk_vectors_in_copy.sql`, from which every document chunk's vector but an access
-mirror's and a derived shadow's is stored in its coded copy alone. Before that
+`chunk_vectors_in_copy.sql`, past which, once every live server process of every
+deployment runs it, a chunk write stores the vector of every document chunk but an
+access mirror's and a derived shadow's in its coded copy alone. Before that
 migration it counts the namespaces holding document vectors of the serving model whose
 copy is ready, `N of M namespaces ready`, `PASS` either way: the migration's runner
-copies what the others lack before it applies the migration
+completes the other copies ([when a copy is complete](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)) before it applies the
+migration
 ([document vectors stored in the coded copy](upgrades.md#document-vectors-stored-in-the-coded-copy)).
 `last_restore` reads the last restore `loom reconcile --apply` recorded for each store:
 `WARN` while one missed its recovery target and no governance backup completed after it,
@@ -851,11 +853,12 @@ failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
   its end-user issuer's required claims, `grants_only` and `grants_only_read` for a
   grants-only bot's calls, `delegation_inactive` for a delegation token while delegation
   is turned off or once the bot or the person's account is no longer active,
-  `delegation_route` for one on a route that does not serve it, and `dpop_proof_required`
-  and `dpop_proof_invalid` for a token bound to a proof key sent without a valid proof)
-  are the caller's and stay
-  out of both terms, and so does `bot_flags_pending`, a bot's flag this server does not
-  enforce, which a replica that enforces it serves.
+  `delegation_required` for one whose consent the person revoked, `delegation_route` for
+  one on a route that does not serve it, `audience_not_permitted` for a public client's
+  read for another person, and `dpop_proof_required` and `dpop_proof_invalid` for a token
+  bound to a proof key sent without a valid proof) are the caller's and stay out of both
+  terms, and so does `bot_flags_pending`, a bot's flag this server does not enforce,
+  which a replica that enforces it serves.
 - Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a process
   its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and `GATEWAY_REQUIRED`
   are server faults; for a planned model change silence both server-fault burns,
