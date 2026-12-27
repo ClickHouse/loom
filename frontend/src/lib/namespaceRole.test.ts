@@ -410,8 +410,7 @@ describe("useNamespaceRoleRead", () => {
     expect(result.current).toMatchObject({ role: "none", loading: false });
   });
 
-  // Pins the skip that stays: a claim that reads the same on every namespace needs no row;
-  // passes before this change.
+  // Pins the skip that stays: a claim that reads the same on every namespace needs no row.
   it("reads no list_mine for an admin claim with auth off or on a token that names no namespace", async () => {
     signIn();
     const settled: WhoAmI[] = [

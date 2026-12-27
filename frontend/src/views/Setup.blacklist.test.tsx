@@ -20,7 +20,6 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listTokens: vi.fn(async (): Promise<TokenEntry[]> => []),
     listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
-    countMemories: vi.fn(async () => 12),
     listCodeRepos: vi.fn(async () => []),
     // The create step reads the name first: no namespace is stored under it.
     getNamespace: vi.fn(async () => null),
@@ -61,7 +60,7 @@ vi.mock("../api/webhooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/webhooks")>()),
   listWebhooks: vi.fn(async () => ({ webhooks: [] })),
 }));
-import { addBlacklist, countMemories, listBlacklist, listMine, registerNamespace } from "../api";
+import { addBlacklist, listBlacklist, listMine, registerNamespace } from "../api";
 import { listWebhooks } from "../api/webhooks";
 import { sharedMine } from "../lib/sharedReads";
 
@@ -145,8 +144,6 @@ describe("Setup's 'Never save' panel", () => {
       await screen.findByText("Needs viewer on reporter-public. An admin of it can grant that.", undefined, WAIT),
     ).toBeInTheDocument();
     expect(listBlacklist).not.toHaveBeenCalled();
-    // The same rule covers the checklist's memory.list total.
-    expect(countMemories).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Text to block")).not.toBeInTheDocument();
     expect(screen.queryByText(/Failed|Couldn't/)).not.toBeInTheDocument();
     expect(console.error).not.toHaveBeenCalled();
@@ -158,7 +155,6 @@ describe("Setup's 'Never save' panel", () => {
     await screen.findByRole("tab", { name: "Tokens" }, WAIT);
     expect(screen.queryByRole("tab", { name: "Memory" })).toBeNull();
     expect(listBlacklist).not.toHaveBeenCalled();
-    expect(countMemories).not.toHaveBeenCalled();
   });
 
   it("list_mine failed (unknown role): no request", async () => {
@@ -194,8 +190,6 @@ describe("Setup's 'Never save' panel", () => {
     expect(addPattern).toHaveAccessibleDescription(/^Needs writer on .+\. An admin of it can grant that\.$/);
     fireEvent.click(addPattern);
     expect(addBlacklist).not.toHaveBeenCalled();
-    // Settings reads no memory count.
-    expect(countMemories).not.toHaveBeenCalled();
     // Webhooks are ADMIN: a viewer sees the section, what it needs, and nothing is read.
     expect(screen.getByRole("heading", { name: "Webhooks" })).toBeInTheDocument();
     const addHook = screen.getByRole("button", { name: "Add webhook" });

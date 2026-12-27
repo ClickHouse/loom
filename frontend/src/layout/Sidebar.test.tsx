@@ -804,6 +804,8 @@ describe("the admin list on every width", () => {
     // count of the org left behind is not drawn.
     expect(screen.queryByRole("link", { name: /Review queue/ })).toBeNull();
     await painted();
+    // The entry is back once the rows answer, before the other org's count is read.
+    expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await painted();
     expect(readReviewWork).toHaveBeenLastCalledWith(
       { org: "other", namespace: "team-a", agent: "loom-ui" },

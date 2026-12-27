@@ -6,12 +6,11 @@ import type { HeldRole } from "./namespaceRole";
  * "The dashboard never issues a request the token cannot make; when the
  * role is unknown it does not poll."
  *
- * Every background read the shell fires on mount or on a timer goes through `canCall`
- * first, and a page's through `canCallPage` (callReason.ts), which answers the same for
- * an op of this table or of the one that loads with the pages. Each answers from what the
- * client already holds — the caller's role on the current namespace, which
- * `roleOnNamespace` reads from the whoami claims and list_mine's rows — and never from a
- * probe request.
+ * The Sidebar's badge polls and probes go through `canCall` first, and a page's reads
+ * through `canCallPage` (callReason.ts), which answers the same for an op of this table
+ * or of the one that loads with the pages. Each answers from what the client already
+ * holds — the caller's role on the current namespace, which `roleOnNamespace` reads from
+ * the whoami claims and list_mine's rows — and never from a probe request.
  *
  * Each entry is a registry op (`server/operations/*.py`, `required_role`).
  * The transport refuses it with AUTH_INSUFFICIENT unless the principal

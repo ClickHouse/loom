@@ -411,8 +411,7 @@ describe("MemoryInspector on a trunk", () => {
     expect(pinMemory).not.toHaveBeenCalled();
   });
 
-  // Pins the other side: the same caller as a maintainer by grant decides and edits; passes
-  // before this change.
+  // Pins the other side: the same caller as a maintainer by grant decides and edits.
   it("an org admin who is a maintainer by grant keeps pin, Edit and Delete", async () => {
     reach("ORG_ADMIN", member("admin"));
     await open();

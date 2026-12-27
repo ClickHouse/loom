@@ -287,8 +287,7 @@ describe("Memories on a trunk: the repository's own role", () => {
     expect(item("conflicted")).not.toBeNull();
   });
 
-  // Pins the other side: the same caller as a maintainer by grant is offered it; passes
-  // before this change.
+  // Pins the other side: the same caller as a maintainer by grant is offered it.
   it("Status offers Conflicted to an org admin who is a maintainer by grant", async () => {
     reach("ORG_ADMIN", { role: "admin" });
     await openStatus();

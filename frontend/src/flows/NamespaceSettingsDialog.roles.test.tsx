@@ -359,8 +359,7 @@ describe("NamespaceSettingsDialog for a repository", () => {
     expect(screen.getByLabelText("Description")).toBeDisabled();
   });
 
-  // Pins the other side: the same caller as a maintainer by grant changes them; passes
-  // before this change.
+  // Pins the other side: the same caller as a maintainer by grant changes them.
   it("opens the settings and Delete for an org admin who is a maintainer by grant", async () => {
     await openRepo(reach("ORG_ADMIN"), read([grant("admin")]));
     expect(screen.queryByTestId("settings-locked")).toBeNull();

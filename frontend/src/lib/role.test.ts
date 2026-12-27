@@ -387,8 +387,7 @@ describe("the role read on a row the gate answered (heldRole)", () => {
     }
   });
 
-  // Pins the standard-namespace twin, where the gate answers admin on the same row; passes
-  // before this change.
+  // Pins the standard-namespace twin, where the gate answers admin on the same row.
   it("reads admin where the gate answered admin on the same row", () => {
     for (const who of [named(orgAdmin), named(platform)]) {
       expect(roleOnNamespace(who, answered("admin"), "sealed")).toBe("admin");
@@ -445,8 +444,7 @@ describe("adminOn on a collection (reached only through grants)", () => {
 });
 
 describe("the role read with no rows (an admin claim's role where none are read)", () => {
-  // Pins what a page with no rows for a namespace passes to `canCall` or `canCallPage`;
-  // passes before this change.
+  // Pins what a page with no rows for a namespace passes to `canCall` or `canCallPage`.
   it("is admin for a claim that reaches the namespace, and unknown otherwise", () => {
     expect(roleOnNamespace(starAdmin, null, "team-b")).toBe("admin");
     expect(roleOnNamespace(orgAdmin, null, "team-b")).toBe("admin");

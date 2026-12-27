@@ -160,14 +160,12 @@ export const PAGE_OP_MIN_ROLE = {
   // The Audit log's Exposure tab reads on open; Usage's Clients tab's "Forget its memories".
   "memory.exposure_summary": "admin",
   "memory.clear": "admin",
-  // Setup's "Never save" panel reads only for a known role: listing the blacklist for
+  // Settings' "Never save" panel reads only for a known role: listing the blacklist for
   // every visitor is one AUTH_INSUFFICIENT per page load from a viewer token with no memory
   // namespace. Its add form shows for every role, and each control says what it needs.
-  // Setup's `memory.list` total for the checklist is gated the same way.
   "blacklist.list": "viewer",
   "blacklist.add": "writer",
   "blacklist.remove": "admin",
-  "memory.list": "viewer",
   // Settings' "Never save" panel: a pattern's Delete matches.
   "blacklist.sweep": "writer",
   // Settings → Memory's Webhooks section.

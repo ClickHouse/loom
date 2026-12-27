@@ -172,8 +172,7 @@ describe("MembersDialog on a repository", () => {
 
   // The gate admits an org admin's own token to the ops that administer access on a
   // repository of its org (`authz._administers_access`). Pins the other side of the case
-  // above, that the readers stay this caller's to change; passes before this change, where
-  // the admin claim alone opened the dialog.
+  // above, that the readers stay this caller's to change.
   it("lets an org admin's own token change the readers with no grant there", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "olga", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },

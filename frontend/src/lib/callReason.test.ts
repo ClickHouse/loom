@@ -77,7 +77,7 @@ describe("callReason", () => {
     const viewer = { role: "viewer" as const, loading: false, rows: [row("viewer")] };
     // The token does not name team: the viewer grant its subject holds there decides.
     expect(callReason("memory.set", viewer, flat, "team")).toBe("Needs writer on team. An admin of it can grant that.");
-    expect(callReason("memory.list", viewer, flat, "team")).toBeNull();
+    expect(callReason("audit.list", viewer, flat, "team")).toBeNull();
     expect(needsLine("memory.unpin", viewer, flat, "team")).toBe("Needs admin on team. An admin of it can grant that.");
     // No row there once list_mine is read is no grant; an unread list says so.
     expect(callReason("memory.set", { role: null, loading: false, rows: [] }, flat, "team")).toBe(
@@ -100,19 +100,19 @@ describe("callReason", () => {
     const star = { ...token(["ADMIN"], ["*"]), reads_org: true };
     const platform = { ...token(["PLATFORM_ADMIN"], []), reads_org: true };
     for (const who of [star, platform]) {
-      expect(callReason("memory.list", { role: null, loading: false, rows: null }, who, "team")).toBe(
+      expect(callReason("audit.list", { role: null, loading: false, rows: null }, who, "team")).toBe(
         "Couldn't check your access to team.",
       );
-      expect(callReason("memory.list", { role: null, loading: true, rows: null }, who, "team")).toBe(ROLE_LOADING);
+      expect(callReason("audit.list", { role: null, loading: true, rows: null }, who, "team")).toBe(ROLE_LOADING);
       // The gate's own answer of no role is a known role, said as the role the op needs.
-      expect(callReason("memory.list", { role: "none", loading: false, rows: [] }, who, "team")).toBe(
+      expect(callReason("audit.list", { role: "none", loading: false, rows: [] }, who, "team")).toBe(
         "Needs viewer on team. An admin of it can grant that.",
       );
       expect(needsLine("memory.unpin", { role: "none", loading: false, rows: [] }, who, "team")).toBe(
         "Needs admin on team. An admin of it can grant that.",
       );
     }
-    expect(callReason("memory.list", { role: null, loading: false, rows: [] }, star, "team")).toBe(SERVER);
+    expect(callReason("audit.list", { role: null, loading: false, rows: [] }, star, "team")).toBe(SERVER);
   });
 
   it("leaves it to the server for a token scoped per namespace with no direct grant row there", () => {
@@ -217,7 +217,7 @@ describe("callReason", () => {
     const read = readOf(flat, rows);
     expect(read.role).toBe("none");
     expect(roleGap(read, flat, "team")).toBeNull();
-    expect(callReason("memory.list", read, flat, "team")).toBe("Needs viewer on team. An admin of it can grant that.");
+    expect(callReason("audit.list", read, flat, "team")).toBe("Needs viewer on team. An admin of it can grant that.");
     expect(callReason("memory.set", read, flat, "team")).toBe("Needs writer on team. An admin of it can grant that.");
     expect(needsLine("memory.unpin", read, flat, "team")).toBe("Needs admin on team. An admin of it can grant that.");
     expect(manageLine(flat, false, false, "team", read.role)).toBe(
@@ -227,7 +227,7 @@ describe("callReason", () => {
     const scoped: WhoAmI = { ...token([], ["team"]), ns_roles: { team: "writer" } };
     const none = readOf(scoped, listed([row("admin")], true));
     expect(none.role).toBe("none");
-    expect(callReason("memory.list", none, scoped, "team")).toBe(
+    expect(callReason("audit.list", none, scoped, "team")).toBe(
       `Needs viewer on team. This token holds no role there: ${LIMITS}`,
     );
     expect(manageLine(scoped, true, false, "team", none.role)).toBe(
@@ -236,7 +236,7 @@ describe("callReason", () => {
     // The same rows in a list that did not read the token's roles: the server decides.
     const unread = readOf(scoped, listed([row("admin")], false));
     expect(unread.role).toBeNull();
-    expect(callReason("memory.list", unread, scoped, "team")).toBe(SERVER);
+    expect(callReason("audit.list", unread, scoped, "team")).toBe(SERVER);
   });
 
   it("holds a `*` admin claim to the grant on a namespace its token also names", () => {
@@ -244,7 +244,7 @@ describe("callReason", () => {
     const starNamed = { ...token(["ADMIN"], ["*", "team"]), reads_org: true };
     const read = readOf(starNamed, listed([row("viewer")], true));
     expect(read.role).toBe("viewer");
-    expect(callReason("memory.list", read, starNamed, "team")).toBeNull();
+    expect(callReason("audit.list", read, starNamed, "team")).toBeNull();
     expect(callReason("memory.set", read, starNamed, "team")).toBe(
       "Needs writer on team. An admin of it can grant that.",
     );
@@ -352,10 +352,9 @@ describe("PAGE_OP_MIN_ROLE", () => {
     }
   });
 
-  // Setup's "Never save" panel and its checklist read in the background, each for a role
-  // that reaches its op.
-  it("carries the ops Setup's panels read in the background", () => {
-    for (const op of ["blacklist.list", "blacklist.add", "blacklist.remove", "memory.list"]) {
+  // Settings' "Never save" panel reads in the background, for a role that reaches its op.
+  it("carries the ops the Never save panel asks about", () => {
+    for (const op of ["blacklist.list", "blacklist.add", "blacklist.remove"]) {
       expect(PAGE_OP_MIN_ROLE, `${op} missing`).toHaveProperty(op);
     }
   });

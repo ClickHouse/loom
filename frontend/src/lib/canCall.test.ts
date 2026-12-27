@@ -104,8 +104,6 @@ describe("canCall, and canCallPage for an op only a page asks about", () => {
     expect(canCallPage("blacklist.add", "writer")).toBe(true);
     expect(canCallPage("blacklist.remove", "writer")).toBe(false);
     expect(canCallPage("blacklist.remove", "admin")).toBe(true);
-    expect(canCallPage("memory.list", null)).toBe(false);
-    expect(canCallPage("memory.list", "viewer")).toBe(true);
   });
 });
 
@@ -251,10 +249,9 @@ describe("canCallCodeRepos", () => {
 });
 
 describe("OP_MIN_ROLE mirrors the registry", () => {
-  // The reads a view makes when it opens, and the ones Setup's panels make in the background,
-  // are pinned in callReason.test.ts, on the map that loads with the pages.
   // The boot chunk holds this table. An op only a page asks about goes in callReason.ts's
-  // table, which loads with the pages: one that lands here fails this case.
+  // table, which loads with the pages and is pinned in callReason.test.ts: one that lands
+  // here fails this case.
   it("holds the ops the shell asks about, and no other", () => {
     expect(Object.keys(OP_MIN_ROLE).sort()).toEqual([
       "agents.connected",
