@@ -751,13 +751,13 @@ async def write_record(
     them from that row (`_writer_removals`).
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
-    and both flags apply there alone. A Postgres head holds no label column: its reads
-    judge a record by its writer's row (`pg_records`), so the write judges the head it
-    folds onto by that row too, keeps no value of another writer's head that row labels,
-    and publishes the head's closed version with that row's label. The record and its
-    field rows it publishes carry the label of the writer's own row at the key, with
-    `removals` added, whichever op writes them; a record that carries a label writes no
-    conflict row in either mode.
+    and both flags apply there alone. A Postgres head's reads judge a record by its
+    writer's row (`pg_records`), so the write judges the head it folds onto by that row
+    too, keeps no value of another writer's head that row labels, and publishes the head's
+    closed version with the label the head was published with. The record and its field
+    rows it publishes carry the label of the writer's own row at the key, with `removals`
+    added, whichever op writes them, and the new head stores it; a record that carries a
+    label writes no conflict row in either mode.
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
     kind record ops set it, since they write the record after their row. A send that fails
@@ -1041,8 +1041,9 @@ async def _write_in_postgres(
     and keeping none of its values when it is another writer's whose row carries a label
     (`_foreign_label`), then the head replaced; a record with no key commits its rows
     alone. The rows the commit owes ClickHouse carry their labels: the head's closed
-    version its writer's row's, the record and its field rows the label of the writer's
-    own row at the key, read in that transaction, with `removals` added.
+    version the one the head was published with, the record and its field rows the label
+    of the writer's own row at the key, read in that transaction, with `removals` added,
+    which the new head stores.
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1149,7 +1150,7 @@ def _served_head(
 ) -> ActiveRecord | None:
     """The head a Postgres record write read under the key's lock, as its fold reads it:
     with the label of its writer's memory row (`pg_records.Prior.label`), which reads judge
-    the head by, since a head holds no label column. None for none, and for one the
+    the head by, whatever label it was published with. None for none, and for one the
     request's label `scope` leaves out, which the write supersedes unfolded."""
     if prior is None or scope is None:
         return None
@@ -1627,9 +1628,9 @@ async def _heads_by_ids(
 ) -> list[MemoryRecordRow]:
     """Under Postgres, the active records of `record_ids`: their heads, and the records of
     the schema with no key, which have none and are read from ClickHouse under the
-    request's label scope (a Postgres head holds no label column). An id the scan found
-    active that Postgres has since superseded has no head and is left out, as the next
-    scan leaves it out."""
+    request's label scope (a Postgres head is judged by its writer's memory row, not by the
+    label it stores). An id the scan found active that Postgres has since superseded has no
+    head and is left out, as the next scan leaves it out."""
     heads, states = await pg_records.heads_by_ids(org, namespace, record_ids)
     held = {str(h["rid"]) for h in heads}
     missing = sorted({r for r in record_ids if r not in held})

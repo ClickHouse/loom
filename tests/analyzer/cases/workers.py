@@ -388,6 +388,19 @@ async def _observe_extract(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ox._load_session_context(session, ch=ch)
 
 
+async def _capture_inbox(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The capture inbox's reads and its delete: the sweep's aged entries and depth, the
+    entries of one session that crystallize lands, and the landed entries."""
+    from server.memory.store import capture_inbox
+
+    await capture_inbox.aged(datetime(2026, 1, 1), limit=10, per_org=5, skip=["held-org"], ch=ch)
+    await capture_inbox.of_session(
+        org=ORG, namespace=NS, agent="bot", user_id="alice", session_id="s1", limit=10, ch=ch
+    )
+    await capture_inbox.depth(["held-org"], ch=ch)
+    await capture_inbox.delete(["entry-1"], ch=ch)
+
+
 async def _resolver_cluster(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A queue row's cluster: its nearest rows, its key's other sessions, their rows."""
     from server.memory.store import conflict_resolver as queue
@@ -796,9 +809,9 @@ def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
-    if "LIMIT 1 BY subject, relation, object, memory_key" in sql:
+    if "ORDER BY subject, relation, object, memory_key" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob", "memory_key": "k1"}]
-    if "LIMIT 1 BY entity_a, entity_b, memory_key" in sql:
+    if "ORDER BY entity_a, entity_b, memory_key" in sql:
         return [{"entity_a": "alice", "entity_b": "bob", "memory_key": "k1"}]
     if "SELECT DISTINCT subject, relation, object" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob"}]
@@ -840,8 +853,8 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10, since=since)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10, since=None)
-        await store.link_page(ch, tables, **scope, after="", limit=10)
-        await store.link_page(ch, tables, **scope, after=row, limit=10)
+        await store.link_page(ch, tables, **scope, after="", limit=10, links=200)
+        await store.link_page(ch, tables, **scope, after=row, limit=10, links=200)
         await store.rows_linking_another_value(ch, tables, **scope, rows=[row])
         await store.written_rows_linking_another_value(
             ch, tables, **scope, keys=[("bot", "u1", "s1", "k1")], since=since
@@ -1174,6 +1187,9 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     key = (ORG, NS, "alice")
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")])
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")], erasure_only=True)
+    # A landing of captures also reads the erasures requested since their acceptance.
+    with refusals.landing_captures(datetime(2026, 1, 1, 12, 0, 0, 250000)):
+        await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")])
     long = " ".join(f"word{i}" for i in range(12))
     await refusals._matches_clickhouse(ch, key, [inspect(long)])
     await refusals._matches_clickhouse(ch, key, [inspect(long)], erasure_only=True)
@@ -1412,6 +1428,12 @@ def cases() -> list[Case]:
             "workers.observe_extract",
             "server.memory.workers.observe_extract",
             _observe_extract,
+            {},
+        ),
+        Case(
+            "workers.capture_inbox",
+            "server.memory.store.capture_inbox",
+            _capture_inbox,
             {},
         ),
         Case(

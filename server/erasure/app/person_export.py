@@ -69,6 +69,7 @@ from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
 from server.core.per_item_scope import Rows
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_preview
+from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.domain import per_item_rows
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.scope_sentences import (
@@ -199,12 +200,12 @@ async def loom_users(org: str, scope: SpeakerScope) -> tuple[str, ...]:
 
 async def receipt_people(p: Person) -> list[str]:
     """The values read receipts name the person by, lower-cased as `audit.reads` matches
-    them: each email, each chat member id and email as an unmapped id, and every spelling
-    the directory ties to a Loom user id of theirs, the id among them."""
+    them: each email, each chat member id and email as an unmapped id, and each spelling
+    of a Loom user id of theirs (`folded_spellings`), the id among them."""
     out = {e.lower() for e in p.scope.emails}
     out |= {f"unmapped:{v}".lower() for v in (*p.scope.emails, *p.scope.slack_user_ids)}
     for user in p.loom_users:
-        out |= {s.lower() for s in await aliases.spellings(p.org, user)}
+        out |= set(await folded_spellings(p.org, user))
     return sorted(out)
 
 

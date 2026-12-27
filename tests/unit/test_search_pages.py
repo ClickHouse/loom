@@ -1057,7 +1057,7 @@ async def test_every_page_of_a_reviewed_only_chain_checks_the_reviews_now(monkey
     stale."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import search as h
-    from server.memory.app.search import output
+    from server.memory.app.search import review_filter
     from server.transport.reply_budget import PARKERS
 
     reviewed = {"a", "b", "c", "d"}
@@ -1067,7 +1067,7 @@ async def test_every_page_of_a_reviewed_only_chain_checks_the_reviews_now(monkey
             hit._reviewed = hit.memory_key in reviewed
         return [hit for hit in hits if hit._reviewed]
 
-    monkeypatch.setattr(output, "enforce_reviewed_only", review)
+    monkeypatch.setattr(review_filter, "enforce_reviewed_only", review)
     callers_namespaces(monkeypatch, ["n"])
     first, store = await _park(
         monkeypatch, cut_answer("a", "b", "c", "d"), 1, top_k=4, reviewed_only=True

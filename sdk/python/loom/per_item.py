@@ -14,21 +14,22 @@ A reader of documents whose answer left out per-item documents the caller may re
 so once per process (`warn_left_out`, `LoomPerItemWarning`).
 
 A framework store, session or chat memory reads back its own scope as an automatic read: a
-row there that carries per-item content, one its token kept or labelled, comes back only
-at `True`, when the token's per-item check admits its documents. A save that drew on
-per-item content can be kept for the caller's person, filed under that person's user, as
-the write's answer says (`withheld.kept_in`). A `memory.get`, `memory.list` or
-`memory.bulk_get` the client makes on its own at `True` reads the caller's own kept rows
-of the namespace back whatever user it names; below `True` it takes none filed under
-another user (`read_back_user`). A row kept in another namespace than the store reads, or
-under another user than a reader of one user reads (`memory.get` and the rest below
-`True`, or a recall through `memory.search` or `context.pack` under a named user), is
-never read back, so the writer warns of it (`warn_kept`, `LoomKeptWriteWarning`). The
-warning names the first line outside the SDK that led to the save, the application's or
-the framework's that called the store, and the default warnings filter shows it once per
-message and line. A `SyncAgent` call runs on the agent's loop thread, whose stack holds no
-line of the application's, so the thread that waits on the call raises the call's kept
-warnings once it returns (`_KeptWarningsHere`).
+row there that carries per-item content, one its token kept or labelled, comes back when
+the token's per-item check admits its documents, at `True`, and at `"own"` when the token
+wrote it. Of the rows other writers drew from per-item documents, a memory recall serves
+those the check admits at `True` alone. A save that drew on per-item content can be kept
+for the caller's person, filed under that person's user, as the write's answer says
+(`withheld.kept_in`). A `memory.get`, `memory.list` or `memory.bulk_get` the client makes
+on its own at `True` reads the caller's own kept rows of the namespace back whatever user
+it names; below `True` it takes none filed under another user (`read_back_user`). A row
+kept in another namespace than the store reads, or under another user than a reader of one
+user reads (`memory.get` and the rest below `True`, or a recall through `memory.search` or
+`context.pack` under a named user), is never read back, so the writer warns of it
+(`warn_kept`, `LoomKeptWriteWarning`). The warning names the first line outside the SDK
+that led to the save, the application's or the framework's that called the store, and the
+default warnings filter shows it once per message and line. A `SyncAgent` call runs on the
+agent's loop thread, whose stack holds no line of the application's, so the thread that
+waits on the call raises the call's kept warnings once it returns (`_KeptWarningsHere`).
 """
 
 from __future__ import annotations

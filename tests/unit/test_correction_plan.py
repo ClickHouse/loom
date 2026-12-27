@@ -24,6 +24,7 @@ from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import correction_plan as rules
 from server.knowledge.domain.citations import PASSAGE_AROUND, compared_text, locate_each, passage
 from server.knowledge.domain.corrections import MAX_REPORT_ID_CHARS, CorrectionRefused
+from server.memory.domain.procedure_graph import MAX_NODES, MAX_STORED_EDGES
 from server.memory.domain.prompt_fence import fence_untrusted
 from server.operations.registry import ALL_OPERATIONS
 
@@ -1142,6 +1143,11 @@ def _procedure_row(**held: Any) -> SimpleNamespace:
 
 # A graph whose model takes it and that holds a count past the bound of a graph's counts.
 _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
+# A graph whose model takes it, of one node more than a stored graph holds.
+_PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
+# A graph whose model takes it, of one edge more than a stored graph holds: one object
+# listed over again.
+_PAST_EDGES = {"nodes": [{"id": "n0"}], "edges": [{"src": "n0", "dst": "n0"}] * (MAX_STORED_EDGES + 1)}
 
 
 @pytest.mark.parametrize(
@@ -1153,7 +1159,10 @@ _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
         ("metadata", ["owner"]),
         ("graph", "Ask, then refund"),
         ("graph", _COUNT_PAST),
+        ("graph", _PAST_NODES),
+        ("graph", _PAST_EDGES),
         ("pending_revision", {"prior_revision": 2, "graph": "Ask, then refund"}),
+        ("pending_revision", {"prior_revision": 2, "graph": _PAST_NODES}),
     ],
     ids=[
         "revision",
@@ -1162,7 +1171,10 @@ _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
         "metadata",
         "graph_refused",
         "graph_count_past_the_bound",
+        "graph_past_the_stored_nodes",
+        "graph_past_the_stored_edges",
         "pending_revision_graph_refused",
+        "pending_revision_graph_past_the_stored_nodes",
     ],
 )
 def test_a_plan_over_a_procedure_held_in_another_shape_is_refused_when_it_is_checked(
@@ -1202,6 +1214,7 @@ def test_a_plan_over_a_procedure_held_in_another_shape_is_refused_when_it_is_che
         ("steps", [7, "Refund"], ["Refund"]),
         ("graph", "Ask, then refund", {}),
         ("graph", _COUNT_PAST, {}),
+        ("graph", _PAST_NODES, {}),
     ],
     ids=[
         "revision",
@@ -1209,6 +1222,7 @@ def test_a_plan_over_a_procedure_held_in_another_shape_is_refused_when_it_is_che
         "steps_hold_a_number",
         "graph_refused",
         "graph_count_past_the_bound",
+        "graph_past_the_stored_nodes",
     ],
 )
 def test_a_plan_read_serves_a_procedure_field_held_in_another_shape_by_its_default(
@@ -1266,6 +1280,7 @@ def test_a_plan_read_serves_a_procedure_s_graph_through_its_model(
         ({}, _graph("Ask", "Refund"), True),
         ({"graph": "Ask, then refund"}, {}, False),
         ({"graph": _COUNT_PAST}, {}, False),
+        ({"graph": _PAST_NODES}, {}, False),
         ({"revision": "three"}, _graph("Ask", "Refund"), False),
         ({"tags": 7}, _graph("Ask", "Refund"), False),
         ({"pending_revision": {"prior_revision": "two"}}, _graph("Ask", "Refund"), False),
@@ -1274,6 +1289,7 @@ def test_a_plan_read_serves_a_procedure_s_graph_through_its_model(
         "loom_shape",
         "graph_refused",
         "graph_count_past_the_bound",
+        "graph_past_the_stored_nodes",
         "revision",
         "tags",
         "pending_revision",

@@ -1,4 +1,4 @@
-import { setInherited, type OntologyEntry } from "../../api/structure";
+import { type OntologyEntry, scopeWords, setInherited } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toastError } from "../../components/Toast";
 import { docsText } from "../../lib/docsText";
@@ -17,7 +17,7 @@ export async function memoryFactsConfirmed(
   scope: { org: string; namespace: string },
   e: OntologyEntry,
 ): Promise<boolean> {
-  const words = { name: e.name, namespace: scope.namespace };
+  const words = { name: e.name, namespace: scopeWords(scope) };
   let check;
   try {
     check = await setInherited(scope, e, "use_for_memory_facts", { dryRun: true });
