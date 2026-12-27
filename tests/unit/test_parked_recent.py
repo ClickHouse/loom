@@ -741,14 +741,14 @@ async def test_a_page_that_reads_its_documents_from_refs_alone_restates_their_an
     assert (knowledge.state, knowledge.reason, knowledge.hits) == ("searched", None, 2)
 
 
-async def test_a_listings_page_restates_the_legs_of_what_it_does_not_search_again(
+async def test_a_listings_page_restates_the_legs_of_what_it_does_not_read_again(
     monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
 ) -> None:
-    """A page of a listing searches its documents again past the cursor and counts its
-    facets again; it reads nothing else. Fails when a leg the cut answer did not search
-    whole, of something the page does not read again, is missing from the list or from
-    the page, counts a hit or leaves the page complete; or when the page restates the
-    leg of the facet counts, which it reads again."""
+    """A page of a listing searches its documents again past the cursor and counts the
+    facets its first call asked counted; it reads nothing else. Fails when a leg the cut
+    answer did not search whole, of something the page does not read again, is missing
+    from the list or from the page, counts a hit or leaves the page complete; or when a
+    page that counts its facets answers the leg of the first answer's counts."""
     answer = _listing_answer()
     down = LegCoverage(leg="tracker", state="unavailable", reason="BACKEND_UNAVAILABLE", hits=0)
     uncounted = LegCoverage(leg="facet_counts", state="unavailable", reason="sources_unread")
@@ -764,18 +764,36 @@ async def test_a_listings_page_restates_the_legs_of_what_it_does_not_search_agai
         "tracker": {"state": "unavailable", "reason": "BACKEND_UNAVAILABLE"},
         "facet_counts": {"state": "unavailable", "reason": "sources_unread"},
     }
-    listing = _Listing(monkeypatch)
-    # Its refs alone fill `top_k` of 1; with room past them the page searches on.
-    for top_k, searched, documents in ((1, 0, 1), (3, 1, 2)):
-        held = {**blob, "args": {**blob["args"], "top_k": top_k}}
-        page = await parked.search_query_recent_page(_call(), ("page/x", 0, held))
+    tracker = ("tracker", "unavailable", "BACKEND_UNAVAILABLE", 0)
+
+    async def legs_of(**held: Any) -> list[tuple[Any, ...]]:
+        """The legs of the list's page, which is not complete, with `held` in place of
+        the list's own entries."""
+        page = await parked.search_query_recent_page(_call(), ("page/x", 0, {**blob, **held}))
         assert page is not None and page.coverage is not None
-        assert listing.searched == searched
-        assert [(leg.leg, leg.state, leg.reason, leg.hits) for leg in page.coverage.legs] == [
-            ("knowledge", "searched", None, documents),
-            ("tracker", "unavailable", "BACKEND_UNAVAILABLE", 0),
-        ]
         assert page.coverage.complete is False
+        return [(leg.leg, leg.state, leg.reason, leg.hits) for leg in page.coverage.legs]
+
+    counting = {**blob["args"], "facet_counts": ["component"]}
+    # With room past its ref the page searches on, and that run counts the whole set.
+    listing = _Listing(monkeypatch, counted=facet_reads.Counted(_COUNTS))
+    assert await legs_of(args=counting) == [("knowledge", "searched", None, 2), tracker]
+    assert listing.searched == 1
+    # Its ref fills a `top_k` of 1: the counts are read alone, and their leg is that read's.
+    listing, _ = _filling(monkeypatch)
+    _CountRead(monkeypatch)
+    assert await legs_of(args={**counting, "top_k": 1}) == [
+        ("knowledge", "searched", None, 1),
+        tracker,
+        ("facet_counts", "partial", "access_lists", None),
+    ]
+    assert listing.searched == 0
+    # A list with neither a cursor nor a scope reads no counts.
+    assert await legs_of(args=counting, cursor=None, scope="") == [
+        ("knowledge", "searched", None, 1),
+        tracker,
+        ("facet_counts", "unavailable", "sources_unread", 0),
+    ]
 
 
 def test_a_listings_page_under_an_audience_words_no_leg_read_partly_for_it() -> None:
