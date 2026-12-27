@@ -5,8 +5,9 @@ and the assistant's document blocks.
 
 A memory hit, a decision hit and a stack entry that name `''` show text of Loom's own,
 so their readers ask `provenance.names_copied`: a class this build does not know says
-nothing of who wrote the text and is read as copied, as the transport's fence reads it. A knowledge passage names the class its document is read by whenever it
-carries a row's text, so a passage that names none is read as copied too."""
+nothing of who wrote the text and is read as copied, as the transport's fence reads it.
+A knowledge passage names the class its document is read by whenever it carries a row's
+text, so a passage that names none is read as copied too."""
 
 from __future__ import annotations
 

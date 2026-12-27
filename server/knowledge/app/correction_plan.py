@@ -727,6 +727,8 @@ async def _existing(
         return None, None
     at = (int(out.version or 0), out.content_sha256)
     current = {"value": out.value, "version": at[0], "content_sha256": at[1]}
+    # `memory.get_by_id` names a class the fence can read already; named again here so
+    # `existing` never names none, whatever that read answers.
     current["source_class"] = fenced_class(str(out.source_class or ""))
     if at == (int(target["version"]), target["content_sha256"]):
         return current, False

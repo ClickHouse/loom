@@ -219,11 +219,13 @@ def _served_as_mcp(output) -> list[dict]:
 
 async def test_a_mirrored_document_names_imported_so_its_title_is_fenced(world):
     """A mirrored source's document is its upstream's text and the title read keeps no
-    class, so the document names `imported` and the transport fences its title. Fails
-    when the document names no class and its title is served as Loom's own text."""
+    class, so the document names `imported` and the transport fences its title and the
+    revision stamp its upstream gave it. Fails when the document names no class and
+    they are served as Loom's own text."""
     (doc,) = _served_as_mcp(await inspect())
     assert doc["source_class"] == "imported"
     assert doc["title"] == f"<<data title {NONCE}>>\nNotes\n<</data {NONCE}>>"
+    assert doc["source_revision"] == f"<<data source_revision {NONCE}>>\nr1\n<</data {NONCE}>>"
     assert doc["source_uri"] == "gdrive:file#native"
 
 
@@ -241,8 +243,8 @@ async def test_a_served_document_names_the_class_its_row_is_read_by(
     world, monkeypatch, stored, named, title
 ):
     """A served source's document is read from its own row, so it names the class that
-    row is read by (`provenance.fenced_class`) and the transport fences the title of a
-    copied one. Fails when the document names no class."""
+    row is read by (`provenance.fenced_class`) and the transport fences the title and
+    the revision stamp of a copied one. Fails when the document names no class."""
     monkeypatch.setattr(
         app, "_source_or_404", AsyncMock(return_value=replace(world[1], access="namespace"))
     )
@@ -252,10 +254,13 @@ async def test_a_served_document_names_the_class_its_row_is_read_by(
             "title": "Ordinary",
             "ingested_at": NOW,
             "source_class": stored,
+            "source_revision": "etag-7",
         }
     ]
     (doc,) = _served_as_mcp(await inspect())
     assert (doc["source_class"], doc["title"]) == (named, title)
+    fenced = f"<<data source_revision {NONCE}>>\netag-7\n<</data {NONCE}>>"
+    assert doc["source_revision"] == (fenced if title != "Ordinary" else "etag-7")
 
 
 async def test_denied_titles_do_not_expose_document_count_or_status(world):

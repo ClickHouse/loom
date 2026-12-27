@@ -322,17 +322,18 @@ from the row's writer, and the attested hash is the row's stored content hash. A
 service account's attestation, a writer's own and one made before an edit do not count,
 and a row with no stored content hash does not pass. The row must also be live and of a
 status a default search serves, whatever `include_duplicates`, `include_superseded` and
-`include_proposed` say. A hit's `verified` is true for any live attestation, so it does
-not tell these rows apart; the filter does. One writer's own attestation counts: a
-decision the extractor mined from a document whose current content is a reviewer's
-correction (`decision.review action=correct`), which made them its writer, passes while
-nobody else confirmed it, since the review records hold that person's `correct` record
-with that content as its result. A decision a person recorded passes only once another
-person confirms it, whatever agent it was recorded under: the exception needs the
-decision's first version in its history to be the extractor's, so one whose first
-version the memory retention window removed does not pass. The check reads those records
-and that history once per filtered pass, for the decisions that fail only on that rule,
-and drops them when the read fails.
+`include_proposed` say. A hit's `verified` is true for any live attestation (false on a
+hit served its source passage, whose text no attestation binds), so it does not tell
+these rows apart; the filter does. One writer's own attestation counts: a decision the
+extractor mined from a document whose current content is a reviewer's correction
+(`decision.review action=correct`), which made them its writer, passes while nobody else
+confirmed it, since the review records hold that person's `correct` record with that
+content as its result. A decision a person recorded passes only once another person
+confirms it, whatever agent it was recorded under: the exception needs the decision's
+first version in its history to be the extractor's, so one whose first version the
+memory retention window removed does not pass. The check reads those records and that
+history once per filtered pass, for the decisions that fail only on that rule, and drops
+them when the read fails.
 
 The filter runs on the ranked pool before the page is cut, so the page fills with
 reviewed rows from below the unfiltered cut, and the pool is widened by
@@ -899,9 +900,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                         |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage whose row is one (`bodies: "source"`), stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -919,7 +920,9 @@ there. The rows the legs add by identifier, complete by facet or key prefix and 
 key name the class their row stores and whether an attestation binds their text, as a
 search's fact hits do. A held row still takes one of the slots its leg's read is limited
 to. A stored answer whose window holds a key one of whose rows probation holds is not
-served again.
+served again, nor one served before retrieval whose window holds a typed record that
+probation holds or that can no longer be classed. An ask that shows source passages
+neither serves a stored answer nor stores one.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).

@@ -823,8 +823,8 @@ class _MemorySearchHit(
     _chunk_typed: bool = False
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
     # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
-    # reads in place of the hit's class and `verified`; set on a hit served its source
-    # passage that probation holds (`_expand_source_bodies`). None for every other hit.
+    # reads in place of the hit's class and `verified`; set, true or false, on every hit
+    # served its source passage (`_expand_source_bodies`). None for every other hit.
     _repeats_unattested_external: bool | None = None
     # Digest recorded by the leg that retrieved this body and digest confirmed by the head.
     _row_content_sha256: str = ""
@@ -1046,7 +1046,9 @@ class _MemorySearchHit(
     # text. Under shared scope a set chunk made its row's hit names the chunk's class
     # read as a row's (`provenance.fenced_class`), `imported` for Loom's own text, and a
     # fact hit that shows a copied set chunk's passage names the stricter of its own
-    # class and the chunk's. A record hit names the class its typed record is read by
+    # class and the chunk's. A hit served its source passage (`bodies: "source"`) names
+    # the stricter of its own class and the class of the evidence row that holds the
+    # passage. A record hit names the class its typed record is read by
     # (`provenance.fenced_class`). '' on another hit of no memory row (the computed date
     # interval).
     source_class: str = ""

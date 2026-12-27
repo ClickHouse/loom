@@ -62,7 +62,7 @@ from server.memory.domain.context_layout import (
 )
 from server.memory.domain.cut_mark import rest_mark
 from server.memory.domain.entity_identity import hidden_name_line
-from server.memory.domain.provenance import copied_of, names_copied
+from server.memory.domain.provenance import names_copied
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import NARROW_HINTS
@@ -1836,9 +1836,9 @@ def _untrusted(text: str) -> str:
 def _passage_copied(hit: dict[str, Any]) -> bool:
     """Whether the text fences a knowledge hit's line: the hit names a class of text
     copied from outside Loom, one this build does not know, or none
-    (`provenance.copied_of`). A passage names the class its document is read by whenever
-    it carries a row's text, so one that names none is not taken as Loom's own."""
-    return bool(copied_of(str(hit.get("source_class") or "")))
+    (`provenance.names_copied`). A passage names the class its document is read by
+    whenever it carries a row's text, so one that names none is not taken as Loom's own."""
+    return names_copied(hit.get("source_class"), unnamed=True)
 
 
 def _copied(hit: dict[str, Any]) -> bool:

@@ -2071,10 +2071,10 @@ def _copied(item: Any) -> bool:
 def _row_copied(row: Any) -> bool:
     """Whether a stored memory row or a knowledge passage is read as text copied from
     outside Loom or read live: it stores a class of `UNTRUSTED_CLASSES`, none, or one Loom
-    does not know, as every read of such a row names it (`provenance.copied_of`). A
+    does not know, as every read of such a row names it (`provenance.names_copied`). A
     passage names the class its document is read by whenever it carries a row's text, so
     one that names none is read as copied too."""
-    return bool(copied_of(str(getattr(row, "source_class", "") or "")))
+    return names_copied(getattr(row, "source_class", None), unnamed=True)
 
 
 def _guidance_copied(guidance: UseGuidance | None) -> bool:

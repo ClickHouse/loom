@@ -374,6 +374,9 @@ _DECISION_TEXT: Final = frozenset(
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink", "rows"}),
+    # the revision stamp its upstream gave a copied document a source's inspection
+    # lists (`KnowledgeSourceDocument`)
+    "documents": frozenset({"source_revision"}),
     "facet_explain": frozenset({"excerpt", "author"}),
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),

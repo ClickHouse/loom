@@ -4280,7 +4280,8 @@ class KnowledgeSourceDocument(BaseModel):
     title: str = ""
     # The class the document's text is read by: `imported` for a mirrored source's
     # document and for one that stores none or a class Loom does not know, else the class
-    # the document stores. Over MCP the title of a copied one is fenced by it.
+    # the document stores. Over MCP the title and the revision stamp of a copied one are
+    # fenced by it.
     source_class: str = ""
     # The source's own revision stamp of the ingested copy.
     source_revision: str = ""
