@@ -646,7 +646,9 @@ def test_under_postgres_only_a_registered_sources_option_fails(
         return [_source("wiki", live), _source("handbook", "4" * 8 + live[8:])]
 
     conn = SimpleNamespace(fetch=fetch)
-    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", lambda read: asyncio.run(read(conn)))
+    monkeypatch.setattr(
+        doctor_rollback, "_doctor_pg_read", lambda read, **_: asyncio.run(read(conn))
+    )
     off = [_source("wiki", live), _source("archive", removed), _source("handbook", old)]
     out = doctor_rollback.rollback_checks(DISCLOSURE_MIGRATION - 1, query=FakeCH(off_rows=off))
     grade, detail = {n: (g, d) for n, g, d in out}["rollback_disclosure_off"]
