@@ -501,7 +501,11 @@ class _Router:
     async def cell(self, name: str) -> dict[str, Any]:
         self.reads += 1
         if 0 < self.refused <= self.reads:
-            raise cell_move.Refused("the directory is unavailable (the read, 503): stop and rerun")
+            # As `Directory.cell` passes on a router refusal; a 503 stays `cell_ch.Refused`.
+            raise cell_move.Refused(
+                f"cell control: router refused the read (404 NO_SUCH_CELL): cell {name!r} is not "
+                "in the directory"
+            )
         listed = 0 < self.configured <= self.reads
         fp = {"v": 1, "fields": {"configured_orgs": ["x"] if listed else []}}
         return {"is_first": False, "current_fp": fp, "next_fp": None}
@@ -640,7 +644,7 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
     monkeypatch.setattr(cell_move, "issuer_refusal", issuer_refusal)
     said = {
         "configured": "run `loom cell update --cell eu-1 --config`",
-        "unread": "the directory is unavailable",
+        "unread": "cell control: router refused the read",
         "issuer": "end-user issuer",
     }[cause]
     if from_check == 2:

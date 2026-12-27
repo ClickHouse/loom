@@ -2298,11 +2298,12 @@ deletes its objects. A moved org's are deleted by hand: removal deletes none, an
 names them, since a move refuses an org whose rows name an object in C's bucket. Then, under
 C's control claim, the router writes C `retired`
 (`POST /cells/v1/operator/cells/{cell}/retire`, audited). It refuses the first cell, a cell
-that is not serving or not closed, one that counts a placed org, one an unfinished move
-names, one holding the placement of an org not deleted, and one whose current or pending
-fingerprint names a configured org. A deleted org's placement stays on the retired cell, so
-its name stays retired. Once C's processes stop, its Postgres service and bucket can go; its
-ClickHouse keeps the moved orgs' audit rows to their retention.
+that is not serving or not closed, one that counts a placed org, one a move holds (an
+unfinished move, or an aborted one not yet released, as one a restore stopped stays until
+`recover` settles it), one holding the placement of an org not deleted, and one whose
+current or pending fingerprint names a configured org. A deleted org's placement stays on
+the retired cell, so its name stays retired. Once C's processes stop, its Postgres service
+and bucket can go; its ClickHouse keeps the moved orgs' audit rows to their retention.
 
 ### Restoring a cell a move names
 

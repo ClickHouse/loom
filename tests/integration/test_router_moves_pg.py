@@ -527,14 +527,15 @@ async def _observed(name: str) -> directory.Control:
 @pytest.mark.asyncio
 async def test_a_cell_retires_once_every_org_left_it(dsn: str) -> None:
     """A serving later cell retires once closed, with no org counted on it, no unfinished
-    move, no placement but deleted orgs' and no configured org, each refusal naming what
-    clears it. The deleted org's placement stays, so its name stays retired; the router
-    routes nothing to the cell, and it takes part in no move again."""
+    move, no aborted move holding it (one a restore stopped holds it until `recover`
+    settles it), no placement but deleted orgs' and no configured org, each refusal naming
+    what clears it. The deleted org's placement stays, so its name stays retired; the
+    router routes nothing to the cell, and it takes part in no move again."""
     from datetime import timedelta
 
     import asyncpg
 
-    first, a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(3))
+    first, a, b, c = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(4))
     conn = await asyncpg.connect(dsn)
 
     async def refused(cell: str, why: str) -> None:
@@ -542,7 +543,7 @@ async def test_a_cell_retires_once_every_org_left_it(dsn: str) -> None:
             await directory.retire(cell, expected=await _observed(cell))
 
     try:
-        for name in (first, a, b):
+        for name in (first, a, b, c):
             await _cell(conn, name)
         await conn.execute("UPDATE loom_router.cells SET is_first = true WHERE cell = $1", first)
         await refused(first, "first cell")
@@ -555,6 +556,27 @@ async def test_a_cell_retires_once_every_org_left_it(dsn: str) -> None:
         await refused(a, f"`loom cell limit --cell {a} --closed`")
         await conn.execute("UPDATE loom_router.cells SET closed = true WHERE cell = $1", a)
         await refused(a, "counts 1 org")
+        # An aborted move into c that a restore of c stopped holds c until its recover,
+        # which runs at c, settles the record and lets the cells go.
+        run = _owner()
+        stopped = await moves.open_move("x", a, c, run)
+        stopper = _owner("abort")
+        await moves.take_over(stopped.move_id, run.owner, stopper)
+        await moves.abort(stopped.move_id, stopper.owner)
+        restorer = _owner("restore")
+        assert await moves.recovery(c, restorer) is not None
+        found = {"cell": c, "row": None, "postgres_point": None, "clickhouse_point": None}
+        await moves.restored(stopped.move_id, restorer.owner, found)
+        recoverer = _owner("recover")
+        await moves.take_over(stopped.move_id, restorer.owner, recoverer)
+        with pytest.raises(moves.MoveRefused, match=f"recover --org x --to {c}"):
+            await moves.release(stopped.move_id, recoverer.owner)
+        await conn.execute("UPDATE loom_router.cells SET closed = true WHERE cell = $1", c)
+        await refused(c, f"move {stopped.move_id} names cell")
+        settled = await moves.recovered(stopped.move_id, recoverer.owner, [])
+        await moves.waited(stopped.move_id, recoverer.owner, list(settled.unwaited))
+        await moves.release(stopped.move_id, recoverer.owner)
+        assert (await directory.retire(c, expected=await _observed(c))).state == "retired"
         run = _owner()
         move = await moves.open_move("x", a, b, run)
         await moves.flipping(move.move_id, run.owner)
@@ -581,10 +603,11 @@ async def test_a_cell_retires_once_every_org_left_it(dsn: str) -> None:
         retired = await directory.retire(a, expected=await _observed(a))
         assert retired.state == "retired"
         await refused(a, "retired already")
-        audit = await conn.fetchval(
-            "SELECT detail->>'state' FROM loom_router.audit WHERE action = 'retire'"
+        audit = await conn.fetch(
+            "SELECT detail->>'state' AS state FROM loom_router.audit WHERE action = 'retire' "
+            "ORDER BY id"
         )
-        assert audit == "retired"
+        assert [r["state"] for r in audit] == ["retired", "retired"]
         held = await conn.fetch(
             "SELECT org FROM loom_router.placements WHERE cell = $1 ORDER BY org", a
         )
