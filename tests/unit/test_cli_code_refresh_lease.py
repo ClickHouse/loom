@@ -149,6 +149,22 @@ def test_a_backfill_beside_a_watermark_goes_on_when_the_lease_store_does_not_ans
     assert "going on without it" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("twin", [False, True], ids=["repair", "twin-label"])
+def test_a_run_that_writes_no_pin_goes_on_before_a_watermark_without_the_lease(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str], twin: bool
+) -> None:
+    """A repair or a twin-label run writes neither the worker's pin nor its cursor."""
+    _store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    _refused(monkeypatch, leases.LeaseUnavailable(_NAME))
+    listed = tmp_path / "paths.txt"
+    listed.write_text("\n".join(_PATHS) + "\n")
+    kw = {"embedding_model_suffix": "-twin"} if twin else {"paths_file": str(listed)}
+    assert _backfill(**kw) == 0
+    assert plan["batches"]
+    assert "going on without it" in capsys.readouterr().err
+
+
 @_MODES
 def test_a_backfill_refused_for_its_embedder_does_not_wait_for_the_lease(
     monkeypatch: pytest.MonkeyPatch,

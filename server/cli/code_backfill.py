@@ -441,7 +441,7 @@ async def _index_phase(
     """Run the batches, moving the cursor past each one once every earlier one is
     written; why one stopped the run (the org's switch held it, or a write of it
     failed), "" once all are written. A batch written beside that one is counted and
-    the cursor stays, so the next run resumes there."""
+    the cursor stays, so the next run before the watermark resumes there."""
     held = ""
     repair = _is_repair(run.args)
     async with contextlib.aclosing(_index_batches(run, batches, workers)) as done:
@@ -539,13 +539,13 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
                 file=sys.stderr,
             )
             return 2
-    # Before the head is resolved: the run indexes the head it finds once it holds the entry.
-    first = await _no_watermark(repo, org, ns)
-    if not await _held_refresh_lease(stack, org, ns, confirmed=first):
-        return 1
-
     repair = _is_repair(args)
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
+    # Before the head is resolved: the run indexes the head it finds once it holds the
+    # entry. A repair or a twin label never writes the worker's pin or cursor.
+    first = not (repair or suffix) and await _no_watermark(repo, org, ns)
+    if not await _held_refresh_lease(stack, org, ns, confirmed=first):
+        return 1
     head = await _run_head(repo, cfg, args, org, ns, live=not (repair or suffix))
     if not head:
         return 1
@@ -1283,11 +1283,11 @@ async def _backfill_batch_rounds(
 
     The rows a round's failed writes left out are added to `counters` as the round
     ends, however it ends, and the batch ends with that round: the run stops there
-    and the next one resumes at this batch. A write is sent when a later read or write
-    of the round needs the buffer written, so its failure raises in that file's
-    ingest, where it is one file's error or a stage's logged failure; the rows it
-    dropped belong to any file of the round. The write as a round ends is sent here,
-    in no file's ingest: its failure is printed."""
+    and the next one before the watermark resumes at this batch. A write is sent when
+    a later read or write of the round needs the buffer written, so its failure raises
+    in that file's ingest, where it is one file's error or a stage's logged failure;
+    the rows it dropped belong to any file of the round. The write as a round ends is
+    sent here, in no file's ingest: its failure is printed."""
     from server.code.app.index.pass_budget import git_text_source
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
@@ -1351,6 +1351,7 @@ async def _first_index_commit(
         HEAD_KEY,
         first_index_head,
         pin_selection,
+        pinned_commit,
     )
 
     selection = pin_selection(cfg)
@@ -1358,7 +1359,7 @@ async def _first_index_commit(
         indexed = await repo.get_state(org, ns, "git_head")
         pin = (await repo.state_entries([(org, ns)], HEAD_KEY)).get((org, ns)) or {}
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
-    pinned = str(pin.get("value") or "") if pin.get("detail") == selection else ""
+    pinned = pinned_commit(pin, cfg)
     if cursor and (indexed or pinned != head):
         if pinned and not indexed and not getattr(args, "commit", ""):
             # the run's own namespace, which a fallback entry's config does not name

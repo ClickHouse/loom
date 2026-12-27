@@ -704,8 +704,14 @@ async def holds(cfg: Any, want: str, *, fetchable: Any = None) -> bool:
 
 def pin_selection(cfg: Any) -> str:
     """The pin's detail: the path prefixes that select the files a cursor counts at the
-    pinned commit. A pin with other prefixes counted another list of files."""
-    return "\n".join(cfg.path_prefixes)
+    pinned commit. A pin with other prefixes counted another list of files; their order
+    and repeats select no other file."""
+    return "\n".join(sorted(set(cfg.path_prefixes)))
+
+
+def pinned_commit(pin: dict[str, Any], cfg: Any) -> str:
+    """The pin's commit when it counted the files `cfg`'s prefixes select, else ""."""
+    return str(pin.get("value") or "") if pin.get("detail") == pin_selection(cfg) else ""
 
 
 async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
@@ -726,7 +732,7 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
     with sequential_reads():
         pin = (await repo.state_entries([(org, ns)], HEAD_KEY)).get((org, ns)) or {}
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
-    pinned = str(pin.get("value") or "") if pin.get("detail") == selection else ""
+    pinned = pinned_commit(pin, cfg)
     if not cursor:
         pinned = ""  # it counts no file: a sample run or a stopped one left it
     contained = await gitrepo.is_ancestor(cfg.git_dir, pinned, tip) if pinned else False

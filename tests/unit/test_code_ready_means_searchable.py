@@ -765,6 +765,26 @@ def test_a_pin_of_other_path_prefixes_starts_the_first_index_over(
     assert repo.details[bs.HEAD_KEY] == bs.pin_selection(_cfg())
 
 
+def test_reordered_or_repeated_path_prefixes_keep_the_first_index_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same prefixes in another order, or one listed twice, select the same files."""
+    from dataclasses import replace
+
+    from server.code.app.index import gitrepo
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> bool:
+        return True
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    repo = _Repo()
+    repo.state |= {bs.HEAD_KEY: "a" * 40, bs.CURSOR_KEY: "9"}
+    repo.details[bs.HEAD_KEY] = bs.pin_selection(replace(_cfg(), path_prefixes=("src/", "lib/")))
+    cfg = replace(_cfg(), path_prefixes=("lib/", "src/", "lib/"))
+    assert asyncio.run(bs.first_index_head(cfg, repo, "b" * 40)) == "a" * 40
+    assert repo.state[bs.CURSOR_KEY] == "9"
+
+
 def test_a_cursor_an_older_build_left_starts_the_first_index_over(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

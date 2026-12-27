@@ -702,8 +702,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   lines on stderr name the pass, the tables and how many rows the failed writes left
   out, then the command to run again. The count is an upper bound, because a write the
   client gave up on can still have landed. The cursor stays before that batch and an
-  edge pass stopped this way stays owed, so the re-run resumes there, keeps the rows
-  already in the index and writes the rest. One failed write can drop rows of several
+  edge pass stopped this way stays owed. A re-run before the watermark resumes there, and
+  one beside it starts over at its commit; either keeps the rows already in the index and
+  writes the rest. One failed write can drop rows of several
   files, so it is not a file error: with no row left out, a run of 100 files or more
   exits 0 with `errors` at most 1% of its file count, a smaller run with none. The record of a
   file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is written on its own, and a failure there
@@ -840,7 +841,8 @@ answer, the run stops in Postgres mode, and under ClickHouse alone a backfill of
 with no watermark stops too: before the watermark the worker shares its pinned commit and
 cursor, which only a holder of the lease writes. A heal, and a backfill beside a watermark,
 go on without the lease under ClickHouse alone, as a refresh does. A run that
-loses the lease before its last write stops with exit 1; run it again to resume. A backfill
+loses the lease before its last write stops with exit 1. Run it again: before the
+watermark it resumes, and beside it it starts over at its commit. A backfill
 that loses it while its `--workers` processes retire, as they drain their last writes, waits
 for them: it keeps its exit and says so, unless one of them exits non-zero for a reason
 other than a Ctrl-C or SIGTERM: that fails the run. Under ClickHouse alone a `code.refresh`

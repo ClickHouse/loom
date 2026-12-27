@@ -170,7 +170,7 @@ def _refresh_lease_lost(e: Exception) -> int:
     """The exit of a command that lost the refresh lease `_held_refresh_lease` took."""
     print(
         f"the lease {e} was lost, so another process may index the entry now: the run "
-        "stopped; run it again to resume",
+        "stopped; run it again",
         file=sys.stderr,
     )
     return 1

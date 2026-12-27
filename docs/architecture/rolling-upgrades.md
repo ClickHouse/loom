@@ -23478,11 +23478,12 @@ in ClickHouse as before.
      backfill's cursor, so a stopped N run is best rerun from N. The pin row's `detail`
      holds the path prefixes N listed at the pinned commit, which N-1 never reads; N starts
      the first index over when they differ from the entry's. While both builds
-     serve, an N-1 slice, which under ClickHouse alone takes no refresh lease, beside N's
-     pin still advances the cursor on the tip's files, as an N-1 code.refresh or `loom
-     code backfill` whose lease store does not answer does; N's never writes the pin or
-     the cursor without the lease; files it leaves out of the pinned
-     tree are re-ingested by content reconciliation after the watermark. An N-1 slice
+     serve, an N-1 slice beside N's pin still advances the cursor on the tip's files:
+     under ClickHouse alone it takes no refresh lease. An N-1 code.refresh or `loom code
+     backfill` whose lease store does not answer does the same. N's code.refresh and
+     `loom code backfill` never write the pin or the cursor without the lease. Content
+     reconciliation re-ingests the files these N-1 runs leave out of the pinned tree
+     after the watermark. An N-1 slice
      still queues and drains dependent lookups; N's slices drain none, so lookups an N-1
      slice left wait for the drain leg after the watermark, which re-extracts files the
      edge pass already resolved.
