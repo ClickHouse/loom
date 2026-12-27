@@ -47,6 +47,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import (
     after_write,
+    disclose_row,
     graph_holders,
     graph_write_marks,
     labels,
@@ -253,6 +254,9 @@ async def handle_memory_update_by_id(
     )
     from server.operations.base import Role
 
+    if input.disclosure is not None:
+        return await disclose_row.handle_disclosure_by_id(input, input.disclosure)
+    disclose_row.refuse_without_disclosure(input)
     ch = get_client()
     if share.asks_share(input):
         share.refuse_changes(input)

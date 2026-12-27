@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
+from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import sentences
@@ -197,13 +198,20 @@ def _request(query: str) -> tuple[_Route, str] | None:
     return None
 
 
-def _candidate(catalog: FileCatalog) -> bool:
+def go_package(catalog: FileCatalog) -> bool:
     modules = catalog._modules
     return (
-        3 <= len(modules) <= 32
+        1 <= len(modules) <= 32
         and all(m.path.endswith(".go") for m in modules)
         and sum(m.size_bytes or 0 for m in modules) <= _BUDGET
         and len({m.path.rpartition("/")[0] for m in modules}) == 1
+    )
+
+
+def _candidate(catalog: FileCatalog) -> bool:
+    return (
+        len(catalog._modules) >= 3
+        and go_package(catalog)
         and any(link.kind == "inherits" for link in catalog._links)
         and any(link.kind == "calls" for link in catalog._links)
     )
@@ -328,6 +336,19 @@ def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> 
                         return {}
                     result[tail] = _Decl(row, node)
     return result
+
+
+GoLoader = Callable[[], dict[str, _Decl]]
+
+
+def go_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> GoLoader:
+    """Share verified declarations while building the index. Keep no trees in the catalog."""
+
+    @cache
+    def load() -> dict[str, _Decl]:
+        return _decls(catalog, sources, parser) if (parser := _parser()) else {}
+
+    return load
 
 
 def _fields(decl: _Decl) -> dict[str, str]:
@@ -808,12 +829,12 @@ def _route(
 
 
 def option_routes(
-    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
+    catalog: FileCatalog, load: GoLoader, digest: Callable[[str], bytes]
 ) -> dict[bytes, OptionProof]:
     """Bind one inheritance edge and one call through the file that assembles the options."""
-    if not _candidate(catalog) or not (parser := _parser()):
+    if not _candidate(catalog):
         return {}
-    decls = _decls(catalog, sources, parser)
+    decls = load()
     setters = _setters(decls)
     if not setters:
         return {}

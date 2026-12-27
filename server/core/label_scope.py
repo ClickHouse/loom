@@ -289,6 +289,13 @@ def holds_kept(entries: Iterable[str]) -> bool:
     return any(is_kept_entry(e) for e in entries)
 
 
+def holds_audience_entry(entries: Iterable[str]) -> bool:
+    """Whether a label of `entries` holds a person entry that is not a kept one: one an
+    audience read put there (`user:<P>` or `user:<P>/<bot>`), which neither a share nor a
+    disclosure removes."""
+    return any(is_person_entry(e) and not is_kept_entry(e) for e in entries)
+
+
 # The writer identities a kept entry names in place of a person, for a write whose writer
 # has none: a bot's family (`bot:<family>`), a token alone (`tok:<jti>`), or a sign-in
 # session that reads as nobody (`ses:<sid>`).
@@ -2060,9 +2067,11 @@ _ANSWER_FEEDBACK = (
     "and a namespace erasure deletes every row that names the namespace"
 )
 _DECISION_SAMPLE = (
-    "a namespace admin's decision sample: its rule, and items named by address, revision "
-    "and memory key, no text; a reply lists an item only when the reader's label condition "
-    "admits its document or the reader's access list admits its copy at its exact address"
+    "a namespace's decision sample tasks: each task's rule, its items named by address, "
+    "revision and memory key, its labellers' claims, labels and adjudications (spans, "
+    "pointers and dates) and its report's figures, never an item's text; a reply names an "
+    "item only when the reader's label condition admits its document or the reader's "
+    "access list admits its copy at its exact address"
 )
 
 _CONTENT_THROUGH_HEAD = (

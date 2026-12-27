@@ -804,8 +804,8 @@ and what is today's (the ranking, the vectors and the access check). The text of
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
 "all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions`,
-`expand` and a `sections` list that names no section answering then are refused beside a
-time field with `PAST_TIME_UNSUPPORTED`
+`expand`, `citation_prior` and a `sections` list that names no section answering then
+are refused beside a time field with `PAST_TIME_UNSUPPORTED`
 ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
@@ -1181,6 +1181,24 @@ When a replaced fact needs a stronger match to qualify, the current fact must ha
 A session note the reader left out or a result dropped by the similarity margin cannot bring an older fact onto
 a later page. A continuation after such a skip records which positions were omitted and refers back to the original
 ranking. If that ranking has expired, run the search again.
+
+### Citation prior
+
+`citation_prior` reorders the knowledge section's hits by how many distinct callers cited
+each document ([citation credits](../architecture/read-receipts.md#citation-credits)), as
+`knowledge.search` does ([citation prior](./knowledge.md#citation-prior)). It runs after
+every step that drops a knowledge hit, so it moves only the hits the section serves, and
+no other section. The MCP tool's schema does not list it, and a call that sends it is
+served.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "retention sweep", "citation_prior": 0.5}'
+```
+
+It is refused in date order (`order: "recent"`, or a query of no word, which lists by
+date) with 422 `VALIDATION_FAILED`, and beside a time field with `PAST_TIME_UNSUPPORTED`.
 
 ## `loom_search` or `memory.search`
 
