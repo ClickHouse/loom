@@ -17,8 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from server.core import pg  # noqa: E402
 from tests.integration._eventually import eventually  # noqa: E402
-from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration._resources import in_postgres, unique_org  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -42,18 +43,22 @@ async def _ch_connected():
     await ch.disconnect()
 
 
+async def _write(agent: Any, key: str, text: str) -> None:
+    await agent.memory.set(key, text, memory_type="semantic", labels=[], wait_for_verdict=True)
+
+
 async def _flagged_pair(agent: Any) -> None:
     """`style` and `style_v2`, each marked as conflicting with the other."""
     # The threshold is loosened so the two texts conflict under any embedder.
     await agent.namespaces.register(owner_email="", conflict_threshold=0.60)
-    await agent.memory.set("style", FIRST, memory_type="semantic")
+    await _write(agent, "style", FIRST)
 
     async def indexed() -> Any:
         hits = await agent.memory.search("2-space indentation", memory_type="semantic", top_k=5)
         return hits if any(h.memory_key == "style" for h in hits) else None
 
     await eventually(indexed, description="the first row's embedding is readable")
-    await agent.memory.set("style_v2", SECOND, memory_type="semantic", wait_for_verdict=True)
+    await _write(agent, "style_v2", SECOND)
     assert await _status(agent) == ("conflicted", "conflicted")
 
 
@@ -76,6 +81,20 @@ async def _hash(agent: Any, key: str) -> str:
 async def _pairs(namespace: str, *, merged: bool) -> list[tuple[str, str, str, str]]:
     """The namespace's allowed pairs: the live one per key pair, or every row written."""
     from server.core.ch import get_client
+
+    if pg.enabled():
+        # Postgres replaces a pair in place, so both reads see just the current row.
+        stored = in_postgres(
+            lambda conn: conn.fetch(
+                f"SELECT {_FIELDS} FROM loom.conflict_allowlist WHERE org = $1 AND namespace = $2",
+                ORG,
+                namespace,
+            )
+        )
+        return [
+            (r["memory_key_a"], r["memory_key_b"], r["content_sha256_a"], r["content_sha256_b"])
+            for r in stored
+        ]
 
     table = "loom.conflict_allowlist FINAL" if merged else "loom.conflict_allowlist"
     live = " AND tombstoned_at IS NULL" if merged else ""
@@ -108,12 +127,12 @@ async def test_allow_then_edit_flags_the_pair_again(control_plane_url, mint_test
         assert not [field for field in listed if "sha256" in field], "the list serves no hash"
 
         # The same text again, on either side: the exception covers it.
-        await a.memory.set("style_v2", SECOND, memory_type="semantic")
-        await a.memory.set("style", FIRST, memory_type="semantic")
+        await _write(a, "style_v2", SECOND)
+        await _write(a, "style", FIRST)
         assert await _status(a) == ("active", "active")
 
         # Another text under the same key was never allowed.
-        await a.memory.set("style_v2", EDITED, memory_type="semantic")
+        await _write(a, "style_v2", EDITED)
         assert await _status(a) == ("conflicted", "conflicted")
         assert len((await a.conflicts.list())["rows"]) == 2
 
@@ -139,16 +158,14 @@ async def test_an_allow_racing_an_edit_never_exempts_text_it_did_not_see(
         async with _agent(control_plane_url, mint_test_token, ns) as a:
             await _flagged_pair(a)
             first, before = await _hash(a, "style"), await _hash(a, "style_v2")
-            await asyncio.gather(
-                _allow(a, "style_v2"), a.memory.set("style_v2", EDITED, memory_type="semantic")
-            )
+            await asyncio.gather(_allow(a, "style_v2"), _write(a, "style_v2", EDITED))
             after = await _hash(a, "style_v2")
             written = await _pairs(ns, merged=False)
             for row in written:
                 assert row[:3] == ("style", "style_v2", first), (round_no, row)
                 assert row[3] in (before, after), (round_no, row)
             # A third text was read by neither: whatever the race left, it is judged.
-            await a.memory.set("style_v2", EDITED + " and its tools", memory_type="semantic")
+            await _write(a, "style_v2", EDITED + " and its tools")
             assert await _status(a) == ("conflicted", "conflicted"), (round_no, written)
 
     # Each round has its own namespace; four run at a time.
@@ -172,7 +189,7 @@ async def test_two_allows_of_one_pair_at_once_leave_one_row_with_the_later_hashe
         await _flagged_pair(a)
         assert (await _allow(a, "style"))["resolved"] is True
         first, earlier = await _hash(a, "style"), await _hash(a, "style_v2")
-        await a.memory.set("style_v2", EDITED, memory_type="semantic")
+        await _write(a, "style_v2", EDITED)
         assert await _status(a) == ("conflicted", "conflicted")
         later = await _hash(a, "style_v2")
 
