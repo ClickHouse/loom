@@ -547,8 +547,9 @@ class QueueRow(DecisionTrustOut):
     namespace: str
     # The decision's key; sent as memory_key, it lists this decision alone.
     memory_key: str
-    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
-    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
+    # `imported` or `external` for a decision whose row or record was copied from outside
+    # Loom, `imported` too for one whose row stores no class Loom knows or whose record
+    # stores one Loom does not know, whose text MCP fences as data; '' otherwise.
     source_class: str = ""
     # '' | low | medium | high. A high decision's content_sha256, outcome, scenario and
     # decision_maker are '', its other people fields are left out, its check_flags and

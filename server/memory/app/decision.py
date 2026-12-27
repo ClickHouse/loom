@@ -173,13 +173,13 @@ async def _decision_records(
         rec["record_id"] = r.record_id
         # The writer's, read by `_row`, `_decision_rows` and `decisions_at_keys`.
         rec["_identity"] = r.identity
-        # The class the record stores, which a read of its text names (`_read_class`).
+        # The class the record stores, which a read of its text names (`read_class`).
         rec["_source_class"] = r.source_class
         out[r.memory_key] = rec
     return out
 
 
-def _read_class(record_class: str, writer: MemoryRow | None) -> str:
+def read_class(record_class: str, writer: MemoryRow | None) -> str:
     """The class a decision's text is read by, the copied class only (`copied_of`), from
     the class its record stores (`record_class`) and its writer's live row at the key
     (`writer`): the row's class and, where the record stores one, the record's too, so a
@@ -200,7 +200,7 @@ async def _decision_rows(
     heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
     """The decisions read from `recs` with their writers' live rows' ids, the copied class
-    their text is read by (`_read_class`: the writer's row's and the record's own,
+    their text is read by (`read_class`: the writer's row's and the record's own,
     `imported` for a row that stores no class or one Loom does not know), and trust
     fields: one `trust_fields` call for the page, over `heads` (`writer_heads` of `recs`,
     read here when None), which reads no record again: each row's people fields are its
@@ -243,7 +243,7 @@ async def _decision_rows(
         rows[key] = row = _row(
             key, rec, sims.get(key, 0.0), namespace=namespace, people=of_rec, addresses=found
         )
-        row.source_class = _read_class(str(rec.get("_source_class") or ""), writers.get(key))
+        row.source_class = read_class(str(rec.get("_source_class") or ""), writers.get(key))
         head = heads.get(key)
         if head is None:
             apply_trust(row, unread.get(headless[key]))
@@ -371,7 +371,7 @@ async def decision_versions(
 async def _writer_classes(
     org: str, namespace: str, found: Sequence[DecisionRecord]
 ) -> dict[str, str]:
-    """record id -> the copied class the version's text is read by (`_read_class`), from
+    """record id -> the copied class the version's text is read by (`read_class`), from
     its own record and its writer's live row at its key, in one read, whatever the
     caller's scopes: the class alone, of a version whose text the read serves, as
     `_decision_rows` takes it. A version read by none (text written in Loom) has no
@@ -382,7 +382,7 @@ async def _writer_classes(
     rows = await memory_rows_by_identity_keys(sorted(set(idents.values())))
     classes: dict[str, str] = {}
     for v in found:
-        if cls := _read_class(v.source_class, rows.get(idents[v.record_id])):
+        if cls := read_class(v.source_class, rows.get(idents[v.record_id])):
             classes[v.record_id] = cls
     return classes
 

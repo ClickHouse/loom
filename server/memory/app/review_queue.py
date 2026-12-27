@@ -58,7 +58,7 @@ from server.memory.api.models_decision import (
 )
 from server.memory.api.models_trust import Origin, QuoteOut
 from server.memory.app import decision_owners
-from server.memory.app.decision import _read_class
+from server.memory.app.decision import read_class
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
@@ -817,7 +817,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         namespace=head.namespace,
         memory_key=head.memory_key,
         # The row's class and, where the record its text is read from stores one, that too.
-        source_class=_read_class(parts.source_class, head),
+        source_class=read_class(parts.source_class, head),
         sensitivity=head.sensitivity or "",
         content_sha256="" if high else r.facts.current_sha256,
         version=int(head.version or 0),
