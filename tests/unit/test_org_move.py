@@ -827,9 +827,9 @@ async def test_the_cell_wide_sweeps_leave_out_the_orgs_a_move_fences(
     for sweep in (s for w in workers for s in w.sweeps()):
         if sweep.name not in _UNFENCED_SWEEPS:
             await check(sweep.name, sweep.delete(10, None), sweep.due_age(None))
-    # The outbox day's ids leave out the orgs fenced when its check began, which the
-    # drainer binds (tests/unit/test_governance_journal_drainer.py), and its leave-out takes
-    # a `moved` org whose move has ended here (tests/integration/test_tenancy_fence_pg.py).
+    # The outbox day's ids leave out the orgs fenced when its check began, which the drainer
+    # binds (tests/unit/test_governance_journal_drainer.py), and its leave-out takes a
+    # `moved` org whose move has ended here (tests/integration/test_tenancy_fence_pg.py).
     day = date(2026, 1, 1)
     await check(
         "governance_outbox",
