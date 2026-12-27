@@ -282,7 +282,9 @@ def plain_claim(stored: str) -> str:
 _VALUE_WORD = r"(?:[^\s.,;!?()]|\.(?=\w)|,(?=\d)){1,128}"
 # A rate can repeat on both sides of a change. Keep each denominator
 # with its amount, including when the number has no separate unit word.
-_AMOUNT = _VALUE_RE.pattern + r"(?:\s+(?!(?:per|each|every)\b)[a-z]{1,20})?"
+_AMOUNT = (
+    _VALUE_RE.pattern + r"(?:\s+(?!(?:per|each|every)\b)°?[^\W\d_]{1,20})?(?:/[^\W\d_]{1,20})?"
+)
 _RATE = _AMOUNT + RATE_PER + r"{0,3}"
 _OLD_VALUE = rf"(?:{_AMOUNT}{RATE_PER}{{1,3}}|{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}})"
 _MONTH = (
@@ -1463,7 +1465,7 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
 _QUALIFIED_MEASURE = re.compile(
     rf"{_MEASURE_VERB}(?P<value>{_RATE})"
     rf"(?:(?:,\s*(?:(?:up|down)\s+from|previously|formerly)|\s+instead\s+of)"
-    rf"\s+{_RATE})?(?P<context>(?:{_QUALIFIER.pattern}.*)?)\Z",
+    rf"\s+{_RATE})?(?P<context>(?:(?:{_QUALIFIER.pattern}|[.!?]\s+).*)?)\Z",
     re.I | re.S,
 )
 _FROM = re.compile(_CHANGE_PREFIX, re.I)
@@ -1476,7 +1478,7 @@ _NAMED_VALUE = re.compile(r"\b(?:is|are)\s+(?:(?:now|currently)\s+)?", re.I)
 def _with_target(text: str) -> str:
     """Put the service on the claim and keep any sentences that follow it."""
     if applies := _APPLIES.search(text):
-        return text[: applies.start()].rstrip(".!?") + " for " + applies["scope"]
+        return text[: applies.start()].rstrip(".!?") + " for " + text[applies.start("scope") :]
     return text
 
 
@@ -1529,6 +1531,20 @@ def _compact_values(text: str) -> set[str]:
     }
 
 
+def different_unit_symbols(a: str, b: str) -> bool:
+    """Compare symbols in order, even in a list or under a common instruction."""
+
+    def units(text: str) -> Iterator[str]:
+        for amount in _MEASURED_VALUE.finditer(text):
+            if unit := _unit(amount[0]):
+                yield unit
+
+    return any(
+        old != new and old.casefold() == new.casefold()
+        for old, new in zip(units(a), units(b), strict=False)
+    )
+
+
 _Reading = Literal["update", "different_values", "different_targets", "same_current_value"]
 
 
@@ -1544,10 +1560,12 @@ def reading_change(a: str, b: str) -> _Reading | None:
     compact = bool(_ATTACHED_UNIT.search(a) or _ATTACHED_UNIT.search(b)) and _compact_values(
         a
     ) != _compact_values(b)
-    if not compact and not (_MEASURE_START.search(a) and _MEASURE_START.search(b)):
-        return None
-    left, right = _comparable_claims(a, b)
-    reading = _compare_amounts(left, right, require_context=False)
+    reading = None
+    if compact or (_MEASURE_START.search(a) and _MEASURE_START.search(b)):
+        a, b = _comparable_claims(a, b)
+        reading = _compare_amounts(a, b, require_context=False)
+    if not reading and different_unit_symbols(a, b):
+        return "different_values"
     if compact:
         return reading or "different_targets"
     # A different scope rules out retirement even when both units
@@ -1565,7 +1583,11 @@ def _compare_amounts(a: str, b: str, *, require_context: bool) -> _Reading | Non
         _QUALIFIED_MEASURE.search(a.rstrip(".!?")),
         _QUALIFIED_MEASURE.search(b.rstrip(".!?")),
     )
-    if not left or not right or not _QUANTITY.search(a[: left.start()]):
+    if (
+        not left
+        or not right
+        or not (_QUANTITY.search(a[: left.start()]) or _QUANTITY.search(b[: right.start()]))
+    ):
         return None
     if not require_context and any(m.end("value") != m.start("context") for m in (left, right)):
         # The change parser left a comparison intact. Its history can still matter.

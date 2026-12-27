@@ -1472,6 +1472,20 @@ async def test_a_change_of_unit_needs_review_before_replacing_either_measurement
 
 
 @pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("first,second", [("on", "off"), ("5 seconds", "7 seconds")])
+async def test_a_dispute_after_the_service_name_survives_a_restatement(
+    row_env: NS, reverse: bool, first: str, second: str
+) -> None:
+    prefix = ". This applies to billing.\nThe timer is "
+    saved = "The retry limit is 40" + prefix + first + "."
+    change = "The retry limit changed from 12 to 40" + prefix + second + "."
+    _pair_values(row_env, *((change, saved) if reverse else (saved, change)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize(
     "verdict,policy", [("update", "newest_wins"), ("contradiction", "manual_review")]
 )
@@ -1522,6 +1536,37 @@ async def test_a_region_or_another_line_can_disagree_beside_a_matching_measureme
         ("The pump rate is 12rpm.", "The pump rate is 14gpm.", "different_values"),
         ("The transfer limit is 12MB.", "The transfer limit is 14Mb.", "different_values"),
         ("The latency is 1ms per MB.", "The latency is 1.0ms per Mb.", "different_values"),
+        (
+            "The retry limit is 40 MB. Record daily.",
+            "The retry limit changed from 15 Mb to 40 Mb. Record daily.",
+            "different_values",
+        ),
+        (
+            "The latency is 5 ms per 100 MB. Record daily.",
+            "The latency is 6 ms per 100 Mb. Record daily.",
+            "different_values",
+        ),
+        (
+            "The retry limit is 15 MB.",
+            "The retry limit changed from 15 Mb to 40 Mb.",
+            "different_values",
+        ),
+        (
+            "The service timeout is 15 seconds.",
+            "The service interval is 30 seconds.",
+            "different_targets",
+        ),
+        (
+            "The power limit is 12 MW. Record daily.",
+            "The power limit is 14 mW. Record daily.",
+            "different_values",
+        ),
+        ("The latency is -5 s/MB.", "The latency is 5 s/Mb.", "different_values"),
+        (
+            "The temperature is 12 °C. Record daily.",
+            "The temperature is 12 °F. Record daily.",
+            "different_values",
+        ),
         ("The latency is 1ms per MB.", "The latency is 1ms per Mb.", "different_values"),
         ("The latency is 1ms per 100 MB.", "The latency is 2ms per 100 Mb.", "different_values"),
         ("The latency is 1 ms per 100 MB.", "The latency is 2 ms per 100 Mb.", "different_values"),

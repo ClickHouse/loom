@@ -667,6 +667,21 @@ async def test_an_inverted_or_ambiguous_range_still_reaches_review(env: NS, othe
             "Use the backup instead of the primary today.",
         ),
         ("The latency is 1ms per MB.", "The latency is 1.0ms per Mb."),
+        (
+            "The transfer limit is 12 MB. Record daily.",
+            "The transfer limit is 12 Mb. Record daily.",
+        ),
+        (
+            "The retry limit is 40 MB. Record daily.",
+            "The retry limit changed from 15 Mb to 40 Mb. Record daily.",
+        ),
+        (
+            "The transfer limit is 12 MB. The reserve is 12 Mb.",
+            "The transfer limit is 12 Mb. The reserve is 12 MB.",
+        ),
+        ("Transfer limit: 12 MB; record daily.", "Transfer limit: 12 Mb; record daily."),
+        ("The transfer rate is -5 MB/s.", "The transfer rate is 5 Mb/s."),
+        ("The transfer delay is 5 ms/MB.", "The transfer delay is 5 ms/Mb."),
         ("The latency is 1ms per MB.", "The latency is 1ms per Mb."),
         (
             "The timeout is 5ms on Monday.\nThe transfer limit is 1MB.",
@@ -675,6 +690,14 @@ async def test_an_inverted_or_ambiguous_range_still_reaches_review(env: NS, othe
         ("The latency is 1ms per 100 MB.", "The latency is 2ms per 100 Mb."),
         ("The latency is 1 ms per 100 MB.", "The latency is 2 ms per 100 Mb."),
         ("The latency is 1ms per 100 MB per box.", "The latency is 2ms per 100 Mb per box."),
+        (
+            "The retry limit is 40. This applies to billing.\nThe delay is 5 seconds.",
+            "The retry limit changed from 12 to 40. This applies to billing.\nThe delay is 7 seconds.",
+        ),
+        (
+            "The retry limit is 40. It applies to billing.\nThe service is on.",
+            "The retry limit changed from 12 to 40. It applies to billing.\nThe service is off.",
+        ),
         (
             "The timeout is 5ms on Monday.\nThe policy is on.",
             "The timeout is 5.0ms on Monday.\nThe policy is off.",
