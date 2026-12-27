@@ -149,10 +149,11 @@ async def search(
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
-    # Definitions and the cause read the full report. Reranking and preview
-    # delegation need the original question even when the legs search its prose.
+    # Reranking and preview delegation need the original question.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
+    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+    by_score = plain and sort_by == "score" and not min_fan_in
     st = await _route_before_legs(
         repo,
         org,
@@ -163,6 +164,7 @@ async def search(
         result=result,
         work=work,
         legs=legs,
+        probe_package=by_score and not page_offset and query == as_sent,
         extra_terms=extra_terms,
         path_prefix=path_prefix,
         pattern_max_files=pattern_max_files,
@@ -177,8 +179,7 @@ async def search(
     # ---- route 2: hybrid ----------------------------------------------------
     if _uses_preview_index(st, bodies, vector_model):
         repo = await preview_index.prepare(repo, org, ns, model)
-    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-    preview = bodies == "preview" and sort_by == "score" and not min_fan_in and plain
+    preview = bodies == "preview" and by_score
     rerank_endpoint = _resolved_rerank(bodies, rerank_endpoint)
     await _gather_legs(
         repo,
