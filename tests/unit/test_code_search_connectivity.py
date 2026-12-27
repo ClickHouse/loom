@@ -271,9 +271,7 @@ async def test_direction_comes_from_the_query_and_budgets_only_cut_the_page():
 )
 async def test_research_preserves_the_same_order_across_page_sizes(size, next_size, budget):
     first = await _page(_route_repo(), top_k=size, token_budget=2000)
-    page = await _page(
-        _route_repo(), top_k=size + next_size, token_budget=budget, page_offset=size
-    )
+    page = await _page(_route_repo(), top_k=size + next_size, token_budget=budget, page_offset=size)
     assert [u.symbol for u in first.units + page.units] == [*_ROUTE, "noise"]
     assert [u.symbol for u in first.pool] == [u.symbol for u in page.pool] == [*_ROUTE, "noise"]
 

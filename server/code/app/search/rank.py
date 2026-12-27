@@ -187,7 +187,8 @@ async def _rank_units(
         )
     request = (
         directed_request(query, ranked + held)
-        if allow_directed
+        if connectivity != "off"
+        and allow_directed
         and prose
         and not (
             rerank_plan[0]

@@ -65,6 +65,16 @@ def _uses_preview_index(st: _SearchState, bodies: str, vector_model: str) -> boo
     )
 
 
+class _OrderOptions(TypedDict):
+    """The ranking and window stages must agree on the requested order."""
+
+    query: str
+    top_k: int
+    path_prefix: str
+    sort_by: str
+    min_fan_in: int
+
+
 class _PageOptions(TypedDict):
     """Options for both ranked results and the page served when no units matched."""
 
@@ -231,26 +241,24 @@ async def search(
     )
     # Judge each namespace's code under its own endpoint policy, even in a fan-out.
     with endpoint_posture.carrying([(org, ns)]):
+        order = _OrderOptions(
+            query=query,
+            top_k=top_k,
+            path_prefix=path_prefix,
+            sort_by=sort_by,
+            min_fan_in=min_fan_in,
+        )
         ranked = await _rank_units(
             repo,
             org,
             ns,
             st,
             fused,
-            query=query,
+            **order,
             rerank_query=asked,
-            top_k=top_k,
-            min_fan_in=min_fan_in,
-            sort_by=sort_by,
             kind_prior=kind_prior,
             connectivity=connectivity,
-            allow_directed=(
-                connectivity != "off"
-                and by_score
-                and not prioritized
-                and bodies in ("auto", "none")
-            ),
-            path_prefix=path_prefix,
+            allow_directed=by_score and not prioritized and bodies in ("auto", "none"),
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
@@ -263,11 +271,7 @@ async def search(
             ns,
             st,
             ranked,
-            query=query,
-            top_k=top_k,
-            path_prefix=path_prefix,
-            sort_by=sort_by,
-            min_fan_in=min_fan_in,
+            **order,
             exclude_unit_ids=exclude_unit_ids,
             focus_paths=focus_paths,
             delivered_ranges=(
