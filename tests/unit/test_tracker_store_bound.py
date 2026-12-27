@@ -717,7 +717,7 @@ HIDDEN_NOTE = (
             "unavailable",
             "the tracker source did not answer",
             [],
-            id="no_signed_in_caller_where_sign_in_is_required",
+            id="no_signed_in_caller_where_auth_is_required",
         ),
     ],
 )
@@ -736,7 +736,7 @@ async def test_a_duplicate_check_the_binding_refuses_answers_as_a_tracker_that_c
     no statement is sent, no scope is built, no fit is read, nothing is embedded and no
     row or cursor of the index is read or written."""
     world = _vector_world(monkeypatch, rows=INDEXED, cursor=PASSED_AT, **world_of)
-    # after the world is built: building it turns tracker reads on and required sign-in off
+    # after the world is built: building it turns tracker reads on and required auth off
     for name, value in switches.items():
         monkeypatch.setattr(settings, name, value)
     assert await world.check(issue_number=issue_number) == _unavailable(reason, message)
