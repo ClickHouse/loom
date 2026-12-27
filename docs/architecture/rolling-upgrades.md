@@ -24798,11 +24798,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      N-1; and N-1 takes no `access` on `knowledge.source.add`, so it names the field in
      `ignored_args` and stores a source holding its own credential for every reader of
      the namespace. N therefore does neither until every live process reports the
-     migration (`machines.fleet_at` for an add, `instances.fleet_at_cached` for a turn):
-     before then a tracker source's turn writes each team's list without the team as its
-     origin, and an add with `access: mirrored` and a shared credential answers 503
-     `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s, and stores nothing;
-     its `dry_run`, which stores nothing, does not wait.
+     migration (`machines.fleet_at` for an add, `instances.fleet_state_cached` for a
+     turn): before then a tracker source's turn writes each team's list without the team
+     as its origin, and an add with `access: mirrored` and a shared credential answers
+     503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s, and stores
+     nothing; its `dry_run`, which stores nothing, does not wait. While the fleet cannot
+     be read, a team copy keeps the origin its stored list holds, so the turn rewrites no
+     list for it.
      A connected or crawl add stores `mirrored` by its mode on both builds and does not
      wait. Both builds name an `access` sent to `knowledge.source.update` in
      `ignored_args` and change nothing, so neither moves a registered source between the

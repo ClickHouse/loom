@@ -877,33 +877,29 @@ async def _history(t: _Turn, node: Mapping[str, Any], first: dict[str, Any]) -> 
 
 def _placed(t: _Turn, doc: kinds.NativeDocument, container: str) -> kinds.NativeDocument:
     """`doc` as the source stores it: in the mirror, at its address with the source's
-    suffix and with the list its team or data set gives (`_list_of`); else unchanged."""
+    suffix and with the list its team or data set gives (`_list_of`), naming its team
+    only once every live process reads the key; else unchanged."""
     if not t.mirrored:
         return doc
-    return replace(
-        doc, source_uri=sync.bound_source_uri(t.src, doc.source_uri), access=_list_of(t, container)
-    )
+    access = _list_of(t, container, origin=t.origins is True)
+    return replace(doc, source_uri=sync.bound_source_uri(t.src, doc.source_uri), access=access)
 
 
-def _list_of(t: _Turn, container: str, held: str = "") -> access_list.AccessList:
+def _list_of(t: _Turn, container: str, *, origin: bool) -> access_list.AccessList:
     """The access list of a copy of `container` in the mirror: `anyone` for a copy of a
     visible public team or of another data set; a private team's members as this turn
     read them, unread when they could not be read or were not asked for; unread for a
-    team the turn cannot see or no longer knows, which admits nobody. A team's list names
-    the team as its origin (`origins`), and while the fleet could not be read, where the
-    copy's stored list (`held`) already names it, so a failed read rewrites no list."""
+    team the turn cannot see or no longer knows, which admits nobody. With `origin`, a
+    team's list names the team as its origin."""
     if container in LINEAR_DATA_SETS:
         return access_list.AccessList(anyone=True)
     entry = t.teams.get(container)
     if entry is None or entry["status"] == TEAM_NOT_VISIBLE:
         return access_list.UNREAD
     access = kind.access_for(bool(entry["private"]), t.members.get(container))
-    if access.unread or t.origins is False:
+    if access.unread or not origin:
         return access
-    team = kind.team_origin(t.org_id, container)
-    if t.origins is None and access_list.from_json(held).origin != team:
-        return access
-    return replace(access, origin=team)
+    return replace(access, origin=kind.team_origin(t.org_id, container))
 
 
 def _fetch_failed(t: _Turn, f: dict[str, Any], e: linear.LinearError) -> str:
@@ -1497,7 +1493,7 @@ async def _refresh_lists(t: _Turn) -> None:
     def list_of(c: dict[str, str]) -> access_list.AccessList:
         if c["source_uri"] in t.left:
             return access_list.UNREAD
-        return _list_of(t, c["source_container"], c["access_json"])
+        return _list_of(t, c["source_container"], origin=t.origins is not False)
 
     def narrows(c: dict[str, str]) -> bool:
         # A copy a hold deferred may hold the list of a team its issue left on any turn
@@ -1519,6 +1515,9 @@ async def _refresh_lists(t: _Turn) -> None:
         ),
         list_of,
         narrows,
+        # While the fleet could not be read, a team's list names its team only where the
+        # held list does, so a failed read rewrites no list.
+        held_origins=t.origins is None,
     )
     if unwritten:
         t.result.fail("failed", source_sync_mirror.unwritten_note(unwritten))

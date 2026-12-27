@@ -135,7 +135,7 @@ def test_a_per_item_add_needs_mirrored_sources_and_sign_in(
     assert fake.rows == {} and fake.probes == []
 
 
-def _tracker_of_members(access: str | None) -> Any:
+def _tracker_of_members(access: str | None, **kw: Any) -> Any:
     """A tracker add whose private teams are read by their members, sending `access`."""
     return _add(
         name="tracker",
@@ -145,6 +145,7 @@ def _tracker_of_members(access: str | None) -> Any:
         credential="lin_api_unit-test-key",
         kind_options={"private_teams": {"access": "members"}},
         access=access,
+        **kw,
     )
 
 
@@ -213,6 +214,19 @@ def test_a_per_item_source_takes_no_repository_tag(
     refused = _refusal(app.handle_knowledge_source_add(_add(access="mirrored", repo="acme/app")))
     assert refused["code"] == "BAD_CONFIG" and "repo" in refused["message"]
     assert fake.rows == {}
+
+
+@pytest.mark.parametrize("access", [None, "mirrored"])
+def test_an_add_whose_options_keep_copies_for_members_takes_no_repository_tag(
+    fake: _Store, fleet: dict[str, Any], per_item: None, access: str | None
+) -> None:
+    """Fails when an add stored mirrored by its options keeps a repository tag its copies
+    never carry, or answers otherwise with `access: mirrored` than without it."""
+    refused = _refusal(
+        app.handle_knowledge_source_add(_tracker_of_members(access, repo="acme/app"))
+    )
+    assert refused["code"] == "BAD_CONFIG" and "repo" in refused["message"]
+    assert fake.rows == {} and fake.probes == []
 
 
 def test_an_update_takes_no_access() -> None:

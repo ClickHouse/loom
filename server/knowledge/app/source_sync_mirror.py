@@ -504,12 +504,15 @@ async def refresh_lists(
     copies: Iterable[dict[str, str]],
     list_of: Callable[[dict[str, str]], access_list.AccessList | None],
     behind: Callable[[dict[str, str]], bool] | None = None,
+    *,
+    held_origins: bool = False,
 ) -> set[_Unwritten]:
     """Bring each of `copies`, as `store.every_copy` reads them, to the list `list_of`
     gives it (None leaves it as it is), compared with the one the storage authority holds,
     read `LISTS_READ_BATCH` at a time. A copy `behind` finds behind its item takes only
     the entries both lists hold: its text was shared under the old list, and the content
-    write widens it. Each changed list is written with no embedding (`write_lists`);
+    write widens it. With `held_origins`, a list names an origin only where the held one
+    names the same. Each changed list is written with no embedding (`write_lists`);
     answers why some stay as they were for the next turn, none when every one was
     written."""
     wanted = [(c, target) for c in copies if (target := list_of(c)) is not None]
@@ -524,6 +527,8 @@ async def refresh_lists(
             previous = access_list.from_json(held.get(uri, c["access_json"]))
             if behind is not None and behind(c):
                 current = access_list.common(previous, current)
+            if held_origins and current.origin != previous.origin:
+                current = dataclasses.replace(current, origin="")
             if current != previous:
                 changed[uri] = current
         if changed:

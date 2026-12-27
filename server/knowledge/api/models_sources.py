@@ -3652,9 +3652,12 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     )
     access: Literal["namespace", "mirrored"] | None = Field(
         None,
-        description="Who reads the copies, fixed at add: `namespace` (the default), every "
-        "reader of the namespace, or `mirrored`, each copy only the readers its upstream "
-        "permission list admits (with a shared credential, gdrive only).",
+        description="Who reads the copies, fixed at add: `namespace`, every reader of the "
+        "namespace, or `mirrored`, each copy only the readers its upstream permission list "
+        "admits (with a shared credential, gdrive only). Left out: `namespace`, but "
+        "`mirrored` for a connected or crawl source or one whose kind options keep copies "
+        "for members (private channels or teams with member access, a participants "
+        "audience), which refuse `namespace`.",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export
@@ -3695,9 +3698,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     repo: RepoReference = Field(
         "",
         max_length=256,
-        description="Shared credential only: the repository the source's documents describe "
-        "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
-        "with it, so the names it writes as code become anchors there. Default none.",
+        description="A shared source read by the namespace only, never a mirrored one: the "
+        "repository the source's documents describe (a repository id, `owner/name` or a "
+        "remote URL you read); each document is tagged with it, so the names it writes as "
+        "code become anchors there. Default none.",
     )
     kind_options: KnowledgeSourceKindOptions | None = Field(
         default=None,

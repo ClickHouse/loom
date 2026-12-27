@@ -317,9 +317,9 @@ _ACCESS_BY_OPTIONS = (
 )
 # A per-item Drive add whose account the store does not tell who a file is shared with.
 _PERMISSIONS_UNREAD = (
-    "access: mirrored reads each file's permission list, and the store gives the "
-    "credential's account none for the files it listed; give the account a role that may "
-    "share the files, such as Editor, or leave access out"
+    "access: mirrored reads each file's permission list, and the store refuses the "
+    "credential's account the list of the newest file it listed; give the account a role "
+    "that may share the files, such as Editor, or leave access out"
 )
 # A shared add's `access: mirrored` on a kind whose release does not prove it keeps each
 # item's permission list.
@@ -3234,9 +3234,7 @@ async def _add_admitted(
     _require_boards_within(kind, items)
     if input.credential_mode != "shared" and input.access not in (None, domain.MIRRORED_ACCESS):
         raise BadConfigError(_ACCESS_BY_MODE, reason="access")
-    if input.repo.strip() and (
-        input.credential_mode != "shared" or input.access == domain.MIRRORED_ACCESS
-    ):
+    if input.repo.strip() and input.credential_mode != "shared":
         raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
         raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
@@ -3361,6 +3359,8 @@ async def _add_shared(
     # upstream list admits, member access for the channel's or the team's current
     # members, and a participants audience each meeting's for its attendees.
     mirrored = per_item or members
+    if input.repo.strip() and mirrored:
+        raise BadConfigError(_MIRRORED_REPO)
     choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)

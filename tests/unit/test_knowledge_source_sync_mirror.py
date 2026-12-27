@@ -1548,9 +1548,25 @@ def test_comments_a_viewer_may_not_read_are_counted_from_their_first_page(
     world.files = [_file("doc1", DOCS, REV1, permissions=[*COMMENTERS, VIEWER])]
     world.comments["doc1"] = _pages
     _turn(world, src)
-    reads = [r for r in world.requests if r.url.path.endswith("/comments")]
-    assert len(reads) == 1
+    [read] = [r for r in world.requests if r.url.path.endswith("/comments")]
+    assert read.url.params["pageSize"] == "1"
     [(written, _)] = world.upserts
     assert "Plan note" not in written.content
     assert written.content.endswith(f"\n\n{PLACEHOLDER}\n")
     assert (_own(world)["parts_left_out"], _own(world)["comments_cut"]) == (1, 0)
+
+
+def test_a_file_without_comments_leaves_no_placeholder_for_a_viewer(
+    world: Any, mirror: Any
+) -> None:
+    """Fails when a file with no comment to cut gains a placeholder or counts as one whose
+    comments were left out."""
+    src = _mirrored(
+        config={"folder_ids": [FOLDER], "include": ["docs"]},
+        kind_options={**ATTESTED, "include_comments": True},
+    )
+    world.files = [_file("doc1", DOCS, REV1, permissions=[*COMMENTERS, VIEWER])]
+    _turn(world, src)
+    [(written, _)] = world.upserts
+    assert PLACEHOLDER not in written.content
+    assert _own(world)["parts_left_out"] == 0

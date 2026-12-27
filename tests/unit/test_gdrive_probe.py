@@ -340,12 +340,13 @@ def test_a_drive_the_account_is_no_member_of_says_to_add_it(
     assert str(e.value).endswith("add the service account as a member of the drive")
 
 
-@pytest.mark.parametrize(("status", "unread"), [(200, False), (403, True)])
+@pytest.mark.parametrize(("status", "unread"), [(200, False), (403, True), (404, False)])
 def test_a_per_item_probe_reads_the_newest_file_s_permission_list(
     monkeypatch: pytest.MonkeyPatch, status: int, unread: bool
 ) -> None:
     """Fails when a per-item probe does not tell an account the store shows who a file is
-    shared with from one it refuses that (a viewer), or reads a list of another file."""
+    shared with from one it refuses that (a viewer), takes a file gone since the listing
+    for a refusal, or reads a list of another file."""
 
     def _shared(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/permissions"):
@@ -358,6 +359,7 @@ def test_a_per_item_probe_reads_the_newest_file_s_permission_list(
     assert found.permissions_unread is unread and found.documents == 2
     [read] = [r for r in seen if r.url.path.endswith("/permissions")]
     assert read.url.path == "/drive/v3/files/b/permissions"
+    assert read.url.params["pageSize"] == "1"
 
 
 def test_a_probe_reads_no_permission_list_unless_asked(monkeypatch: pytest.MonkeyPatch) -> None:

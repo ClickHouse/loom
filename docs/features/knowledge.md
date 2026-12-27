@@ -3883,8 +3883,8 @@ source whose options read a private container's members or whose recording audie
 Drive tells only an account that may share a file who it is shared with, so the service
 account of a source read per item needs a role that may share the files it reads, such as
 Editor, where a source read by the namespace needs only Viewer; Loom's token still asks
-only to read. The add's probe reads the permission list of the newest file it lists,
-and an account the store tells none is refused (422 `BAD_CONFIG`,
+only to read. The add's probe asks for the permission list of the newest file it
+lists, and an account the store refuses it is refused (422 `BAD_CONFIG`,
 `reason: permissions_unread`), since each copy would be read by nobody.
 
 The choice holds for the source's life: `knowledge.source.update` takes no `access` and

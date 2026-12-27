@@ -4,11 +4,10 @@
 from __future__ import annotations
 
 from server.knowledge.domain import access_list
-from server.knowledge.domain.parts import PLACEHOLDER, Part, Split, split_parts
+from server.knowledge.domain.parts import PLACEHOLDER, cut, inline
 
 FILE = access_list.AccessList(emails=("owner@example.com", "viewer@example.com"))
 EDITORS = access_list.AccessList(emails=("owner@example.com",))
-CUT = f"\n\n{PLACEHOLDER}\n"
 
 
 def test_a_part_every_reader_of_the_item_reads_stays_inline() -> None:
@@ -17,33 +16,23 @@ def test_a_part_every_reader_of_the_item_reads_stays_inline() -> None:
     same = access_list.AccessList(
         emails=("viewer@example.com", "owner@example.com"),
         checked_at="2030-05-01T12:00:00+00:00",
+        discoverability="named",
     )
-    got = split_parts(["Body.\n", Part("comments", "# Comments\n- ok\n", same)], FILE)
-    assert got == Split("Body.\n# Comments\n- ok\n", inline=("comments",))
+    assert inline(same, FILE)
 
 
-def test_a_part_some_reader_of_the_item_cannot_read_is_cut_and_named() -> None:
-    """Fails when a narrower part reaches the item's text, or leaves content in its
-    place."""
-    part = Part("comments", "# Comments\n- secret\n", EDITORS)
-    got = split_parts(["Body.\n", part, "After.\n"], FILE)
-    assert got.text == f"Body.\n{CUT}After.\n"
-    assert "secret" not in got.text
-    assert (got.inline, got.left_out) == ((), 1)
+def test_a_part_some_reader_of_the_item_cannot_read_is_cut() -> None:
+    """Fails when a narrower part may reach the item's text."""
+    assert not inline(EDITORS, FILE)
 
 
-def test_a_wider_part_is_cut_too() -> None:
+def test_a_wider_or_unread_part_is_cut_too() -> None:
     """Fails when a part whose readers are not exactly the item's stays inline, an unread
-    list included, or a kept part is not named."""
-    wider = access_list.AccessList(emails=FILE.emails, anyone=True)
-    kept = Part("c", "kept", FILE)
-    got = split_parts(
-        [Part("a", "wide", wider), Part("b", "unread", access_list.UNREAD), kept], FILE
-    )
-    assert got == Split(CUT * 2 + "kept", inline=("c",), left_out=2)
+    list included."""
+    assert not inline(access_list.AccessList(emails=FILE.emails, anyone=True), FILE)
+    assert not inline(access_list.UNREAD, FILE)
 
 
-def test_an_empty_part_leaves_nothing() -> None:
-    """Fails when a part with no text leaves a placeholder or counts as left out."""
-    got = split_parts(["Body.", Part("comments", "", EDITORS)], FILE)
-    assert got == Split("Body.")
+def test_a_cut_part_leaves_only_its_placeholder_on_a_line_of_its_own() -> None:
+    """Fails when the placeholder moves the text before it or shares its last line."""
+    assert cut("Body.") == f"Body.\n\n{PLACEHOLDER}\n"

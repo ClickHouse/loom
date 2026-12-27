@@ -1800,6 +1800,9 @@ class _Lists:
         # Whether every process reads a list's origin, so team lists name their team; None
         # for a fleet that cannot be read.
         self.origins: bool | None = False
+        # The lists of heads committed under the Postgres authority and not yet published,
+        # by address.
+        self.committed: dict[str, str] = {}
 
     async def record_listing(
         self, org: str, namespace: str, source_id: str, name: str, started: datetime
@@ -1827,7 +1830,7 @@ def lists(world: _World, monkeypatch: pytest.MonkeyPatch, draw_scope: Any) -> _L
 
     async def _committed(org: str, namespace: str, uris: Any) -> dict[str, str]:
         assert namespace == MIRROR
-        return {}
+        return {u: found.committed[u] for u in uris if u in found.committed}
 
     monkeypatch.setattr(source_sync_linear_teams.documents, "committed_lists", _committed)
     fleet = source_sync_linear_teams.instances.fleet_state_cached
@@ -1943,6 +1946,27 @@ def test_a_fleet_that_cannot_be_read_keeps_each_stored_origin(
     origin = kind.team_origin(ORG_ID, sec)
     assert lists.written[-1] == {_bound(2): access_list.AccessList(emails=(stays,), origin=origin)}
     assert _list(world, 1).origin == kind.team_origin(ORG_ID, eng)
+
+
+def test_a_fleet_that_cannot_be_read_keeps_the_origin_of_an_unpublished_list(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    """Fails when a failed fleet read takes a copy's origin from its ClickHouse row, which
+    lacks one its newest commit holds, and so writes its list again without it, or names
+    the team on a list that holds no origin."""
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [_mirrored(_team(eng))]
+    _turn(world)
+    origin = kind.team_origin(ORG_ID, eng)
+    committed = access_list.AccessList(anyone=True, origin=origin)
+    lists.committed[_bound(1)] = access_list.to_json(committed)
+    written = len(lists.written)
+    lists.origins = None
+    _turn(world)
+    assert len(lists.written) == written
+    assert _list(world, 1).origin == _list(world, 2).origin == ""
 
 
 def test_a_member_who_leaves_is_dropped_from_the_list_without_writing_the_issue_again(

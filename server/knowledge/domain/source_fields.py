@@ -46,7 +46,7 @@ SOURCE_CONTAINER = "source_container"
 SOURCE_COMMENT_COUNT = "source_comment_count"
 SOURCE_COMMENTED_AT = "source_commented_at"
 # The embedded parts a mirrored copy's text holds, placed for the list it was written with
-# (`parts.split_parts`), by part id joined with commas; absent for none. A list refresh
+# (`parts.inline`), by part id joined with commas; absent for none. A list refresh
 # reads it to keep such a copy from readers who may not read a part.
 PARTS_INLINE_KEY = "source_parts_inline"
 # The card's admin and item tags a write stamped on a copy and its writer did not give it

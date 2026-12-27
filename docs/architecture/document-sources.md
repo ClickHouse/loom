@@ -3050,9 +3050,9 @@ A source's `access`:
   audience is `participants`, takes `access: "mirrored"` as it takes no `access`, and
   refuses `access: "namespace"` (`reason: access`). Drive gives a file's permission list
   only to an account that may share the file, so a `gdrive` add with
-  `access: "mirrored"` reads the list of the newest file its probe lists and refuses the
-  add (`reason: permissions_unread`) when the store gives none: each copy would be read
-  by nobody.
+  `access: "mirrored"` asks for the list of the newest file its probe lists and refuses
+  the add (`reason: permissions_unread`) when the store refuses it: each copy would be
+  read by nobody.
 
 The choice is made once, at add. `knowledge.source.update` takes no `access` and names
 one sent in `ignored_args`, since a switch would leave copies read under the other rule;
@@ -4148,7 +4148,7 @@ that reads it (`LIST_ORIGIN_MIGRATION`).
 An item may embed a part whose readers are not the item's own, as a Drive file's comments
 are: Drive shows them to its commenters and editors, never to a viewer. A mirrored copy of
 a `shared` source that takes `include_comments` keeps a part inline only when its readers
-are the file's readers (`split_parts` in `server/knowledge/domain/parts.py`). Any other
+are the file's readers (`inline` in `server/knowledge/domain/parts.py`). Any other
 part is cut from the text and stands as one placeholder line
 (`[An embedded part with its own access is not shown here.]`), so no reader the file's
 list admits reads a comment they could not open upstream. A cut part is left out and

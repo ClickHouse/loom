@@ -3763,15 +3763,17 @@ async def _fetch_for(
     src: KnowledgeSource, token: Credential, f: dict[str, Any], permissions: access_list.AccessList
 ) -> _Fetched:
     """`_fetch` of `src`'s file `f`, with its comments when the source takes them: a
-    mirrored copy, read under `permissions`, holds them only where every reader of it reads
-    them, the comments' readers taken from the permissions its list read kept on `f`."""
-    comments = kinds.option(src, "include_comments") is True
-    if not (comments and mirror_synced(src)):
-        return await _fetch(token, f, comments=comments)
+    mirrored copy, read under `permissions`, holds them only where their readers, from the
+    permissions its list read kept on `f`, are exactly the copy's (`parts.inline`)."""
+    if kinds.option(src, "include_comments") is not True:
+        return await _fetch(token, f)
+    if not mirror_synced(src):
+        return await _fetch(token, f, comments="text")
     from server.knowledge.app import source_sync_mirror  # it builds on this module
 
     commenters = source_sync_mirror.drive_access(src, f.get("permissions"), comments=True)
-    return await _fetch(token, f, comments=True, lists=(permissions, commenters))
+    inline = parts.inline(commenters, permissions)
+    return await _fetch(token, f, comments="inline" if inline else "cut")
 
 
 def _fetched_metadata(fetched: _Fetched) -> dict[str, Any]:
@@ -3968,8 +3970,8 @@ class _Fetched:
     # comments could not be read, and the text holds none.
     comments_cut: bool = False
     comments_unread: bool = False
-    # The parts with their own access the text leaves out (`parts.split_parts`), and the
-    # ids of those it holds, placed for the lists it is written with.
+    # The parts with their own access the text leaves out (`parts.cut`), and the ids of
+    # those it holds, placed for the lists it is written with.
     parts_left_out: int = 0
     parts_inline: str = ""
 
@@ -4029,48 +4031,40 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     return supported
 
 
-async def _fetch(
-    token: Credential,
-    f: dict[str, Any],
-    *,
-    comments: bool = False,
-    lists: tuple[access_list.AccessList, access_list.AccessList] | None = None,
-) -> _Fetched:
+# How `_fetch` takes a file's comments: not at all (""), as text every reader of the copy
+# reads ("text"), or as a part of a mirrored copy (`parts.inline`), kept inline and named
+# in `parts_inline` ("inline") or cut whole ("cut").
+_Comments = Literal["", "text", "inline", "cut"]
+
+
+async def _fetch(token: Credential, f: dict[str, Any], *, comments: _Comments = "") -> _Fetched:
     """The file as Markdown, with its bytes when it is an uploaded file (`_servable`).
     With `comments`, the text of any file but a meeting export ends with the file's
     comments (`convert.comments_section`), after the converted text so its passages
-    keep their offsets. A rate limit on the comments stops the turn as the file's own
-    would; any other failure leaves them out, and the file is written without them.
-    `lists` are a mirrored copy's file and comments lists: the comments are a part of
-    the text (`parts.split_parts`), left out with a placeholder unless every reader of
-    the file reads them, and named in `parts_inline` when kept."""
+    keep their offsets, or, when they are cut, with the placeholder that stands for them
+    (`parts.cut`). A rate limit on the comments stops the turn as the file's own would;
+    any other failure leaves them out, and the file is written without them."""
     fetched = await _converted(token, f)
     if not comments or fetched.ingested_format == "transcript":
         return fetched
-    # A section some reader of the file may not read is left out whole: its first comment
-    # says whether there is one to leave out and count.
-    cut = lists is not None and not access_list.same_readers(lists[1], lists[0])
     try:
+        # Comments that are cut are read to the first, which says whether there is one
+        # to leave out and count.
         found, more = await gdrive.comments(
-            token, str(f["id"]), limit=1 if cut else gdrive.COMMENTS_MAX
+            token, str(f["id"]), limit=1 if comments == "cut" else gdrive.COMMENTS_MAX
         )
     except gdrive.RateLimited:
         raise
     except gdrive.VendorError:
         return dataclasses.replace(fetched, comments_unread=True)
+    if comments == "cut":
+        if not found:
+            return fetched
+        return dataclasses.replace(fetched, content=parts.cut(fetched.content), parts_left_out=1)
     section = convert.comments_section(found, cut=more)
-    if lists is None:
-        return dataclasses.replace(fetched, content=fetched.content + section, comments_cut=more)
-    readers, commenters = lists
-    split = parts.split_parts(
-        [fetched.content, parts.Part("comments", section, commenters)], readers
-    )
+    inline = parts.COMMENTS if comments == "inline" and section else ""
     return dataclasses.replace(
-        fetched,
-        content=split.text,
-        comments_cut=more and not split.left_out,
-        parts_left_out=split.left_out,
-        parts_inline=",".join(split.inline),
+        fetched, content=fetched.content + section, comments_cut=more, parts_inline=inline
     )
 
 
