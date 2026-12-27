@@ -484,7 +484,11 @@ under `Sources`:
 - `ui.help_pointer`: an answer that found nothing ends with "For help: `<pointer>`.".
 
 Both URLs must be http or https with no user name, query, fragment or white space, or
-the config is refused with `invalid_value`; a trailing `/` is dropped.
+the config is refused with `invalid_value`; a trailing `/` is dropped. A replica of the
+previous build refuses a config naming `ui.docs_base_url`, `ui.dashboard_url`,
+`ui.show_statements`, `ui.owner_line` or `ui.cost_footer` (`unknown_key`): set them only
+once no replica of that build runs, and take them out of the config before rolling back
+to it.
 
 ### Charts, feedback and Delete
 
@@ -600,6 +604,11 @@ homeMarkdown: |
   Ask me about the **handbook** and the runbooks. I answer with dated citations.
 ```
 
+A replica of the previous build refuses a config naming `ui.commands`,
+`ui.suggested_prompts` or `ui.home_markdown_file` (`unknown_key`), and so the config the
+chart writes for `homeMarkdown`: set them only once no replica of that build runs, and
+take them out before rolling back to it.
+
 A replica keeps each person's sources for 10 minutes and never shows them to anyone
 else, so a source a person gains or loses, or a channel an admin confirms, shows within
 10 minutes. `chat-app forget` runs as a process of its own and cannot clear what a
@@ -708,9 +717,9 @@ again cannot change, such as `auth_invalid` when Loom refuses the app's token or
 bot's key.
 
 `loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
-person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight
-for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight` show how full
-the slots are. `loom.chat_app.audience_mismatch` counts answers not posted because Loom
+person, their question or a limit; a rise in `queue_wait` or `per_person` says the limits
+are too tight for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight`
+show how full the slots are. `loom.chat_app.audience_mismatch` counts answers not posted because Loom
 did not read them for the audience the app sent, as from a Loom too old to read one:
 upgrade Loom. `loom.chat_app.audience_map_fallback` counts answers in a mapped channel
 made under another rule.

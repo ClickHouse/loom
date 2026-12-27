@@ -451,15 +451,17 @@ superseded in the record plane and does not keep the record.
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category`, `with_outcome_only` or the decision filters, in the call's namespace and up to 10 readable `namespaces`. |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run used.                                                                                        |
 
-`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
-rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
-(what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
-and status, and answers a decision's record as `seed_decision`. A row copied from outside Loom names its
-`source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the text of a copied
-row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A question's panel
-and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's
-chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and without the flag
-why it holds, one sentence per link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
+`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row rests
+on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it (what the
+decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind and
+status, and answers a decision's record as `seed_decision`. From a decision it also follows the decisions of other
+scopes it restates or revises and its versions ([a decision's history](#a-decisions-history)). A row copied from outside
+Loom names its `source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the
+text of a copied row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A
+question's panel and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read
+a decision's chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and
+without the flag why it holds, one sentence per link
+([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -859,6 +861,25 @@ Past a reply budget the oldest `rows` are cut first, then the newest versions, a
 clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
 cut kept none.
 
+`memory.chain` from a decision the extractor mined follows its lineage links as well as its memory edges: `why` reaches
+the decision of another scope it restates or revises and the versions it replaced, `impact` the decisions of other
+scopes that restate or revise it. A decision the walk reached is followed on the side it was reached on alone, the seed
+on each side asked. Each is a node of its own, at the hop of the node it starts from plus the links from there. A
+decision of another namespace names its `namespace`, so one key in two namespaces is two nodes, and serves its live rows
+there. A version names its `version_id` and serves the decision's row with that version's outcome as its text; the
+current version sits one hop past the decision, with no edge between them, and each older one a hop past the version
+that replaces it, so the versions read newest said first, and a decision of one version shows none. A version's outcome
+is served only where `memory.history` would serve its statement, and the chain audits no read: a version of a decision
+with a `high` version, one whose text a deletion or an erasure refused, or one an expiry anonymized, shows no text and
+its sentence quotes none, and a version the history does not list, such as one of a life of the key that a delete ended,
+shows neither text nor said time. An edge names the `from_namespace`, `to_namespace`, `from_version` and `to_version` of
+its ends, each left out when empty, and its sentence names an end of another namespace `<key> in <namespace>` and a
+version `<key> as said <day>`. A decision or version the caller cannot read (a namespace outside what the caller reads,
+or a token bounded to one user) is left out with its edge and counted nowhere: `not_shown` counts only the keys the walk
+reached over memory edges. The walk shows 200 nodes a direction at most; the lineage nodes on each side take what is
+left of 200 once both walks placed theirs, and `cut` says when they stopped there. When the lineage links cannot be
+read, the chain serves the walk alone and names `memory.chain: decision_links_unread` in `degraded`.
+
 When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
 history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the
 namespaces the caller reads cannot be read, no source serves a title, address or link, and the history names
@@ -1068,8 +1089,10 @@ keeps the speaker, the time and the link. Its proposed revision names the change
 included, with reason `sensitive`; the decision's read by id, which is audited, serves its text, its hash and those
 reviews. A row is served, judged and kept by `origin`, `has_check_flags` and `participant_mine` as the source that
 speaks for its decision, which may be a later one than the item that lists it: its origin, its quote, its check flags
-and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. A read
-that could not decide the actions, the read of that source among them, offers none and names
+and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. An item
+that only proposes a change to the decision lists it only when no other live source of the decision passes the list's
+`origin` and `source_uri` and, for an unconfirmed decision, has an item time inside the window or none. A read that
+could not decide the actions, the read of that source among them, offers none and names
 `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Decisions** tab reads this list, with its count
@@ -1375,7 +1398,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Labels**: each decision is labelled as a row derived from the document as stored into the namespace the rows go to
   ([derivation legs](../architecture/labels.md#derivation-legs)). A decision from a document of a namespace with a
   default label, or from one that carries removals, carries the same removals, on its row and on its record (under the
-  Postgres memory authority a record read judges the record by its row, and the record history carries no removals).
+  Postgres memory authority a live record read judges the record by its row).
   A decision the document still states whose row lacks one of them is revised with it the next time the document is
   mined: a new revision the source sync mines, or a run of this command. The sync does not mine a document again for
   this alone, so a decision mined before its document passed the removals on, from a document unchanged since, gains
@@ -2381,8 +2404,8 @@ A rule's own `mode` (`inherit`, `shadow`, `enforce`) overrides the deployment's,
 Moving a rule to enforce is the owner's step, taken after reading `policy.decisions`.
 
 In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and the review draft
-of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
-that widens what agents may do also writes a `policy.widened` audit row.
+of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an
+operator can always fix a rule. A change that widens what agents may do also writes a `policy.widened` audit row.
 
 | Operation          | Role   | Does                                                                   |
 | ------------------ | ------ | ---------------------------------------------------------------------- |

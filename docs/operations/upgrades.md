@@ -1283,14 +1283,23 @@ reason `public_reserved`). An account whose login handle is already `public` sig
 nothing: a password sign-in answers 403 `AUTH_INSUFFICIENT`, reason `public_reserved`, an
 SSO or device sign-in shows a denied page, an OAuth token or refresh request answers
 `invalid_grant`, and its tokens, and the tokens delegated from them, are refused as a
-token for `everyone` is. Its subject stays revocable by name in each org (`loom
-revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`), which ends
-the tokens a replica of the previous release still serves. A new grant to its verified
-email is refused, since it would be written under the handle, and so is that person's
-`namespace.join` where it would write over a row the handle holds; the grants it holds
-keep serving its email, read through the directory as before. An instance import and a
+token for `everyone` is. Its subject stays revocable by name in each org
+(`loom revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`),
+which ends the tokens a replica of the previous release still serves. A new grant to its
+verified email is refused, since it would be written under the handle. A grant row under
+the handle is not that person's grant, and no read of the person's grants counts it:
+their `namespace.join`, `namespace.leave` and `namespace.cancel_request` leave it as it
+is, and their namespace lists name no role from it. A service account made under the
+handle inherits no grant, and with no verified email the account is not active for a
+consent, an invitation link or a connected account that names it. An invitation link the
+account made, a source or a copy rule it owns, and an audience or an access explanation
+that names it, read its grants under its verified email. An instance import and a
 snapshot restore leave out a grant they would write under `public` and count it as
-`grants_public_reserved`. No migration is involved.
+`grants_public_reserved`, and `loom sso link` carries no revoked grant to the handle and
+reads no row under an address `public` as an account's. With none carried, a grant once
+revoked under the old address of the account under the handle stops capping its tokens: a
+token minted for its new address that names the namespace keeps its claim. No migration is
+involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an
 account under another handle with the grants the rows hold:
@@ -4340,6 +4349,14 @@ Follow its lines:
   row Postgres committed. Its ClickHouse reads wait up to
   `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase those rows first, or roll forward
   instead.
+- `rollback_kept_sides`, below the release that leaves a person's kept version beside the
+  shared version of its key, fails while a live kept version in a shadow stands beside a
+  live memory, working-memory block or document of its target under the same row key. The
+  older build reads such a kept version as its key's other version and removes it with its
+  next write or delete of the shared one. Under the Postgres memory authority it fails
+  while any label set holds a kept entry, read from Postgres. Its ClickHouse reads wait up
+  to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Roll forward instead, or share or delete
+  those kept versions first.
 - `rollback_per_item_reads`, below the release that records per-item reads, warns while
   any is held. Each names the person who read a mirrored document and the document's
   address. In ClickHouse the older build purges a document without deleting its item

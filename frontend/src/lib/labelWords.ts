@@ -50,7 +50,7 @@ export const ANSWERED_PRIVATELY = "Answered privately: the answer holds somethin
 
 /** A question panel's line for a question kept for its reader. */
 export const QUESTION_KEPT =
-  "Kept in your own scope: only you, the agents that act for you and the agent that asked read this question.";
+  "Kept in your own scope: you, the agents that act for you and the agent that asked read this question.";
 
 /** A question panel's line for an answer kept with the question rather than as a decision. */
 export const answerKeptLine = (inOwnScope: boolean): string =>

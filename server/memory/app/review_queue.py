@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -465,10 +466,10 @@ async def _waiting_rows(
         row = _fold(head, read) if edge is not None or not is_mined(head) else None
         if row is None:
             continue
-        # The page lists the row by that edge; it is served, judged and filtered as the
+        # The page lists the row by that edge; it is served, judged and filtered by the
         # edge that speaks for it, as every read of the decision and decision.review take
-        # it, and as the marked view filters: by its origin and the check flags it serves.
-        # A recorded decision has none.
+        # it: by its origin, as the marked view filters too, and by the check flags it
+        # serves. A recorded decision has none.
         speaking = versions.edge(k.memory_id, mined, key_edges) or edge
         origin = speaking.origin if speaking is not None else k.origin
         if input.origin not in (None, origin):
@@ -719,10 +720,10 @@ async def _served(
     revisions: Mapping[tuple[str, str], RevisionDoc],
 ) -> list[QueueRow]:
     """The rows `kept` as served, after one round of reads side by side: the turns around
-    their quotes in the namespaces the caller reads, and the addresses of the persons of
-    the rows that serve them and their use guidance's inputs, each within what the
-    request's budget leaves, at most GUIDANCE_TIMEOUT_S. `docs` holds the documents the
-    rows cite and those their edges quote."""
+    their quotes in the namespaces the caller reads, the addresses of the persons of the
+    rows that serve them, within what the request's budget leaves, and their use
+    guidance's inputs, within that and at most GUIDANCE_TIMEOUT_S. `docs` holds the
+    documents the rows cite and those their edges quote."""
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
@@ -739,11 +740,14 @@ async def _served(
         trusted[mid] = _trust(r, files, part.people if part is not None else None)
         if not r.high and part is not None:
             people[mid] = part.people
-    left = min(GUIDANCE_TIMEOUT_S, request_time_left_s(_OP))
+    left = request_time_left_s(_OP)
+    guided = min(GUIDANCE_TIMEOUT_S, left)
     (maps, texts), guidance, addresses = await asyncio.gather(
         _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
-        decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=left, op=_OP),
-        served_addresses(input.org, list(people.values()), timeout_s=left),
+        decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=guided, op=_OP),
+        served_addresses(
+            input.org, list(people.values()), timeout_s=None if math.isinf(left) else left
+        ),
     )
     ctx = _Context(
         caller,

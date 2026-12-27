@@ -157,6 +157,8 @@ def test_the_memories_page_asks_for_the_fields_it_renders() -> None:
     assert "instruction_refs" in read_projection.LIST_ENTRY_ALWAYS
     # Nor `protected`, the badge of a memory only a person may change.
     assert "protected" in read_projection.LIST_ENTRY_ALWAYS
+    # Nor `label`, the badge of a row hidden from some readers of its namespace.
+    assert "label" in read_projection.LIST_ENTRY_ALWAYS
     # Each read of the page names its list: the list by its Status, and every read of a
     # search, which is not read again when the Status changes, the one with the footer's.
     sites = {

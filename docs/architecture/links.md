@@ -1059,16 +1059,22 @@ stored row, as a profile change derives it, at most 2,000 copies a turn
 and the links its text states. The re-derivation's first lap derives the copies of a
 source whose turns compare none.
 
-**Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
-stored addresses that the caller's label scope admits, in a stable order (`cityHash64`),
-keeps the first 200 the caller reads, and runs the writer's plan on each with the
-candidate profile (`preview_plan`), writing nothing. It reads the heads of the sample as
-a links read does (`head_rows`), keeps an item where that read's visibility check admits
-its head, a mirrored copy only where search and listing also show it to the caller
-([who discovers a copy](access-lists.md#who-discovers-a-copy)), and reads its text only
-at the version that check read, so an item written again in between is left out; the
-answer retains the proof of each mirrored copy among the drawn items that pass these
-checks, so a copy written again, or access to one that ends, before the answer is sent
+**Preview.** A dry run (`source_profile.preview`) runs the writer's plan with the
+candidate profile (`preview_plan`) on up to 200 stored items of the source that the
+caller reads, writing nothing. Of a source that is not mirrored it samples up to 400 of
+the stored addresses that the caller's label scope admits, in a stable order
+(`cityHash64`), reads their heads as a links read does (`head_rows`) and keeps the first
+200 whose head that read's visibility check admits. Of a mirrored source it takes the
+copies the caller's listing of that source selects first (`source_listing.select`,
+newest written first, at most 200): the selection's own admission decides, so a copy is
+in the sample when its access list admits the caller, search and listing show it to them
+([who discovers a copy](access-lists.md#who-discovers-a-copy)) and its source confirms
+it where a recheck is due. It reads an item's text only at the version that check or
+selection read, so an item written again in between is left out. After each chunk's plan
+it reads the heads of the chunk's items once, and leaves out an item whose head is no
+longer the live row at that version, since the plan may have read link rows a derive of
+a newer row stored. The answer retains one proof over the selected copies of a mirrored
+source, so a copy written again, or access to one that ends, before the answer is sent
 refuses it. It answers the rule changes by key, the sums over the sample, and up to 50
 items with up to 20 links of each side: `added` (a key the item does not hold),
 `changed` (a key it holds whose authority, trust entry or attributes the change
@@ -1084,12 +1090,11 @@ gives no match, link, key, facet value or count in either, and every span is an 
 into the text a read serves. A match across the place a passage was cut gives the dry
 run the link or key it gives the write. The write reads machine blocks over the stored
 text, so a block written as an HTML comment gives the write links and facet values the
-dry run does not list. A range check reads the highest number among the drawn items the
-visibility check admits and, for a mirrored copy, search and listing show the caller,
+dry run does not list. A range check reads the highest number among the sampled items,
 never the stored highest, which would count the items hidden from the caller. The answer
 carries the titles and match context of the items it lists, so the dry run is receipted
-as a read of each listed item at the revision it read
-([read receipts](read-receipts.md#what-gets-a-receipt)).
+as a read of each listed item at the revision it read ([read
+receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved

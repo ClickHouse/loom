@@ -229,18 +229,21 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(
     queue: _Queue, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a row's statement or people fields are not its writer's record's, its
-    persons' addresses are not the page's one lookup, or a high decision's row serves its
+    persons' addresses are not the page's one lookup, within what the request's budget
+    leaves and not cut at the use guidance's bound, or a high decision's row serves its
     outcome, scenario, hash, people or their addresses."""
     pages: list[list[People]] = []
+    left = rq.GUIDANCE_TIMEOUT_S + 1.0
 
     async def served_addresses(
         org: str, people: list[People], *, timeout_s: float | None
     ) -> list[PeopleAddresses]:
-        assert timeout_s is not None and timeout_s <= rq.GUIDANCE_TIMEOUT_S
+        assert timeout_s == left
         pages.append(list(people))
         return [PeopleAddresses(owner="entity:person/ben") for _ in people]
 
     monkeypatch.setattr(rq, "served_addresses", served_addresses)
+    monkeypatch.setattr(rq, "request_time_left_s", lambda op: left)
     row = queue.add(1)
     record = {
         "outcome": "ship Friday",

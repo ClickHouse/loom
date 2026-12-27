@@ -431,7 +431,8 @@ def add_parser(sub: Any) -> None:
     listing.add_argument(
         "--reach",
         action="store_true",
-        help="with --scope org: a REACH column, the namespaces that copy, hide or shadow each term",
+        help="with --scope org: a REACH column, the namespaces that copy, hide or shadow each "
+        "term the org layer holds a row of",
     )
     listing.add_argument(
         "--tree",
@@ -967,7 +968,7 @@ def render_list(
     relation's (`shadowed`); with `tree`, the entity types in `tree_order`, each NAME
     indented two spaces a parent type above it; with `counts`, an ENTITIES column after
     STATE; with `reach` (an org list), a REACH column last: the namespaces that copy, hide
-    or shadow each term."""
+    or shadow each term the org layer holds a row of."""
     entries = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     if stale:
         entries = [e for e in entries if e.get("possibly_stale")]

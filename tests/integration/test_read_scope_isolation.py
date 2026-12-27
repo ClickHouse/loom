@@ -52,6 +52,7 @@ from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, Speake
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.identity.api.models_members_in import IdentityMembersInInput
 from server.identity.api.models_org_identity import OrgSetIdentitySourceInput
+from server.identity.api.models_org_ontology import OrgRegisterOntologyInput
 from server.insights.api.models_compliance import ComplianceExportInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
 from server.knowledge.api.models_reports import RemovalTarget
@@ -252,6 +253,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
         "since": "2026-01-01T00:00:00+00:00",
         "until": "2099-01-01T00:00:00+00:00",
     },
+    # org.register_ontology: its `entity` is an entity type's spec, left unset so its model
+    # accepts the body; the walk's token is no org admin, so the role check refuses it first.
+    OrgRegisterOntologyInput: {"entity": None},
     # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
     # characters and one of its two types, so its model accepts the body and the gate answers.
     KnowledgeSourceWorkerPutInput: {

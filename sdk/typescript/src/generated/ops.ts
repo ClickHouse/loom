@@ -9871,6 +9871,8 @@ export interface Withheld {
   items?: string[] | null;
   /** How many items the row carries; set with items. */
   items_total?: number | null;
+  /** For a kept memory, the key's shared version, which it left as it was for its other readers; null when there is none, and for a document or a block. */
+  shared_unchanged?: SharedUnchanged | null;
 }
 
 export interface KeptIn {
@@ -9887,6 +9889,13 @@ export interface WayForward {
   change?: string | null;
   /** The dashboard page the route opens; null for a change. */
   link?: string | null;
+}
+
+export interface SharedUnchanged {
+  /** The shared version's memory id. */
+  memory_id: string;
+  /** Its key. */
+  key: string;
 }
 
 export interface DocumentChecksHeld {
@@ -20352,6 +20361,8 @@ export interface ChainNode {
   hop: number;
   direction: "seed" | "why" | "impact";
   rows: ChainRow[];
+  namespace?: string;
+  version_id?: string;
 }
 
 export interface ChainRow {
@@ -20384,6 +20395,10 @@ export interface ChainEdge {
   from_key: string;
   to_key: string;
   relation: string;
+  from_namespace?: string;
+  to_namespace?: string;
+  from_version?: string;
+  to_version?: string;
   author?: string;
   at: string; // date-time
   sentence: string;
@@ -24299,9 +24314,15 @@ export interface MemoryUpdateByIdInput {
   relations?: Array<[string, string, string]>;
   entity_types?: Record<string, string> | null;
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
+  /** labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. Default auto. */
+  per_item_outcome?: "auto" | "labelled";
 }
 
 export interface MemoryUpdateByIdOutput {
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   updated: boolean;
   new_version?: number;
   content_sha256?: string;
@@ -27318,6 +27339,7 @@ export interface OrgListOntologyInput {
   status?: "accepted" | "pending" | "tombstoned" | null;
   names?: string[];
   files_source?: string | null;
+  /** Also count, on each listed term the org layer holds a row of, the namespaces that copy, hide or shadow it; reads the whole org's vocabulary. */
   with_reach?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -27458,6 +27480,7 @@ export interface OrgRegisterOntologyInput {
   name: string;
   description?: string;
   usage_notes?: string | null;
+  /** Refused (422 org_field_not_allowed) when it holds a ref: code refs resolve per namespace, so add them in each namespace that follows the term. */
   code_refs?: string[] | null;
   transitive?: boolean | null;
   status?: "accepted" | "pending" | "tombstoned";
@@ -27470,10 +27493,13 @@ export interface OrgRegisterOntologyInput {
   to_types?: string[] | null;
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
+  /** Refused (422 org_field_not_allowed) when set: an entity spec ties records stored per namespace, so set it in each namespace that follows the term. */
   entity?: EntitySpec | null;
   parent_type?: string | null;
   derived?: DerivedIn | null;
+  /** The sha256 org.list_ontology served for the term, or 'absent' for a term the org sets nothing of: refused (409) when it changed since; null checks nothing. */
   if_match_sha256?: string | null;
+  /** Check the term as a save would and answer where it reaches (reach), without saving it. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -27554,6 +27580,7 @@ export interface OrgSetInheritedOntologyInput {
   org: string;
   kind: "entity_type" | "relation_verb" | "attribute";
   name: string;
+  /** follow drops the org's copy; hide and show turn the relation off and on across the org; the memory-facts actions set its use where a namespace chose none. */
   action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts";
   if_match_sha256?: string | null;
   dry_run?: boolean;
@@ -33618,7 +33645,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.unlock", group: "memory", method: "unlock", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.unpin", group: "memory", method: "unpin", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.update", group: "memory", method: "update", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 170, audit: false, readOnly: false, appliedFields: {"entity_types": ""} },
-  { name: "memory.update_by_id", group: "memory", method: "updateById", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"entity_types": ""} },
+  { name: "memory.update_by_id", group: "memory", method: "updateById", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"entity_types": "", "per_item_outcome": ""} },
   { name: "memory.user_corrections.accept", group: "memory", method: "userCorrectionsAccept", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.user_corrections.decline", group: "memory", method: "userCorrectionsDecline", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "memory.user_corrections.dismiss", group: "memory", method: "userCorrectionsDismiss", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

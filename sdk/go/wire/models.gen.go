@@ -1691,12 +1691,16 @@ type CategoryHit struct {
 
 // ChainEdge is a model used by Loom operations.
 type ChainEdge struct {
-	FromKey  string  `json:"from_key"`
-	ToKey    string  `json:"to_key"`
-	Relation string  `json:"relation"`
-	Author   *string `json:"author,omitempty"`
-	At       string  `json:"at"`
-	Sentence string  `json:"sentence"`
+	FromKey       string  `json:"from_key"`
+	ToKey         string  `json:"to_key"`
+	Relation      string  `json:"relation"`
+	FromNamespace *string `json:"from_namespace,omitempty"`
+	ToNamespace   *string `json:"to_namespace,omitempty"`
+	FromVersion   *string `json:"from_version,omitempty"`
+	ToVersion     *string `json:"to_version,omitempty"`
+	Author        *string `json:"author,omitempty"`
+	At            string  `json:"at"`
+	Sentence      string  `json:"sentence"`
 }
 
 // ChainNode is a model used by Loom operations.
@@ -1705,6 +1709,8 @@ type ChainNode struct {
 	Hop       int64      `json:"hop"`
 	Direction string     `json:"direction"`
 	Rows      []ChainRow `json:"rows"`
+	Namespace *string    `json:"namespace,omitempty"`
+	VersionID *string    `json:"version_id,omitempty"`
 }
 
 // ChainRow is a model used by Loom operations.
@@ -22008,34 +22014,37 @@ type MemoryUnpinOutput struct {
 
 // MemoryUpdateByIDInput is the request to memory.update_by_id.
 type MemoryUpdateByIDInput struct {
-	Org           string                      `json:"org"`
-	MemoryID      string                      `json:"memory_id"`
-	Value         json.RawMessage             `json:"value,omitempty"`
-	Tags          Optional[[]string]          `json:"tags,omitempty"`
-	Concepts      Optional[[]string]          `json:"concepts,omitempty"`
-	IfMatchSHA256 *string                     `json:"if_match_sha256,omitempty"`
-	CharLimit     Optional[int64]             `json:"char_limit,omitempty"`
-	Revive        *bool                       `json:"revive,omitempty"`
-	Entities      Optional[[]string]          `json:"entities,omitempty"`
-	Relations     *[][3]string                `json:"relations,omitempty"`
-	EntityTypes   Optional[map[string]string] `json:"entity_types,omitempty"`
-	EvidenceClass Optional[string]            `json:"evidence_class,omitempty"`
+	Org            string                      `json:"org"`
+	MemoryID       string                      `json:"memory_id"`
+	Value          json.RawMessage             `json:"value,omitempty"`
+	Tags           Optional[[]string]          `json:"tags,omitempty"`
+	Concepts       Optional[[]string]          `json:"concepts,omitempty"`
+	IfMatchSHA256  *string                     `json:"if_match_sha256,omitempty"`
+	CharLimit      Optional[int64]             `json:"char_limit,omitempty"`
+	Revive         *bool                       `json:"revive,omitempty"`
+	Entities       Optional[[]string]          `json:"entities,omitempty"`
+	Relations      *[][3]string                `json:"relations,omitempty"`
+	EntityTypes    Optional[map[string]string] `json:"entity_types,omitempty"`
+	EvidenceClass  Optional[string]            `json:"evidence_class,omitempty"`
+	PerItemOutcome *string                     `json:"per_item_outcome,omitempty"`
 }
 
 // MemoryUpdateByIDOutput is the response from memory.update_by_id.
 type MemoryUpdateByIDOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	Updated          bool               `json:"updated"`
-	NewVersion       *int64             `json:"new_version,omitempty"`
-	ContentSHA256    *string            `json:"content_sha256,omitempty"`
-	ConflictVerdict  *string            `json:"conflict_verdict,omitempty"`
-	ConflictPeers    *int64             `json:"conflict_peers,omitempty"`
-	DuplicateOf      *string            `json:"duplicate_of,omitempty"`
-	IdempotentReplay *string            `json:"idempotent_replay,omitempty"`
-	OntologyNotes    *[]OntologyNote    `json:"ontology_notes,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Withheld            Optional[Withheld] `json:"withheld,omitempty"`
+	WithheldFromReaders Optional[int64]    `json:"withheld_from_readers,omitempty"`
+	Updated             bool               `json:"updated"`
+	NewVersion          *int64             `json:"new_version,omitempty"`
+	ContentSHA256       *string            `json:"content_sha256,omitempty"`
+	ConflictVerdict     *string            `json:"conflict_verdict,omitempty"`
+	ConflictPeers       *int64             `json:"conflict_peers,omitempty"`
+	DuplicateOf         *string            `json:"duplicate_of,omitempty"`
+	IdempotentReplay    *string            `json:"idempotent_replay,omitempty"`
+	OntologyNotes       *[]OntologyNote    `json:"ontology_notes,omitempty"`
 }
 
 // MemoryUpdateCandidate is a model used by Loom operations.
@@ -29653,6 +29662,12 @@ type ShadowedSpelling struct {
 	Spelling  string `json:"spelling"`
 }
 
+// SharedUnchanged is a model used by Loom operations.
+type SharedUnchanged struct {
+	MemoryID string `json:"memory_id"`
+	Key      string `json:"key"`
+}
+
 // Silent is a model used by Loom operations.
 type Silent struct {
 	Total    int64            `json:"total"`
@@ -33491,12 +33506,13 @@ type WhyPr struct {
 
 // Withheld is a model used by Loom operations.
 type Withheld struct {
-	Reason      string             `json:"reason"`
-	Message     string             `json:"message"`
-	KeptIn      Optional[KeptIn]   `json:"kept_in,omitempty"`
-	WaysForward *[]WayForward      `json:"ways_forward,omitempty"`
-	Items       Optional[[]string] `json:"items,omitempty"`
-	ItemsTotal  Optional[int64]    `json:"items_total,omitempty"`
+	Reason          string                    `json:"reason"`
+	Message         string                    `json:"message"`
+	KeptIn          Optional[KeptIn]          `json:"kept_in,omitempty"`
+	WaysForward     *[]WayForward             `json:"ways_forward,omitempty"`
+	Items           Optional[[]string]        `json:"items,omitempty"`
+	ItemsTotal      Optional[int64]           `json:"items_total,omitempty"`
+	SharedUnchanged Optional[SharedUnchanged] `json:"shared_unchanged,omitempty"`
 }
 
 // WithheldTarget is a model used by Loom operations.

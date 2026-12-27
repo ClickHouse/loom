@@ -7,7 +7,7 @@ notes. Pure: the store builds the rows, the app layer decides who may label and 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
@@ -140,13 +140,11 @@ def effective_label(rows: Sequence[LabelRow]) -> LabelRow | None:
     )
 
 
-def note_visible(
-    *, admin_of_home: bool, reach: Mapping[str, bool | None], namespaces_read: Sequence[str]
-) -> bool:
-    """Whether a caller may read the notes on a run: they administer its home namespace and
-    `reach` says True for every namespace the answer read. A name missing from `reach`, or
-    one whose check could not be verified (None), withholds the notes."""
-    return admin_of_home and all(reach.get(n) is True for n in namespaces_read)
+def note_visible(*, readable: Collection[str], namespaces_read: Sequence[str]) -> bool:
+    """Whether an admin of a run's home namespace, as the op's gate admitted the caller,
+    may read the notes on it: they read every namespace the answer read (`readable`, the
+    names whose check said yes). One refused or unverified withholds the notes."""
+    return all(n in readable for n in namespaces_read)
 
 
 def opens_answer_report(*, labeler_kind: str, label: str, has_note: bool, closed: bool) -> bool:
