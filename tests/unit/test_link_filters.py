@@ -1063,9 +1063,10 @@ async def test_the_terms_carry_the_plan_of_a_linked_to_item_outside_the_scope(
     world: FilterWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The terms carry two plans, the links scope's and the one `linked_to` read its item
-    under in a namespace outside that scope, and a search's plan is failed once the
-    second one is."""
+    under in a namespace outside that scope. A search's plan starts at the sum of the 2 s
+    each of them waited, and is failed once the second one is."""
     seen = _runs(monkeypatch)
+    world.asked_s = 2.0
     world.reach.add("side")
     world.beyond.add("side")  # read by name, out of the search's fan-out
     world.doc(ISSUE)
@@ -1081,15 +1082,15 @@ async def test_the_terms_carry_the_plan_of_a_linked_to_item_outside_the_scope(
     await knowledge_search.run_checked_search(request, plan)
     widened.failed = True
     await knowledge_search.run_checked_search(request, plan)
-    assert seen == [(False, False, 0.0), (True, False, 0.0)]
+    assert seen == [(False, False, 4.0), (True, False, 4.0)]
 
 
 async def test_a_search_run_waits_what_its_link_filters_left(
     world: FilterWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The asks of a search's plan wait what its filter's plan left: that plan waited 2 s,
-    so the search's plan starts its run at 2 s, and a second run under the same plan
-    leaves it there."""
+    """The asks of a search's plan wait what its filter's plan left: the search's plan
+    starts its run at the 2 s that plan waited, and a second run under the same plan
+    keeps the 3.5 s the search's plan itself waited since."""
     seen = _runs(monkeypatch)
     world.asked_s = 2.0
     _mirrored(world, ONE)
@@ -1098,9 +1099,10 @@ async def test_a_search_run_waits_what_its_link_filters_left(
     request = await _resolved(not_linked=NO_FIX)
     plan = ReadPlan(ORG, marked=True)
     await knowledge_search.run_checked_search(request, plan)
+    plan._asked_s = 3.5  # what an ask of the first run leaves
     await knowledge_search.run_checked_search(request, plan)
-    assert seen == [(False, False, 2.0), (False, False, 2.0)]
-    assert plan._asked_s == 2.0
+    assert seen == [(False, False, 2.0), (False, False, 3.5)]
+    assert plan._asked_s == 3.5
 
 
 async def test_a_search_plan_that_reads_no_mirror_stays_as_prepared(

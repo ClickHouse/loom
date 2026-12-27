@@ -1970,10 +1970,13 @@ that takes the terms continues them before its first read (`ReadPlan.follow`, fr
 or could not be read, it admits no mirrored copy from then on, so a link counts for
 neither filter where a copy that asserts it or that it ends at is checked after that, and
 the search's plan, when it reads mirrors, is failed as a failed candidate read fails it:
-it serves and counts no mirrored copy, names no count of what the per-item scope leaves
-out and adds no entry to `degraded`, and the facet counts' leg reads `sources_unread`, as
-under any failed plan. The asks of the search's plan wait what the filters' plans left of
-`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
+it serves and counts no mirrored copy, names no number for what the per-item scope leaves
+out where it leaves a source out, and adds no entry of its own to `degraded`. The facet
+counts' leg reads `sources_unread`, and a listing page's `set_changed` reads unknown
+where no document of the namespaces' own was written since, named
+`search.query: set_changed_unread (mirror_unread)`, as under any failed plan. The asks of
+the search's plan wait what the filters' plans left of `knowledge_live_search_timeout_s`:
+its waited time starts at the sum of theirs.
 
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters

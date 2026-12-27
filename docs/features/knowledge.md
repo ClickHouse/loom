@@ -7379,8 +7379,8 @@ counts for neither filter, and the answer's `degraded` names
 decision is shown to you as a node of a links read (below); when the decisions cannot be
 read, such a link counts for neither filter and `degraded` names
 `knowledge: decisions_unread`. When a mirrored source's access cannot be read for a
-filter, a link that rests on one of its copies counts for neither filter and the search
-serves no mirrored copy, as a search whose own read of a mirror fails.
+filter, a link that rests on a copy of it checked from then on counts for neither filter
+and the search serves no mirrored copy, as a search whose own read of a mirror fails.
 
 A relation the addressed namespace does not register answers 422 `relation_unknown`
 with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can

@@ -898,12 +898,13 @@ async def test_a_plan_marks_the_count_when_its_read_starts(world):
 
 
 @pytest.mark.parametrize("state", ["failed", "unread"])
-async def test_a_plan_that_follows_a_failed_or_unread_one_serves_no_copy_and_names_no_count(
+async def test_a_plan_that_follows_a_failed_or_unread_one_serves_no_copy_and_names_0_or_no_count(
     world, state
 ):
     """A read that continues an earlier read of its request whose plan failed or could
-    not be read: its plan is failed, its check admits nothing, and the count of what the
-    per-item scope leaves out names no number."""
+    not be read: its plan is failed and its check admits nothing. The count of what the
+    per-item scope leaves out names no number where the scope leaves a source out, and
+    0 where it leaves none out."""
     earlier = app.ReadPlan("acme", **{state: True})
     with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
         plan = await app.prepare("acme", ["docs"], counts_left_out=True)
@@ -916,6 +917,15 @@ async def test_a_plan_that_follows_a_failed_or_unread_one_serves_no_copy_and_nam
         assert await plan.check([candidate()], chunks=True) == []
     assert plan.failed and not plan.unread
     assert entry is not None and entry.left_out is None
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert plan.marked and not plan.left_out_sources
+        plan.follow([earlier])
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert plan.failed and not plan.unread
+    assert entry is not None and entry.left_out == 0
 
 
 async def test_a_plan_that_follows_read_plans_or_reads_no_mirror_stays_as_prepared(world):
