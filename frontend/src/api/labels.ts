@@ -417,17 +417,18 @@ export async function previewWriteDisclosure(
 }
 
 /** The confirm of `preview`: the write `body` stored in its namespace without the items it
- *  named, with every one of them and the preview's hash. */
-export async function confirmWriteDisclosure(body: Record<string, unknown>, preview: DisclosurePreview): Promise<void> {
+ *  named, with every one of them and the preview's hash. Answers the version it stored. */
+export async function confirmWriteDisclosure(
+  body: Record<string, unknown>,
+  preview: DisclosurePreview,
+): Promise<number> {
   const sent = {
     ...body,
     disclosure: { target: body.namespace, disclose_items: preview.items },
     preview_sha256: preview.preview_sha256,
   };
-  requireApplied(SET, await post<DisclosureReply>(`/v1/${SET}`, sent), ["disclosure", "preview_sha256"], {
-    governance: true,
-    ...DISCLOSURE_WORDS,
-  });
+  const r = await post<DisclosureReply & { version: number }>(`/v1/${SET}`, sent);
+  return requireApplied(SET, r, ["disclosure", "preview_sha256"], { governance: true, ...DISCLOSURE_WORDS }).version;
 }
 
 /** Whether `e` refuses a disclosure to a person who could not complete it: no declassify role

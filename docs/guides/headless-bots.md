@@ -792,8 +792,11 @@ bot's writes from them. For a bot:
   only for a bot whose host keeps those contexts apart. In the dashboard, a platform admin
   sets it under Users → Bots, a bot's details → **Keeps contexts apart**: the confirm says
   that cost, and that saving the bot again ends its current tokens, before it sends
-  anything. The listing never holds a bot's public key, so the confirm asks for a key
-  bot's key as it is registered, and turning the flag off sends `--clear-flags`'s field.
+  anything. The save resends what the listing holds, and turning the flag off sends
+  `clear_flags`, which drops a flag the save leaves out. The switch is therefore off for a
+  bot that signs in with its own key, which the listing never holds, or that carries a flag
+  or setting the dashboard's release does not know; change such a bot with
+  `loom bot create --replace`.
 - A bot's own write drawn from those reads has no person to keep it for: it is stored
   for the target's readers that every item's list admits, and its answer's `withheld`
   says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past

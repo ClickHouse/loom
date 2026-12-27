@@ -414,7 +414,7 @@ for (const width of [1400, 375]) {
   });
 
   // Keeps contexts apart in a bot's detail, a platform admin's: the confirm says what the flag
-  // costs and that saving ends the bot's tokens, and asks for its key again.
+  // costs and that saving ends the bot's tokens.
   test(`the bot's Keeps contexts apart confirm at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await installApi(page);
@@ -427,8 +427,8 @@ for (const width of [1400, 375]) {
               org: "acme",
               active: true,
               namespace_roles: [`${NAMESPACE}=writer`],
-              key: true,
-              issuer: "",
+              key: false,
+              issuer: "https://ci.example.com",
               flags: {
                 read_only: false,
                 grants_only: false,

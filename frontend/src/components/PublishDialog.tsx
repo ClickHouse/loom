@@ -58,6 +58,7 @@ export function PublishDialog({
   memoryKey,
   target,
   keeps = [],
+  read = null,
   onClose,
   onDone,
 }: {
@@ -69,24 +70,28 @@ export function PublishDialog({
   target: string;
   /** The namespaces the row's label names (`label.namespaces`), which publishing keeps. */
   keeps?: readonly string[];
+  /** A preview already read for the subject, shown on open in place of reading one; a confirm
+   *  whose preview went stale is refused, and the dialog reads it again. */
+  read?: DisclosurePreview | null;
   onClose: () => void;
-  /** The row is published: the drawer reads it again. */
-  onDone: () => void;
+  /** The row is published: the drawer reads it again. `version`: what a new write stored. */
+  onDone: (version?: number) => void;
 }) {
-  const [preview, setPreview] = useState<DisclosurePreview | null>(null);
+  const [preview, setPreview] = useState<DisclosurePreview | null>(read);
   const [error, setError] = useState<unknown>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [reads, setReads] = useState(0);
-  const held = useRef(subject);
-  held.current = subject;
+  const held = useRef({ subject, read });
+  held.current = { subject, read };
   const memoryId = "memoryId" in subject ? subject.memoryId : "";
 
   useEffect(() => {
     let live = true;
-    setPreview(null);
     setError(null);
-    const s = held.current;
+    const { subject: s, read: first } = held.current;
+    setPreview(reads === 0 ? first : null);
+    if (reads === 0 && first !== null) return;
     ("write" in s ? previewWriteDisclosure(s.write) : previewDisclosure(org, s.memoryId, target)).then(
       (p) => live && setPreview(p),
       (e: unknown) => live && setError(e),
@@ -101,16 +106,16 @@ export function PublishDialog({
     setBusy(true);
     setError(null);
     try {
-      const s = held.current;
-      const done =
-        "write" in s
-          ? await confirmWriteDisclosure(s.write, preview).then(() => true)
-          : await confirmDisclosure(org, s.memoryId, target, preview);
-      if (done) {
-        toast(`Published ${memoryKey} to ${target}`);
-        onDone();
-        onClose();
-      } else setError(new Error(DISCLOSURE_GONE));
+      const s = held.current.subject;
+      let version: number | undefined;
+      if ("write" in s) version = await confirmWriteDisclosure(s.write, preview);
+      else if (!(await confirmDisclosure(org, s.memoryId, target, preview))) {
+        setError(new Error(DISCLOSURE_GONE));
+        return;
+      }
+      toast(`Published ${memoryKey} to ${target}`);
+      onDone(version);
+      onClose();
     } catch (e) {
       if (stale(e)) {
         setNote(CHANGED);

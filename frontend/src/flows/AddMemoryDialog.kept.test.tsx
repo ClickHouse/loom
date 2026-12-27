@@ -48,6 +48,7 @@ import { keptRowLine, keptSaveNotice, REQUEST_PUBLICATION, SAVE_LABELLED } from 
 import { useStore } from "../lib/state";
 import { DRY_RUN_WAIT_MS } from "../lib/useOutcomeDryRun";
 import { renderAsRoles } from "../test/renderAsRoles";
+import { CHANGED } from "../components/PublishDialog";
 import { AddMemoryDialog } from "./AddMemoryDialog";
 
 const identity: Identity = { org: "acme", namespace: "team", agent: "loom-ui" };
@@ -188,13 +189,16 @@ describe("AddMemoryDialog dry run", () => {
   it("offers Publish where the person could publish, and previews the new write's publication", async () => {
     vi.mocked(previewOutcome).mockResolvedValue(kept);
     vi.mocked(previewWriteDisclosure).mockResolvedValue(preview);
-    vi.mocked(confirmWriteDisclosure).mockResolvedValue();
+    vi.mocked(confirmWriteDisclosure).mockResolvedValue(2);
     const { user, onAdded, onOpenChange } = mount();
     await fill(user);
     await user.click(await screen.findByRole("button", { name: "Publish to team…" }));
     const dialog = await screen.findByRole("dialog", { name: "Publish to team" });
     expect(screen.queryByRole("button", { name: REQUEST_PUBLICATION })).toBeNull();
-    expect(vi.mocked(previewWriteDisclosure).mock.calls[1][0]).toMatchObject({
+    // The dialog opens on the preview the dry run read: no second reader expansion.
+    expect(within(dialog).getByText("12 people read team; 3 of them will read it for the first time.")).toBeVisible();
+    expect(previewWriteDisclosure).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(previewWriteDisclosure).mock.calls[0][0]).toMatchObject({
       namespace: "team",
       memory_key: "coffee_pref",
     });
@@ -205,6 +209,23 @@ describe("AddMemoryDialog dry run", () => {
     expect(setMemory).not.toHaveBeenCalled();
     expect(onAdded).toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // The dry run's preview may be stale by the confirm: its hash refuses it, and the dialog
+  // reads the preview again for the person to review.
+  it("reads the preview again when the dry run's went stale", async () => {
+    vi.mocked(previewOutcome).mockResolvedValue(kept);
+    vi.mocked(previewWriteDisclosure).mockResolvedValue(preview);
+    vi.mocked(confirmWriteDisclosure).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { reason: "preview_changed" } }),
+    );
+    const { user } = mount();
+    await fill(user);
+    await user.click(await screen.findByRole("button", { name: "Publish to team…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish to team" });
+    await user.click(within(dialog).getByRole("button", { name: "Publish to team" }));
+    expect(await within(dialog).findByText(CHANGED)).toBeVisible();
+    await waitFor(() => expect(previewWriteDisclosure).toHaveBeenCalledTimes(2));
   });
 
   it("saves it kept, then asks for the stored row's publication", async () => {

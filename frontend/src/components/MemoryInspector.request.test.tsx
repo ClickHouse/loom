@@ -10,7 +10,7 @@ import { getMemory, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from
 import type { LabelView } from "../api/labels";
 import { publicationRequest, type PublicationRequest, type PublishRequestAnswer } from "../api/publication";
 import { ApiError } from "../lib/errors";
-import { REQUEST_PUBLICATION as REQUEST_LABEL } from "../lib/labelWords";
+import { keptRowLine, REQUEST_PUBLICATION } from "../lib/labelWords";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
@@ -20,7 +20,6 @@ import { MemoryInspector } from "./MemoryInspector";
 import {
   elsewhereLine,
   noPublisherLine,
-  STAYS_PRIVATE,
   TYPED,
   TYPED_LABEL,
   WITHDRAWN_LINE,
@@ -149,9 +148,10 @@ describe("Request publication in the memory drawer", () => {
     seed();
     render(drawer());
     const status = await screen.findByLabelText("Publication");
-    expect(within(status).getByText(STAYS_PRIVATE)).toBeVisible();
+    // The drawer says once that the row is kept; the status adds no second line of it.
+    expect(screen.getByText(keptRowLine(ROLE_NAMESPACE))).toBeVisible();
     expect(await within(status).findByText((t) => t.startsWith(line))).toBeVisible();
-    expect(!!within(status).queryByRole("button", { name: REQUEST_LABEL })).toBe(offer);
+    expect(!!within(status).queryByRole("button", { name: REQUEST_PUBLICATION })).toBe(offer);
     expect(dryRuns()).toEqual([
       ["dev", ID, ROLE_NAMESPACE, true, expect.anything()],
       ["dev", ID, null, true, expect.anything()],
@@ -171,7 +171,7 @@ describe("Request publication in the memory drawer", () => {
     });
     seed(ROLE_NAMESPACE, [member(ROLE_NAMESPACE), member("eng")]);
     render(drawer());
-    await userEvent.click(await screen.findByRole("button", { name: REQUEST_LABEL }));
+    await userEvent.click(await screen.findByRole("button", { name: REQUEST_PUBLICATION }));
     const dialog = await screen.findByRole("dialog", { name: "Request publication" });
     await pick("Publish to", "eng");
     const send = within(dialog).getByRole("button", { name: "Request publication" });
@@ -182,7 +182,7 @@ describe("Request publication in the memory drawer", () => {
     expect(await within(status).findByText(elsewhereLine(request({ target: "eng" })))).toBeVisible();
     // The row's own target's lines stay, with its offer.
     expect(within(status).getByText(whoCanLine(["grace@example.com", "alan@example.com"]))).toBeVisible();
-    expect(within(status).getByRole("button", { name: REQUEST_LABEL })).toBeVisible();
+    expect(within(status).getByRole("button", { name: REQUEST_PUBLICATION })).toBeVisible();
   });
 
   // Fails when a target no one can publish to is shown as a request to make.
@@ -192,7 +192,7 @@ describe("Request publication in the memory drawer", () => {
     seed();
     render(drawer());
     expect(await screen.findByText(noPublisherLine(ROLE_NAMESPACE))).toBeVisible();
-    expect(screen.queryByRole("button", { name: REQUEST_LABEL })).toBeNull();
+    expect(screen.queryByRole("button", { name: REQUEST_PUBLICATION })).toBeNull();
   });
 
   // Fails when the drawer reads a request for a row whose view does not offer one.
@@ -217,7 +217,7 @@ describe("Request publication in the memory drawer", () => {
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     const menu = await screen.findByRole("menu", { name: "More actions" });
     expect(within(menu).getByRole("menuitem", { name: "Publish to t…" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: REQUEST_LABEL })).toBeNull();
+    expect(screen.queryByRole("button", { name: REQUEST_PUBLICATION })).toBeNull();
     expect(publicationRequest).not.toHaveBeenCalled();
   });
 
@@ -228,7 +228,7 @@ describe("Request publication in the memory drawer", () => {
     vi.mocked(publicationRequest).mockResolvedValue(answer());
     seed(ROLE_NAMESPACE, [member(ROLE_NAMESPACE), member("eng")]);
     render(drawer());
-    await userEvent.click(await screen.findByRole("button", { name: REQUEST_LABEL }));
+    await userEvent.click(await screen.findByRole("button", { name: REQUEST_PUBLICATION }));
     const dialog = await screen.findByRole("dialog", { name: "Request publication" });
     expect(await within(dialog).findByText(whoCanLine(["grace@example.com", "alan@example.com"]))).toBeVisible();
     // The drawer's dry runs, of the row's target and of none, and one of the dialog's first
@@ -248,7 +248,7 @@ describe("Request publication in the memory drawer", () => {
     });
     seed(COLLECTION, [member(COLLECTION), member("eng"), member("hr")]);
     render(drawer(COLLECTION));
-    await userEvent.click(await screen.findByRole("button", { name: REQUEST_LABEL }));
+    await userEvent.click(await screen.findByRole("button", { name: REQUEST_PUBLICATION }));
     // The drawer's dry run names no target: the collection has none of its own.
     expect(dryRuns().map((c) => c[2])).toEqual([null]);
     const dialog = await screen.findByRole("dialog", { name: "Request publication" });
@@ -268,7 +268,7 @@ describe("Request publication in the memory drawer", () => {
     vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
     vi.mocked(publicationRequest).mockResolvedValue(answer());
     await renderAsRoles(drawer, ["viewer", "writer", "admin"], async () => {
-      expect(await screen.findByRole("button", { name: REQUEST_LABEL })).toBeVisible();
+      expect(await screen.findByRole("button", { name: REQUEST_PUBLICATION })).toBeVisible();
     });
   });
 });

@@ -69,8 +69,10 @@ export function keptSaveNotice(withheld: Withheld, namespace: string): string {
   const items = withheld.items ?? [];
   if (items.length === 0)
     return `Saves privately, for you only: it draws on items that not every reader of ${namespace} may open.`;
-  const more = Math.max(withheld.items_total ?? items.length, items.length) - ITEMS_NAMED;
-  const named = more > 0 ? [...items.slice(0, ITEMS_NAMED), `${fmtInt(more)} more`] : items;
+  // The server names at most `write_label_max_items` and counts them all in `items_total`.
+  const shown = items.slice(0, ITEMS_NAMED);
+  const more = Math.max(withheld.items_total ?? items.length, items.length) - shown.length;
+  const named = more > 0 ? [...shown, `${fmtInt(more)} more`] : shown;
   return `Saves privately, for you only: it draws on ${andList(named)}, which not every reader of ${namespace} may open.`;
 }
 

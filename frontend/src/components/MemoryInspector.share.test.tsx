@@ -1,14 +1,24 @@
 // The memory drawer for a write drawn from restricted items. A row kept in the caller's own
 // scope says so, and, on its own label view's `can_share`, offers Share with the readers its
 // items admit, whose dry run states the count before the confirm. Before an edit is saved,
-// its dry run says when it would be kept, and offers the same saves as Add memory.
+// its dry run says when it would be kept, and offers the same saves as Add memory: Publish
+// runs Save's checks first, and Request publication asks for the row the save kept.
 import { cleanup, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMemory, setMemory, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../api";
-import { previewOutcome, previewWriteDisclosure, shareKept, type LabelView, type OutcomeAnswer } from "../api/labels";
+import {
+  confirmWriteDisclosure,
+  previewOutcome,
+  previewWriteDisclosure,
+  shareKept,
+  type DisclosurePreview,
+  type LabelView,
+  type OutcomeAnswer,
+} from "../api/labels";
+import { publicationRequest } from "../api/publication";
 import { ApiError } from "../lib/errors";
-import { keptRowLine, keptSaveNotice, SAVE_LABELLED, SHARE_KEPT } from "../lib/labelWords";
+import { keptRowLine, keptSaveNotice, REQUEST_PUBLICATION, SAVE_LABELLED, SHARE_KEPT } from "../lib/labelWords";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
@@ -16,6 +26,10 @@ import { renderAsRoles, ROLE_NAMESPACE } from "../test/renderAsRoles";
 import { render } from "../test/rtl";
 import { SHARE_GONE } from "./KeptShare";
 import { MemoryInspector } from "./MemoryInspector";
+// Loaded with the file: the drawer imports both on first use, and a test's time bound is not
+// for that first load.
+import "./PublishDialog";
+import "./RequestPublicationDialog";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -29,6 +43,11 @@ vi.mock("../api/labels", async (importOriginal) => ({
   shareKept: vi.fn(),
   previewOutcome: vi.fn(),
   previewWriteDisclosure: vi.fn(),
+  confirmWriteDisclosure: vi.fn(),
+}));
+vi.mock("../api/publication", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/publication")>()),
+  publicationRequest: vi.fn(),
 }));
 vi.mock("./Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./Toast")>()),
@@ -102,6 +121,7 @@ beforeEach(() => {
   invalidateShared();
   sessionStorage.clear();
   vi.mocked(previewOutcome).mockResolvedValue({ withheld: null, withheld_from_readers: null });
+  vi.mocked(publicationRequest).mockResolvedValue({ found: true, requested: false, holders: [], request: null });
 });
 afterEach(() => {
   cleanup();
@@ -174,6 +194,15 @@ describe("Share in the memory drawer", () => {
 });
 
 describe("An edit in the memory drawer", () => {
+  const refused = new ApiError({ status: 403, detail: { reason: "disclosure_not_allowed" } });
+  const preview: DisclosurePreview = {
+    items: ["Q3 plan"],
+    item_count: 1,
+    target_readers: 12,
+    newly_reading: 3,
+    readers_over: null,
+    preview_sha256: "a".repeat(64),
+  };
   const kept: OutcomeAnswer = {
     withheld: {
       reason: "kept",
@@ -188,9 +217,7 @@ describe("An edit in the memory drawer", () => {
 
   it("says before the save that it would be kept, and saves it for the readers its items admit", async () => {
     vi.mocked(previewOutcome).mockResolvedValue(kept);
-    vi.mocked(previewWriteDisclosure).mockRejectedValue(
-      new ApiError({ status: 403, detail: { reason: "disclosure_not_allowed" } }),
-    );
+    vi.mocked(previewWriteDisclosure).mockRejectedValue(refused);
     vi.mocked(setMemory).mockResolvedValue({ version: 2, pinned: false, withheld_from_readers: 4 });
     mount(label());
     await screen.findByText("The launch moves to May.");
@@ -215,5 +242,66 @@ describe("An edit in the memory drawer", () => {
     );
     // A text edit sends no other dry run.
     expect(previewOutcome).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when Publish skips Save's checks: the object would be replaced by a string.
+  it("refuses a Publish of text that is no JSON over a stored object, as Save does", async () => {
+    vi.mocked(previewOutcome).mockResolvedValue(kept);
+    vi.mocked(previewWriteDisclosure).mockResolvedValue(preview);
+    vi.mocked(getMemory).mockResolvedValue({ ...memory(label()), value: { launch: "May" } });
+    useStore.setState({ authed: true, whoami: who, myNamespaces: [writer], identity });
+    render(drawer());
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const publish = await screen.findByRole("button", { name: "Publish to team…" });
+    const value = screen.getByLabelText("Memory value");
+    await userEvent.clear(value);
+    await userEvent.type(value, "The launch moves to May.");
+    await userEvent.click(publish);
+    expect(value).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByRole("dialog", { name: "Publish to team" })).toBeNull();
+    expect(previewWriteDisclosure).toHaveBeenCalledTimes(1);
+    expect(confirmWriteDisclosure).not.toHaveBeenCalled();
+    expect(setMemory).not.toHaveBeenCalled();
+  });
+
+  it("publishes the edit before its save, on the preview its dry run read", async () => {
+    vi.mocked(previewOutcome).mockResolvedValue(kept);
+    vi.mocked(previewWriteDisclosure).mockResolvedValue(preview);
+    vi.mocked(confirmWriteDisclosure).mockResolvedValue(5);
+    mount(label());
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const publish = await screen.findByRole("button", { name: "Publish to team…" });
+    await userEvent.type(screen.getByLabelText("Memory value"), " Then June.");
+    await userEvent.click(publish);
+    const dialog = await screen.findByRole("dialog", { name: "Publish to team" });
+    expect(within(dialog).getByText("12 people read team; 3 of them will read it for the first time.")).toBeVisible();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Publish to team" }));
+    await waitFor(() =>
+      expect(confirmWriteDisclosure).toHaveBeenCalledWith(
+        expect.objectContaining({ namespace: "team", value: "The launch moves to May. Then June." }),
+        preview,
+      ),
+    );
+    expect(previewWriteDisclosure).toHaveBeenCalledTimes(1);
+    expect(setMemory).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByLabelText("Memory value")).toBeNull());
+  });
+
+  // The kept row is filed under its person's `user_id`; the drawer reads the edited row's
+  // identity again, which serves another version of the key.
+  it("asks for the publication of the row the save kept", async () => {
+    const KEPT_ID = "0190f3b4-5d1c-7e2a-9b3c-4d5e6f7081ff";
+    vi.mocked(previewOutcome).mockResolvedValue(kept);
+    vi.mocked(previewWriteDisclosure).mockRejectedValue(refused);
+    vi.mocked(setMemory).mockResolvedValue({ version: 2, pinned: false, memory_id: KEPT_ID, withheld: kept.withheld });
+    mount(label());
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await userEvent.click(await screen.findByRole("button", { name: REQUEST_PUBLICATION }));
+    expect(await screen.findByRole("dialog", { name: "Request publication" })).toBeInTheDocument();
+    expect(vi.mocked(setMemory).mock.calls[0][3]).not.toHaveProperty("labelled", true);
+    await waitFor(() =>
+      expect(publicationRequest).toHaveBeenCalledWith("dev", KEPT_ID, "team", true, expect.any(AbortSignal)),
+    );
+    expect(vi.mocked(publicationRequest).mock.calls.every(([, id]) => id === KEPT_ID)).toBe(true);
   });
 });

@@ -3835,13 +3835,15 @@ a live direct grant. The mappings, use, unmapped answers and delegations follow 
 admin's view too. Only a platform admin sets or clears a quota there, disables a bot
 (**Disable**, after a confirmation: its tokens are revoked and its next request is
 refused), sets **Keeps contexts apart** in an active bot's details (its confirm says what
-the flag costs and that saving the bot again ends its current tokens, and asks for a key
-bot's public key, which the listing never holds; a bot with a flag this build does not
-know is changed with `loom bot create --replace`), and sees the `loom bot create` command, which offers `--read-only`,
-`--grants-only` and `--acting-for` once every replica enforces them. While a replica of the
-release before answers, an org admin's listing is refused, and the tab says bots are listed
-once every replica runs this release; any other refusal, such as an org that refuses the
-subject the token acts for, shows the server's reason.
+the flag costs and that saving the bot again ends its current tokens), and sees the
+`loom bot create` command, which offers `--read-only`, `--grants-only` and `--acting-for`
+once every replica enforces them. The switch saves the bot again with what the listing
+holds, so a bot that signs in with its own key, which the listing never holds, or that
+carries a flag or setting this build does not know, is changed with
+`loom bot create --replace` instead. While a replica of the release before answers, an
+org admin's listing is refused, and the tab says bots are listed once every replica runs
+this release; any other refusal, such as an org that refuses the subject the token acts
+for, shows the server's reason.
 
 ### The Review queue
 

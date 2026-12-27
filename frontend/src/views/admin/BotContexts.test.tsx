@@ -8,7 +8,8 @@ import { renderAsRoles } from "../../test/renderAsRoles";
 
 // Users → Bots → Keeps contexts apart: a platform admin's switch in a bot's detail. A change
 // opens a confirm that says what the flag costs and that saving ends the bot's tokens before
-// anything is sent; a bot that proves itself with a key is saved with the key pasted again.
+// anything is sent. A bot holding what the save cannot send again, its key or a flag or
+// setting this build does not know, is left to the CLI.
 
 const api = vi.hoisted(() => ({ adminListBots: vi.fn(), saveBotIsolatesContexts: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
@@ -26,18 +27,17 @@ vi.mock("../../components/Toast", async (orig) => ({
 }));
 
 import { Bots } from "./Bots";
-import { UNKNOWN_FLAGS_LINE } from "./BotContexts";
+import { KEY_BOT_LINE, UNKNOWN_FLAGS_LINE } from "./BotContexts";
 
 const SWITCH = "Keeps contexts apart";
-const PEM = "-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----";
 
 const bot = (over: Partial<AdminBotRow> = {}, flags: Partial<NonNullable<AdminBotRow["flags"]>> = {}): AdminBotRow => ({
   name: "b1",
   org: "acme",
   active: true,
   namespace_roles: ["team=viewer"],
-  key: true,
-  issuer: "",
+  key: false,
+  issuer: "https://ci.example.com",
   flags: {
     read_only: false,
     grants_only: false,
@@ -101,7 +101,7 @@ describe("Keeps contexts apart", () => {
     );
   });
 
-  it("says the cost and that the tokens end before any call, then saves with the pasted key", async () => {
+  it("says the cost and that the tokens end before any call, then saves", async () => {
     api.adminListBots.mockResolvedValue(page([bot()]));
     render(<Bots />);
     const region = await openDetail();
@@ -114,19 +114,16 @@ describe("Keeps contexts apart", () => {
     for (const line of [KEEPS_CONTEXTS_APART_COST, BOT_SAVE_ENDS_TOKENS, BOT_SAVE_JOURNALLED]) {
       expect(within(dialog).getByText(line)).toBeInTheDocument();
     }
-    const save = within(dialog).getByRole("button", { name: "Save" });
-    expect(save).toBeDisabled();
     expect(api.saveBotIsolatesContexts).not.toHaveBeenCalled();
 
-    await userEvent.type(within(dialog).getByLabelText("The bot's public key (PEM), as it is registered"), PEM);
-    await userEvent.click(save);
-    await waitFor(() => expect(api.saveBotIsolatesContexts).toHaveBeenCalledWith(bot(), true, PEM));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.saveBotIsolatesContexts).toHaveBeenCalledWith(bot(), true));
     await waitFor(() => expect(api.adminListBots).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("turns the flag off for a bot that proves itself without a key, asking for none", async () => {
-    const trusted = bot({ key: false, issuer: "https://ci.example.com" }, { isolates_contexts: true });
+  it("turns the flag off", async () => {
+    const trusted = bot({}, { isolates_contexts: true });
     api.adminListBots.mockResolvedValue(page([trusted]));
     render(<Bots />);
     const toggle = within(await openDetail()).getByRole("switch", { name: SWITCH });
@@ -134,13 +131,12 @@ describe("Keeps contexts apart", () => {
     await userEvent.click(toggle);
 
     const dialog = await screen.findByRole("dialog", { name: "Stop keeping contexts apart for b1?" });
-    expect(within(dialog).queryByLabelText(/public key/)).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(api.saveBotIsolatesContexts).toHaveBeenCalledWith(trusted, false, ""));
+    await waitFor(() => expect(api.saveBotIsolatesContexts).toHaveBeenCalledWith(trusted, false));
   });
 
   it("sends nothing on cancel and shows a refused save in the confirm", async () => {
-    api.adminListBots.mockResolvedValue(page([bot({ key: false, issuer: "https://ci.example.com" })]));
+    api.adminListBots.mockResolvedValue(page([bot()]));
     render(<Bots />);
     const toggle = within(await openDetail()).getByRole("switch", { name: SWITCH });
     await userEvent.click(toggle);
@@ -156,8 +152,27 @@ describe("Keeps contexts apart", () => {
     expect(api.adminListBots).toHaveBeenCalledTimes(1);
   });
 
-  it("is off limits for a bot carrying a flag this release does not know", async () => {
-    api.adminListBots.mockResolvedValue(page([bot({}, { unknown: ["later_flag"] })]));
+  // A save without the key would leave the bot none, and one with a pasted key nothing checks
+  // could swap it.
+  it("is off limits for a bot that signs in with its own key", async () => {
+    api.adminListBots.mockResolvedValue(page([bot({ key: true, issuer: "" })]));
+    render(<Bots />);
+    const toggle = within(await openDetail()).getByRole("switch", { name: SWITCH });
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription(KEY_BOT_LINE.replaceAll("`", ""));
+  });
+
+  // Turning the flag off clears what the save leaves out: a flag the server cannot read, and
+  // a set flag or setting a later release lists that this build does not send.
+  it.each([
+    ["a flag the server cannot read", bot({}, { unknown: ["later_flag"] })],
+    [
+      "a flag this build does not send",
+      bot({}, { later_narrowing: true } as Partial<NonNullable<AdminBotRow["flags"]>>),
+    ],
+    ["a setting this build does not send", { ...bot(), later_uris: ["https://ci.example.com/cb"] } as AdminBotRow],
+  ])("is off limits for a bot carrying %s", async (_what, carrying) => {
+    api.adminListBots.mockResolvedValue(page([carrying]));
     render(<Bots />);
     const toggle = within(await openDetail()).getByRole("switch", { name: SWITCH });
     expect(toggle).toBeDisabled();

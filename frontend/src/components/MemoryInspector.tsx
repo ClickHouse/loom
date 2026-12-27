@@ -76,6 +76,7 @@ import { LabelBadge } from "./LabelBadge";
 import { KeptSaveNotice } from "./KeptNotice";
 import { KeptShare } from "./KeptShare";
 import type { PublishSubject } from "./PublishDialog";
+import type { DisclosurePreview } from "../api/labels";
 import { savedOutcomeLine } from "../lib/labelWords";
 import { useOutcomeDryRun } from "../lib/useOutcomeDryRun";
 import { AmendPastPeriod } from "./AmendPastPeriod";
@@ -203,6 +204,7 @@ import {
   forgetAttestation,
   lineNames,
   noLongerRestsOn,
+  nowRestsOn,
   refusalLine,
   rememberRow,
   rememberSettled,
@@ -423,6 +425,10 @@ function draftValue(draft: string): unknown {
   return draft;
 }
 
+/** What an edit's write runs first: the upstream edges it re-pointed, and whether the write
+ *  settles the row's upstream notes. */
+type EditPrep = { moved: string[]; settles: boolean };
+
 /** The app drawer reads a selected memory under the identity that wrote it. */
 export function SelectedMemory({ identity, memoryKey }: Pick<InspectorProps, "identity" | "memoryKey">) {
   const agent = useStore((s) => s.inspectedAgent);
@@ -549,13 +555,17 @@ export function MemoryInspector({
   const [askingRemoval, setAskingRemoval] = useState(false);
   const [moving, setMoving] = useState(false);
   // Publish to <namespace>…: the row by its id, or an edit before its save by its body, and
-  // the target, fixed when the dialog opened.
-  const [publishing, setPublishing] = useState<{ subject: PublishSubject; target: string; keeps: string[] } | null>(
-    null,
-  );
-  // A kept memory's request for publication: its dialog, and a count the drawer's status
-  // reads again by after a request.
-  const [requesting, setRequesting] = useState(false);
+  // the target, fixed when the dialog opened. An edit's carries the preview its dry run read
+  // and what its write settles.
+  const [publishing, setPublishing] = useState<{
+    subject: PublishSubject;
+    target: string;
+    keeps: string[];
+    edit?: { detail: MemoryDetail; prep: EditPrep; read: DisclosurePreview | null };
+  } | null>(null);
+  // A kept memory's request for publication: the dialog's row, and a count the drawer's
+  // status reads again by after a request.
+  const [requesting, setRequesting] = useState<string | null>(null);
   const [requests, setRequests] = useState(0);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
@@ -1673,41 +1683,53 @@ export function MemoryInspector({
   // private note is for its person alone already.
   const dryRunOf = editing && detail?.found && !repository && !detail.private ? detail : null;
   const editKept = useOutcomeDryRun(
-    dryRunOf && draft.trim() ? memorySetBody(...editWrite(dryRunOf)) : null,
+    dryRunOf && draft.trim() ? () => memorySetBody(...editWrite(dryRunOf)) : null,
     dryRunOf ? `${JSON.stringify(rowIdentity(identity, dryRunOf))}\n${memoryKey}` : null,
   );
+
+  // What an edit's write runs first, Save new version's and Publish's before its preview. Over
+  // a stored object, text that is no JSON is refused: saved as it is, it would replace the
+  // object with a string. A write settles every upstream note on the row, but moves no edge:
+  // each ticked upstream replaced at another key is re-pointed first, and a refusal writes
+  // nothing. Text that differs only in whitespace settles nothing. Null: nothing is written.
+  const prepareEdit = async (d: MemoryDetail): Promise<EditPrep | null> => {
+    if (isStoredObject(d.value) && !parsesAsJson(draft)) {
+      setDraftRefused(true);
+      return null;
+    }
+    const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
+    const settles = upstreamNow.length > 0 && collapse(draft) !== collapse(formatValue(d.value));
+    const moved = settles ? await repointFirst(identity, memoryKey, repoints.ticked) : [];
+    // An edge moved, or one was refused after others moved.
+    if (moved === null || moved.length > 0) rereadLinks();
+    return moved === null ? null : { moved, settles };
+  };
+
+  // Once the edit of `d` is stored at `version`, epoch nanoseconds: the settle memory keeps
+  // whole milliseconds, as a note's `since` reads, so a note raised after this write still
+  // shows.
+  const settleEdit = (d: MemoryDetail, prep: EditPrep, version: number) => {
+    if (prep.settles && d.memory_id && hitRow) rememberRow(d.memory_id, hitRow, "edit", Math.floor(version / 1e6));
+  };
 
   /** `labelled`: store an edit drawn from restricted items for the readers its items admit.
    *  `request`: once it is saved kept, ask for its publication. */
   const onSaveEdit = async (as: "auto" | "labelled" | "request" = "auto") => {
     if (!detail || setReason) return;
     const session = formSession.current;
-    // Over a stored object, text that is no JSON is refused: saved as it is, it would
-    // replace the object with a string.
-    if (isStoredObject(detail.value) && !parsesAsJson(draft)) {
-      setDraftRefused(true);
-      return;
-    }
-    // A save settles every upstream note on the row, but moves no edge: each ticked
-    // upstream replaced at another key is re-pointed first, and a refusal saves nothing.
-    // Text that differs only in whitespace settles nothing.
-    const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
-    const settles = upstreamNow.length > 0 && collapse(draft) !== collapse(formatValue(detail.value));
-    const moved = settles ? await repointFirst(identity, memoryKey, repoints.ticked) : [];
-    // An edge moved, or one was refused after others moved.
-    if (moved === null || moved.length > 0) rereadLinks();
-    if (moved === null) return;
-    let askPublication = false;
+    const prep = await prepareEdit(detail);
+    if (prep === null) return;
+    const { moved } = prep;
+    // The row the save kept, by its own id: it is filed under its person's `user_id`, so the
+    // drawer, reading the edited row's identity again, may read another version of the key.
+    let requestFor: string | null = null;
     try {
       const saved = await setMemory(...editWrite(detail, as === "labelled"));
-      // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
-      // a note's `since` reads, so a note raised after this write still shows.
-      if (settles && detail.memory_id && hitRow)
-        rememberRow(detail.memory_id, hitRow, "edit", Math.floor(saved.version / 1e6));
+      settleEdit(detail, prep, saved.version);
       // The write's own answer says where it went, which a read since its dry run may have
       // changed.
       toast([savedLine(moved), savedOutcomeLine(saved, identity.namespace)].filter(Boolean).join(" "), "ok");
-      askPublication = as === "request" && !!saved.withheld?.kept_in;
+      if (as === "request" && saved.withheld?.kept_in) requestFor = saved.memory_id ?? null;
     } catch (e) {
       // A save that answers after its editor or the drawer closed, or after another Edit, has
       // no form to stand beside: its failure is toasted and leaves the open form's notice
@@ -1727,7 +1749,23 @@ export function MemoryInspector({
     // A save that answers after another Edit leaves that editor open.
     if (formSession.current === session) setEditing(false);
     await reread();
-    if (askPublication && showing()) setRequesting(true);
+    if (requestFor && showing()) setRequesting(requestFor);
+  };
+
+  // Publish to <namespace>… before the save: the checks and re-points Save new version runs,
+  // then the preview of the write it would send, the one its dry run read when it read one.
+  const onPublishEdit = async () => {
+    if (!detail || setReason) return;
+    const read = editKept.preview;
+    const prep = await prepareEdit(detail);
+    if (prep === null || !showing()) return;
+    if (prep.moved.length > 0) toast(nowRestsOn(prep.moved), "ok");
+    setPublishing({
+      subject: { write: memorySetBody(...editWrite(detail)) },
+      target: identity.namespace,
+      keeps: [],
+      edit: { detail, prep, read },
+    });
   };
 
   // After a move: with a redirect the old key still answers (now carrying
@@ -2208,7 +2246,7 @@ export function MemoryInspector({
                       memoryId={detail.memory_id}
                       target={isPersonalCollection(identity.namespace) ? null : identity.namespace}
                       reads={requests}
-                      onRequest={() => setRequesting(true)}
+                      onRequest={() => setRequesting(detail.memory_id ?? null)}
                     />
                   </Suspense>
                 )}
@@ -2313,13 +2351,7 @@ export function MemoryInspector({
                         namespace={identity.namespace}
                         busy={false}
                         onLabelled={() => void onSaveEdit("labelled")}
-                        onPublish={() =>
-                          setPublishing({
-                            subject: { write: memorySetBody(...editWrite(detail)) },
-                            target: identity.namespace,
-                            keeps: [],
-                          })
-                        }
+                        onPublish={() => void onPublishEdit()}
                         onRequest={() => void onSaveEdit("request")}
                       />
                       {upstreamNow.length > 0 && (
@@ -3282,15 +3314,15 @@ export function MemoryInspector({
               />
             </Suspense>
           )}
-          {requesting && detail?.memory_id && (
+          {requesting && (
             <Suspense fallback={null}>
               <RequestPublicationDialog
                 org={identity.org}
-                memoryId={detail.memory_id}
+                memoryId={requesting}
                 memoryKey={memoryKey}
                 targets={publicationTargets(identity.namespace, myNamespaces)}
                 ownFirst={!isPersonalCollection(identity.namespace)}
-                onClose={() => setRequesting(false)}
+                onClose={() => setRequesting(null)}
                 onDone={() => setRequests((n) => n + 1)}
               />
             </Suspense>
@@ -3303,9 +3335,14 @@ export function MemoryInspector({
                 memoryKey={memoryKey}
                 target={publishing.target}
                 keeps={publishing.keeps}
+                read={publishing.edit?.read}
                 onClose={() => setPublishing(null)}
-                onDone={() => {
-                  if ("write" in publishing.subject) setEditing(false);
+                onDone={(version) => {
+                  const edit = publishing.edit;
+                  if (edit) {
+                    if (version !== undefined) settleEdit(edit.detail, edit.prep, version);
+                    setEditing(false);
+                  }
                   void reread();
                 }}
               />

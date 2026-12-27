@@ -19,6 +19,7 @@ import { publicationTargets } from "../lib/publicationTargets";
 import { useStore } from "../lib/state";
 import { useOutcomeDryRun } from "../lib/useOutcomeDryRun";
 import { KeptSaveNotice } from "../components/KeptNotice";
+import type { DisclosurePreview } from "../api/labels";
 import { toastErrorLine, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { withCode } from "../components/ui/withCode";
@@ -104,8 +105,12 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
   // What a save drawn from restricted items said of where it went, and the row it asked to
   // have published.
   const [stored, setStored] = useState<{ line: string; requestFor: string | null } | null>(null);
-  // The new write whose publication the person previews before it is saved.
-  const [publishing, setPublishing] = useState<Record<string, unknown> | null>(null);
+  // The new write whose publication the person previews before it is saved, and the preview
+  // its dry run read.
+  const [publishing, setPublishing] = useState<{
+    write: Record<string, unknown>;
+    read: DisclosurePreview | null;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Namespace tags, surfaced as datalist suggestions on the tag input.
@@ -168,7 +173,7 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
   // Where the write would go, asked by its dry run. A note kept private is for its person
   // alone already, so none is asked for it.
   const dryRunKey = open && !isPrivate ? `${identity.namespace}\n${key}` : null;
-  const kept = useOutcomeDryRun(valid ? memorySetBody(writer, key, text, writeOpts("auto")) : null, dryRunKey);
+  const kept = useOutcomeDryRun(valid ? () => memorySetBody(writer, key, text, writeOpts("auto")) : null, dryRunKey);
 
   // A switch that turned unavailable while it was on sends nothing: the note would be the team's.
   const canSubmit = valid && !busy && (!isPrivate || canBePrivate.available) && (!shared || rule !== "checking");
@@ -403,7 +408,9 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
               namespace={identity.namespace}
               busy={!canSubmit}
               onLabelled={() => void onSubmit("labelled")}
-              onPublish={() => setPublishing(memorySetBody(writer, key, text, writeOpts("auto")))}
+              onPublish={() =>
+                setPublishing({ write: memorySetBody(writer, key, text, writeOpts("auto")), read: kept.preview })
+              }
               onRequest={() => void onSubmit("request")}
             />
           )}
@@ -422,9 +429,10 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         <Suspense fallback={null}>
           <PublishDialog
             org={identity.org}
-            subject={{ write: publishing }}
+            subject={{ write: publishing.write }}
             memoryKey={key}
             target={identity.namespace}
+            read={publishing.read}
             onClose={() => setPublishing(null)}
             onDone={() => {
               onAdded();
