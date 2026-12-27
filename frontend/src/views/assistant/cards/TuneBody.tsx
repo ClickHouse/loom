@@ -20,8 +20,7 @@ import { GuideDialog } from "../../../flows/GuideDialog";
 import { TuneApplyDialog, tuneApplies } from "../../../flows/TuneApplyDialog";
 import { announceAssistant } from "../../../lib/assistantDockRuntime";
 import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
-import { callReason } from "../../../lib/callReason";
-import { canCall } from "../../../lib/canCall";
+import { callReason, canCallPage } from "../../../lib/callReason";
 import { humanizeError, ROLLOUT_LINE } from "../../../lib/errorWords";
 import { useStore } from "../../../lib/state";
 import { movedWords } from "../../structure/MovedNotice";
@@ -569,7 +568,7 @@ export function TuneBody({
           }}
           org={scope.org}
           namespace={scope.namespace}
-          canEdit={canCall("namespace.guide_set", roleRead.role, whoami)}
+          canEdit={canCallPage("namespace.guide_set", roleRead.role)}
           editReason={callReason("namespace.guide_set", roleRead, whoami, tune.namespace)}
           initialContent={String(guideDraft.apply.args.content ?? guideDraft.proposed)}
           baseRevision={

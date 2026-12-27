@@ -939,14 +939,6 @@ _PERSON_FIELD_INSTEAD = {
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
     ),
-    "profile_digest": (
-        "A person binds a source to a worker profile by its digest: a new source in the "
-        "dashboard (Add a source → Account: A worker subject's connection), and any source "
-        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
-        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
-        "change another field of an assignment, send the digest it is already bound to. "
-        f"{_NO_WORKAROUND}"
-    ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
         "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
@@ -969,10 +961,19 @@ _PERSON_FIELD_INSTEAD = {
     ),
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
-# export's `scope_type` is refused only for a person's words and items, and a grant's
-# `subject` only for `public`.
+# export's `scope_type` is refused only for a person's words and items, a grant's
+# `subject` only for `public`, and an assignment's `profile_digest` only for a digest
+# the source is not bound to.
 _OP_FIELD_INSTEAD = {
     ("grants.create", "subject"): _PUBLIC_GRANT,
+    ("knowledge.source.worker_assign", "profile_digest"): (
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
+    ),
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "
         "items and exports them on the Erasures tab of Holds and erasures in the dashboard "

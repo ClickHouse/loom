@@ -9745,7 +9745,12 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ]
     rows = snapshot_rows.checked_rows(
         snapshot_rows.restore_rows(
-            memories, org=org, target_namespace=ns, rebind_agent=None, version_base=1, actor="t"
+            [snapshot_rows.RestoredRow.as_sent(m) for m in memories],
+            org=org,
+            target_namespace=ns,
+            rebind_agent=None,
+            version_base=1,
+            actor="t",
         )
     )
     publish = pg_publish.publish
@@ -9763,7 +9768,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ch = get_client()
     await ch.connect()
     try:
-        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, 0)
+        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, [])
     finally:
         await ch.disconnect()
         await pg.close_pool()

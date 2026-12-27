@@ -572,7 +572,7 @@ describe("MemoryInspector lifecycle actions", () => {
       expect(within(await menu()).getByRole("menuitem", { name: "Mark as wrong…" })).toBeInTheDocument();
     });
 
-    it.each(["meeting", "chat"] as const)(
+    it.each(["meeting", "chat", "email", "issue", "document"] as const)(
       "edits a %s decision only through Edit and confirm…, with no Delete or Report",
       async (origin) => {
         await open("writer", reviewed({ origin }));
@@ -585,9 +585,9 @@ describe("MemoryInspector lifecycle actions", () => {
       },
     );
 
-    it.each(["document", "recorded"] as const)("keeps Edit, Delete and Report on a %s decision", async (origin) => {
-      await open("writer", reviewed({ origin }));
-      expect(screen.queryByRole("button", { name: "Edit and confirm…" })).toBeNull();
+    it("keeps Edit, Delete and Report on a recorded decision, beside Edit and confirm…", async () => {
+      await open("writer", reviewed({ origin: "recorded" }));
+      expect(screen.getByRole("button", { name: "Edit and confirm…" })).toBeInTheDocument();
       expect(screen.getAllByRole("button", { name: "Edit" }).length).toBeGreaterThan(0);
       expect(screen.getAllByRole("button", { name: "Delete" }).length).toBeGreaterThan(0);
       expect(within(await menu()).getByRole("menuitem", { name: "Report a problem…" })).toBeInTheDocument();

@@ -241,8 +241,9 @@ checks is one it draws: the other end of a link, the item that asserts a link or
 a search hit that `expand.links` reads and a candidate of `not_linked`. It keeps such a
 copy under the same filter, once, at the check that admits the copy
 (`item_links_read.visible`), after the read check and before any source is asked about the
-copy, so no `recheck_unavailable` is counted for a copy it leaves out. That check is the
-one behind `knowledge.get` with `links`, the links a derived rule computes, a search's
+copy, so no `recheck_unavailable` is counted for a copy it leaves out. The candidate bound
+of `not_linked` counts the copies that check keeps. That check is the one behind
+`knowledge.get` with `links`, the links a derived rule computes, a search's
 `expand.links`, `linked_to` and `not_linked`, a tracker read's edges, the code plane's
 closure, the bisect's read of an issue's causes, an entity suggestion's example, the dry
 run of an entity decision and a link audit's sample. A link whose asserter or other end
@@ -342,13 +343,19 @@ Two request headers change how a call resolves:
   knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy, CrewAI, AutoGen, AG2,
   Microsoft Agent Framework, Google ADK and Pipecat adapters read through it ([the
   list](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)),
-  which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. The framework
-  stores and sessions (LangGraph, Strands, OpenAI Agents, Agno, Mastra), the Haystack
-  `LoomDocumentStore`'s own reads (`count_documents`, `filter_documents`, the lookup
-  before a write or delete, and the get of each hit a `LoomRetriever` search returns)
-  and the Java chat memories (Spring AI's
-  `LoomChatMemoryRepository` and LangChain4j's `LoomChatMemoryStore`, through
-  `ConversationWindow`) send no mark.
+  which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. So does every
+  read a framework store, session or chat memory makes of its own rows, which
+  `tests/unit/test_store_own_scope_reads.py` checks in the sources and
+  `tests/integration/test_framework_stores_per_item.py` over HTTP. Those reads leave out
+  every row that carries per-item content under `"own"` and `false`, the rows the token
+  kept or labelled included, since the check of a row's per-item entries admits no
+  document there; under `true` they serve each one the check admits. A store warns of a
+  save the answer kept in another namespace, or under another user. The
+  one exception is the Haystack store's get of a document by its URI, which sends neither:
+  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
+  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
+  `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
+  among them.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or

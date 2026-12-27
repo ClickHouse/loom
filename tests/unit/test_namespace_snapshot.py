@@ -186,7 +186,7 @@ def test_snapshot_audits_each_high_row_it_carries(monkeypatch) -> None:
             return None
 
     async def _rows(*_a, **_k):
-        return [row("plain", ""), row("vault", "high")]
+        return snapshot_rows.NamespaceRows([row("plain", ""), row("vault", "high")])
 
     async def _no_types(org, namespace):
         return []
@@ -266,7 +266,9 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
             return None
 
     async def _rows(*_a, **_k):
-        return [row("shared", "notes"), row("sealed", "vault"), row("own", "")]
+        return snapshot_rows.NamespaceRows(
+            [row("shared", "notes"), row("sealed", "vault"), row("own", "")]
+        )
 
     async def _no_types(org, namespace):
         return []
@@ -300,7 +302,12 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
     sealed = next(m for m in out.memories if m.memory_key == "sealed")
     [restored] = snapshot_rows.checked_rows(
         snapshot_rows.restore_rows(
-            [sealed], org="o", target_namespace="t", rebind_agent=None, version_base=1, actor="h"
+            [snapshot_rows.RestoredRow.as_sent(sealed)],
+            org="o",
+            target_namespace="t",
+            rebind_agent=None,
+            version_base=1,
+            actor="h",
         )
     )
     assert restored["cross_promoted_from_namespace"] == ""
@@ -317,6 +324,7 @@ def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], A
     import server.identity.app.namespace as registry
     import server.identity.app.namespace_snapshot as ns_handlers
     from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotOutput
+    from server.memory.app import snapshot_rows
     from server.observability import audit
 
     inserted: list[dict] = []
@@ -334,7 +342,7 @@ def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], A
         return None
 
     async def no_memories(*_a, **_k):
-        return [], 0, 0
+        return ns_handlers._Restored([], [], 0, 0, snapshot_rows.RestoreCounts())
 
     async def insert(rows, **_k):
         inserted.extend(rows)
