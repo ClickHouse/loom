@@ -15,8 +15,9 @@ or set its method. Memory's scopes are `private` and `shared`, and `chunks`, the
 namespace's memory chunks, which takes the first of `hnsw`, `ivf`, `codes_first` and
 `exact` that either is configured with. The `derived` scope of the documents, memory and
 conversations classes is the namespace's derived shadow, read through each reader's
-label predicate: it takes `exact` or `codes_first`, follows the scan by default, and
-refuses `hnsw` and `ivf`.
+label predicate: it follows the scan by default and refuses `hnsw` and `ivf`; the
+documents and conversations scopes take `exact` or `codes_first`, and memory's follows
+the memory scan, which no set changes.
 
 A search ranks a document namespace with no `method` row by the documents default: `ivf`
 there by the scan, since a namespace that follows an `ivf` default gets no clusters
@@ -77,8 +78,8 @@ class VectorSearchSetInput(BaseModel):
     vector_class: VectorClass = "documents"
     # '' for the whole namespace; private or shared for memory; agent:<agent> for one
     # agent's conversations; derived for the derived shadow; mirror for mirrored
-    # sources, which take no method. The derived shadow of documents, memory or
-    # conversations takes exact or codes_first.
+    # sources, which take no method. The derived shadow of documents or conversations
+    # takes exact or codes_first.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
     # to clear the scope's override, so it follows the class default. Null leaves the

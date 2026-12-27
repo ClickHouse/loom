@@ -10,7 +10,8 @@ memory, or `agent:<agent>` for conversations; memory's are `private` and `shared
 its status lists `chunks` beside them, which follows them and no set writes
 (`READ_ONLY`). Documents, memory and conversations also take `derived`, the namespace's
 derived shadow, whose rows a reader reads by their label set: it takes a scan alone
-(`derived_refusal`).
+(`derived_refusal`), and memory's is its fact statement's, which no set writes
+(`READ_ONLY`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -154,7 +155,8 @@ NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror 
 # The scope of a namespace's derived shadow: the rows written from reads of other
 # namespaces, each read only by a reader its label set admits. Its rows are scanned:
 # a graph would rank them before that per-reader predicate, and no coded copy, which
-# clusters are built over, holds them.
+# clusters are built over, holds them. A memory search ranks a shadow's memories in the
+# statement that ranks the namespace's, by its own scan, so memory's takes no set.
 REASON_LABEL_PREDICATE: Final = "label_predicate"
 REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
 LABEL_PREDICATE: Final = (
@@ -169,6 +171,11 @@ DERIVED_UNCLUSTERED: Final = (
 NO_DERIVED_SCOPE: Final = (
     "The {cls} class has no derived shadow: only documents, memory and conversations "
     "are written to a derived shadow."
+)
+REASON_MEMORY_SCAN: Final = "memory_scan"
+MEMORY_SHADOW_FIXED: Final = (
+    "A derived shadow's memories are ranked by the memory scan, in the statement that "
+    "ranks the namespace's own; this scope has no method to set."
 )
 # The methods a derived shadow's scope does not take, each with the reason and the
 # sentence a set of it is refused with.
@@ -333,6 +340,10 @@ DETAIL: Final[Mapping[str, str]] = {
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
     "state_unread": "The method could not be read; {serving} serves.",
     REASON_MIRROR_REMEDY: f"{_MIRROR_READ}; they take no other method in this release.",
+    REASON_MEMORY_SCAN: (
+        "Ranked by the memory scan, in the statement that ranks the namespace's own "
+        "memories, which reads at full precision where the memory default is an exact scan."
+    ),
 }
 # Why an `ivf` build failed, by the reason its `build` row names, then what its searches
 # read meanwhile (`{read}`, `ivf_read`).
@@ -424,6 +435,7 @@ class ReadOnly(NamedTuple):
 READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
     ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
     ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
+    ("memory", DERIVED_SCOPE): ReadOnly(REASON_MEMORY_SCAN, MEMORY_SHADOW_FIXED),
 }
 
 
@@ -451,7 +463,8 @@ def derived_refusal(cls: VectorClass, requested: str | None) -> tuple[str, str] 
     """The `reason` and the sentence a set of the scope `derived` to `requested` is
     refused with: `no_derived_scope` for a class no derived shadow holds rows of,
     `label_predicate` for a graph, `method_unavailable` for clusters; None for a scan,
-    `brute_force` or `default`, which is the scope's scan, and for no method."""
+    `brute_force` or `default`, which is the scope's scan, and for no method, each of
+    which memory's scope then refuses as read-only (`READ_ONLY`)."""
     if cls not in SHADOWED_CLASSES:
         return REASON_NO_DERIVED_SCOPE, NO_DERIVED_SCOPE.format(cls=cls)
     return DERIVED_REFUSALS.get(requested) if requested else None

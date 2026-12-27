@@ -1766,9 +1766,9 @@ async def test_a_status_that_names_a_class_reads_no_other_class(
     the read of which classes the namespace holds."""
     asked: list[str] = []
 
-    async def classes_present(org: str, ns: str, **_: Any) -> frozenset[str]:
+    async def classes_present(org: str, ns: str, **_: Any) -> methods.Present:
         asked.append(ns)
-        return frozenset({"documents"})
+        return methods.Present(frozenset({"documents"}), frozenset())
 
     monkeypatch.setattr(methods, "classes_present", classes_present)
     answer = await _status(vector_class="memory")
@@ -2494,6 +2494,7 @@ _TEMPLATES = [
     rules.LABEL_PREDICATE,
     rules.DERIVED_UNCLUSTERED,
     rules.NO_DERIVED_SCOPE,
+    rules.MEMORY_SHADOW_FIXED,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,
@@ -2540,6 +2541,7 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         vi.DELETES_UNAPPLIED,
         rules.REASON_DELETES_PENDING,
         rules.REASON_FOLLOWS_MEMORY,
+        rules.REASON_MEMORY_SCAN,
     }
     for reason in reasons:
         assert rules.detail(reason, serving="codes_first", limit="x"), reason

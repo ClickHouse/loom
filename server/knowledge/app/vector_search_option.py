@@ -13,13 +13,14 @@ dry run meets the same ones:
 - 422 `invalid_scope` for documents' `mirror` on a namespace with no live access mirror,
   and `mirror_remedy` for `hnsw` or `ivf` on it: a namespace's mirrored sources take no
   graph or clusters;
-- 422 `scope_not_settable` for a scope the status lists and no set writes
-  (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, and documents'
-  `mirror`, whose method is fixed);
 - 422 for the scope `derived`, the namespace's derived shadow, which takes a scan alone
   (`rules.derived_refusal`): `no_derived_scope` on a class no shadow holds rows of,
   `label_predicate` for `hnsw`, whose graph cannot apply the per-reader label
   predicate, and `method_unavailable` for `ivf`, since no coded copy holds its rows;
+- 422 `scope_not_settable` for a scope the status lists and no set writes
+  (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, documents'
+  `mirror`, whose method is fixed, and memory's `derived`, whose memories the fact
+  statement ranks by its own scan);
 - 422 `invalid_scope` for a scope the class does not take (memory takes `private`,
   `shared` and `derived`), `method_unavailable` for a method this release does not
   serve for the class (`methods.SERVED`) and for `hnsw` on an agent's conversations
@@ -85,26 +86,27 @@ per scope where the namespace holds the class's vectors (`methods.classes_presen
 its own; for memory, `private`, `shared` and `chunks`, whose reason is
 `follows_memory_scopes` unless its chunk graph is not built yet. Documents, memory and
 conversations list `derived` where the namespace's derived shadow holds rows of the
-class (`methods.shadow_classes`) or the scope holds its `method` row: its own method,
-the shadow's scan by default, and for an admin the shadow's vectors of the class and
-the methods it refuses (`_derived_scope`). A status that names a
-class answers that class alone, with its scopes whatever the namespace holds. A scope's
-method is `methods.method_for`'s. The documents class's whole-namespace scope also
-carries its fallback, and reads what its index holds (the graph's parts and loaded bytes,
-or the clusters) and whether a search that sets only its query reads it now, by asking
-the read path's own plan (`vector_index_read.default_search_skip`). Its loaded bytes are
-the figure the namespace's `build` row records as its own, else the block model of its
-parts: a row the release before this one wrote as failed for the index cache sums every
-org's graphs. For a graph a search may read it lists each ClickHouse replica and whether
-that replica holds the graph loaded (`replicas`, from the build's warm-ups:
-`server/core/vectors/index/warm.py`), and a ready graph some replica has not loaded is
-in phase `warming`; a host name is deployment data, so only a platform admin reads it,
-and anyone else the replica's place in host-name order. It names the index table the
-graph is in (`table`), and to a platform admin that table's active parts against its
-part budget (`part_budget`), or for a namespace not placed yet those of the table it
-would take. A move off the graph names the table of the graph it keeps serving, with
-those figures, until that graph stops serving. Clusters that follow the class default
-are no build's, and say so: the class's scan serving, phase `queued`, reason
+class (`methods.classes_present`, which reads the namespace's tables and its shadow's in
+one statement; `methods.shadow_classes` for a status of one class) or the scope holds
+its `method` row: its own method, the shadow's scan by default, and for an admin the
+shadow's vectors of the class and the methods it refuses (`_derived_scope`). A status
+that names a class answers that class alone, with its scopes whatever the namespace
+holds. A scope's method is `methods.method_for`'s. The documents class's whole-namespace
+scope also carries its fallback, and reads what its index holds (the graph's parts and
+loaded bytes, or the clusters) and whether a search that sets only its query reads it
+now, by asking the read path's own plan (`vector_index_read.default_search_skip`). Its
+loaded bytes are the figure the namespace's `build` row records as its own, else the
+block model of its parts: a row the release before this one wrote as failed for the
+index cache sums every org's graphs. For a graph a search may read it lists each
+ClickHouse replica and whether that replica holds the graph loaded (`replicas`, from the
+build's warm-ups: `server/core/vectors/index/warm.py`), and a ready graph some replica
+has not loaded is in phase `warming`; a host name is deployment data, so only a platform
+admin reads it, and anyone else the replica's place in host-name order. It names the
+index table the graph is in (`table`), and to a platform admin that table's active parts
+against its part budget (`part_budget`), or for a namespace not placed yet those of the
+table it would take. A move off the graph names the table of the graph it keeps serving,
+with those figures, until that graph stops serving. Clusters that follow the class
+default are no build's, and say so: the class's scan serving, phase `queued`, reason
 `default_not_built`, and no build time, verification, recall or clusters. A graph that
 follows the class default is the build's once the build's discovery, or a set of the
 class default over another method, asked for it; until then the class's scan serves, in
@@ -983,9 +985,10 @@ async def _mirror_scope(org: str, namespace: str, *, admin: bool) -> ScopeStatus
 
 async def _derived_scope(org: str, namespace: str, cls: VectorClass, *, admin: bool) -> ScopeStatus:
     """The scope `derived` of the class: the namespace's derived shadow, whose method
-    row is the namespace's under that scope (`methods.state_address`). An admin's also
-    holds the shadow's vectors of the class (`_shadow_rows`, null while unread) and the
-    methods it refuses whatever its size, a graph and clusters."""
+    row is the namespace's under that scope (`methods.state_address`); memory's has none
+    and names its reason (`rules.READ_ONLY`). An admin's also holds the shadow's vectors
+    of the class (`_shadow_rows`, null while unread) and the methods it refuses whatever
+    its size, a graph and clusters."""
     refused = {m: text for m, (_, text) in rules.DERIVED_REFUSALS.items()} if admin else {}
     status = await _scope(
         org, namespace, cls, DERIVED_SCOPE, docs=None, refused=refused, reads=None
@@ -1140,14 +1143,16 @@ async def _status(
     namespace's derived shadow holds rows of lists the scope `derived`; while those
     cannot be read, only where the scope holds its `method` row."""
     classes = (only,) if only else VECTOR_CLASSES
-    present = None
+    present = shadowed = None
     if only is None:
-        present = await _read("vector classes", methods.classes_present(org, namespace))
-    held = await _scopes(org, namespace, classes)
-    if SHADOWED_CLASSES.intersection(classes):
+        found = await _read("vector classes", methods.classes_present(org, namespace))
+        if found is not None:
+            present, shadowed = found.own, found.shadowed
+    elif only in SHADOWED_CLASSES:
         shadowed = await _read("derived shadow classes", methods.shadow_classes(org, namespace))
-        for cls in (shadowed or frozenset()) & held.keys():
-            held[cls].add(DERIVED_SCOPE)
+    held = await _scopes(org, namespace, classes)
+    for cls in (shadowed or frozenset()) & held.keys():
+        held[cls].add(DERIVED_SCOPE)
     if not admin:
         reads = None
     elif reads is None:
@@ -1415,19 +1420,19 @@ async def _refuse_mirror(org: str, namespace: str, method: str | None) -> None:
 
 async def _refuse_request(input: VectorSearchSetInput) -> None:
     """The refusals of a set that read none of the class's state, in the order a caller
-    meets them: nothing to set, the documents scope `mirror`, a read-only scope, a
-    derived shadow's refusal (`rules.derived_refusal`), a scope the class does not take,
-    and a fallback on a class other than documents."""
+    meets them: nothing to set, the documents scope `mirror`, a derived shadow's refusal
+    (`rules.derived_refusal`), a read-only scope, a scope the class does not take, and a
+    fallback on a class other than documents."""
     cls, scope = input.vector_class, input.scope
     if input.method is None and input.fallback is None:
         raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
     if cls == "documents" and scope == rules.MIRROR_SCOPE:
         await _refuse_mirror(input.org, input.namespace, input.method)
-    if read_only := rules.READ_ONLY.get((cls, scope)):
-        raise ValidationError(read_only.refusal, reason="scope_not_settable")
     if scope == DERIVED_SCOPE and (derived := rules.derived_refusal(cls, input.method)):
         reason, text = derived
         raise ValidationError(text, reason=reason)
+    if read_only := rules.READ_ONLY.get((cls, scope)):
+        raise ValidationError(read_only.refusal, reason="scope_not_settable")
     if not rules.valid_scope(cls, scope):
         raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
     if input.fallback is not None and cls != "documents":

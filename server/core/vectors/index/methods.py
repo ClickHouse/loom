@@ -69,10 +69,11 @@ one, after its kind and class, which hold none.
   of any other scope serves at once: no build checks it;
 - a derived shadow (`naming.shadow_of`) is read under its target's scope `derived`
   (`state_address`), which takes a scan alone: it reads no namespace-wide row, takes
-  its class's scan of the shadow's base table (`scope_scan`) whatever the class default,
+  the scan that ranks the shadow's rows (`shadow_scan`) whatever the class default,
   and serves that scan for a graph or clusters a newer build may store
   (`method_not_served`). A graph cannot apply the per-reader label predicate a
-  shadow's rows are read through, and no coded copy holds them;
+  shadow's rows are read through, and no coded copy holds them. Memory's scope
+  `derived` takes no set: the fact statement ranks a shadow's memories by its own scan;
 - the memory scope `chunks` has no `method` row: it is configured with
   `classes.chunks_method` of the two memory scopes, from the source of the one that
   names it (`private` on a tie), a scope whose `hnsw` or `ivf` builds nothing ranking
@@ -355,7 +356,12 @@ def class_scan(cls: VectorClass) -> Scan:
 
 def shadow_scan(cls: VectorClass) -> Scan:
     """The scan of a derived shadow's rows: that of the class's first base table, which
-    holds them, since no coded copy does."""
+    holds them, since no coded copy does. A memory search ranks a shadow's memories in
+    the fact statement that ranks the namespace's, which reads the codes first unless
+    the memory default is `exact` (`patch_parts.fact_codes_first`), so memory's is that
+    statement's scan."""
+    if cls == "memory" and class_default(cls) == "exact":
+        return "exact"
     return scan_method(CLASS_TABLES[cls][0].base)
 
 
@@ -889,42 +895,57 @@ def generation_of(value: str) -> int:
     return int(number) if number.isdigit() else 0
 
 
-def _present_sql(tables: Iterable[tuple[VectorClass, str]]) -> str:
-    """One existence read of (class, table) pairs in a namespace: a row per class with a
-    row of any of its tables, each table read on its `(org, namespace)` key prefix with
+def _present_sql(tables: Iterable[tuple[VectorClass, str, bool]]) -> str:
+    """One existence read of (class, table, shadow) triples: a row per table with a row in
+    the namespace, or with `shadow` in its derived shadow (`{shadow:String}`), tagged with
+    the class and `shadow`, each table read on its `(org, namespace)` key prefix with
     `LIMIT 1`. Table names come from `CLASS_TABLES`, never from a request."""
     return " UNION ALL ".join(
-        f"SELECT '{cls}' AS c FROM (SELECT 1 FROM {table} "
-        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1)"
-        for cls, table in tables
+        f"SELECT '{cls}' AS c, {int(shadow)} AS shadow FROM (SELECT 1 FROM {table} "
+        "WHERE org = {org:String} AND namespace = "
+        + ("{shadow:String}" if shadow else "{ns:String}")
+        + " LIMIT 1)"
+        for cls, table, shadow in tables
     )
 
 
-# Every class's base tables; and the base tables a derived shadow's rows are written to.
-PRESENT: Final = _present_sql((cls, t.base) for cls in VECTOR_CLASSES for t in CLASS_TABLES[cls])
-SHADOW_PRESENT: Final = _present_sql(SHADOWED_TABLES)
+_SHADOWED: Final = tuple((cls, table, True) for cls, table in SHADOWED_TABLES)
+# Every class's base tables in the namespace and, in its derived shadow, the base tables a
+# shadow's rows are written to; those of the shadow alone, for a status of one class.
+PRESENT: Final = _present_sql(
+    [*((cls, t.base, False) for cls in VECTOR_CLASSES for t in CLASS_TABLES[cls]), *_SHADOWED]
+)
+SHADOW_PRESENT: Final = _present_sql(_SHADOWED)
 
 
-async def classes_present(
-    org: str, ns: str, *, ch: _CHClient | None = None
-) -> frozenset[VectorClass]:
-    """The classes the namespace holds rows of. Raises when unread."""
-    return await _present(PRESENT, org, ns, ch)
+@dataclass(frozen=True)
+class Present:
+    """The classes a namespace holds rows of (`own`), and those its derived shadow holds
+    rows of (`shadowed`), each the scope `derived` of the namespace."""
+
+    own: frozenset[VectorClass]
+    shadowed: frozenset[VectorClass]
+
+
+async def classes_present(org: str, ns: str, *, ch: _CHClient | None = None) -> Present:
+    """The classes the namespace and its derived shadow hold rows of, from one statement.
+    Raises when unread."""
+    params = {"org": org, "ns": ns, "shadow": shadow_of(ns)}
+    rows = await (ch or _default_client()).query_all(PRESENT, params=params)
+    return Present(_classes(rows, shadow=False), _classes(rows, shadow=True))
 
 
 async def shadow_classes(
     org: str, ns: str, *, ch: _CHClient | None = None
 ) -> frozenset[VectorClass]:
-    """The classes the namespace's derived shadow holds rows of, each the scope
-    `derived` of the namespace. Raises when unread."""
-    return await _present(SHADOW_PRESENT, org, shadow_of(ns), ch)
+    """`Present.shadowed` alone. Raises when unread."""
+    params = {"org": org, "shadow": shadow_of(ns)}
+    rows = await (ch or _default_client()).query_all(SHADOW_PRESENT, params=params)
+    return _classes(rows, shadow=True)
 
 
-async def _present(
-    statement: str, org: str, ns: str, ch: _CHClient | None
-) -> frozenset[VectorClass]:
-    rows = await (ch or _default_client()).query_all(statement, params={"org": org, "ns": ns})
-    held = {r["c"] for r in rows}
+def _classes(rows: list[dict[str, Any]], *, shadow: bool) -> frozenset[VectorClass]:
+    held = {r["c"] for r in rows if bool(r["shadow"]) == shadow}
     return frozenset(c for c in VECTOR_CLASSES if c in held)
 
 

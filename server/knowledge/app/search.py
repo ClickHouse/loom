@@ -758,8 +758,9 @@ async def _shadow_scan(
     """`scan` of the readable shadows of `q.namespaces` and of those its audience cut
     alone, none of whose chunks an index, cluster or copy holds, each by its own method
     (`_shadow_parts`), all at once; no statement when the request reads none."""
+    parts = await _shadow_parts(q)
     pages = await asyncio.gather(
-        *(scan(part, ch, exact=exact, shadows_only=True) for part, exact in await _shadow_parts(q))
+        *(scan(part, ch, exact=exact, shadows_only=True) for part, exact in parts)
     )
     return [hit for page in pages for hit in page]
 
@@ -978,13 +979,11 @@ async def _shadows_scanned(
     q: HybridSearchQuery, ch: _CHClient
 ) -> tuple[list[ChunkHit], list[dict[str, Any]]]:
     """`_scanned` of the readable shadows alone, as `_shadow_scan` scans them."""
-    parts = await asyncio.gather(
-        *(
-            _scanned(part, ch, exact=exact, shadows_only=True)
-            for part, exact in await _shadow_parts(q)
-        )
+    parts = await _shadow_parts(q)
+    found = await asyncio.gather(
+        *(_scanned(part, ch, exact=exact, shadows_only=True) for part, exact in parts)
     )
-    return [h for hits, _ in parts for h in hits], [r for _, held in parts for r in held]
+    return [h for hits, _ in found for h in hits], [r for _, held in found for r in held]
 
 
 def _nearest(hits: Sequence[ChunkHit], top_k: int) -> list[ChunkHit]:

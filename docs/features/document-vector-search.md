@@ -644,8 +644,9 @@ from `loom.chunks`; a readable shadow's chunks are scored beside, at the precisi
 the shadow's own method, and the two lists merge by distance, while an access mirror's
 per-item read ranks its chunks' own vectors
 ([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)).
-A shadow's method is the scope `derived` of its target, a scan, full precision by
-default ([derived shadows](../architecture/vector-index-methods.md#derived-shadows)).
+A shadow's method is the scope `derived` of its target, a scan: by default full
+precision, or codes first on an install whose chunks are still coded, whatever its
+target's method ([derived shadows](../architecture/vector-index-methods.md#derived-shadows)).
 A namespace whose method is `ivf` is read through the copy's clusters
 ([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its
 method or the documents default is `exact` or `codes_first`, the default is `hnsw` or

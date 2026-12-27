@@ -9,11 +9,11 @@ and the write answers as a failed write does.
 
 `nearest` runs a site's vector read under the scope's method. The site passes its own
 statement as a closure (`Run`), with every filter, `FINAL` and liveness term where it
-was: `nearest` calls it once over the whole scope for `exact` and `codes_first` (at full
-precision too where it reads the namespace's derived shadow and the shadow's own method,
-its scope `derived`, is `exact`), and
+was: `nearest` calls it once over the whole scope for `exact` and `codes_first`, and
 for `hnsw` over the keys the scope's graph proposes (`BaseSpec.key_restriction`), so
-the base row decides what is served. A page shorter than asked while the graph had more
+the base row decides what is served. A read that takes the rows of the namespace's
+derived shadow too scans at full precision where the shadow's own method, its scope
+`derived`, is `exact`. A page shorter than asked while the graph had more
 to give asks the graph for four times the candidates, up to
 `vector_index_candidate_ceiling`, while the share of its candidates the read kept says
 the ceiling's would fill the page; else it scans. So a read whose terms keep a small
@@ -237,18 +237,19 @@ async def nearest(
     spec = BASES[base]
     index = CLASS_INDEXES[spec.cls]
     method = await methods.method_for(org, namespace, spec.cls, scope, spec=index)
-    codes = not shadow or _codes(
+    # Whether the shadow's own method lets the scan read the codes first.
+    shadow_codes = not shadow or _codes(
         await methods.method_for(org, naming.shadow_of(namespace), spec.cls, spec=index)
     )
     if method.serving != "hnsw":
-        return await run(None, limit, codes=codes and _codes(method))
+        return await run(None, limit, codes=shadow_codes and _codes(method))
     if filtered or spans_scopes or switched_off():
-        return await run(None, limit, codes=codes)
+        return await run(None, limit, codes=shadow_codes)
     state = await _servable_graph(
         spec, org, namespace, scope=scope, model=model, width=len(vector), limit=limit
     )
     if state is None:
-        return await run(None, limit, codes=True)
+        return await run(None, limit, codes=shadow_codes)
     ceiling = settings.vector_index_candidate_ceiling
     count = min(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), ceiling)
     while vi.rescored_by(state.rescored_rows(), count) < vi.RESCORING_BOUND_ROWS:

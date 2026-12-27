@@ -344,7 +344,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.written_7d
 
     async def classes_present(org: str, ns: str, **_: Any) -> Any:
-        return await _value(w.present)
+        return methods.Present(await _value(w.present), await _value(w.shadowed))
 
     async def shadow_classes(org: str, ns: str, **_: Any) -> Any:
         assert ns == NS

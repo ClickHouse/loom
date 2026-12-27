@@ -5,10 +5,13 @@ it for a read of the shadow.
 
 A defect these fail on: a graph or clusters accepted for a shadow, whose rows a graph
 ranks before the per-reader label predicate and no coded copy holds; a `derived` scope
-taken for a class no shadow holds rows of; a slot written under the shadow's reserved
-name, or a build queued for a scan; a shadow that reads the namespace-wide row or the
-class default, either of which can name a graph; a status that leaves out the scope of a
-class the shadow holds rows of, or that shows a viewer its rows or refusals.
+taken for a class no shadow holds rows of; a memory set accepted that no memory
+statement reads, or a memory scope that reports another scan than the fact statement's;
+a slot written under the shadow's reserved name, or a build queued for a scan; a shadow
+that reads the namespace-wide row or the class default, either of which can name a
+graph; a status that leaves out the scope of a class the shadow holds rows of, reads
+the shadow's tables in a statement of their own beside the namespace's, or shows a
+viewer its rows or refusals.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import (
     DERIVED_SCOPE,
     SHADOWED_CLASSES,
+    SHADOWED_TABLES,
     VECTOR_CLASSES,
 )
 from server.knowledge.api.models_vector_search import (
@@ -40,6 +44,8 @@ from server.settings import settings
 from tests.unit.vector_search_world import NS, ORG, World, install
 
 SHADOW = naming.shadow_of(NS)
+# The classes whose scope `derived` a set writes: memory's follows its fact statement.
+SETTABLE = sorted(SHADOWED_CLASSES - {"memory"})
 
 
 @pytest.fixture
@@ -72,6 +78,70 @@ def test_the_classes_with_a_derived_scope_are_those_a_shadow_holds_rows_of() -> 
     assert rules.invalid_scope("memory", "") == (
         "'' is not a scope of the memory class, which takes private, shared or derived."
     )
+
+
+def test_a_derived_set_refuses_every_method_the_scope_does_not_serve() -> None:
+    """The methods a set refuses on the scope (`rules.DERIVED_REFUSALS`) and those its
+    read serves (`methods.DERIVED_METHODS`) split each shadowed class's served methods
+    between them, so a method added to a class is refused or served, never accepted by
+    the set and served as another."""
+    assert methods.DERIVED_METHODS.isdisjoint(rules.DERIVED_REFUSALS)
+    for cls in SHADOWED_CLASSES:
+        served = methods.SERVED[cls]
+        assert served - methods.DERIVED_METHODS == set(rules.DERIVED_REFUSALS) & served, cls
+
+
+def test_the_status_lists_a_held_derived_scope_beside_the_classes_own() -> None:
+    """A `derived` row lists the scope after the whole namespace of documents and
+    conversations, as it does in the release before this one, which lists every scope
+    that holds a row; memory lists it after its three scopes only where it is held."""
+    for cls in ("documents", "conversations"):
+        assert rules.listed_scopes(cls, {DERIVED_SCOPE}) == ["", DERIVED_SCOPE]
+    assert rules.listed_scopes("memory", set()) == ["private", "shared", "chunks"]
+    assert rules.listed_scopes("memory", {DERIVED_SCOPE}) == [
+        "private",
+        "shared",
+        "chunks",
+        DERIVED_SCOPE,
+    ]
+
+
+class _Rows:
+    """A client whose existence read answers `rows`, keeping what it was asked."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.asked: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, statement: str, *, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.asked.append((statement, params))
+        return self.rows
+
+
+async def test_one_statement_reads_the_namespace_and_its_shadow() -> None:
+    """The status's existence read takes each shadowed table in the shadow beside every
+    class's tables in the namespace, and tells the two apart by the row's tag."""
+    rows = [
+        {"c": "code", "shadow": 0},
+        {"c": "memory", "shadow": 0},
+        {"c": "memory", "shadow": 1},
+        {"c": "conversations", "shadow": 1},
+    ]
+    ch = _Rows(rows)
+
+    found = await methods.classes_present("acme", NS, ch=ch)  # type: ignore[arg-type]
+
+    assert found == methods.Present(
+        frozenset({"code", "memory"}), frozenset({"memory", "conversations"})
+    )
+    [(statement, params)] = ch.asked
+    assert params == {"org": "acme", "ns": NS, "shadow": SHADOW}
+    assert statement.count("namespace = {shadow:String}") == len(SHADOWED_TABLES)
+    shadowed = await methods.shadow_classes("acme", NS, ch=ch)  # type: ignore[arg-type]
+    assert shadowed == {"memory", "conversations"}
+    statement, params = ch.asked[-1]
+    assert params == {"org": "acme", "shadow": SHADOW}
+    assert "{ns:String}" not in statement
 
 
 @pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
@@ -108,7 +178,7 @@ async def test_a_class_no_shadow_holds_has_no_derived_scope(world: World, cls: s
     assert world.written == []
 
 
-@pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
+@pytest.mark.parametrize("cls", SETTABLE)
 async def test_a_set_writes_the_targets_derived_method_row_and_queues_no_build(
     world: World, cls: str
 ) -> None:
@@ -125,6 +195,36 @@ async def test_a_set_writes_the_targets_derived_method_row_and_queues_no_build(
         "ready",
         "override",
     )
+
+
+@pytest.mark.parametrize("method", ["exact", "codes_first", vi.BRUTE_FORCE, vi.DEFAULT])
+async def test_memorys_derived_scope_takes_no_set(world: World, method: str) -> None:
+    """A memory search ranks a shadow's memories in the fact statement that ranks the
+    namespace's, by that statement's scan, so a row of the scope would change nothing a
+    search reads. A graph and clusters keep their own refusals."""
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as refused:
+            await _set(method, "memory", dry_run=dry_run)
+        assert refused.value.extra["reason"] == "scope_not_settable"
+        assert refused.value.message == rules.MEMORY_SHADOW_FIXED
+    assert world.written == []
+
+
+async def test_memorys_derived_scope_reports_the_fact_statements_scan(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact statement reads the codes first unless the memory default is `exact`
+    (`patch_parts.fact_codes_first`), whatever a scope's row says."""
+    world.shadowed = frozenset({"memory"})
+    world.slots_of("memory")[(NS, "method")] = vi.HNSW
+    for default, scan in ((vi.HNSW, methods.class_scan("memory")), ("exact", "exact")):
+        monkeypatch.setattr(settings, "vector_method_default_memory", default)
+        assert methods.shadow_scan("memory") == scan
+
+        derived = _scopes(await _status(vector_class="memory"), "memory")[DERIVED_SCOPE]
+
+        assert (derived.configured, derived.serving, derived.source) == (scan, scan, "default")
+        assert derived.reason == rules.REASON_MEMORY_SCAN
 
 
 async def test_a_shadow_follows_its_scan_whatever_the_class_default_and_namespace_row(
@@ -213,11 +313,13 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
     assert list(conversations) == ["", DERIVED_SCOPE]
     assert DERIVED_SCOPE not in _scopes(answer, "documents")
     assert memory.scopes[-1].rows == 60  # its private and shared scopes, each priced
+    assert memory.scopes[-1].reason == rules.REASON_MEMORY_SCAN
     assert conversations[DERIVED_SCOPE].rows == 12
-    assert conversations[DERIVED_SCOPE].refused == {
-        vi.HNSW: rules.LABEL_PREDICATE,
-        vi.IVF: rules.DERIVED_UNCLUSTERED,
-    }
+    for derived in (memory.scopes[-1], conversations[DERIVED_SCOPE]):
+        assert derived.refused == {
+            vi.HNSW: rules.LABEL_PREDICATE,
+            vi.IVF: rules.DERIVED_UNCLUSTERED,
+        }
 
 
 async def test_a_documents_shadow_counts_its_own_chunks(world: World) -> None:
