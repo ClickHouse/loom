@@ -105,9 +105,9 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     p_set.add_argument(
         "--fallback",
         choices=_FALLBACKS,
-        help="What a documents scope set to hnsw reads while its graph cannot serve a "
-        "search: copy, its coded copy (through its clusters once they are verified), or "
-        "exact, a full-precision scan",
+        help="What a documents scope whose method is hnsw, set or the class default, "
+        "reads while its graph cannot serve a search: copy, its coded copy (through its "
+        "clusters once they are verified), or exact, a full-precision scan",
     )
     _class_option(p_set, "documents", "The vector class (default: documents)")
     p_set.add_argument(
@@ -137,9 +137,10 @@ def scope_name(scope: dict[str, Any]) -> str:
 
 def scope_line(scope: dict[str, Any]) -> str:
     """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]][; fallback
-    <f>]`, the fallback on a documents scope set to `hnsw`, the one method it applies
-    to. A scope that follows the class default gets no build until its method is set for
-    it, so its line names no phase: the server's sentence below it says why."""
+    <f>]`, the fallback on a documents scope whose method is `hnsw`, set or the class
+    default, the one method it applies to. A scope that follows the class default gets
+    no build until its method is set for it, so its line names no phase: the server's
+    sentence below it says why."""
     serving = scope["serving"]
     if scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"

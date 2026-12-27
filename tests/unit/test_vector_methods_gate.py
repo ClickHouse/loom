@@ -3,16 +3,22 @@ verified, and what a graph scope reads while its graph cannot serve
 (server/core/vectors/index/methods.py, server/core/vectors/index/ivf.py).
 
 A defect these fail on: a ready graph past the scan threshold served while its copy holds
-no verified generation, which leaves a search its graph cannot serve reading every row of
-the copy; the gate applied below the threshold, or to a class whose copy is never
-clustered; a scan's copy said to want clusters; a fallback read for another class than
-documents, or a namespace's own choice not winning over the deployment's; a graph the
-documents default asks for served past the threshold with no verified generation, or not
-read as a graph whose clusters build and fallback apply, and one of the default with no
-graph asked for read as one.
+no verified generation and its clusters build did not keep it serving, which leaves a
+search its graph cannot serve reading every row of the copy; a graph that served when
+its first clusters build was queued, or before any was, turned to the scan, which on an
+upgrade turns every serving graph past the threshold to a scan of its whole copy; a
+waiting graph's phase not its clusters build's; the gate applied below the threshold, or
+to a class whose copy is never clustered; a copy below the threshold said to want
+clusters; a `clusters` row's mark not read from either store's row; a fallback read for
+another class than documents, or a namespace's own choice not winning over the
+deployment's; a graph the documents default asks for served past the threshold with no
+verified generation, or not read as a graph whose clusters build and fallback apply, and
+one of the default with no graph asked for read as one, or given a generation.
 """
 
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -33,8 +39,12 @@ def _small_threshold(monkeypatch: pytest.MonkeyPatch) -> object:
     codes_state.reset()
 
 
-def _graph(rows: int, *, generation: str = "", **more: str) -> state.SlotValues:
-    """A namespace set to `hnsw` whose graph build is ready and whose copy counted `rows`."""
+def _graph(
+    rows: int, *, generation: str = "", clusters: str = "", kept: bool = False, **more: str
+) -> state.SlotValues:
+    """A namespace set to `hnsw` whose graph build is ready and whose copy counted `rows`,
+    with a `clusters` row of the value `clusters` (none for '') that keeps the graph
+    serving (`kept`) or does not."""
     held = {
         (NS, "method"): vi.HNSW,
         (NS, "build"): vi.READY,
@@ -42,11 +52,19 @@ def _graph(rows: int, *, generation: str = "", **more: str) -> state.SlotValues:
     }
     if generation:
         held[(NS, methods.GENERATION_SLOT)] = generation
-    return state.SlotValues(held, vectors={(NS, methods.COPY_SLOT): state.SlotVectors("m", rows)})
+    if clusters:
+        held[(NS, methods.CLUSTERS_SLOT)] = clusters
+    return state.SlotValues(
+        held,
+        [(NS, methods.CLUSTERS_SLOT)] if kept else [],
+        vectors={(NS, methods.COPY_SLOT): state.SlotVectors("m", rows)},
+    )
 
 
 def test_a_large_graph_with_no_generation_serves_the_scan_while_its_copy_clusters() -> None:
-    got = methods.method_from(_graph(THRESHOLD), NS, "documents")
+    """A ready graph past the threshold whose clusters build was queued while the graph
+    did not serve waits for those clusters in their build's phase."""
+    got = methods.method_from(_graph(THRESHOLD, clusters=vi.CLUSTERING), NS, "documents")
     assert (got.configured, got.serving, got.phase, got.reason) == (
         vi.HNSW,
         methods.class_scan("documents"),
@@ -54,6 +72,77 @@ def test_a_large_graph_with_no_generation_serves_the_scan_while_its_copy_cluster
         methods.COPY_NOT_CLUSTERED,
     )
     assert got.table is None and got.generation == 0
+
+
+@pytest.mark.parametrize(
+    ("clusters", "phase"),
+    [
+        (vi.QUEUED, "queued"),
+        (vi.CLUSTERING, "clustering"),
+        (vi.VERIFYING, "verifying"),
+        (vi.FAILED, "failed"),
+        # Ready with no generation: a copy read as one cluster, which begins again.
+        (vi.READY, "queued"),
+    ],
+)
+def test_a_waiting_graph_reads_its_clusters_builds_phase(clusters: str, phase: str) -> None:
+    got = methods.method_from(_graph(THRESHOLD * 3, clusters=clusters), NS, "documents")
+    assert (got.serving, got.phase, got.reason) == (
+        methods.class_scan("documents"),
+        phase,
+        methods.COPY_NOT_CLUSTERED,
+    )
+
+
+def test_a_serving_graph_with_no_verified_clusters_keeps_serving() -> None:
+    """A graph past the threshold serves while no clusters build was queued, as on the
+    first pass after an upgrade, and while the first one, queued as it served, says it
+    keeps serving (`vi.GRAPH_KEPT`), whatever that build is doing; its generation is
+    none until the clusters verify."""
+    for values in (
+        _graph(THRESHOLD * 3),
+        *(_graph(THRESHOLD * 3, clusters=c, kept=True) for c in (vi.QUEUED, vi.FAILED)),
+    ):
+        got = methods.method_from(values, NS, "documents")
+        assert (got.serving, got.phase, got.reason) == (vi.HNSW, "ready", None)
+        assert got.table is not None and got.generation == 0
+
+
+def test_a_rebuilt_graph_past_the_threshold_waits_for_its_clusters() -> None:
+    """A graph a newer reset builds again, whose clusters build that reset began again
+    without the mark, is the scan while it is built and waits for its clusters once it is
+    ready; so does a graph that serves beside its build."""
+    values = _graph(THRESHOLD * 3, clusters=vi.CLUSTERING)
+    values[(NS, "build")] = vi.BUILDING
+    assert methods.method_from(values, NS, "documents").reason == "building"
+    values[(NS, "build")] = vi.READY
+    got = methods.method_from(values, NS, "documents")
+    assert (got.serving, got.reason) == (
+        methods.class_scan("documents"),
+        methods.COPY_NOT_CLUSTERED,
+    )
+    beside = state.SlotValues(
+        {**values, (NS, "build"): vi.BUILDING},
+        [(NS, "build")],
+        vectors=values.vectors,
+    )
+    assert methods.method_from(beside, NS, "documents").reason == methods.COPY_NOT_CLUSTERED
+
+
+def test_the_state_reads_which_clusters_rows_keep_their_graph() -> None:
+    """A `clusters` row keeps its graph serving by its detail's `vi.GRAPH_KEPT`, whatever
+    reset it names, from ClickHouse's detail or Postgres's flag; no other slot's detail
+    says so."""
+    kept = json.dumps({vi.GRAPH_KEPT: 0})
+    rows = [
+        {"namespace": "a", "slot": methods.CLUSTERS_SLOT, "value": vi.QUEUED, "detail": kept},
+        {"namespace": "b", "slot": methods.CLUSTERS_SLOT, "value": vi.QUEUED, "detail": "{}"},
+        {"namespace": "c", "slot": methods.GENERATION_SLOT, "value": "", "detail": kept},
+        {"namespace": "d", "slot": methods.CLUSTERS_SLOT, "value": vi.FAILED, "graph_kept": True},
+        {"namespace": "e", "slot": methods.CLUSTERS_SLOT, "value": vi.FAILED, "graph_kept": False},
+    ]
+    values = state.SlotValues.of_rows(rows)
+    assert values.serving_graphs == {("a", methods.CLUSTERS_SLOT), ("d", methods.CLUSTERS_SLOT)}
 
 
 def test_a_large_graph_with_a_verified_generation_serves_its_graph() -> None:
@@ -72,12 +161,12 @@ def test_a_large_graph_the_class_default_asks_for_waits_for_its_clusters_too() -
     graph asked for is scanned, and its graph is not asked for."""
     assert settings.vector_method_default_documents == vi.HNSW
     counted = {(NS, methods.COPY_SLOT): state.SlotVectors("m", THRESHOLD)}
-    held = {(NS, "build"): vi.READY}
+    held = {(NS, "build"): vi.READY, (NS, methods.CLUSTERS_SLOT): vi.QUEUED}
     got = methods.method_from(state.SlotValues(held, vectors=counted, graphs={NS}), NS, "documents")
     assert (got.source, got.serving, got.phase, got.reason) == (
         "default",
         methods.class_scan("documents"),
-        "clustering",
+        "queued",
         methods.COPY_NOT_CLUSTERED,
     )
     assert got.asks_graph()
@@ -90,8 +179,11 @@ def test_a_large_graph_the_class_default_asks_for_waits_for_its_clusters_too() -
         "documents",
     )
     assert (served.serving, served.generation) == (vi.HNSW, 2) and served.asks_graph()
-    unasked = methods.method_from(state.SlotValues(held, vectors=counted), NS, "documents")
+    # One with no graph asked for reads none of the generation an earlier method left.
+    left = {**held, (NS, methods.GENERATION_SLOT): value}
+    unasked = methods.method_from(state.SlotValues(left, vectors=counted), NS, "documents")
     assert unasked.reason == "below_min_size" and not unasked.asks_graph()
+    assert unasked.generation == 0
     assert methods.method_from(_graph(THRESHOLD), NS, "documents").asks_graph()
 
 
@@ -118,12 +210,10 @@ def test_the_gate_reads_no_copy_for_a_class_whose_copy_is_never_clustered() -> N
     assert methods.method_from(values, NS, "memory").serving == vi.HNSW
 
 
-def test_only_clusters_and_a_large_graph_want_clusters() -> None:
-    assert ivf.wants_clusters(vi.IVF, 1, scan_rows=THRESHOLD)
-    assert ivf.wants_clusters(vi.HNSW, THRESHOLD, scan_rows=THRESHOLD)
-    assert not ivf.wants_clusters(vi.HNSW, THRESHOLD - 1, scan_rows=THRESHOLD)
-    for scan in ("codes_first", "exact"):
-        assert not ivf.wants_clusters(scan, 10**9, scan_rows=THRESHOLD)
+def test_a_graph_copy_wants_clusters_from_the_scan_threshold() -> None:
+    assert ivf.wants_clusters(THRESHOLD, scan_rows=THRESHOLD)
+    assert ivf.wants_clusters(THRESHOLD * 10, scan_rows=THRESHOLD)
+    assert not ivf.wants_clusters(THRESHOLD - 1, scan_rows=THRESHOLD)
 
 
 def test_the_fallback_is_the_namespace_choice_then_the_deployment_setting(

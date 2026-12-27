@@ -224,6 +224,7 @@ class FakePg:
                     "dropped": vi.DROPPED_AT in row["detail"],
                     "graph_build": slot == vi.BUILD
                     and vi.builds_graph(row["value"], row["detail"]),
+                    "graph_kept": vi.GRAPH_KEPT in row["detail"],
                     **{
                         key: row["detail"].get(key) if slot == vi.DISCOVERY else None
                         for key in (vi.WAITING, vi.OVER_BUDGET)

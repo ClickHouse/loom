@@ -26,7 +26,8 @@ writer, so no writer overwrites another's fact:
   take (`server/knowledge/app/vector_ivf_build.py`).
 - `clusters` of a namespace whose graph is asked for (`asks_graph`): the build of its
   coded copy's clusters once the copy holds the scan threshold's rows, in the states and
-  detail of an `ivf` build's `build` row, which is the graph build's here; and
+  detail of an `ivf` build's `build` row, which is the graph build's here, its detail
+  saying whether the graph keeps serving until the clusters verify (`GRAPH_KEPT`); and
   `fallback`, what its searches read while the graph cannot serve, `copy` or `exact`
   (`server/core/vectors/index/methods.py`).
 - `build` of a move to `exact`, `codes_first` or `ivf` (`move_of`): the check of the
@@ -144,6 +145,11 @@ CLUSTERS: Final = "clusters"
 # The rows whose fill starts (`FILL_STARTED_AT`) an erasure waits out before it drops or
 # deletes what a build wrote: a graph build's or an `ivf` build's, and a clusters build's.
 FILL_SLOTS: Final = (BUILD, CLUSTERS)
+# The key of a `clusters` row's detail that keeps the namespace's graph serving until the
+# clusters verify (`keeps_graph`): the version of the newest reset when the namespace's
+# first clusters build was queued while its graph served. A begin of the build for a
+# newer reset drops it.
+GRAPH_KEPT: Final = "graph_kept"
 # The other slots a layered statement writes (`write_slot`), each named as a literal of
 # its statement: `<kind>`, `<kind>/<class>` or `<kind>/<class>/<scope>` (`methods.slot`),
 # where a scope is '' or an id of letters, digits and `_ . : -`, so no name ends a literal.
@@ -1240,6 +1246,19 @@ def keeps_old_graph(
     if detail is None:
         detail = detail_of(row.get("detail"))
     return detail is not None and serving_graph(value, detail) is not None
+
+
+def keeps_graph(row: Mapping[str, Any]) -> bool:
+    """Whether a state row is a `clusters` row whose build keeps the namespace's graph
+    serving until the clusters verify (`GRAPH_KEPT`): by the `graph_kept` the read
+    selects (Postgres's) or else its `detail`'s (ClickHouse's). The detail of a row of any
+    other slot is never parsed."""
+    if str(row.get("slot") or "").split("/", 1)[0] != CLUSTERS:
+        return False
+    if "graph_kept" in row:
+        return bool(row["graph_kept"])
+    detail = detail_of(row.get("detail"))
+    return detail is not None and GRAPH_KEPT in detail
 
 
 def by_upgrade(row: Mapping[str, Any]) -> bool:

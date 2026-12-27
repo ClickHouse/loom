@@ -4060,9 +4060,10 @@ settings:
   # vector_ivf_codes_multiplier: 50
 
   # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-  # which its coded copy is clustered, set to `ivf` or `hnsw`, a graph serves only once
-  # those clusters pass their recall check, and an `ivf` read's probes are cut to it;
-  # also the most rows of the coded copies one search reads whole. [live]
+  # which its coded copy is clustered, set to `ivf` or `hnsw`, a graph not serving when
+  # those clusters were first queued serves only once they pass their recall check, and
+  # an `ivf` read's probes are cut to it; also the most rows of the coded copies one
+  # search reads whole. [live]
   # vector_method_threshold_documents: 2200000
 
   # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
@@ -4117,10 +4118,10 @@ settings:
   # this process (`vector_graph_fallback`). [live]
   # vector_index_read_timeout_ms: 1000
 
-  # What ranks a document namespace set to `hnsw` while its graph cannot serve a search:
-  # `copy`, its coded copy (through its clusters once they are verified), or `exact`, a
-  # full-precision scan. A namespace's own choice (`knowledge.vector_search_set`) wins.
-  # [live]
+  # What ranks a document namespace whose graph is asked for, set to `hnsw` or built by
+  # default, while that graph cannot serve a search: `copy`, its coded copy (through its
+  # clusters once they are verified), or `exact`, a full-precision scan. A namespace's
+  # own choice (`knowledge.vector_search_set`) wins. [live]
   # vector_graph_fallback: "copy"
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before

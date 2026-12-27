@@ -63,13 +63,16 @@ under way, which may have sampled an erased vector, and the build trains again
 
 A namespace whose graph is asked for (`IndexState.asks_graph`: its `method` row says
 `hnsw`, or it follows the class default and the build's discovery or a set of the
-default asked for its graph) has its copy clustered by the same build: its graph serves
-past the scan threshold, as its copy's `copy/documents` row counts it, only with a
-verified generation (`methods.clustered_enough`), which a search its graph cannot serve
-then reads in place of the whole copy. The build begins once that same count reaches the
-threshold (`ivf.wants_clusters`, `_clustered_graphs`) and trains on whatever rows the
-copy holds then (`_Turn.trains_from`), so no namespace the gate holds waits for a build
-that never begins or that ends with no generation. Its `build` row is the graph build's,
+default asked for its graph) has its copy clustered by the same build: past the scan
+threshold, as its copy's `copy/documents` row counts it, its graph waits for a verified
+generation (`methods.clustered_enough`), which a search its graph cannot serve then
+reads in place of the whole copy. A graph that serves when the first such build is
+queued keeps serving meanwhile: that build's row says so (`vi.GRAPH_KEPT`,
+`_clusters_state`) and keeps saying so until the build begins again for a newer reset
+(`_carried`). The build begins once that same count reaches the threshold
+(`ivf.wants_clusters`, `_clustered_graphs`) and trains on whatever rows the copy holds
+then (`_Turn.trains_from`), so no namespace the gate holds waits for a build that never
+begins or that ends with no generation. Its `build` row is the graph build's,
 so this build keeps its progress in the namespace's `clusters` row
 (`methods.CLUSTERS_SLOT`), with the states, detail and stamps it would write on a `build`
 row, and stops once the namespace's graph is no longer asked for. It takes a slot of the
@@ -213,14 +216,40 @@ def _slot_of(slots: _Slots, org: str, namespace: str, slot: str) -> tuple[str, d
 def _clusters_state(slots: _Slots, state: IndexState) -> IndexState:
     """The state of the clusters build of a namespace whose graph is asked for, as a turn
     reads it: its `clusters` row in place of the `build` row, which is the graph
-    build's. Its stamps stay in its detail, which orders a queued build (`_turn_order`)."""
+    build's. Its stamps stay in its detail, which orders a queued build (`_turn_order`).
+    With no `clusters` row yet, the first build of a graph that serves now keeps it
+    serving until the clusters verify (`vi.GRAPH_KEPT`, `methods.clustered_enough`)."""
     row = slots.get((state.org, state.namespace, methods.CLUSTERS_SLOT)) or {}
+    detail = dict(row.get("detail") or {})
+    if not row and _graph_serves(state):
+        detail[vi.GRAPH_KEPT] = state.reset
     return state._replace(
         build=str(row.get("value") or ""),
         build_age_ms=int(row.get("age_ms") or 0),
-        detail=dict(row.get("detail") or {}),
+        detail=detail,
         ages_ms={},
     )
+
+
+def _graph_serves(state: IndexState) -> bool:
+    """Whether the namespace's graph serves as its `build` row says: ready, or kept
+    serving beside a build, of the newest reset with no erasure's drop to come."""
+    return (
+        not state.reset_pending
+        and state.detail.get("reset") == state.reset
+        and (state.build == vi.READY or state.serving_graph() is not None)
+    )
+
+
+def _carried(detail: Mapping[str, Any], reset: int) -> dict[str, Any]:
+    """What a build begun again keeps of its row's `detail`: the number above every
+    generation it used, and, of a graph namespace's clusters, the graph they keep serving
+    (`vi.GRAPH_KEPT`) while no newer reset than `reset`, the namespace's, came since."""
+    numbered = max(int(detail.get(k) or 0) for k in ("generation", _NUMBERED))
+    carried: dict[str, Any] = {_NUMBERED: numbered} if numbered else {}
+    if vi.GRAPH_KEPT in detail and detail[vi.GRAPH_KEPT] == reset:
+        carried[vi.GRAPH_KEPT] = reset
+    return carried
 
 
 class GenerationGone(LookupError):
@@ -368,8 +397,7 @@ async def _begin(t: _Turn) -> str:
     the setting whose slots are taken; then the first phase in this turn. A build
     under way, begun again for a newer reset, keeps the slot it holds."""
     env, state = t.env, t.state
-    numbered = max(int(state.detail.get(k) or 0) for k in ("generation", _NUMBERED))
-    carried = {_NUMBERED: numbered} if numbered else {}
+    carried = _carried(state.detail, state.reset)
     if not t.holds_slot():
         wait = env.flights.wait(t.org)
         if wait:
@@ -407,7 +435,7 @@ async def _advance(t: _Turn) -> str:
 async def _again(t: _Turn) -> None:
     """Begin the build's phases again in this turn, in the slot it holds, numbered above
     every generation it used."""
-    numbered = max(int(t.detail.get(k) or 0) for k in ("generation", _NUMBERED))
+    carried = _carried(t.detail, t.state.reset)
     rows = await copy_repo.chunk_rows(t.org, t.namespace, model=t.env.model)
     t.detail = {
         "method": vi.IVF,
@@ -415,7 +443,7 @@ async def _again(t: _Turn) -> None:
         "model": t.env.model,
         "rows": rows,
         "phase": vi.PHASE_TRAIN,
-        **({_NUMBERED: numbered} if numbered else {}),
+        **carried,
     }
     t.log("begins again: its generation was deleted", rows=rows)
     await t.write(vi.CLUSTERING, vi.STARTED_AT)
@@ -1301,7 +1329,7 @@ async def _clustered_graphs(graphs: Sequence[IndexState], slots: _Slots) -> list
     large = {
         (s.org, s.namespace)
         for s in unbuilt
-        if ivf.wants_clusters(vi.HNSW, counted.get((s.org, s.namespace), 0), scan_rows=scan_rows)
+        if ivf.wants_clusters(counted.get((s.org, s.namespace), 0), scan_rows=scan_rows)
     }
     return [
         _clusters_state(slots, s)

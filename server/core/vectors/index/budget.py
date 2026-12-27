@@ -16,8 +16,9 @@ budget by the graphs one calls ready while the other runs.
 
 The builds in flight are counted over the deployment's `build` rows: a `building` row of
 an index that has never been ready holds a slot, and so does an `ivf` build that is
-`clustering` or `verifying`, and the clusters build of a namespace whose method is
-`hnsw` in those states on its `clusters` row (`clusters_in_flight`). Past
+`clustering` or `verifying`, and the clusters build of a namespace whose graph is asked
+for (`IndexState.asks_graph`: set to `hnsw`, or the class default's) in those states on
+its `clusters` row (`clusters_in_flight`). Past
 `vector_index_builds_in_flight`, or `vector_index_builds_in_flight_per_org` for its org,
 a build with no partitions to drop waits `queued`. The bound is kept per pass: each
 index's worker counts the rows it read when its pass began, so the passes of the two

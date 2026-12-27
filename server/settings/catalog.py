@@ -3628,9 +3628,10 @@ class KnowledgeSettings(BaseModel):
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
     # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its coded copy is clustered, set to `ivf` or `hnsw`, a graph serves only once
-    # those clusters pass their recall check, and an `ivf` read's probes are cut to it;
-    # also the most rows of the coded copies one search reads whole.
+    # which its coded copy is clustered, set to `ivf` or `hnsw`, a graph not serving when
+    # those clusters were first queued serves only once they pass their recall check, and
+    # an `ivf` read's probes are cut to it; also the most rows of the coded copies one
+    # search reads whole.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )

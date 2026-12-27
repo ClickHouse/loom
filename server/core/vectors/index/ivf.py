@@ -104,12 +104,11 @@ class Assigned:
     band: int
 
 
-def wants_clusters(method: str, rows: int, *, scan_rows: int) -> bool:
-    """Whether a scope configured `method` with `rows` live rows has its coded copy
-    clustered: `ivf` always (read as one cluster below `scan_rows`, the class's scan
-    threshold), and `hnsw` once it reaches it, so a search its graph cannot serve reads
-    the probed clusters rather than every row. A scan's copy never is."""
-    return method == "ivf" or (method == "hnsw" and rows >= scan_rows)
+def wants_clusters(rows: int, *, scan_rows: int) -> bool:
+    """Whether a graph scope whose coded copy holds `rows` live rows has that copy
+    clustered: once it reaches `scan_rows`, the class's scan threshold, so a search its
+    graph cannot serve reads the probed clusters rather than every row."""
+    return rows >= scan_rows
 
 
 def clusters_for(rows: int, target: int, dim: int) -> tuple[int, str | None]:

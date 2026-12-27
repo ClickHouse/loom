@@ -40,11 +40,13 @@ one, after its kind and class, which hold none.
   its back-fill unsettled (`state.SlotValues.waiting`) or its graph past the memory
   budget (`state.SlotValues.over_budget`). A mirror, a code store and a derived shadow
   get no such graph, and read `default_not_built` as any other scope does. A graph of a
-  class whose copy is clustered (documents), set or the class default's, serves a scope
-  whose copy holds the class's scan threshold's rows only once that copy is clustered
-  and verified (`clustered_enough`): a search its graph cannot serve then reads the
-  probed clusters, never every row. Until then the scan serves, phase `clustering`,
-  reason `copy_not_clustered`;
+  class whose copy is clustered (documents), set or the class default's, whose copy
+  holds the class's scan threshold's rows and is not clustered and verified waits for
+  those clusters (`clustered_enough`), so a search its graph cannot serve reads the
+  probed clusters, never every row, unless it served when its namespace's clusters
+  build was first queued, with no newer reset since: that graph keeps serving. A waiting
+  graph's scope serves the scan, in its clusters build's phase (`clusters_phase`), with
+  the reason `copy_not_clustered`;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
@@ -335,17 +337,37 @@ def clustered_enough(values: state.SlotValues, ns: str, cls: VectorClass, scope:
     """Whether a graph of (class, namespace, scope) may serve as far as its coded copy
     goes: always where the class's copy is never clustered (`SERVED`), else while the
     copy's live rows, as its `copy` row last counted them, are below the class's scan
-    threshold (`ivf.wants_clusters`), or once its `generation` row names a generation,
-    which the clusters' build writes only once their recall check passed."""
+    threshold (`ivf.wants_clusters`), once its `generation` row names a generation, which
+    the clusters' build writes only once their recall check passed, and until then while
+    its `clusters` row keeps the graph serving (`state.SlotValues.serving_graphs`) or no
+    clusters build was queued yet."""
     if "ivf" not in SERVED[cls]:
         return True
     # The count of whatever model the row names: it measures the namespace's size, which
     # a change of the embedding model leaves as it was until the copy is counted again.
     counted = values.vectors.get((ns, slot("copy", cls)))
     rows = counted.total if counted else 0
-    if not ivf.wants_clusters(vi.HNSW, rows, scan_rows=thresholds.scan_rows(cls)):
+    if not ivf.wants_clusters(rows, scan_rows=thresholds.scan_rows(cls)):
         return True
-    return generation_of(values.get((ns, slot("generation", cls, scope)), "")) > 0
+    if generation_of(values.get((ns, slot("generation", cls, scope)), "")) > 0:
+        return True
+    # Holding a graph that already serves would turn every graph past the threshold to a
+    # scan of its whole copy at once, on an upgrade and as a namespace grows past it, for
+    # as long as its clusters take. So a graph that served when its first clusters build
+    # was queued keeps serving until those clusters verify, and the build's row says so
+    # (`vi.GRAPH_KEPT`); one that did not serve then, or that a newer reset builds again,
+    # waits for them. Before that first build is queued the graph serves as it did.
+    clusters = (ns, slot("clusters", cls, scope))
+    return clusters not in values or clusters in values.serving_graphs
+
+
+def clusters_phase(value: str) -> MethodPhase:
+    """The phase of a graph scope that waits for its copy's clusters (`clustered_enough`),
+    by its `clusters` row's value: its clusters build's (`_IVF_PHASES`), but `queued` for
+    a ready build, which serves no generation and so begins again once its copy holds
+    rows."""
+    phase = _IVF_PHASES.get(value, "queued")
+    return "queued" if phase == "ready" else phase
 
 
 def _build_scope(cls: VectorClass, scope: str) -> str:
@@ -478,12 +500,16 @@ def method_from(
         if serving == "hnsw" and not clustered_enough(values, ns, cls, scope):
             # A graph past the scan threshold waits for its copy's clusters: the class's
             # scan serves meanwhile, as it does while the graph is built.
-            serving, phase, reason = scan, "clustering", COPY_NOT_CLUSTERED
+            phase = clusters_phase(values.get((ns, slot("clusters", cls, scope)), ""))
+            serving, reason = scan, COPY_NOT_CLUSTERED
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
+    # The generation a graph scope's fallback reads through: none for a scope of the class
+    # default whose graph is not asked for.
+    graph = method == "hnsw" and reason not in UNASKED and "ivf" in SERVED[cls]
     generation = (
         generation_of(values.get((ns, slot("generation", cls, scope)), ""))
-        if serving == "ivf" or (method == "hnsw" and "ivf" in SERVED[cls])
+        if serving == "ivf" or graph
         else 0
     )
     return MethodState(

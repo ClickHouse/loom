@@ -1207,6 +1207,15 @@ namespace's searches scan. A failed `ivf` build leaves the namespace's serving c
 as they were: its searches read the generation it served before, or the whole coded
 copy as one cluster when it served none.
 
+The clusters build of a namespace whose graph is asked for, past
+`vector_method_threshold_documents`, fails as an `ivf` build does and is counted under
+`chunk_ivf` too. A graph that serves keeps serving, its status that of the graph, and its
+fallback reads the whole coded copy until a build passes; the namespace's `clusters` row
+of `loom.chunk_vector_state` holds the failed build's `reason` and `recall`. A graph that
+waits for those clusters stays the scan: its scope's status reports the clusters build's
+phase `failed` and the recall its check found, beside the reason `copy_not_clustered`.
+The build begins again a day after it failed, or at the namespace's next reset.
+
 First step: `loom knowledge vector-search status` for the namespaces of the index the
 alert names: the failed scope reports its phase, its reason and its checked recall. Data
 whose vectors crowd together (many near-identical chunks) checks low. For

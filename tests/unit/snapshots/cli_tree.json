@@ -65796,7 +65796,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "What a documents scope set to hnsw reads while its graph cannot serve a search: copy, its coded copy (through its clusters once they are verified), or exact, a full-precision scan",
+               "help": "What a documents scope whose method is hnsw, set or the class default, reads while its graph cannot serve a search: copy, its coded copy (through its clusters once they are verified), or exact, a full-precision scan",
                "metavar": null
               },
               {

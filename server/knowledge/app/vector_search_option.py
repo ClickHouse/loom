@@ -81,10 +81,12 @@ the class default over another method, asked for it; until then the class's scan
 serves, in phase `below_minimum` (reason `below_min_size`) or, past the graph minimum,
 `queued` while a source's back-fill settles (reason `backfill_pending`) or while its
 graph would pass the memory budget (reason `over_budget`), with no build time,
-verification or recall. A whole-namespace scope the upgrade kept on its scan (source
-`upgrade`, `vector_index_upgrade`) that holds the graph minimum's chunks warns
-`kept_by_upgrade` while its class default is a graph or clusters. The class also
-carries its coded copy (`vector_copy`).
+verification or recall. A graph that waits for its copy's clusters
+(`methods.clustered_enough`, reason `copy_not_clustered`) reports the phase, progress,
+recall and budget limit of their build, from its `clusters` row. A whole-namespace scope
+the upgrade kept on its scan (source `upgrade`, `vector_index_upgrade`) that holds the
+graph minimum's chunks warns `kept_by_upgrade` while its class default is a graph or
+clusters. The class also carries its coded copy (`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
@@ -376,9 +378,11 @@ async def _graph(
     org: str, namespace: str, docs: _Documents, state: methods.MethodState
 ) -> dict[str, Any]:
     """The fields of the documents whole-namespace scope configured `hnsw`: what its
-    build holds, and whether a search that sets only its query reads the graph. The
-    query width is the serving embedder's: a graph declared for another width is read
-    by no search. The graph's own width is the one the table declares."""
+    build holds, and whether a search that sets only its query reads the graph; for a
+    graph that waits for its copy's clusters, their build's phase, progress, recall and
+    limit (`_clusters_build`). The query width is the serving embedder's: a graph
+    declared for another width is read by no search. The graph's own width is the one
+    the table declares."""
     index = docs.index
     disabled = budget.switched_off()
     model = str(index.detail.get("model") or docs.model)
@@ -387,10 +391,12 @@ async def _graph(
     # why (`methods.method_from`). A graph the build rows describe is none a search
     # reads, so its build's phase, times and recall are not reported.
     unasked = state.reason in methods.UNASKED
+    # A graph past the scan threshold that waits for its copy's clusters: its clusters
+    # build's phase, progress, recall and limit are reported in place of the graph's.
+    waits = state.reason == methods.COPY_NOT_CLUSTERED and not disabled
     if unasked and not disabled:
         reason: str = state.reason or ""
-    elif state.reason == methods.COPY_NOT_CLUSTERED and not disabled:
-        # A graph past the scan threshold serves once its copy's clusters are verified.
+    elif waits:
         reason = rules.REASON_COPY_NOT_CLUSTERED
     else:
         reason = await _not_serving(org, namespace, docs, state, disabled=disabled)
@@ -438,6 +444,32 @@ async def _graph(
             as_aware_utc(index.build_written_at) if ready and index.build_written_at else None
         ),
         "replicas": await _replicas(index) if readable else [],
+        **(await _clusters_build(org, namespace) if waits else {}),
+    }
+
+
+async def _clusters_build(org: str, namespace: str) -> dict[str, Any]:
+    """The phase, progress, recall and budget limit of the clusters build a graph waits
+    for (`methods.clustered_enough`), from its `clusters` row read now, as a graph build's
+    are reported: queued, with the setting that holds it; clustering, with the share of
+    the copy's rows its rewrite moved into their clusters; verifying; or failed, with the
+    recall its check found."""
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.CLUSTERS_SLOT], org=org, namespace=namespace
+    )
+    row = rows[0] if rows else {}
+    detail = row.get("detail") or {}
+    phase = methods.clusters_phase(str(row.get("value") or ""))
+    limit = str(detail.get(vi.LIMIT) or "") if phase == "queued" else ""
+    progress = None
+    if phase == "clustering":
+        progress = rules.progress(int(detail.get("rewritten") or 0), int(detail.get("rows") or 0))
+    return {
+        "phase": phase,
+        "progress": progress,
+        "recall": _recall(detail.get("recall")),
+        "budget_limit": limit,
+        "detail_facts": {"limit": limit, "recall": detail.get("recall")},
     }
 
 

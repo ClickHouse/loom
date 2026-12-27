@@ -1796,8 +1796,9 @@ export type VectorSearchMethod = "exact" | "codes_first" | "hnsw" | "ivf";
 /** What a set may ask for besides a method: `brute_force`, the class's scan, and
  *  `default`, which clears the scope's override so it follows the class default. */
 export type VectorSearchRequest = VectorSearchMethod | "brute_force" | "default";
-/** What a documents scope set to `hnsw` reads while its graph cannot serve a search: its
- *  coded copy (through its clusters once they are verified), or a full-precision scan. */
+/** What a documents scope whose method is `hnsw`, set or the class default, reads while
+ *  its graph cannot serve a search: its coded copy (through its clusters once they are
+ *  verified), or a full-precision scan. */
 export type VectorGraphFallback = "copy" | "exact";
 /** The kinds of vectors a namespace holds, each with its own default method. */
 export type VectorClass = "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";

@@ -108,6 +108,7 @@ from server.core.vectors.index.domain import (
     discovery_lists,
     graphs_of,
     index_state,
+    keeps_graph,
     keeps_old_graph,
     row_move,
     slot_value,
@@ -431,8 +432,8 @@ async def read_state(
     `total` of its detail; from Postgres, each one's namespace, slot, value, the `reason`,
     `model` and `total` of its detail, whether it serves a graph beside a build
     (`keeps_old_graph`), the `target` and `serving` of a move (`row_move`), whether it is
-    a graph's build (`graph_build`) and the discovery's `waiting` and `over_budget`
-    lists."""
+    a graph's build (`graph_build`), whether it keeps a graph serving until its clusters
+    verify (`graph_kept`) and the discovery's `waiting` and `over_budget` lists."""
     if in_postgres(spec):
         return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
@@ -814,9 +815,11 @@ class SlotVectors(NamedTuple):
 
 class SlotValues(dict[tuple[str, str], str]):
     """The value of each `(namespace, slot)` of an org's state as this release reads it
-    (`slot_value`), the `(namespace, slot)` of each `build` row whose build keeps the
-    graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`), of each
-    `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), the move each
+    (`slot_value`), the `(namespace, slot)` of each row whose build keeps a graph serving
+    (`serving_graphs`): a `build` row whose build keeps the graph it replaces serving
+    (`domain.keeps_old_graph`), and a `clusters` row whose build keeps the namespace's
+    graph serving until the clusters verify (`domain.keeps_graph`); of each `method` row
+    the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), the move each
     `build` row checks while the method it moves from serves (`moves`,
     `domain.row_move`), and what each row's detail says of its vectors where it names
     their model (`vectors`: a coded copy's model and live rows); the namespaces whose
@@ -867,7 +870,7 @@ class SlotValues(dict[tuple[str, str], str]):
         listed = discovery_lists(rows)
         return cls(
             dict(zip(keys, map(slot_value, rows), strict=True)),
-            (key for key, row in keyed if keeps_old_graph(row, build)),
+            (key for key, row in keyed if keeps_old_graph(row, build) or keeps_graph(row)),
             (key for key, row in keyed if by_upgrade(row)),
             moves,
             {

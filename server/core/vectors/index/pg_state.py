@@ -50,6 +50,7 @@ from server.core.vectors.index.domain import (
     GRAPH,
     GRAPH_BUILDS,
     GRAPH_BYTES,
+    GRAPH_KEPT,
     HNSW,
     IVF,
     METHOD,
@@ -224,7 +225,8 @@ _BY_UPGRADE = (
 # The value of every slot of the org's namespaces, the reason, model and total its detail
 # holds, whether it serves a graph beside a build, whether the upgrade wrote it, the
 # method a move moves to, the one serving meanwhile and whether its partitions were
-# dropped (`domain.row_move`, `domain.move_dropped`), whether it is a graph's build and,
+# dropped (`domain.row_move`, `domain.move_dropped`), whether it is a graph's build,
+# whether it keeps a graph serving until its clusters verify (`domain.keeps_graph`) and,
 # of the discovery's row, its `waiting` and `over_budget` lists: what the cached state
 # holds. A `failed` build row of the release before this one, which gave the reason
 # `cache_too_small`, reads as held (`domain.slot_value`).
@@ -234,6 +236,7 @@ STATE = (
     f"{_KEEPS_OLD_GRAPH} AS keeps_old_graph, {_BY_UPGRADE} AS by_upgrade, "
     f"detail ->> 'method' AS target, detail ->> '{SERVING}' AS serving, "
     f"detail ? '{DROPPED_AT}' AS dropped, {_GRAPH_BUILD} AS graph_build, "
+    f"detail ? '{GRAPH_KEPT}' AS graph_kept, "
     + ", ".join(
         f"CASE WHEN b.slot = '{DISCOVERY}' THEN b.detail -> '{key}' END AS {key}"
         for key in (WAITING, OVER_BUDGET)
@@ -374,9 +377,9 @@ def _raw(records: Sequence[Any]) -> tuple[list[dict[str, Any]], int]:
 async def read_state(org: str) -> list[dict[str, Any]]:
     """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`,
     the `reason`, `model` and `total` of its detail, whether it keeps a graph serving,
-    the `by_upgrade` and `graph_build` flags, a move's `target` and `serving`, and the
-    discovery's `waiting` and `over_budget` lists): what a write and a search plan read
-    of an org, with no other detail."""
+    the `by_upgrade`, `graph_build` and `graph_kept` flags, a move's `target` and
+    `serving`, and the discovery's `waiting` and `over_budget` lists): what a write and a
+    search plan read of an org, with no other detail."""
     if pg.unstorable(org):
         return []
     return [dict(r) for r in await pg.fetch(STATE, org)]

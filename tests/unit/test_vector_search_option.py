@@ -19,8 +19,9 @@ parts; a set that reads the budget again for its answer, or a failed write that 
 cached state; a graph that follows the class default reported as coming; a status field
 left outside its one home; a scope listed for the memory chunk index, which no setting
 names; a reason without its sentence, or a sentence that names a method by its id; a
-status whose `serving` disagrees with what a search does; and a copy whose progress is
-another figure than the one the CLI and the dashboard print.
+status whose `serving` disagrees with what a search does; a graph that waits for its
+copy's clusters reported in another phase, progress, recall or limit than their build's;
+and a copy whose progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -2256,14 +2257,25 @@ async def test_a_documents_scope_reports_its_fallback_and_no_other_class_does(
     assert _scope(await _status()).fallback == "copy"
 
 
+def _clusters_row(world: World, value: str, detail: dict[str, Any]) -> None:
+    """The documents namespace's `clusters` row, in its state and in what a read of its
+    slots returns, with no mark that keeps its graph serving."""
+    world.slots[(NS, methods.CLUSTERS_SLOT)] = value
+    world.generation = [r for r in world.generation if r["slot"] != methods.CLUSTERS_SLOT]
+    world.generation.append({"slot": methods.CLUSTERS_SLOT, "value": value, "detail": detail})
+
+
 async def test_a_large_graph_whose_copy_is_not_clustered_says_so(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A ready graph whose copy counts the scan threshold's rows serves the scan until
-    its clusters are verified, in phase `clustering`, with the sentence that says so."""
+    """A ready graph whose copy counts the scan threshold's rows, whose clusters build was
+    queued while it did not serve, serves the scan until its clusters are verified, in
+    that build's phase and with its progress, with the sentence that says so."""
     monkeypatch.setattr(settings, "vector_method_threshold_documents", 1_000)
     world.indexed(vi.READY)
     world.totals[(NS, methods.COPY_SLOT)] = 1_000
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 1_000, "rewritten": 250}
+    _clusters_row(world, vi.CLUSTERING, rewriting)
 
     scope = _scope(await _status())
 
@@ -2273,6 +2285,7 @@ async def test_a_large_graph_whose_copy_is_not_clustered_says_so(
         "clustering",
         rules.REASON_COPY_NOT_CLUSTERED,
     )
+    assert (scope.progress, scope.recall, scope.budget_limit) == (25, None, "")
     assert scope.detail == (
         "The namespace holds at least 1,000 rows (vector_method_threshold_documents): its "
         "graph serves once its coded copy is clustered and passes its recall check, so a "
@@ -2282,3 +2295,35 @@ async def test_a_large_graph_whose_copy_is_not_clustered_says_so(
     world.slots[(NS, methods.GENERATION_SLOT)] = methods.generation_value(1, "ab12cd34")
     scope = _scope(await _status())
     assert (scope.serving, scope.reason) == ("hnsw", "")
+
+
+async def test_a_waiting_graph_reports_a_queued_or_failed_clusters_build(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ready graph past the scan threshold serves while no clusters build was queued.
+    Once one waits for a slot, the graph's scope reports it queued, with the setting that
+    holds it; once it failed, failed, with the recall its check found."""
+    monkeypatch.setattr(settings, "vector_method_threshold_documents", 1_000)
+    world.indexed(vi.READY)
+    world.totals[(NS, methods.COPY_SLOT)] = 5_000
+    assert (_scope(await _status()).serving, _scope(await _status()).reason) == ("hnsw", "")
+
+    limit = "vector_index_builds_in_flight_per_org"
+    _clusters_row(world, vi.QUEUED, {"method": vi.IVF, vi.LIMIT: limit})
+    queued = _scope(await _status())
+    assert (queued.serving, queued.phase, queued.reason) == (
+        "codes_first",
+        "queued",
+        rules.REASON_COPY_NOT_CLUSTERED,
+    )
+    assert (queued.progress, queued.recall, queued.budget_limit) == (None, None, limit)
+
+    checked = {"method": vi.IVF, "reason": vi.RECALL_CHECK_FAILED, "recall": 0.91, "rows": 5_000}
+    _clusters_row(world, vi.FAILED, checked)
+    failed = _scope(await _status())
+    assert (failed.serving, failed.phase, failed.reason) == (
+        "codes_first",
+        "failed",
+        rules.REASON_COPY_NOT_CLUSTERED,
+    )
+    assert (failed.progress, failed.recall, failed.budget_limit) == (None, 0.91, "")

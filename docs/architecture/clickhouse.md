@@ -2533,17 +2533,23 @@ hits on `chunks` that an index read makes. Below the class's scan threshold
 (`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`) the copy is read whole, as one cluster. A
 namespace whose graph is asked for (`domain.asks_graph`: its `method` row says `hnsw`,
 or the build's discovery or a set of the default queued it) has its copy clustered by
-the same build once the copy's `copy/documents` row counts the threshold's rows: its
-graph serves only once a generation of those clusters passed its recall check
-(`methods.clustered_enough`, status phase `clustering`, reason `copy_not_clustered`), and
-a search its graph cannot serve reads them under the `copy` fallback. The build starts at the count that holds the graph,
-so a graph that grows past the threshold is served by the scan until its clusters are
-verified, and it trains on whatever rows the copy holds when it begins: deletes since the
-count cannot leave it ready as one cluster while that count still holds the graph. The
-threshold is the size up to which a scan of the copy meets the search latency bar
-(`server/core/vectors/index/thresholds.py`), so that scan costs about the bar while the
-copy is just past it. A start below the threshold would cluster copies the threshold
-reads whole, giving them the clusters' recall floor and upkeep.
+the same build once the copy's `copy/documents` row counts the threshold's rows, and a
+search its graph cannot serve reads a generation of those clusters that passed its
+recall check under the `copy` fallback. A graph that serves when the namespace's first
+clusters build is queued keeps serving until those clusters verify: the build's
+`clusters` row says so (`graph_kept`) until it begins again for a newer reset. Holding
+it would turn every serving graph past the threshold to a scan of its whole copy at
+once, on an upgrade and as a namespace grows past the threshold, for as long as its
+clusters take. Any other graph past the threshold waits for its clusters once ready
+(`methods.clustered_enough`, status reason `copy_not_clustered` in the clusters build's
+phase), so a graph built for a namespace already that large, or built again after an
+erasure, never serves with only a whole-copy scan behind it. The build starts at the
+count that makes a graph wait, and it trains on whatever rows the copy holds when it
+begins: deletes since the count cannot leave it ready as one cluster while that count
+still holds a graph. The threshold is the size up to which a scan of the copy meets the
+search latency bar (`server/core/vectors/index/thresholds.py`), so that scan costs about
+the bar while the copy is just past it. A start below the threshold would cluster copies
+the threshold reads whole, giving them the clusters' recall floor and upkeep.
 
 **Centroids.** `vector_centroids` (migration 363) holds each generation of a scope's
 centroids, sorted by `(org, namespace, vector_class, scope, embedding_model, generation,
