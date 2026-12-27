@@ -225,6 +225,11 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
         "every column is in the sort key: a re-insert is the same row",
     ),
     "entity_vectors": ("gap", "memory"),
+    "graph_link_formats": (
+        "insert_once",
+        "its one writer, graph_projections.keep_link_format, inserts every column but the "
+        "defaulted stamp; writers that race store the same format",
+    ),
     "erasure_hold_waits": ("builder", "test_hold_waits_migration.py"),
     "erasure_requests": ("gap", "platform"),
     "erasure_reversals": ("gap", "platform"),

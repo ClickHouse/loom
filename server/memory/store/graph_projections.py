@@ -37,9 +37,10 @@ from typing import Any
 
 from server.core import ch_errors, pg
 from server.core.ch import decision_reads
-from server.core.ch_writes import sequential_quorum_insert_settings
+from server.core.ch_writes import quorum_insert_settings
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists, lost_race
+from server.core.listed_names import quoted_scope
 from server.core.repo_base import _CHClient, _default_client
 
 TABLE = "loom.graph_projections"
@@ -147,7 +148,9 @@ class KeeperLayout:
             return value
         found = await self.link_format(ch, org, namespace)
         if found is None:
-            raise LookupError(f"the link format claimed for {org}/{namespace} is not readable")
+            raise LookupError(
+                f"the link format claimed for {quoted_scope(org, namespace)} is not readable"
+            )
         return found
 
     async def _read(self, ch: _CHClient, org: str, namespace: str) -> tuple[datetime, list[Any]]:
@@ -499,7 +502,8 @@ async def keep_link_format(
     not one for each process that writes to it. The table takes one quorum insert at a
     time: one refused while another namespace's is open is sent again after a short
     jittered pause, for `_KEEP_WAIT_S`. Any other failure, and a table still busy then,
-    raises, and the caller writes no link.
+    raises, and the caller writes no link. On a table with one replica the quorum is one:
+    `'auto'` is never satisfied there (`quorum_insert_settings`).
 
     A read this replica refuses because it lacks a part a quorum wrote does not stop the
     insert: the insert is refused too while the replica is behind, and when the part is
@@ -512,6 +516,7 @@ async def keep_link_format(
     except Exception as e:
         if ch_errors.error_code(e) != _NOT_IN_QUORUM_CODE:
             raise
+    settings = await quorum_insert_settings(client, FORMATS)
     deadline = time.monotonic() + _KEEP_WAIT_S
     pause, longest = _BUSY_PAUSE_S
     while True:
@@ -519,7 +524,7 @@ async def keep_link_format(
             await client.insert(
                 FORMATS,
                 [{"org": org, "namespace": namespace, "format": value}],
-                settings=sequential_quorum_insert_settings(),
+                settings=settings,
             )
             return
         except Exception as e:

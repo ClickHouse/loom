@@ -39,11 +39,17 @@ class _Keeper:
         self.refuse_kept: list[Exception] = []
         # What a read of it raises.
         self.refuse_read: Exception | None = None
+        # Its replicas in `system.replicas` (None: not a replicated table), and how often
+        # they were read.
+        self.replicas: int | None = None
+        self.replica_reads = 0
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
         # A majority of the replicas hold it when it returns, one such insert at a time.
-        assert table == gp.FORMATS and settings == sequential_quorum_insert_settings()
-        assert settings["insert_quorum"] == "auto" and settings["insert_quorum_parallel"] == 0
+        quorum = 1 if self.replicas == 1 else "auto"
+        assert table == gp.FORMATS
+        assert settings == {**sequential_quorum_insert_settings(), "insert_quorum": quorum}
+        assert settings["insert_quorum_parallel"] == 0
         if self.refuse_kept:
             raise self.refuse_kept.pop(0)
         for row in rows:
@@ -54,6 +60,15 @@ class _Keeper:
     ) -> dict[str, Any] | None:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "system.replicas" in sql:
+            assert params == {"d": "loom", "t": "graph_link_formats"}
+            self.replica_reads += 1
+            if self.replicas is None:
+                return None
+            engine = "ReplicatedReplacingMergeTree"
+            return {"total_replicas": self.replicas, "engine": engine, "zookeeper_path": "/t"}
+        if "system.zookeeper" in sql:
+            return {"n": 0}
         if gp.FORMATS in sql:  # the format kept beside the links, by its sort key
             assert sql.endswith("SETTINGS select_sequential_consistency = 1")
             assert decision_reads_var.get()  # its answer is claimed for good
@@ -201,7 +216,7 @@ async def test_a_keeper_claim_that_lost_and_reads_no_winner_raises() -> None:
 
     ch = _Unreadable()
     ch.keys["o\x1fn\x1ff"] = (NOW, gp.LINK_FORMAT + 1)
-    with pytest.raises(LookupError, match="o/n is not readable"):
+    with pytest.raises(LookupError, match="'o/n' is not readable"):
         await gp.claim_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
 
 
@@ -279,6 +294,26 @@ async def test_a_kept_format_refused_by_a_busy_quorum_is_sent_again_and_any_othe
     with pytest.raises(RuntimeError, match="286"):
         await gp.keep_link_format("o", "m", gp.LINK_FORMAT, ch=ch)
     assert ("o", "m") not in ch.kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replicas", [1, 2])
+async def test_the_kept_formats_quorum_follows_the_tables_replicas_read_once(
+    replicas: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a table with one replica is asked for a majority, which it never
+    # acknowledges (319 after the quorum timeout), so no first link is written; or when
+    # each resend reads the replicas again.
+    monkeypatch.setattr(gp, "_BUSY_PAUSE_S", (0.0, 0.0))
+    ch = _Keeper()
+    ch.replicas = replicas
+    ch.refuse_kept = [BUSY, BUSY]
+    await gp.keep_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
+    assert ch.kept == {("o", "n"): [gp.LINK_FORMAT]}
+    assert ch.replica_reads == 1
+    # A format already kept asks nothing of the replicas.
+    await gp.keep_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
+    assert ch.replica_reads == 1
 
 
 @pytest.mark.asyncio
@@ -528,6 +563,9 @@ class _Replica:
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None, settings: Any = None
     ) -> dict[str, Any] | None:
+        if "system.replicas" in sql:
+            engine = "ReplicatedReplacingMergeTree"
+            return {"total_replicas": 2, "engine": engine, "zookeeper_path": "/t"}
         assert gp.FORMATS in sql
         mine = [r for r in self.cluster.rows if (r[0], r[1]) == (params["org"], params["ns"])]
         if "select_sequential_consistency = 1" in sql:

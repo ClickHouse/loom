@@ -22584,7 +22584,8 @@ in ClickHouse as before.
      finds no format recorded claims it again at the format stored there: after a
      restore into an empty Keeper or a switch of the authority a namespace keeps its
      format. That row is written by a quorum insert, one at a time
-     (`sequential_quorum_insert_settings`), unless a sequential read finds it stored, and
+     (`quorum_insert_settings`: a quorum of one on a table with one replica), unless a
+     sequential read finds it stored, and
      both the graph read and the claim read it sequentially: a replica behind the one
      that stored it answers with the row or refuses the read, which fails the graph read
      or the projection, and never answers that no format is stored, which the next write
