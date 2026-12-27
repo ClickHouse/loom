@@ -51,6 +51,7 @@ from server.erasure.store.predicates import (
     FEEDBACK_PERSON,
     KEPT_LINE,
     LABEL_ACTOR,
+    MINING_NS_EQ,
     MISS_ASKER,
     NS_EQ,
     NS_IN,
@@ -670,6 +671,24 @@ async def delete_decision_strata_by_namespace(
             DECISION_STRATA_TABLE,
             org=org,
             scope_where=STRATA_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+DECISION_MINING_TABLE = "loom.decision_mining"
+
+
+async def delete_decision_mining_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The mining state of the namespace's sources and of every document stored in it: an
+    address, a revision and where its mining stands, never its text."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_MINING_TABLE,
+            org=org,
+            scope_where=MINING_NS_EQ,
             params={"ns": namespace},
             ch=ch,
         )

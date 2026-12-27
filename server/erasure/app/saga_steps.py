@@ -2578,6 +2578,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_ns),
     ("answer_feedback.delete", ledger_steps.delete_answer_feedback_by_namespace),
     ("decision_strata.delete", ledger_steps.delete_decision_strata_by_namespace),
+    ("decision_mining.delete", ledger_steps.delete_decision_mining_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),

@@ -4848,6 +4848,13 @@
           "type": "integer",
           "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
         },
+        "knowledge_mining_quiet_period_seconds": {
+          "default": 21600,
+          "maximum": 604800,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds a chat, issue or email thread waits after its last message before it is mined; 0 mines at once. A thread already waiting keeps its time."
+        },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",
@@ -5307,7 +5314,7 @@
           "exclusiveMinimum": 0.0,
           "maximum": 1.0,
           "type": "number",
-          "description": "The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests."
+          "description": "The share of a namespace's daily LLM cost cap the decision mining worker may spend mining sources' documents, counted over its own calls; the rest stays for requests."
         },
         "knowledge_source_sync_concurrency": {
           "default": 4,
@@ -5320,7 +5327,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one sync turn fetches, writes or retires, at most (unchanged listed documents do not count); the turn then ends with cut_reason `documents` and its next turn goes on. Every turn has its own, and so has a pass's retirement of removed sources and its decision mining. Also the documents the turns sync requests start may handle in one sync interval, all of them together."
+          "description": "Documents one sync turn fetches, writes or retires, at most (unchanged listed documents do not count); the turn then ends with cut_reason `documents` and its next turn goes on. Every turn has its own, and so has a pass's retirement of removed sources. Also the documents the turns sync requests start may handle in one sync interval, all of them together."
         },
         "knowledge_source_sync_enabled": {
           "default": false,
@@ -5362,7 +5369,7 @@
           "default": 600,
           "minimum": 180,
           "type": "integer",
-          "description": "Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline."
+          "description": "Seconds one sync pass, and one decision mining pass, may run before it is cancelled; the sync stops starting sources at three quarters of it. At least 180: a mining pass's scans may take half of it, which leaves 60 of read time for one document's extraction and 30 for its writes before the deadline."
         },
         "knowledge_source_sync_request_gap_seconds": {
           "default": 120,

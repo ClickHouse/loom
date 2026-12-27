@@ -13659,7 +13659,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 610. **Rolling Drive sources** (`328_gdrive_rolling_gate.sql`, no statement;
      `sources.GDRIVE_ROLLING_MIGRATION`). N keeps every Drive source's copies under a
      rolling window ([rolling sources](source-governance.md#rolling-sources)). From N's
-     deploy, with no gate, N mines no Drive source (`sources.mines`),
+     deploy, with no gate, N mines no Drive source (`mining.mines`),
      `loom decisions extract` refuses a copy of one, N's writes of a Drive copy stamp
      `source_terms: rolling` and `derived_at` and reuse no stored vector, a
      `memory.ask` over a Drive passage skips the LLM response cache and stores no
@@ -23990,7 +23990,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_email_thread_put.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-973. **`memory.ask` reads the turns of a count question and of waiting batches inside
+973. **Decisions are mined by the decision mining worker only once every live build
+     leaves mining to it** (`488_decision_mining.sql`, additive: the table
+     `decision_mining` and one string column `knowledge_source_controls.mining_json` with
+     an empty default). N's sync pass mines nothing; N-1's mines the sources it syncs, as
+     it did, and records them in the sync state's `mined` and `extract_waits` keys, which
+     N's writes of the state keep. N's worker (`decision_mining`) runs no pass until
+     every live replica runs migration 488
+     (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), so a source that only N
+     replicas sync waits for its mining, a delay that loses nothing. At its first pass
+     over a native source the worker records as mined each revision the source's `mined`
+     key names, then removes both keys. Every read of the rows that a write of them
+     follows (the import, a page of the backfill or the scan, the settle of a run) is
+     sequentially consistent, whichever process's pass carries the backfill on, and so is
+     the read again of a source's chosen rows once its lease is held, so no document N-1
+     mined is mined again. The choice of ripe rows and the counts are not. Where a
+     source's backfill stands, and the counts of its rows, are `loom.code_index_state`
+     rows of its namespace under the `decision_mining/` prefix, which N's
+     `CodeRepo.state_generation` leaves out; N-1 writes none, and after a rollback it
+     counts the rows N left, which no longer move.
+     `knowledge.source.list` and `knowledge.source.inspect` serve `pending_extract`,
+     `extract_error`, `extracted`, `unextracted` and `last_extracted_at` from the sync
+     state until then and from the counts the worker keeps after, with `flagged_pinned` 0. A
+     `knowledge.source.update` that sets `mine_decisions` on a source assigned to a
+     worker answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then; N-1 refuses
+     `mine_decisions: true` on such a source with 422, as a source it never mines. The
+     worker books its calls as `worker.decision_mining`, which its share of the daily cap
+     (`knowledge_source_sync_cap_share`) reads, so on the day the last N-1 replica stops
+     the calls its sync booked as `worker.knowledge_source_sync` count only in the whole
+     cap.
+     **Rollback**: N-1 reads neither the table nor `mining_json`, so it mines no assigned
+     source, and its sync pass mines again each document of a native source whose
+     `mined` key N removed, a model call a document within each pass's read time. An N-1
+     write of a source's controls stores the row without `mining_json`, so an assigned
+     source's switch reads off again when N is back.
+     `tests/unit/test_decision_mining_pass.py`,
+     `tests/unit/test_source_mining_switch.py` and
+     `tests/integration/test_source_sync_mining_moved.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+974. **`memory.ask` reads the turns of a count question and of waiting batches inside
      its caller's session reach, and stores no answer that read a raw turn** (no
      migration; a stored answer's key changes; no wire field added or removed). N reads
      the turns that state a value a count question names, and the turns of a batch still

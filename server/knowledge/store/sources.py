@@ -3148,7 +3148,7 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'read_at') AS read_at, "
         "JSONExtractString(metadata, 'text_sha256') AS text_sha256, "
-        # How the copy was converted: the extraction leg mines none of some formats.
+        # How the copy was converted.
         "JSONExtractString(metadata, 'ingested_format') AS ingested_format, "
         # A meeting summary's: the revision of the transcript it is built from.
         "JSONExtractString(metadata, 'source_transcript_revision') AS transcript_revision, "

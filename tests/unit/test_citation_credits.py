@@ -387,6 +387,18 @@ async def test_the_citer_count_counts_a_user_only_where_the_credential_vouched()
     assert len(ch.statements()) == 1
 
 
+class _Local:
+    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
+    (`tests/unit/clickhouse_local.py`)."""
+
+    def __init__(self, setup: list[str], path: Path) -> None:
+        self.setup, self.path = setup, path
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        setup, self.setup = self.setup, []
+        return clickhouse_local.run(setup, sql, params, path=self.path)
+
+
 def _credit_values(*rows: tuple[str, str, str, int, str]) -> str:
     """(item_key, actor, user_id, user_bound, run_id) rows of documents in HOME."""
     return ", ".join(
@@ -780,18 +792,6 @@ async def test_live_items_reads_each_kind_once_for_the_kinds_present(
         ("document", "kb://acme/refunds.md")
     }
     assert [kind for kind, _, _ in reads] == ["documents"]
-
-
-class _Local:
-    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
-    (`tests/unit/clickhouse_local.py`)."""
-
-    def __init__(self, setup: list[str], path: Path) -> None:
-        self.setup, self.path = setup, path
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        setup, self.setup = self.setup, []
-        return clickhouse_local.run(setup, sql, params, path=self.path)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

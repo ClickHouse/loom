@@ -822,6 +822,7 @@
  "knowledge_mail_mailboxes_per_source_max": 50,
  "knowledge_mail_messages_per_thread_max": 1000,
  "knowledge_mail_thread_window_days": 30,
+ "knowledge_mining_quiet_period_seconds": 21600,
  "knowledge_mirrored_sources_enabled": false,
  "knowledge_mode_advice_cache_repeat_share": 0.3,
  "knowledge_mode_advice_demote_min_cost_usd": 5.0,
