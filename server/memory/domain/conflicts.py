@@ -637,8 +637,11 @@ def _service_name(scope: str) -> str:
 
 def _reading_site(claim: str) -> str:
     """The location can precede the service, the verb or a comma."""
-    if leading := _LEADING_SITE.fullmatch(claim.partition(",")[0].strip()):
+    prefix = claim.partition(",")[0].strip()
+    if leading := _LEADING_SITE.fullmatch(prefix):
         return " " + leading["site"]
+    if _FOR_WORD.match(prefix) and (service := _TRAILING_SITE.search(prefix)):
+        return service["site"]
     field = _CHANGE_FROM.search(claim) or _WAS_NOW.search(claim) or _READING_FIELD.search(claim)
     if field and (before := _SITE_WITH_SERVICE.search(claim[: field.start()].rstrip())):
         return before["site"]
@@ -650,16 +653,21 @@ def _target_at(scope: str, site: str) -> str:
     return _service_name(scope if scope.casefold().endswith(site.casefold()) else scope + site)
 
 
+def _service_site(claim: str) -> str:
+    """A site can also come right before a trailing service name."""
+    if location := _reading_site(claim):
+        return location
+    trailing = _SITE_WITH_SERVICE.search(claim)
+    return trailing["site"] if trailing else ""
+
+
 def _applied_targets(text: str) -> Iterator[str]:
     """In “1ms in production. This applies to billing”, both qualifiers
     name the target. Look back only as far as the last reading."""
     start = 0
     for match in _APPLIES.finditer(text):
         claim = _SENTENCE_GAP.split(text[start : match.start() - 1])[-1]
-        site = _reading_site(claim)
-        if not site and (trailing := _TRAILING_SITE.search(claim)):
-            site = trailing["site"]
-        yield _target_at(match["scope"].rstrip(".!?"), site)
+        yield _target_at(match["scope"].rstrip(".!?"), _service_site(claim))
         start = match.end()
 
 
@@ -677,19 +685,14 @@ def _service_targets(text: str) -> Iterator[str]:
                 yield _service_name(place["scope"] + place["site"])
                 claim = rest
             elif service := _FOR_TARGET.fullmatch(prefix):
-                if not location and (trailing := _TRAILING_SITE.search(rest)):
-                    location = trailing["site"]
-                yield _target_at(service["scope"], location)
+                yield _target_at(service["scope"], location or _service_site(rest))
                 claim = rest
         before: set[int] = set()
         for match in _SERVICE_BEFORE_VALUE.finditer(claim):
             before.add(match.start("scope"))
-            site = match["site"]
-            if not site and _CHANGE_WORD.search(claim, match.end()):
-                if trailing := _TRAILING_SITE.search(claim, match.end()):
-                    site = trailing["site"]
-            yield _target_at(match["scope"], site or location)
-        for match in _SERVICE_AFTER_VALUE.finditer(claim):
+            site = match["site"] or location or _service_site(claim[match.end() :])
+            yield _target_at(match["scope"], site)
+        for match in _VALUE_SERVICE.finditer(claim):
             # In “on node 1 for billing was 4ms” the 1 is not another reading.
             if match.start("scope") not in before:
                 yield _target_at(match["scope"], match["site"] or location)
@@ -730,7 +733,12 @@ def _distinct_sites(text: str) -> bool:
 def _located_reading(sentence: str) -> str:
     """Keep the current site when a measured aside follows it. An
     earlier reading with its own service or site stays in the comparison."""
-    tail = _HISTORY_END.search(_without_repeated_site(sentence))
+    # A service on the earlier amount can repeat the current one. A
+    # different location must survive for the review decision.
+    body, target = _history_target(sentence)
+    if target and _distinct_sites(sentence):
+        return sentence
+    tail = _HISTORY_END.search(body)
     if tail and _MEASURED_VALUE.fullmatch(tail["previous"]):
         current, prior = _stated_values(sentence)
         if prior == [tail["previous"]]:
@@ -765,13 +773,17 @@ def _one_service(text: str) -> str:
         return text
     # A service on the earlier amount is the only one, or it repeats
     # on the later amount. A different service makes two separate claims.
-    service = first["service"]
-    body = text[: first.start("service")] + text[first.end() :]
-    if last := _FOR_TARGET.search(body.rstrip(".!?")):
-        if _service_name(first["scope"]) != _service_name(last["scope"]):
+    service = text[first.end("value") : first.end()]
+    body = text[: first.end("value")] + text[first.end() :]
+    # A repeated target can give the site before or after the service.
+    last = _VALUE_SERVICE.search(body, first.end("value"))
+    if last and last.end() == len(body.rstrip(".!?")):
+        if _target_at(first["scope"], first["site"] or "") != _target_at(
+            last["scope"], last["site"] or ""
+        ):
             return text
-        service = last[0]
-        body = body[: last.start()] + body[last.end() :]
+        service = body[last.end("value") : last.end()]
+        body = body[: last.end("value")] + body[last.end() :]
     change = _WAS_NOW.search(body) or _CHANGE_FROM.search(body)
     if not change or change.start("old") != first.start("value") or not _same_attribute(change):
         return text
@@ -803,9 +815,7 @@ def _without_repeated_site(text: str) -> str:
             return body if scope == _target_at(service, site["site"]) else text
         if scope.endswith(" " + location):
             return body
-    place = _reading_site(reading)
-    if not place and (current := _SITE_WITH_SERVICE.search(reading)):
-        place = current["site"]
+    place = _service_site(reading)
     if _service_name(place) != location:
         return text
     if service:
@@ -822,7 +832,10 @@ def _history_target(text: str) -> tuple[str, str]:
         return body, target
     claim = body[: tail.start()]
     inline = _FOR_TARGET.search(claim)
-    if not inline or not _same_measure_or_state(claim[: inline.start()], tail["previous"]):
+    if not inline or not (
+        _same_measure_or_state(claim[: inline.start()], tail["previous"])
+        or _previous_value(claim[: inline.start()], tail)
+    ):
         return body, target
     if target and target.rstrip(".!?").casefold() != inline[0].casefold():
         return text, ""
@@ -880,15 +893,14 @@ def _change_span(text: str, peer: str = "") -> tuple[int, int]:
     previous = ""
     for end in _SENTENCE_GAP.finditer(text):
         sentence = text[start : end.start()]
-        if _FOR_WORD.search(sentence):
-            sentence = _VALUE_SERVICE.sub(r"\g<value>", sentence)
-        # Look through a service only to find the boundary. Keep the
-        # original wording for the checks of the subject and the unit.
         pair = previous + sentence
+        # A service can separate “was” from “now”. Keep the original
+        # pair when checking a repeated site such as “on node 2”.
+        probe = _VALUE_SERVICE.sub(r"\g<value>", pair) if _FOR_WORD.search(pair) else pair
         if (
-            _CHANGE_FROM.search(sentence)
-            or _WAS_NOW.search(pair)
-            or _HISTORY_END.search(_without_repeated_site(pair))
+            _CHANGE_FROM.search(probe)
+            or _WAS_NOW.search(probe)
+            or _HISTORY_END.search(_history_target(pair)[0])
             or (_CHANGE_WORD.search(sentence) and _history_scope(sentence)[1])
         ):
             if end.end() > shared:
@@ -1322,11 +1334,6 @@ _FOR_SERVICE = (
 )
 _FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
 _FOR_WORD = re.compile(r"\bfor\b", re.I)
-_VALUE_SERVICE = re.compile(
-    rf"(?P<value>{_SERVICE_VALUE.pattern})(?P<service>{_FOR_SERVICE})"
-    r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
-    re.I,
-)
 # Compare the service and its site together in either order.
 _SERVICE_SITE = (
     rf"(?P<site>\s+(?!for\b){VALUE_QUALIFIER}"
@@ -1340,8 +1347,8 @@ _LEADING_SITE = re.compile(
 )
 # Match the entire span once. In “1ms at station 1 for billing”, the
 # station number must not start a second match without the location.
-_SERVICE_AFTER_VALUE = re.compile(
-    rf"(?:{_SERVICE_VALUE.pattern}){_SERVICE_SITE}?{_FOR_SERVICE}"
+_VALUE_SERVICE = re.compile(
+    rf"(?P<value>{_SERVICE_VALUE.pattern}){_SERVICE_SITE}?(?P<service>{_FOR_SERVICE})"
     r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
     re.I,
 )
@@ -1353,6 +1360,15 @@ _SERVICE_BEFORE_VALUE = re.compile(
 _MEASURE_START = re.compile(_MEASURE_VERB, re.I)
 
 
+def _add_service(claim: str, scope: str) -> str:
+    """“For billing” and “This applies to billing” may name the same service."""
+    if _FOR_WORD.search(claim) and _target_at(scope, _service_site(claim)) in _service_targets(
+        claim
+    ):
+        return claim
+    return claim + " for " + scope
+
+
 def _service_last(text: str) -> str:
     """Keep the service beside the state or reading, including its qualifiers."""
     if not _FOR_WORD.search(text):
@@ -1362,7 +1378,7 @@ def _service_last(text: str) -> str:
     if not service:
         return text
     body = claim[: service.start()] + claim[service.end() :]
-    return body + service[0] + text[len(claim) :]
+    return _add_service(body, service["scope"]) + text[len(claim) :]
 
 
 def _inline_target(text: str) -> tuple[str, str]:
@@ -1374,11 +1390,11 @@ def _inline_target(text: str) -> tuple[str, str]:
     lead, comma, rest = claim.partition(",")
     if comma and _FOR_WORD.search(claim):
         if service := _FOR_TARGET.fullmatch(" " + lead.strip()):
-            claim = rest.strip() + service[0]
+            claim = _add_service(rest.strip(), service["scope"])
         elif location := _LEADING_SITE.fullmatch(lead.strip()):
             claim = rest.strip() + " " + location["site"]
             if location["scope"]:
-                claim += " for " + location["scope"]
+                claim = _add_service(claim, location["scope"])
     target = _FOR_TARGET.search(claim)
     if not target:
         return text, ""
@@ -2034,7 +2050,11 @@ _NAMED_VALUE = re.compile(r"\b(?:is|are)\s+(?:(?:now|currently)\s+)?", re.I)
 def _with_target(text: str) -> str:
     """Put the service on the claim and keep any sentences that follow it."""
     if applies := _APPLIES.search(text):
-        return text[: applies.start()].rstrip(".!?") + " for " + text[applies.start("scope") :]
+        before = text[: applies.start()].rstrip(".!?")
+        start = len(before) - len(_SENTENCE_GAP.split(before)[-1])
+        scope = applies["scope"].rstrip(".!?")
+        end = applies.start("scope") + len(scope)
+        return text[:start] + _add_service(before[start:], scope) + text[end:]
     return text
 
 

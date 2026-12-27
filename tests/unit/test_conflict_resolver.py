@@ -2795,6 +2795,50 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry delay is 1ms in production for billing, down from 2ms for billing in staging.",
             "The retry delay is 4ms in production for billing, down from 2ms for billing in staging.",
         ),
+        (
+            "The retry delay is 2ms in production for billing.",
+            "The retry delay in production for billing is 1ms, down from 4ms in staging.",
+        ),
+        (
+            "The retry delay is 2ms in production for billing.",
+            "The retry delay for billing in production is 1ms instead of 4ms in staging.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay is 1ms in production, down from 2ms in production for billing. This applies to shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay for billing is 1ms in production. This applies to shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay for billing in staging is 1ms. This applies to billing in production.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay for billing is 1ms, down from 2ms for shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay for billing is 1ms in production, down from 2ms for shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "For billing, the retry delay is 1ms in production for shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay is 1ms in production for billing, down from 2ms for shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay changed from 2ms in production for billing to 1ms in staging for billing.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay was 2ms in production for billing, now 1ms in production for shipping.",
+        ),
     ],
 )
 async def test_a_change_naming_two_targets_needs_a_person(
@@ -2923,6 +2967,66 @@ async def test_a_limit_after_another_change_keeps_its_summary(
         ),
         (
             "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site}, down from 2ms {site} for billing. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay for billing is 1ms {site}, down from 2ms {site}. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms for billing {site}. It was 2ms {site}. It applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "For billing, the retry delay is 1ms {site}, down from 2ms {site}. It applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "For billing {site}, the retry delay is 1ms. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site} for billing. That applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site} for billing, down from 2ms for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay for billing is 1ms {site}, down from 2ms for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay for billing is 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay for billing changed from 2ms to 1ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} for billing to 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms {site} for billing, now 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms {site} for billing. It is now 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} for billing to 1ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms for billing {site}, now 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
             "The retry delay is 1ms {site} instead of 2ms {site} for billing.",
         ),
         (
@@ -2970,11 +3074,36 @@ async def test_a_limit_after_another_change_keeps_its_summary(
 async def test_a_measurement_keeps_its_service_and_site_across_clauses(
     row_env: NS, reverse: bool, amount: int, site: str, earlier: str, changed: str
 ) -> None:
+    await _check_one_reading(
+        row_env, reverse, amount, earlier.format(n=amount, site=site), changed.format(site=site)
+    )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("amount", [1, 2, 4])
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "The retry delay for billing is 1ms, down from 2ms for billing.",
+        "The retry delay for billing is 1ms. It was 2ms for billing.",
+        "The retry delay for billing was 2ms, now 1ms for billing.",
+        "The retry delay for billing changed from 2ms to 1ms for billing.",
+    ],
+)
+async def test_a_service_on_both_readings_names_one_target(
+    row_env: NS, reverse: bool, amount: int, changed: str
+) -> None:
+    await _check_one_reading(
+        row_env, reverse, amount, f"The retry delay is {amount}ms for billing.", changed
+    )
+
+
+async def _check_one_reading(
+    row_env: NS, reverse: bool, amount: int, first: str, second: str
+) -> None:
     from server.memory.domain.conflicts import same_content_words
 
     agrees = amount == 1
-    first = earlier.format(n=amount, site=site)
-    second = changed.format(site=site)
     assert same_content_words(first, second) is agrees
     _pair_values(row_env, *((second, first) if reverse else (first, second)))
     row_env.mem.conflict_with = ["m2"]

@@ -1177,6 +1177,11 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
     "change",
     [
         "The retry delay is 1ms in production, down from 2ms for billing in production.",
+        "The retry delay is 1ms in production, down from 2ms in production for billing. This applies to billing.",
+        "The retry delay for billing is 1ms in production, down from 2ms in production. This applies to billing.",
+        "For billing in production, the retry delay is 1ms. This applies to billing.",
+        "The retry delay is 1ms in production for billing, down from 2ms for billing.",
+        "The retry delay changed from 2ms in production for billing to 1ms in production for billing.",
         "The retry delay is 1ms in production instead of 2ms in production for billing.",
         "The retry delay is 1ms in production for billing, down from 2ms for billing in production.",
     ],
