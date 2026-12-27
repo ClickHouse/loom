@@ -81,7 +81,7 @@ def decision_fields(
     (`_named`). A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     node: Mapping[str, Any] = max(decisions, key=_quote_rank, default={})
-    memory_version = _version(node) or next(filter(None, map(_version, reads)), "")
+    memory_version = next(filter(None, map(_version, reads)), "")
     version = _holding(versions, memory_version)
     row_quote = as_mapping(node.get("quote"))
     source = _quoted_source(version, quoted=bool(row_quote))
@@ -171,10 +171,12 @@ def _quote_rank(decision: Mapping[str, Any]) -> int:
 
 def _holding(versions: Sequence[object], memory_version: str) -> Mapping[str, Any]:
     """The first decision version of `versions` whose `memory_versions` names
-    `memory_version`; {} for none."""
+    `memory_version`; {} for none, and for no `memory_version`."""
+    if not memory_version:
+        return {}
     for version in map(as_mapping, versions):
         held = version.get("memory_versions")
-        if memory_version and isinstance(held, list) and memory_version in held:
+        if isinstance(held, list) and memory_version in held:
             return version
     return {}
 
