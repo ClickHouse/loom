@@ -555,13 +555,44 @@ def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     return paths
 
 
+_TS_CONTRACT = re.compile(
+    r"\d+\t[ \t]*(?:export[ \t]+(?:default[ \t]+)?)?(?:declare[ \t]+)?"
+    r"(?:interface|type)[ \t]+[$A-Za-z_]"
+)
+
+
+def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
+    """A filename and a type signature cannot confirm runtime behavior."""
+    if (
+        not row["path"].endswith((".ts", ".tsx", ".mts", ".cts"))
+        or row.get("kind") != "class_skeleton"
+        or not _TS_CONTRACT.match(row["body"])
+    ):
+        return False
+    if re.search(r"\bimplement(?:s|ed|ation)?\b", query, re.I):
+        return True
+    return (
+        not named
+        and len(query.split()) > 2
+        and not re.search(
+            r"\b(?:interface|type|alias|defin(?:e[ds]?|ition)|declar(?:e[ds]?|ation))\b",
+            query,
+            re.I,
+        )
+    )
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
-    if len(chosen) == 1 and not _supports_question(query, rows, chosen[0]):
-        return ()
+    if len(chosen) == 1:
+        row = next(r for r in rows if r["path"] == chosen[0])
+        if _contract_only(query, row, named=bool(anchors)) or not _supports_question(
+            query, rows, chosen[0]
+        ):
+            return ()
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
     if not anchors and len(chosen) == 1 and len(files) > 1:
