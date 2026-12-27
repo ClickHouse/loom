@@ -909,7 +909,7 @@ class SourceCatalog:
         if paths:
             return paths
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
-            return handoff.paths(self._delegated, self._documents, _digest)
+            return handoff.paths(self._delegated, _digest)
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()

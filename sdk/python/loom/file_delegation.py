@@ -12,7 +12,6 @@ from loom.file_selection import _locations, _ordered_anchors, _parts, _root, _sp
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
-    from loom.file_sources import _Document
 
 
 _QUESTION = re.compile(
@@ -52,6 +51,7 @@ def _roots(word: str) -> set[str]:
 class Evidence(NamedTuple):
     actions: frozenset[bytes]
     operations: frozenset[bytes]
+    subjects: frozenset[bytes]
 
 
 class Delegation(NamedTuple):
@@ -63,7 +63,6 @@ class Delegation(NamedTuple):
     def paths(
         self,
         evidence: Mapping[Link, Evidence],
-        docs: tuple[_Document, ...],
         digest: Callable[[str], bytes],
     ) -> tuple[str, ...]:
         proof = evidence.get(self.link)
@@ -72,9 +71,8 @@ class Delegation(NamedTuple):
         if not any(digest(w) in proof.actions for w in _roots(self.action)):
             return ()
         paths = self.link.caller.path, self.link.target.path
-        text = next(doc.positions for doc in docs if doc.path == self.link.caller.path)
         for subject in self.subjects:
-            if not any(digest(w) in text for w in _roots(subject)):
+            if not any(digest(w) in proof.subjects for w in _roots(subject)):
                 return ()
         return paths
 
@@ -122,9 +120,12 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
         if recipient != name or context.lower() != topic.lower():
             return None
         if effect:
-            words = effect.lower().split()
             owner = caller.qualified.split("::")[-2].lower()
-            if owner not in words or not {"error", "failure", "fails"}.intersection(words):
+            if not re.fullmatch(
+                rf" (?:leaves|puts) (?:the|my|a) {re.escape(owner)}"
+                r" in (?:an error|a failed|a failure) state",
+                effect.lower(),
+            ):
                 return None
         subjects = (topic,) if subject in ("it", name) else (topic, subject)
     elif subject == name and _root(topic) in _parts(caller.name) | _parts(target.name):
@@ -166,16 +167,29 @@ def _body(lines: list[str], row: _Declaration) -> list[str]:
 
 def _assigns(caller: list[str], a: _Declaration, b: _Declaration) -> bool:
     # Another local call may not appear among the cross-file links.
-    calls = [m for line in caller if (m := _ASSIGN.fullmatch(line)) and m[1] != "_"]
+    calls = []
+    for line in caller[1:-1]:
+        code = line.partition("//")[0].strip()
+        # Count possible competing assignments before accepting a simple call.
+        # A nested argument or a trailing comment must not hide a rival.
+        if not re.search(r"(?<![!<>=])=(?!=)", code):
+            continue
+        match = _ASSIGN.fullmatch(code)
+        if not match:
+            return False
+        if match[1] != "_":
+            calls.append(match)
     if len(calls) != 1:
         return False
     _, receiver, name = calls[0].groups()
-    if name != b.name:
+    body = "\n".join(caller[1:-1])
+    if name != b.name or len(re.findall(rf"\b{re.escape(name)}\b", body)) != 1:
         return False
     owners = b.qualified.split("::")[1:-1]
     if not owners:
         return (
             not receiver
+            and not re.search(rf"\b{re.escape(name)}\b", caller[0])
             and a.path.rpartition("/")[0] == b.path.rpartition("/")[0]
             and a.qualified.partition("::")[0] == b.qualified.partition("::")[0]
         )
@@ -183,25 +197,54 @@ def _assigns(caller: list[str], a: _Declaration, b: _Declaration) -> bool:
     return bool(
         receiver
         and len(owners) == 1
+        and len(re.findall(rf"\b{re.escape(receiver)}\b", body)) == 1
         and re.search(rf"\b{re.escape(receiver)} \*?(?:\w+\.)?{re.escape(owners[0])}\b", caller[0])
     )
 
 
+def _doc(lines: list[str], row: _Declaration) -> str:
+    # Only the attached documentation can contribute words to this declaration.
+    end = row.start - 1
+    start = end
+    while start and end - start < 12 and lines[start - 1].startswith("//"):
+        start -= 1
+    if start == end or not lines[start].startswith(f"// {row.name} "):
+        return ""
+    first = " ".join(line[2:].strip() for line in lines[start:end]).partition(".")[0]
+    if len(first) > 256 or _OTHER.search(first):
+        return ""
+    return first[len(row.name) :].strip()
+
+
 def _actions(lines: list[str], helper: _Declaration) -> set[str]:
-    # Take the leading action or returned object, not unrelated words in a comment.
     actions = set(_spelling(helper.name)[:1])
-    if helper.start > 1:
-        line = lines[helper.start - 2]
-        # A doc can wrap onto another line.
-        for i in range(helper.start - 3, max(-1, helper.start - 6), -1):
-            if not line.startswith("// ") or not lines[i].startswith("// "):
-                break
-            line = lines[i]
-        if len(line) <= 256 and line.startswith(f"// {helper.name} "):
-            words = line.split()[2:]
-            if words:
-                actions.update(_parts(" ".join(words[1:4]) if words[0] == "returns" else words[0]))
+    verb = _doc(lines, helper).split()[:1]
+    if verb:
+        actions.update(_parts(verb[0]))
     return actions
+
+
+def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> set[str]:
+    terms = _parts(_doc(lines, row)) | _parts(caller[0])
+    # A regular expression is a pattern. An add operation is evidence of
+    # registration only if it consumes the value returned by this call.
+    if terms & {"regexp", "regex"}:
+        terms.add("pattern")
+    value = ""
+    for line in caller[1:-1]:
+        code = line.partition("//")[0].strip()
+        if (m := _ASSIGN.fullmatch(code)) and m[1] != "_":
+            value = code.partition(",")[0]
+        elif (
+            value
+            and value.isidentifier()
+            and value != "_"
+            and re.fullmatch(
+                rf"(?:return )?\w+\.add[A-Z]\w*\((?:\w+\()?{re.escape(value)}\)?\)", code
+            )
+        ):
+            terms.add("register")
+    return terms
 
 
 def error_operations(
@@ -251,6 +294,8 @@ def error_operations(
                         terms.add(digest(verb))
         if terms:
             result[link] = Evidence(
-                frozenset(digest(w) for w in _actions(lines[b.path], b)), frozenset(terms)
+                frozenset(digest(w) for w in _actions(lines[b.path], b)),
+                frozenset(terms),
+                frozenset(digest(w) for w in _subjects(lines[a.path], a, caller)),
             )
     return result
