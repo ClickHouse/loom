@@ -150,7 +150,8 @@ differs from it, and its update mode refuses to write a change that breaks a con
 raising it. `scripts/gates/stable_contract_changelog.py` compares a pull request with its merge
 base: any change to a pinned schema, an additive one included, and a first pin or an unpin,
 needs a changelog entry that names each op or route it changes in backticks, under a category
-that takes an entry, and a break also needs the released row. A read op with a contract answers
+that takes an entry, a break also needs the released row, and an unpin a `removed` row for the
+op in `server/operations/deprecations.py` in the same change. A read op with a contract answers
 the shared envelope: `coverage`, `applied`, `truncated`, `cut`, `ignored_args`,
 `namespaces_unread_count` and `set_changed`, with every `next` a call to send as is.
 `knowledge.get` is the one exception: its `coverage` holds the extraction report, the same as
