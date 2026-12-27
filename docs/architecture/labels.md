@@ -52,8 +52,9 @@ A table of rows built from several rows by a worker or a sync step is listed in
 `label_scope.DERIVED_TABLES` with how its rows keep their sources' labels (see
 [Derived rows](#derived-rows)). Every other table the erasure census knows as holding
 content is listed in `label_scope.UNLABELLED_TABLES` with the reason it needs no label:
-promoted copies, the graph index copies `chunk_vectors` and `memory_vectors` (each
-candidate is read again on its base row, and no shadow is indexed), the code index,
+promoted copies, the graph index copies `chunk_vectors` (with `chunk_vectors_2` to `_4`)
+and `memory_vectors` (each candidate is read again on its base row, and no shadow is
+indexed), the code index,
 ledgers, caches and the parts of a document read through it, among others.
 `tests/unit/test_label_table_census.py` fails for a content table in none of the four,
 and for a labelled table whose columns `schemas/schema.sql` lacks.
@@ -188,7 +189,8 @@ default label to every reader.
 `label_sets`, `label_removals` and `label_item_sets` have Postgres twins with the same
 keys; the first boot under the Postgres memory authority copies the label sets and removal
 entries ClickHouse holds into them (`label_state_boot`), a label set with the rows of the
-item set it carries in the same transaction. `namespace_incarnations` and
+item set it carries in the same transaction, and on the last page the copy of its items
+each [disclosure](#disclosure) names, which no label set carries. `namespace_incarnations` and
 `namespace_label_settings` hold no content. `label_item_sets` is
 `ReplacingMergeTree(first_at)` and the others `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
@@ -2136,8 +2138,8 @@ an item row under a key, for one context and reader (the session, by the namespa
 request named as its own, and the `subjects`), again once 300 seconds have passed under a
 run, as it writes the run's namespace rows again, and once an eighth of
 `labels_token_run_window_s`, as the setting stands at the read, has passed under a writer
-identity key, so the newest read that key holds is never older than that. A user or
-session erasure moves the org's watermark of runs' reads, so a process records such a read
+identity key, so the newest read that key holds is never older than that. A user,
+session or person erasure moves the org's watermark of runs' reads, so a process records such a read
 again once it hears of the erasure, as it does a namespace row. A namespace erasure or a
 document purge that deletes an item row moves no watermark: a read after it, in the same
 context and for the same reader, is left out of the record until that interval has passed
@@ -3036,12 +3038,13 @@ rewrites; under the ClickHouse authority that row's removals, on every record a 
 stores at a key), and the declassification rewrites the row alone: under the Postgres
 authority it rewrites `memory_current`, so a read of the record's head, which judges the
 head by that row, serves the record, while `memory.record.query` and
-`memory.record.history` leave its published versions out until the record is written again or a `loom reconcile` over its key sends its head again with
-the row's label. The record stays hidden, never served sooner than its row. The other
-labelled tables keep the label columns of the head they are built from, so no selection
-finds a labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row
-whose label carries [per-item entries](#per-item-entries) is never selected: a narrowed
-label holds entries alone, so it would serve the row to readers its items refuse.
+`memory.record.history` leave its published versions out until the record is written
+again or a `loom reconcile` over its key sends its head again with the row's label. The
+record stays hidden, never served sooner than its row. The other labelled tables keep
+the label columns of the head they are built from, so no selection finds a labelled row
+there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
+[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
+alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read
@@ -3138,6 +3141,7 @@ rather than a review that settles nothing.
 | `target_counts`     | the target's admin                    | how many of its rows the caller does not read                                                                                                           |
 | `declared_complete` | the target's admin or declassify role | its writes declared complete, with the namespaces their runs read that the label left out                                                               |
 | `external_content`  | the same                              | its writes of external content by writer and day, and one writer's day                                                                                  |
+| `disclosures`       | the same                              | the disclosures published to it, each item named only to a viewer every item's list admits ([disclosure](#disclosure))                                  |
 
 A title is served only for a row the caller's own label scope admits, and a row's id never
 names its content; a label namespace or a cited item is named only when the caller reads
@@ -3201,6 +3205,132 @@ A read served a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`,
 label holds a person's entry, and the lapsed removals whose namespace the reader reads,
 each with why; a read that takes `fields` keeps the `label` its answer carries, whether or
 not they name it.
+
+## Disclosure
+
+A disclosure publishes a kept or labelled row, or a new write, to every reader of the
+namespace it is written to, past what its items' lists admit
+(`server/memory/app/disclosure.py`). It is a person's decision, made in the dashboard: a
+memory's **Publish to `<namespace>`…** in its drawer sends `memory.update_by_id` with
+`disclosure: {target}`, and `memory.set` takes the same field for a new write. The two
+ops' MCP schemas leave out `disclosure` and `preview_sha256`, and the `dry_run` of
+`memory.update_by_id`; an MCP call that sends `disclosure` or `preview_sha256` is refused
+`OP_NOT_ON_MCP`. `memory.pin`, which takes `memory.set`'s input, refuses both fields.
+`decision.record` takes no disclosure: a decision's row carries no per-item label to
+publish.
+
+`memory.update_by_id` publishes the row as it is: a change to the row sent beside
+`disclosure` is refused 422 (`field` names it), so its preview names the row's own items
+alone; edit the row in its own call, before or after. Its `dry_run` previews a disclosure
+only, and is refused 422 without one, as is `preview_sha256`.
+
+The call with `dry_run: true` is the preview, and so is one that sends neither `dry_run`
+nor `preview_sha256`; a build before disclosure stores that second form as a write
+(below), so a client sends the preview with `dry_run: true`, as the dashboard does. The
+preview stores nothing and answers `disclosure_preview`: every item the row's item set
+carries (or the label the write would carry), named as `derived_from` names them;
+`target_readers`, the people who read the target (`readers.people_reading`);
+`newly_reading`, how many of them some item's list leaves out
+(`item_check.check_for_readers`); and `preview_sha256`. A target whose readers cannot all
+be named answers both counts `null` with `readers_over` (5,000) and runs no check. The
+hash covers the op, the row and its version, the sorted item ids, the target and its
+sorted readers, or `*` for readers not named, so a confirm sees a target that came back
+under the bound. The confirm is the same call with that `preview_sha256` and every item
+the preview named in `disclose_items`.
+
+The target is bound before any check, from where the row is written, and the call never
+picks it: a new write's own namespace; a labelled row's own target (`naming.target_of`),
+rewritten in place; a kept row's own target for its person when the row lies in a target's
+shadow. A row kept in its person's personal collection has no target of its own. A
+disclosure that names another target is refused 422 with `field: disclosure.target`. The
+row of `memory.update_by_id` is the one the caller reads (`namespace_for_id` with viewer,
+then the caller's label scope), so a kept row of another person is answered as a missing
+row. Both steps then refuse, in this order, each with nothing stored:
+
+| Refusal                                                                                                                 | Answer                                            |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| The row carries a person entry an audience read put there                                                               | 422 `audience_person_entry`                       |
+| The row or the write carries no item                                                                                    | 422 `VALIDATION_FAILED`, `field: disclosure`      |
+| A live process lacks a per-item mark (`labels.per_item_ready`)                                                          | 503 `OVERLOADED`, `rollout_incomplete`            |
+| Not a person's own dashboard session (a CLI login, a personal agent, a bot, a delegated call)                           | 403 `AUTH_INSUFFICIENT`, `disclosure_not_allowed` |
+| Without the declassify role on each item's collection, a place on every item's list, or a source that allows disclosure | 403, the same reason                              |
+| Without writer on the target                                                                                            | 403, the same reason                              |
+| The hash moved since the preview (confirm only)                                                                         | 409 `PRECONDITION_FAILED`, `preview_changed`      |
+| The confirm omits an item the preview named (confirm only)                                                              | 422 `disclosure_incomplete`, with how many        |
+
+The declassify role is the one of the collection the item's mirror mirrors, never the
+target's (`disclosure.may_disclose`, the one rights check). A source's `disclosure`
+control, set by a namespace admin with `knowledge.source.update` on a mirrored source,
+the only kind whose items carry lists, is `declassify_role` (the default) or `off`, which
+no holder overrides. No refusal names an item. The preview runs the checks too, so it
+counts a target's readers only for a caller who could confirm.
+
+The confirm then writes:
+
+- a labelled row: rewritten in place through the declassify writer
+  (`declassify.drop_items`), its namespace entries and removals kept, its item set
+  dropped; once the label names nothing, it moves from the shadow to the target;
+- a kept row: a copy into the target over `memory.set`'s path with neither its items nor its
+  kept entry, read by every reader of the target; the kept row stays as it was. A kept
+  row whose label also names namespaces is copied into the target's shadow under its own
+  name, where the copy is its next version. A copy that merges into a row of the target
+  that states the value already stores nothing, and the confirm is refused 409
+  `already_stated`, with nothing recorded. A value whose text the read did not carry
+  cannot be copied as it is: once the checks above pass, the preview and the confirm
+  refuse it 422;
+- a new write: stored in the target with neither the items nor a kept entry. A write that
+  merges into a row the target already states stores nothing, and its confirm is refused
+  409 `already_stated` as a copy's is. A write sent with `proposed` is refused 422
+  (`field: proposed`) before anything is read: no reader is served a proposal until an
+  admin accepts it. A write the target's review rule would hold as a proposal is refused
+  403 `review_required` before its row is stored. The write's own `memory.set` receipt
+  keeps none of the `derived_from` references sent, which can name an item or a row the
+  target's readers are not served.
+
+A write's disclosure (`memory.set`, and the copy of a kept row) is decided once, before
+the write takes a lock, over the items of the write's own label and of the version of its
+key it is served. The write then settles its label over the version it revises as any
+write does and stores it without the items or a kept entry (`disclosure.settled`); a
+version that brought another item since refuses the confirm 409 `preview_changed`. Such a
+write retires no kept row of its key: a keyed write leaves every kept-side version as it was
+(`Pair.others`).
+
+A confirm first stores a copy of its items under a random id that no item key derives
+(`labels.record_opaque_item_set`), then publishes the row. It then writes one
+`memory.disclosed` audit row in the target (the person, when their dashboard session
+began, the target, the row written and the row it came from, the item count and the
+copy's id, as decimal text in `item_set`) and one widening record in the governance
+journal (`memory.disclose`, the same without the person), and counts `disclosed` in
+`loom.write.derived_from_mirror`. The audit row carries the label of the published row
+alone, none for a row stored in the target, never that of the row it came from: every
+reader of the published row reads it (`audit.list`), a viewer of the target whom an item's
+list leaves out too. So neither row names an item or holds anything derived from one that a
+guessed document could be checked against: not the item ids, not the id of the items' own
+set (a digest of their keys), not the preview hash. An erasure of an item's document or
+mirror reaches the copy as it reaches every item set. A record that is not stored cannot
+take the publication back: the confirm still answers the published row and names the
+missing record in `degraded`, a dropped audit row is counted with every dropped audit row
+(`audit_writes_dropped` in `/v1/health`), and a refused journal record as a governed
+write's widening record is (`widening_after_write`). Labelled outputs → Disclosures
+(`governance.labelled_list {view: "disclosures"}`) lists them to the target's admins and
+declassify-role holders, reading each row's items through the copy: each item by id and
+title only to a viewer every item's list admits while the set is whole, else the items'
+sources by name, each with a count, and under '' the items whose source cannot be named
+(erased, no longer served, or from a source no longer registered). A page stops before the
+row that would take its items past 4,096, the most one disclosure names, so it reads a
+bounded number of items' lists, documents and sources.
+
+A read that serves a memory row carrying an item set answers three facts on its `label`
+(`labels.view_of`, `disclosure.row_facts`), each from facts the request reads once, never
+a statement per row: a page of rows (`memory.list`, `memory.bulk_get`) first reads the
+item sets of all its rows and what a disclosure reads of all their items together
+(`disclosure.prime_row_facts`). The facts are `can_disclose`, for a person's dashboard
+session that writes the row's target and may disclose its items; `disclosure_target`, the
+target it was computed for, set exactly when `can_disclose` is; and `can_share`, for the
+person of a kept row of their own in a target's shadow who writes the target, while its
+items are within `write_label_max_items`. A row carrying an audience person entry offers
+neither. The drawer offers Publish from `can_disclose`, never from `whoami.declassifies`,
+which keys on the label namespaces a per-item label does not carry.
 
 ## Erasure
 
@@ -3326,9 +3456,13 @@ bot's form, in any case, under any spelling the directory ties to the user (an e
 declared under an address too), in both stores; a run's read of a person entry names that
 person among its `subjects`, so the same erasure reaches it. A run's item reads go with
 their mirror's namespace erasure, the user erasure of a person they were read as or for,
-and their session's erasure; a privacy removal's whole purge of a document deletes the
-item reads of its address, by `item_bloom` in ClickHouse and by `run_read_items`'
-namespace index in Postgres (`pg_run_read_items.delete` takes the other scopes there).
+their session's erasure, and the person erasure of their namespace or mirror when they
+name its person by an address or chat member id that is no Loom account and name no Loom
+user (`speaker.receipts` for the item rows of `loom.run_reads` in ClickHouse,
+`speaker.pg_reads` for `run_read_items` in Postgres); a privacy removal's whole purge of a
+document deletes the item reads of its address, by `item_bloom` in ClickHouse and by
+`run_read_items`' namespace index in Postgres (`pg_run_read_items.delete` takes the other
+scopes there).
 
 ## Rolling upgrades
 
@@ -3473,6 +3607,19 @@ build, a bulk write that lands on one of its replicas stores its entries unlabel
 Finish the upgrade before relying on `require_write_labels` for bulk writes, or send a
 label field on each entry, which such a replica drops and answers no `labels_applied`
 for, so the SDK raises its not-applied error with the entries stored.
+
+A build before disclosure stores nothing for either step as the dashboard sends it, the
+preview with `dry_run: true`: `memory.set` runs its own dry run and names `disclosure` in
+`ignored_args`, and `memory.update_by_id` refuses `dry_run`, and both ops
+`preview_sha256`, as below. A disclosure sent with neither `dry_run` nor
+`preview_sha256`, which this build answers as a preview, is a write there: `memory.set`
+stores it under the label it would carry anyway, and `memory.update_by_id` writes the
+row's next version unchanged, each naming `disclosure` in `ignored_args`; neither widens
+who reads the row. A confirm waits for `labels.per_item_ready` as a write drawn from
+per-item reads does. A rollback below the release that reads a source's disclosure option
+is refused while a registered source turned it off (`loom doctor --rollback-to`,
+`rollback_disclosure_off`): the older build writes the source's controls without it, and
+the source allows disclosure again once the deployment rolls forward.
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

@@ -64,9 +64,9 @@ BREAKER_OPEN_S: Final = 600  # not a setting: how long an open breaker skips its
 # not a setting: the seconds of Unreachable fetching one sync turn may spend; a fetch the
 # host answered costs nothing here
 TURN_BUDGET_S: Final = 60
-# not a setting: a put batch's unfurl deadline; an entry with a link to fetch starts only
-# while its whole timeout (at most 30 s) fits before it, and it and the rest answer
-# not_attempted (the worker sends them again)
+# not a setting: a put batch's unfurl deadline, from its first fetch; an entry with a link
+# to fetch starts only while its whole timeout (at most 30 s) fits before it, and it and
+# the rest answer not_attempted (the worker sends them again)
 BATCH_UNFURL_S: Final = 40
 BATCH_FETCHING: Final = 8  # not a setting: entries of one put batch unfurling at once
 KEY_PATTERN_MAX_MEM: Final = 1 << 20  # not a setting: one key pattern's RE2 program
@@ -351,7 +351,7 @@ async def apply(
     where: SourceKey | None,
     skip: Sequence[tuple[int, int]] = (),
     budget: UnreachableBudget | None = None,
-    deadline: float | None = None,
+    deadline: Callable[[], float] | None = None,
     held: HeldPages | None = None,
 ) -> Unfurled:
     """`item_text` with the pages its links to the source's hosts point to quoted after it
@@ -360,13 +360,14 @@ async def apply(
     item's own text the sections record. `skip`: the hidden passages of the file the item
     was read from, whose links are left, as are those of the passages the write's screen
     hides (`_unseen`). `budget`: a sync turn's, charged by the time the item waited on
-    Unreachable fetches. `deadline` (a `monotonic()` time, a put batch's): UnfurlDeferred
-    when a link is to be fetched and less than the timeout is left before it; an item with
-    nothing to fetch costs no time. `held`: which pages read a person erasure's keep-out
-    holds; each is left out and counts failed, so a page keeps no item out, as a value in
-    one refuses none. No option, an unreadable key pattern, or no link at all answers the
-    item text and no sections. Each link requested and not quoted logs its host and the
-    outcome's reason, and a breaker logs the fetch that opens it."""
+    Unreachable fetches. `deadline` (a put batch's, answering a `monotonic()` time):
+    called only when a link is to be fetched, UnfurlDeferred when less than the timeout is
+    left before it; an item with nothing to fetch costs no time and takes no deadline.
+    `held`: which pages read a person erasure's keep-out holds; each is left out and
+    counts failed, so a page keeps no item out, as a value in one refuses none. No option,
+    an unreadable key pattern, or no link at all answers the item text and no sections.
+    Each link requested and not quoted logs its host and the outcome's reason, and a
+    breaker logs the fetch that opens it."""
     if cfg is None or where is None:
         return Unfurled(item_text, None, {})
     chosen = await picks(cfg, item_text, where=where, skip=skip, budget=budget)
@@ -375,7 +376,7 @@ async def apply(
     picked, counts = chosen
     if not picked and not counts:
         return Unfurled(item_text, None, {})
-    if picked and deadline is not None and deadline - monotonic() < cfg.timeout_s:
+    if picked and deadline is not None and deadline() - monotonic() < cfg.timeout_s:
         raise UnfurlDeferred()
     until = monotonic() + cfg.timeout_s
     answers = await _fetched(picked, cfg, budget)

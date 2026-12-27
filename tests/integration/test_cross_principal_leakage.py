@@ -14099,13 +14099,14 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
 ) -> None:
     """Fails when `knowledge.vector_search_status` or `knowledge.vector_search_set` tells
     a caller with no role on a namespace anything of its method or its index, a build the
-    memory budget holds and the setting that holds it among them, tells the namespace's
-    own admin the deployment's graph bytes that a build of the release before recorded
-    in a row it failed for the index cache, names a ClickHouse replica's host to anyone
-    but a platform admin, lets a caller below `admin` or a caller of another org set it
-    or the fallback its graph reads while it cannot serve, answers another org's
-    namespace of the same name with this one's state, its fallback among it, or tells a
-    reader of the namespace an agent id of its scopes."""
+    memory budget holds, the setting that holds it and the graph table its index is in
+    among them, tells the namespace's own admin the deployment's graph bytes that a build
+    of the release before recorded in a row it failed for the index cache, names a
+    ClickHouse replica's host or a graph table's part figures to anyone but a platform
+    admin, lets a caller below `admin` or a caller of another org set it or the fallback
+    its graph reads while it cannot serve, answers another org's namespace of the same
+    name with this one's state, its fallback among it, or tells a reader of the
+    namespace an agent id of its scopes."""
     from server.core.vectors.index import budget as vector_budget
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import methods
@@ -14172,6 +14173,9 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     by_budget = whole_scope(budget.json())
     assert (by_budget["reason"], by_budget["budget_limit"]) == ("held", share)
     assert by_budget["memory_bytes"] == figure, budget.text[:300]
+    # The admin reads the graph table the index is in, and none of its part figures.
+    table = DOCUMENT_INDEX.index_table.removeprefix("loom.")
+    assert (by_budget["table"], by_budget["part_budget"]) == (table, None)
 
     # A reader of the namespace reads the status and may not change the method.
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
@@ -14231,6 +14235,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
         assert "hnsw" not in refused.text and "classes" not in refused.text, op
         assert share not in refused.text and str(figure) not in refused.text, op
+        assert table not in refused.text and "part_budget" not in refused.text, op
 
     # Another org with a namespace of the same name: its own state, and no way across.
     there = {"org": other_org, "namespace": ns}
@@ -14245,13 +14250,15 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert crossed.status_code == 403, (op, crossed.text[:300])
         assert "hnsw" not in crossed.text and "classes" not in crossed.text, op
         assert share not in crossed.text and str(figure) not in crossed.text, op
+        assert table not in crossed.text and "part_budget" not in crossed.text, op
 
     # A ready index lists each ClickHouse replica. A host name is deployment data: a
     # platform admin reads it, the namespace's viewer and admin each replica's place.
     mine = _post(control_plane_url, owner, status, at).json()
     (docs,) = [c for c in mine["classes"] if c["vector_class"] == "documents"]
     ready = {"reset": 0, "model": docs["embedding_model"], "width": docs["embedding_dim"]}
-    listed = whole_scope(written(vi.READY, ready).json())["replicas"]
+    as_ready = whole_scope(written(vi.READY, ready).json())
+    listed = as_ready["replicas"]
     operator = mint_test_token(
         roles=["platform_admin"], org=f"{org}-ops", namespaces=["ops-home"], subject="leak-ops"
     )
@@ -14264,6 +14271,14 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     seen = _post(control_plane_url, reader, status, at)
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
+    # The table's part figures are deployment data too: a platform admin reads them, the
+    # namespace's admin and viewer the table alone.
+    by_host = whole_scope(hosts.json())
+    figures = by_host["part_budget"]
+    assert figures is not None and figures["table"] == by_host["table"] == table
+    assert figures["budget"] > 0, figures
+    for answer in (as_ready, whole_scope(seen.json())):
+        assert (answer["table"], answer["part_budget"]) == (table, None), answer
 
     # None of the refused calls wrote a method or a fallback row. A server process answers
     # the status from the state it keeps of an org (`STATE_CACHE_SECONDS`), which can be
@@ -27725,3 +27740,132 @@ def test_a_public_clients_refresh_never_continues_under_another_orgs_registratio
     for trace in (org_a, bot_a, ns_a):
         assert trace not in refused.text, trace
     assert _live_consent(org_a, bot_a, pat.email) is None
+
+
+# -- the content shards' keys --------------------------------------------------------------
+# Rows on a content shard are sealed under document keys wrapped by their namespace's source
+# keys, and bound to their (org_id, ns_id): another org's keys open none of them.
+
+_SEAL_DOC = bytes(range(16))
+_SEAL_VERSION = 1_700_000_000_000_000_000
+
+
+async def _content_seal_rows(
+    client: Any, entry: Any, version: int, key_no: int, wrapped: bytes, enc: str
+) -> None:
+    """A version's head and its one segment in `entry`'s namespace, as its writer stores
+    them: the document key `wrapped` under the source key numbered `key_no`, the segment
+    sealed as `enc`."""
+    ids = {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "doc_key": _SEAL_DOC,
+        "content_version": version,
+        "org": entry.org,
+        "namespace": entry.namespace,
+    }
+    head = {
+        **ids,
+        "head_version": 1,
+        "state": "live",
+        "writer_bucket": 0,
+        "source_uri": "doc://board",
+        "access_group": bytes(16),
+        "wrapped_key": wrapped,
+        "key_no": key_no,
+    }
+    await client.insert("heads", [head])
+    await client.insert("segments", [{**ids, "chunk": 0, "enc": enc}])
+
+
+def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, str]:
+    """A document key for `entry`'s namespace, drawn as its writer draws one: the key, the
+    key wrapped under the source key `key`, and a segment sealed under it at its own place."""
+    from server.knowledge.domain import content_seal as cs
+
+    wrap_key, _ = cs.subkeys(key)
+    document = cs.new_document_key()
+    at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
+    enc = cs.seal("the board approved the merger", document, at)
+    return document, cs.wrap(wrap_key, document), enc
+
+
+async def _content_opened(client: Any, entry: Any) -> list[Any]:
+    """Each version of `entry`'s namespace opened as a reader opens it: its source key read
+    by the number its head names, its document key unwrapped, its segment opened at its own
+    place; the `SealBroken` raised in place of a version that does not open."""
+    from server.core import pg
+    from server.knowledge.domain import content_seal as cs
+    from server.knowledge.store import source_keys
+
+    rows = await client.query_all(
+        "SELECT hex(h.wrapped_key) AS wrapped, h.key_no AS key_no, s.enc AS enc, "
+        "h.content_version AS version FROM heads AS h INNER JOIN segments AS s "
+        "ON s.org_id = h.org_id AND s.ns_id = h.ns_id AND s.doc_key = h.doc_key "
+        "AND s.content_version = h.content_version "
+        "WHERE h.org_id = {org_id:UInt64} AND h.ns_id = {ns_id:UInt64} ORDER BY version",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    async with pg.transaction() as conn:
+        keys = await source_keys.read_keys(
+            conn, entry.org, [(entry.namespace, cs.DIRECT, int(r["key_no"])) for r in rows]
+        )
+    out: list[Any] = []
+    for r in rows:
+        version = int(r["version"])
+        at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, version, 0)
+        wrap_key, _ = cs.subkeys(keys[(entry.namespace, cs.DIRECT, int(r["key_no"]))])
+        try:
+            document = cs.unwrap(wrap_key, bytes.fromhex(r["wrapped"]))
+            out.append(cs.unseal(r["enc"], document, at))
+        except cs.SealBroken as e:
+            out.append(e)
+    return out
+
+
+async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """Two orgs with the same text on one pooled shard: a row of org A copied into org B's
+    namespace does not open under org B's keys, and org B's key statement returns no key of
+    org A."""
+    if content_shards is None:
+        return
+    from server.core import content_directory, pg
+    from server.knowledge.domain import content_seal as cs
+    from server.knowledge.store import source_keys
+
+    a, b = unique_org("leak-seal-a"), unique_org("leak-seal-b")
+    shard = content_shards.pooled[0]
+    entries = {org: await _content_place(org, "team", shard) for org in (a, b)}
+    await _content_place(a, "private", shard)
+    made = {}
+    for org, names in ((a, ("team", "private")), (b, ("team",))):
+        async with pg.transaction() as conn:
+            made[org] = await source_keys.writer_keys(conn, org, [(n, cs.DIRECT) for n in names])
+    client = await content_directory.client(shard)
+    sealed = {}
+    for org in (a, b):
+        key_no, key = made[org][("team", cs.DIRECT)]
+        assert key_no == 1
+        sealed[org] = _content_sealed(entries[org], key)
+        _, wrapped, enc = sealed[org]
+        await _content_seal_rows(client, entries[org], _SEAL_VERSION, key_no, wrapped, enc)
+    assert made[a][("team", cs.DIRECT)][1] != made[b][("team", cs.DIRECT)][1]
+    # Org A's version, as stored, written into org B's namespace as its next version.
+    ea, eb = entries[a], entries[b]
+    _, wrapped, enc = sealed[a]
+    await _content_seal_rows(client, eb, _SEAL_VERSION + 1, 1, wrapped, enc)
+    assert await _content_opened(client, ea) == ["the board approved the merger"]
+    own, copied = await _content_opened(client, eb)
+    assert own == "the board approved the merger" and isinstance(copied, cs.SealBroken)
+    # Even org A's document key opens its text nowhere but at A's own place.
+    document, _, enc = sealed[a]
+    at = cs.place("segments", "enc", eb.org_id, eb.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
+    with pytest.raises(cs.SealBroken):
+        cs.unseal(enc, document, at)
+    async with pg.transaction() as conn:
+        theirs = await source_keys.read_keys(
+            conn, b, [("private", cs.DIRECT, 1), ("team", cs.DIRECT, 1)]
+        )
+    assert theirs == {("team", cs.DIRECT, 1): made[b][("team", cs.DIRECT)][1]}

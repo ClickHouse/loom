@@ -116,6 +116,9 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # is not.
     if input.unfurl is not None and input.unfurl.hosts:
         named.append("unfurl")
+    # Who may publish rows drawn from the source's items is an admin's choice.
+    if input.disclosure is not None:
+        named.append("disclosure")
     return tuple(named)
 
 

@@ -11,11 +11,13 @@ from typing import Any
 
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
-from loom.file_intent import command_text
+from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
+    _DEFINITION_REQUEST,
+    _QUESTION_START,
     _complete,
     _is_package_reference,
     _locations,
@@ -38,6 +40,14 @@ from loom.pointers import implementation_path
 _FILES = 500
 _ROWS = 8192
 _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
+_REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re.I)
+_DEFINITION_INTENT = re.compile(
+    rf"\b{_DEFINITION_REQUEST.format(name=r'.+?')}"
+    r"|\b(?:which|what)\b.*?\b(?:defines|declares|implements)\b"
+    r"|\b(?:definition|declaration|implementation)\s+of\b",
+    re.I,
+)
+_WHERE_IMPLEMENTED = re.compile(r"\bwhere\s+(?:is|are)\s+.+?\s+implemented\b", re.I)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,12 +187,26 @@ class FileCatalog:
             owners.append(next(iter(paths)))
         return tuple(owners) if len(set(owners)) == len(owners) else ()
 
-    def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Return candidate paths or () to ask the live index. No network or model calls."""
-        query = query.strip()
-        if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
-            return ()
-        name, implementation = definition_reference(query)
+    def _unresolved_definitions(
+        self, parts: tuple[Sentence, ...], anchors: tuple[str, ...]
+    ) -> bool:
+        """A report may name both endpoints of one request for their locations."""
+        actions = []
+        requests = []
+        for part in parts:
+            # A member such as Query.where cannot turn a report into a question.
+            action = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", part.action)
+            actions.append(action)
+            if part.asked or _REQUEST.search(action) or _DEFINITION_INTENT.match(action):
+                requests.append(action)
+        if len(parts) > 1 and any(_DEFINITION_INTENT.search(s) for s in requests or actions):
+            return True
+        if len(anchors) > 1 and any(_WHERE_IMPLEMENTED.search(s) for s in requests):
+            return any(not self._definition(name, True) for name in anchors)
+        return False
+
+    def _definition(self, name: str, implementation: bool) -> tuple[str, ...] | None:
+        """Return None for prose and () for an exact name without a unique owner."""
         # Root packages and hyphenated modules can only match their stored spelling.
         stored = _is_package_reference(name)
         if stored or looks_named(name):
@@ -212,7 +236,45 @@ class FileCatalog:
                 return ()
             paths = {d.path for d in matches}
             return tuple(paths) if len(paths) == 1 else ()
-        if anchors := _ordered_anchors(query):
+        return None
+
+    def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
+        """Return candidate paths or () to ask the live index. No network or model calls."""
+        query = query.strip()
+        if (
+            self.commit != expected_commit
+            or not query
+            or len(query) > 256
+            or not query.isascii()
+            or not query.isprintable()
+        ):
+            return ()
+        name, implementation = definition_reference(query)
+        if (exact := self._definition(name, implementation)) is not None:
+            return exact
+        parts = sentences(query)
+        if not parts:
+            return ()
+        if len(parts) > 1:
+            owners: list[str] = []
+            for part in parts:
+                action = re.sub(r"^show\s+me\s+", "show ", part.action, flags=re.I)
+                target, needs_implementation = definition_reference(action)
+                if target == action:
+                    continue
+                owner = self._definition(target, needs_implementation)
+                if not owner:
+                    return ()
+                owners.extend(owner)
+            if owners:
+                # A partial list of names cannot answer the remaining requests.
+                if len(set(owners)) != len(parts):
+                    return ()
+                return _locations(query, tuple(owners))
+        anchors = _ordered_anchors(query)
+        if self._unresolved_definitions(parts, anchors):
+            return ()
+        if anchors:
             if contextual_names(query, anchors):
                 return ()
             named = self._linked(anchors)

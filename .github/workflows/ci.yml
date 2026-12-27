@@ -2309,6 +2309,7 @@ jobs:
           tests/integration/test_restore_erases_again.py
           tests/integration/test_copy_refusal_names_rows.py
           tests/integration/test_memory_conflicts.py
+          tests/integration/test_memory_set_after_answer.py
           tests/integration/test_ended_memory_peers.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
@@ -2443,6 +2444,7 @@ jobs:
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
           tests/integration/test_content_directory_pg.py
+          tests/integration/test_content_source_keys_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
