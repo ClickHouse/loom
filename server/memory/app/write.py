@@ -669,7 +669,9 @@ async def _kept_beside(
     version keeps its items in the next one. A conditional write or a pin, which holds
     the named key's lock, first runs again holding the person's key's lock too
     (`_FiledUnderPerson`). A write its own reads filed under its person before the key was
-    read (`labels.file_under_person`) reads the key under the user it named. The answer
+    read (`labels.file_under_person`) reads the key under the user it named, and its label
+    is settled again over the version there its `if_match_sha256` names, which it revises,
+    so the row keeps that version's items. The answer
     names the shared version left as it was (`labels.with_shared_unchanged`): the one under
     the user the request named, or else the one this write was served."""
     import server.memory.store as _mr
@@ -694,6 +696,10 @@ async def _kept_beside(
         named = _writer(input).model_copy(update={"user_id": input._asked_user})
         read = await labels.key_pair(named, input.memory_key, scope=request_scope())
         asked = _compared(input, read)
+        sha = input.if_match_sha256
+        if sha and asked.served is not None and served_sha256(asked.served) == sha:
+            # The version its hash names is the one it revises: the row keeps its items.
+            stored = await _label_over(input, ctx, stored, asked.served, _row_label(pair.served))
     shared = asked.shared if asked is not None and asked.shared is not None else pair.shared
     return heads, pair, asked, labels.with_shared_unchanged(stored, shared)
 

@@ -6,13 +6,13 @@ The share stores the row's next version without x's kept entry and with `P`'s it
 reads it, r does not, and the answer counts r. Beside a shared version of the key under
 x's user, the share becomes the key's one current version; a kept row whose write named
 `-` is filed under x's user, and its share leaves the version under `-` as it was. A
-revision with no option
-keeps the row kept. Past `write_label_max_items` the share is refused `share_width` with
-nothing stored, and from a token of x's that cannot write `eng`, or once x's writer grant
-there is lowered to viewer, it is refused 403. A row whose label also carries a person
-entry from a read made for x is refused `audience_person_entry`. A share that also sends a
-value is refused `share_changes`, and one into `eng` once an agent may read it, whose
-readers no list names, answers `withheld` with the labelled message and counts none.
+revision with no option keeps the row kept. Past `write_label_max_items` the share is
+refused `share_width` with nothing stored, and from a token of x's that cannot write
+`eng`, or once x's writer grant there is lowered to viewer, it is refused 403. A row whose
+label also carries a person entry from a read made for x is refused
+`audience_person_entry`. A share that also sends a value is refused `share_changes`, and
+one into `eng` once an agent may read it, whose readers no list names, answers `withheld`
+with the labelled message and counts none.
 """
 
 from __future__ import annotations

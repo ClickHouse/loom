@@ -23484,10 +23484,12 @@ in ClickHouse as before.
      and names it in `ignored_args`, so a share sent to N-1 is a revision that keeps the
      row kept. N-1 answers no `withheld.shared_unchanged`, which N's clients read as
      absent, and never answers 422 `kept_beside_shared` or `row_key_held`, or 503
-     `label_state_unavailable`. A rollback below migration 477 is not refused: the older
-     build reads each kept version beside a shared one as its key's other version, and its
-     next write or delete served the shared version removes it.
-     `tests/unit/test_per_item_ready.py` checks N's side; the mixed-version gate does not
+     `label_state_unavailable`. Since N-1 would remove them, a rollback below migration
+     477 is refused by `loom doctor --rollback-to` while a live kept version in a shadow
+     stands beside a live row of its target under the same row key, and under the
+     Postgres memory authority while any label set holds a kept entry
+     (`rollback_kept_sides`). `tests/unit/test_per_item_ready.py` and
+     `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
      check this rule.
 
 ## What checks them

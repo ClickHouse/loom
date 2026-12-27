@@ -2821,10 +2821,11 @@ function under `server/` that calls `pair_of` without either.
   person's `user_id` is compared against the version it was served under the `user_id` the
   request named, and under Postgres its commit is held to that version too, or, served
   none there, to that key having no live version, so a write to it in between, or a
-  version created there, sends the call back. It holds the write locks of both keys from its read
-  to its insert, the named one's first: one settled kept while it reads the key runs
-  again holding the person's key's lock too. Naming the kept one revises it, and the
-  revision stays kept unless `labelled` is sent. Naming the shared one revises the shared one: a
+  version created there, sends the call back. It holds the write locks of both keys from
+  its read to its insert, the named one's first: one settled kept while it reads the key
+  runs again holding the person's key's lock too. Naming the kept one revises it, and the
+  revision stays kept unless `labelled` is sent. Naming the shared one revises the shared
+  one, so the row keeps that version's items, whichever `user_id` it is filed under: a
   write the person's reads attribute becomes their newer kept version, and the shared one
   stays current for everyone else; an unattributed write becomes the key's current version
   for every reader, and the earlier kept version stays the person's, unchanged.
@@ -2854,7 +2855,10 @@ sends one. Its checks run in order, and each refusal names no item and stores no
 2. The request is served the row, as a read of its key serves it, and the row is kept for
    the person the request reads as; for any other caller, a caller under a `none`
    ceiling, and a row kept for a writer identity, the call answers as for a missing row
-   (`updated: false`). A row shared already is resent only by a caller served it.
+   (`updated: false`). A row shared already is resent only by a caller served it. A row
+   with neither a kept entry nor an item holds nothing to share, so the call answers the
+   same and stores no revision, as it does when a kept version's id serves a newer
+   shared version of its key.
 3. The caller writes the row's target: 403 `AUTH_INSUFFICIENT` with reason
    `writer_required` otherwise, including a writer grant revoked after the row was kept.
    This is the one org-wide id refusal that is not answered as for a missing row: only
@@ -2900,7 +2904,10 @@ for every live build to run that migration, a fourth mark `labels.per_item_ready
 and no kept version beside a shared one is stored while such a build serves. A write
 this build serves that no item read attributes leaves live a kept version an older build
 stored; that build's next write or delete of the shared version removes it, as its own
-first write would have.
+first write would have. `loom doctor --rollback-to` refuses a rollback below the migration
+while a live kept version stands beside a live row of its target under the same row key,
+and under the Postgres memory authority while any label set holds a kept entry
+(`rollback_kept_sides`).
 
 ## Working memory
 

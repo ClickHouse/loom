@@ -3,7 +3,8 @@
 refusal names no item and stores nothing, and a share stores the row's next version
 without its kept entry, replacing the key's version under the other name unless a person
 stands behind that version. A share sent again over a row it shared finishes replacing
-what the other name holds, and a share takes no change of what the row says."""
+what the other name holds, a share takes no change of what the row says, and one of a row
+with nothing to share answers as missing."""
 
 from __future__ import annotations
 
@@ -174,13 +175,35 @@ async def test_a_share_whose_readers_cannot_be_counted_answers_withheld(world: W
     assert withheld.kept_in is None and withheld.items is None
 
 
-async def test_a_row_that_carries_no_item_is_revised_as_any_other(world: World) -> None:
-    """Nothing of the share reaches a revision of a row it does not share: no label set,
-    no judgement and no cap it did not send."""
+async def test_a_share_of_a_row_with_nothing_to_share_answers_as_missing(world: World) -> None:
+    """A row that is neither kept nor carries an item holds nothing to share: no check
+    runs, and no label set, judgement or cap it did not send is stored."""
     world.revised = RevisedRow(items=(), kept=False, person="", home=T)
     body = _input()
-    assert await share.prepare(body, _row(T, "r1#0")) is None
+    with pytest.raises(share.NotShared):
+        await share.prepare(body, _row(T, "r1#0"))
     assert world.recorded == [] and world.judged == [] and body.char_limit is None
+
+
+async def test_a_share_by_an_id_that_serves_a_newer_shared_version_stores_nothing(
+    world: World, unwritten: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept version stored under the shared version's identity keeps its id, so once a
+    newer shared version of the key holds the id too (an unattributed compare-and-set's),
+    the id resolves to that version, which carries no item: the share answers as for a
+    missing row and stores no revision of it."""
+    from server.memory.app import update
+
+    async def revise(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("a share with nothing to share stored a revision")
+
+    world.revised = RevisedRow(items=(), kept=False, person="", home=T)
+    unwritten["row"] = _row(T, "r1#0")
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    monkeypatch.setattr(update, "_update_live_row", revise)
+    out = await update.handle_memory_update_by_id(_input())
+    assert out.updated is False and out.withheld is None
+    assert world.recorded == [] and world.judged == [] and world.superseded == []
 
 
 async def test_a_share_sent_again_over_a_row_it_shared_replaces_what_the_other_name_holds(

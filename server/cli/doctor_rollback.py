@@ -20,7 +20,12 @@ every write over such a row (`label_scope.PER_ITEM_WRITE_MIGRATION`) a build's r
 consolidation, declassification or copy of the row would store a version without them,
 served to every reader of the target; so the check refuses while a shadow row's label set
 carries items, and under the Postgres memory authority while any label set carries
-items. Below the release that records per-item reads
+items. Below the release that leaves a person's kept version beside the shared version
+of its key (`label_scope.KEPT_SIDES_MIGRATION`) a build reads such a kept version as its
+key's other version and removes it with its next write or delete of the shared one, so
+the check refuses while a kept version in a shadow stands beside a live row of its target
+under the same row key, and under the Postgres memory authority while any label set holds
+a kept entry. Below the release that records per-item reads
 (`label_scope.PER_ITEM_MIGRATION`) a build's document purge leaves the item reads of a
 purged document, and under the Postgres memory authority its erasures and retention sweep
 leave every item read, so the check warns while any exists; that build also refuses the
@@ -58,6 +63,8 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.label_scope import (
     CARRYING_DERIVED,
     DERIVED_LABEL_MIGRATION,
+    KEPT_SIDES_MIGRATION,
+    KEPT_SUFFIX,
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
@@ -66,6 +73,7 @@ from server.core.label_scope import (
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
+    PERSON_ENTRY_PREFIX,
     QUESTION_READERS_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
@@ -278,6 +286,33 @@ _PG_QUESTION_LINE = (
     "SELECT 1 FROM loom.tasks WHERE kind = 'question' "
     f"AND (item_set_id <> 0 OR strpos(outcome, '{_HELD_ANSWER}') > 0) LIMIT 1"
 )
+
+# The keyed tables a kept version stands beside the shared version of its key in, each
+# with its row key past the namespace and what keeps a row live: a memory, a
+# working-memory block and a document, which is one row at its address whatever its user.
+_UNDELETED = "tombstoned_at IS NULL"
+_KEPT_SIDES = (
+    ("loom.memory", "agent, user_id, session_id, memory_key", _UNDELETED),
+    ("loom.working_memory", "agent, user_id, session_id, run_id, block_key", _UNDELETED),
+    ("loom.documents", "source_uri", "superseded_at IS NULL"),
+)
+# The live rows of one of those tables that a live kept version in its namespace's shadow
+# stands beside under the same row key: row metadata alone.
+_KEPT_BESIDE = """
+SELECT count() AS n
+FROM {table} FINAL
+WHERE {live} AND (org, namespace, {keys}) IN (
+    SELECT org, substring(namespace, 1, length(namespace) - length({suffix:String})), {keys}
+    FROM {table} FINAL
+    WHERE {live} AND endsWith(namespace, {suffix:String})
+      AND arrayExists(e -> startsWith(e, {person:String}) AND endsWith(e, {kept:String}),
+                      input_namespaces))"""
+# Whether a label set holds a kept entry, in the Postgres twin.
+_PG_KEPT_LABEL_SET = f"""
+SELECT 1 FROM loom.label_sets
+WHERE EXISTS (
+    SELECT 1 FROM unnest(input_namespaces) e WHERE e LIKE '{PERSON_ENTRY_PREFIX}%{KEPT_SUFFIX}')
+LIMIT 1"""
 
 # The shadow rows of one labelled table by label set: row metadata alone.
 _SHADOW_ROWS_BY_SET = """
@@ -617,6 +652,40 @@ def _per_item_line(query: Query, pg_query: Query | None, target_schema: int) -> 
     )
 
 
+def _kept_beside(table: str, keys: str, live: str) -> str:
+    """`_KEPT_BESIDE` over one of `_KEPT_SIDES`."""
+    return _KEPT_BESIDE.replace("{table}", table).replace("{keys}", keys).replace("{live}", live)
+
+
+def _kept_sides_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a live kept version in a shadow stands beside a live row of its target
+    under the same row key, for a target below `KEPT_SIDES_MIGRATION`: that build reads the
+    kept version as its key's other version, and its next write or delete of the shared
+    one removes it. Under the Postgres memory authority (`pg_query`) ClickHouse may not yet
+    hold a row Postgres committed, so the line FAILs while any label set holds a kept
+    entry."""
+    params = {"suffix": naming.SHADOW_SUFFIX, "person": PERSON_ENTRY_PREFIX, "kept": KEPT_SUFFIX}
+    try:
+        if pg_query is None:
+            rows = sum(int(query(_kept_beside(*side), params)[0]["n"]) for side in _KEPT_SIDES)
+            found = f"{rows} kept version(s) stand beside the shared version of their key"
+            held = rows > 0
+        else:
+            found = "label sets hold kept entries, so kept versions may stand beside shared ones"
+            held = bool(pg_query(_PG_KEPT_LABEL_SET, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_kept_sides", FAIL, f"could not read the kept versions: {e}")
+    if not held:
+        return ("rollback_kept_sides", PASS, "no kept version stands beside a shared one")
+    return (
+        "rollback_kept_sides",
+        FAIL,
+        f"{found}; a build below migration {KEPT_SIDES_MIGRATION} reads each as its key's "
+        "other version and removes it with its next write or delete of the shared one. "
+        "Roll forward instead, or share or delete those kept versions first.",
+    )
+
+
 def _pg_thread_heads() -> int:
     from server.knowledge.store import pg_threads
 
@@ -756,14 +825,14 @@ def rollback_checks(
     not read them, and list none), so the check never passes on an unread store. The bot
     writers', the labelled state's, the derived rows' and the link target checks' reads
     wait up to `doctor_rollback_scan_timeout_s` seconds, as does the working-memory
-    blocks' read on ClickHouse, the per-item rows' and reads', the task lines' and the
-    question lines'; the registry's reads wait 10 seconds. `query`, `bots`, `pg_heads`
-    (the Postgres thread heads that carry removals) and `pg_query` (the label sets, the
-    item reads, the bots that keep contexts apart, the tasks and the unsent task events
-    under the Postgres authority) stand in for ClickHouse, the bot registry and Postgres
-    in tests."""
+    blocks' read on ClickHouse, the per-item rows', the kept versions' and the per-item
+    reads', the task lines' and the question lines'; the registry's reads wait 10 seconds.
+    `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals) and
+    `pg_query` (the label sets, the item reads, the bots that keep contexts apart, the
+    tasks and the unsent task events under the Postgres authority) stand in for
+    ClickHouse, the bot registry and Postgres in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= LINK_CHECK_LABELS_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= KEPT_SIDES_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -783,6 +852,7 @@ def rollback_checks(
             lines.append(_derived_state_line(scan, pg_heads))
         if target_schema < PER_ITEM_WRITE_MIGRATION:
             lines.append(_per_item_line(scan, pg_read, target_schema))
+        lines.append(_kept_sides_line(scan, pg_read))
         if target_schema < PER_ITEM_MIGRATION:
             lines.append(_item_reads_line(scan, pg_read))
             lines.append(_isolating_line(registry, pg_read))
@@ -796,6 +866,6 @@ def rollback_checks(
             lines.append(_question_lines_line(scan, pg_read))
         # A build without the table neither rewrites nor reports a check row: a rollback
         # to it truncates the table (docs/operations/upgrades.md).
-        if target_schema >= LINK_CHECKS_MIGRATION:
+        if LINK_CHECKS_MIGRATION <= target_schema < LINK_CHECK_LABELS_MIGRATION:
             lines.append(_check_removals_line(scan))
     return lines

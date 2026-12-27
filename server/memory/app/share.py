@@ -54,8 +54,8 @@ _CHANGES: Final = ("value", "tags", "concepts", "entities", "relations", "entity
 
 
 class NotShared(LookupError):
-    """The row is kept for another person or for a writer identity: its share answers as
-    for a missing row."""
+    """The row is not served to the request, is kept for another person or for a writer
+    identity, or holds nothing to share: its share answers as for a missing row."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,24 +124,23 @@ async def refuse_unwritten(org: str, memory_id: str) -> None:
     raise AuthInsufficientError(SHARE_WRITER_TEXT, reason="writer_required")
 
 
-async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | None:
+async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     """The share of `existing`, fetched for a caller with write access on its target
     whatever its label, as the revision `input` asks it, checked, with the label set its
-    next version carries stored; None for a row that carries no item, which the revision
-    writes as any other. A row the request is not served (`labels.serves`) is answered as
-    missing (`NotShared`). Its checks over a kept row, in order: the row is kept for the
-    caller's person (`NotShared` otherwise); its target is no personal collection (403
-    `personal_collection`); its items are within `write_label_max_items` (422
-    `per_item_label_over_limit`, cause `share_width`); its label carries no person entry
-    from an audience read (422 `audience_person_entry`). Then, over any row, no version it
-    replaces is one a person stands behind, as memory.set refuses (`protection_gate`). The
-    label set the next version of a kept row carries is stored last, before the row. A
-    row that carries items and no kept entry is shared already: the share replaces what
-    the other name still holds of its key, and writes it again under its own label."""
+    next version carries stored. A row that is neither kept nor carries an item, which
+    holds nothing to share, and a row the request is not served (`labels.serves`) are
+    answered as missing (`NotShared`), never revised with no change. Its checks over a
+    kept row, in order: the row is kept for the caller's person (`NotShared` otherwise);
+    its target is no personal collection (403 `personal_collection`); its items are within
+    `write_label_max_items` (422 `per_item_label_over_limit`, cause `share_width`); its
+    label carries no person entry from an audience read (422 `audience_person_entry`).
+    Then, over any row, no version it replaces is one a person stands behind, as
+    memory.set refuses (`protection_gate`). The label set the next version of a kept row
+    carries is stored last, before the row. A row that carries items and no kept entry is
+    shared already: the share replaces what the other name still holds of its key, and
+    writes it again under its own label."""
     revised, item_set = await labels.revised_with_set(input.org, existing)
-    if not revised.kept and not revised.items:
-        return None
-    if not await labels.serves(input.org, existing):
+    if not (revised.kept or revised.items) or not await labels.serves(input.org, existing):
         raise NotShared()
     if revised.kept:
         _refuse_unshareable(revised, existing)

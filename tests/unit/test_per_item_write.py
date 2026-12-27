@@ -1219,6 +1219,7 @@ async def test_a_kept_write_filed_under_its_person_checks_the_hash_it_was_served
     body._locked_person = P1
     reads = await write._set_fetch_existing(body, None)
     assert key_reads == ["-", "-", P1] and body.user_id == P1 and reads.pair.served is None
+    assert reads.label is not None and reads.label.items == (_item(9),)
     await _checked_against(body, reads, shared, sent)
 
 
@@ -1234,7 +1235,8 @@ async def test_a_write_its_own_reads_file_under_its_person_checks_the_hash_it_re
     """A compare-and-set its own reads keep is filed under its person's user before the
     key is read (`labels.file_under_person`), and the key there serves it none: its hash
     is matched against the version under `-`, the user its request named, so naming that
-    version passes and `absent` is refused 409."""
+    version passes and `absent` is refused 409. Naming it revises it, so the row keeps its
+    item beside the person's own, as a compare-and-set the settle filed there does."""
     from server.memory.app import write
 
     shared = SimpleNamespace(**revising, value="the team's plan", sensitivity="normal")
@@ -1251,6 +1253,9 @@ async def test_a_write_its_own_reads_file_under_its_person_checks_the_hash_it_re
     assert (body.user_id, body._asked_user) == (P1, "-")
     reads = await write._set_fetch_existing(body, None)
     assert key_reads == [P1, "-"] and reads.pair.served is None
+    assert reads.label is not None and reads.label.resolved is not None
+    items = (_item(1), _item(9)) if sent == "shared" else (_item(1),)
+    assert reads.label.items == items and reads.label.resolved.kept_in == ("team", P1)
     await _checked_against(body, reads, shared, sent)
 
 

@@ -7,13 +7,14 @@ user. x's next write of the key is kept: it is stored beside the shared version,
 answer names (`shared_unchanged`), r keeps reading the shared one, and x reads the kept one
 by key, by id and in a list, which names the key once, as `memory.keys` does. A delete by
 x served the kept version removes it alone. A second kept write under `-`, from a session
-of x's that read another item, replaces x's kept version and carries both items. x's compare-and-set naming the kept version revises it and stays
-kept; naming the shared version, it is x's newer kept version, or, from a session of x's
-that read nothing, the key's current version for every reader, with x's kept version left
-live. A compare-and-set filed under x's user is matched against the version x read under
-the user it named. r's compare-and-set is held to the shared version, the only one r is
-served. The same revision sent `labelled` becomes the key's one current version, which r
-reads none of.
+of x's that read another item, replaces x's kept version and carries both items. x's
+compare-and-set naming the kept version revises it and stays kept; naming the shared
+version, it is x's newer kept version, or, from a session of x's that read nothing, the
+key's current version for every reader, with x's kept version left live. A
+compare-and-set filed under x's user is matched against the version x read under the user
+it named. r's compare-and-set is held to the shared version, the only one r is served.
+The same revision sent `labelled` becomes the key's one current version, which r reads
+none of.
 
 A document and a working-memory block take the same sides: x's kept `knowledge.upsert`
 leaves the shared document served to r, and bot w's later upsert from outside Loom revises

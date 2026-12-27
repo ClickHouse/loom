@@ -2031,7 +2031,7 @@ class MemoryUpdateByIdInput(BaseModel):
     # row's. Not in the MCP listing.
     evidence_class: EvidenceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # `labelled` shares a row kept in its person's own scope with the readers of its target
-    # that every item's list admits (`share.planned`). Not in the MCP listing.
+    # that every item's list admits (`share.prepare`). Not in the MCP listing.
     per_item_outcome: Literal["auto", "labelled"] = Field(
         default="auto",
         json_schema_extra=MCP_HIDDEN,
