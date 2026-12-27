@@ -2837,6 +2837,14 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
         ),
         (
             "The retry delay is 4ms in production for billing.",
+            "The retry delay changed from 2ms in production for billing to 1ms in staging.",
+        ),
+        (
+            "The retry delay is 4ms on node 1 for billing.",
+            "The retry delay changed from 2ms on node 1 to 1ms on node 2 for billing.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
             "The retry delay was 2ms in production for billing, now 1ms in production for shipping.",
         ),
     ],
@@ -3020,6 +3028,46 @@ async def test_a_limit_after_another_change_keeps_its_summary(
         (
             "The retry delay is {n}ms {site} for billing.",
             "The retry delay changed from 2ms {site} for billing to 1ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} for billing to 1ms for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms for billing, now 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms for billing, down from 2ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms. It was 2ms {site} for billing. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} to 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms {site}, now 1ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} to 1ms {site}. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} for billing to 1ms {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms {site} for billing, now 1ms {site}. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms for billing {site}, now 1ms {site}.",
         ),
         (
             "The retry delay is {n}ms {site} for billing.",

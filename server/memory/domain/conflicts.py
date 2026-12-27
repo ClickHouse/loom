@@ -735,6 +735,7 @@ def _located_reading(sentence: str) -> str:
     earlier reading with its own service or site stays in the comparison."""
     # A service on the earlier amount can repeat the current one. A
     # different location must survive for the review decision.
+    sentence = _shared_place(sentence)
     body, target = _history_target(sentence)
     if target and _distinct_sites(sentence):
         return sentence
@@ -763,9 +764,54 @@ def multiple_targets(text: str) -> bool:
     return len(targets) > 1
 
 
+def _shared_place(text: str) -> str:
+    """Keep the site and service together on the current reading. They may
+    qualify either amount, in either order. Two sites or services stay separate."""
+    if not _CHANGE_WORD.search(text) or not _QUALIFIER.search(text):
+        return text
+    amounts = _LOCATED_AMOUNT.finditer(text.rstrip(".!? "))
+    first, last = next(amounts, None), next(amounts, None)
+    if not first or not last or next(amounts, None):
+        return text
+    # A site on the subject already qualifies the reading.
+    if _reading_site(_SENTENCE_GAP.split(text[: first.end("value")])[-1]):
+        return text
+    sites: dict[str, str] = {}
+    services: dict[str, str] = {}
+    for amount in (first, last):
+        place, scope = amount["site"] or "", amount["scope"] or ""
+        if not place and (after := _TRAILING_SITE.search(scope)):
+            place, scope = after["site"], scope[: after.start()]
+        if place:
+            sites[_service_name(place)] = place
+        if scope:
+            services[_service_name(scope)] = scope
+    if len(sites) != 1 or len(services) > 1:
+        return text
+    if not services and not (first["site"] and last["site"]):
+        return text
+    target = next(iter(sites.values()))
+    if services:
+        target += " for " + next(iter(services.values()))
+    end = first.end("value")
+    gap = text[first.end() : last.start()]
+    body = text[:end] + gap + last["value"]
+    suffix = text[last.end() :]
+    if suffix.strip(".!? "):
+        return text
+    change = _WAS_NOW.search(body) or _CHANGE_FROM.search(body)
+    if change and change.start("old") == first.start() and change.end() == end + len(gap):
+        return body + target + suffix if _same_attribute(change) else text
+    tail = _HISTORY_END.search(body)
+    if tail and tail.start() == end and _previous_value(body[:end], tail):
+        return body[:end] + target + body[end:] + suffix
+    return text
+
+
 def _one_service(text: str) -> str:
     """Move a shared service to the current value. Use the same change
     grammar as the comparison, including “but is now” and “changed from”."""
+    text = _shared_place(text)
     if not _FOR_WORD.search(text):
         return text
     first = _VALUE_SERVICE.search(text)
@@ -896,9 +942,11 @@ def _change_span(text: str, peer: str = "") -> tuple[int, int]:
         pair = previous + sentence
         # A service can separate “was” from “now”. Keep the original
         # pair when checking a repeated site such as “on node 2”.
+        located = _shared_place(pair)
         probe = _VALUE_SERVICE.sub(r"\g<value>", pair) if _FOR_WORD.search(pair) else pair
         if (
-            _CHANGE_FROM.search(probe)
+            located != pair
+            or _CHANGE_FROM.search(probe)
             or _WAS_NOW.search(probe)
             or _HISTORY_END.search(_history_target(pair)[0])
             or (_CHANGE_WORD.search(sentence) and _history_scope(sentence)[1])
@@ -1195,7 +1243,9 @@ _CLAUSE_GAP = re.compile(
 
 
 # In “1ms in production instead of 4ms in staging” each side names a site.
-_SITE_GAP = re.compile(rf"{_CLAUSE_GAP.pattern}|\s+instead\s+of\s+", re.I)
+_SITE_GAP = re.compile(
+    rf"{_CLAUSE_GAP.pattern}|\s+instead\s+of\s+|\s+to\s+(?={_VALUE_RE.pattern})", re.I
+)
 
 
 _LIMIT_TERM = re.compile(r"\b(?:min(?:imum)?|max(?:imum)?|limit|cap)\b", re.I)
@@ -1340,6 +1390,11 @@ _SERVICE_SITE = (
     rf"(?:\s+(?!(?:for|to|and|but|instead\s+of)\b){_SERVICE_WORD}){{1,8}})"
 )
 _TRAILING_SITE = re.compile(rf"{_SERVICE_SITE}\Z", re.I)
+_LOCATED_AMOUNT = re.compile(
+    rf"(?P<value>{_RATE}){_SERVICE_SITE}?(?:{_FOR_SERVICE})?"
+    r"(?=\s+(?:to|instead\s+of)\s+|[,;.]\s|$)",
+    re.I,
+)
 # The service can come after the site, including before the verb or a comma.
 _SITE_WITH_SERVICE = re.compile(rf"{_SERVICE_SITE}(?:{_FOR_SERVICE})?\Z", re.I)
 _LEADING_SITE = re.compile(
