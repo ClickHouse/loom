@@ -9,7 +9,9 @@ set sent to the server, a `--json` that prints two documents or words the answer
 status that prints a class with no scope, drops a class default, a scope's warning or
 the org's budget line, a progress or cluster count printed where the answer holds none,
 a phase printed for a scope no build waits for, an older server's status read as a
-namespace with no vectors, and a dry run that drops a figure or a warning's setting.
+namespace with no vectors, a dry run that drops a figure or a warning's setting, and a
+copy line that prints figures or a time for a copy that is not being filled, or a
+filling copy's line without its start time or its reason.
 """
 
 from __future__ import annotations
@@ -340,10 +342,17 @@ def test_status_prints_one_block_per_class_that_holds_a_scope(
 
 
 def test_the_copy_line_prints_a_filled_copy_by_its_state_and_a_filling_one_by_its_figures() -> None:
-    # This server answers `ready`; an older one, during a rolling upgrade, the other states.
-    assert cli.copy_line({"state": "ready", "copied": 10, "total": 10, "progress": 100}) == (
-        "Vector copy: ready"
-    )
+    # This server answers `ready`, with the copy's times; an older one, during a rolling
+    # upgrade, the other states. A copy that is not being filled prints its state alone.
+    ready = {
+        "state": "ready",
+        "copied": 10,
+        "total": 10,
+        "progress": 100,
+        "started_at": "2026-12-01T10:00Z",
+        "ready_at": "2026-12-01T11:00Z",
+    }
+    assert cli.copy_line(ready) == "Vector copy: ready"
     assert cli.copy_line({"state": "queued", "copied": 0, "total": 10, "progress": 0}) == (
         "Vector copy: queued"
     )
