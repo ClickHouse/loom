@@ -173,11 +173,12 @@ describe("roleOnNamespace", () => {
     expect(roleOnRepository(orgAdmin, none, "code-app", "dev")).toBeNull();
     expect(roleOnRepository(orgAdmin, null, "code-app", "dev")).toBeNull();
     // `authz._platform_repository_read`: a platform admin reads every repository, so it
-    // holds viewer where the rows give no role, read or not.
+    // holds viewer where the rows, once read, say nothing of it. Unread rows stay unknown.
     expect(roleOnRepository(platform, none, "code-app", "dev")).toBe("viewer");
-    expect(roleOnRepository(platform, null, "code-app", "dev")).toBe("viewer");
+    expect(roleOnRepository(platform, null, "code-app", "dev")).toBeNull();
+    // The gate's answer to that read on a row wins: a restricted repository it refuses.
     const refused = listed([{ ...row("code-app", "jwt"), token_role: null }], true);
-    expect(roleOnRepository(platform, refused, "code-app", "dev")).toBe("viewer");
+    expect(roleOnRepository(platform, refused, "code-app", "dev")).toBe("none");
     expect(roleOnRepository(orgAdmin, refused, "code-app", "dev")).toBe("none");
     expect(roleOnRepository(orgAdmin, listed([row("code-app", "viewer")], true), "code-app", "dev")).toBe("viewer");
     expect(roleOnRepository(orgAdmin, listed([row("code-app", "admin")], true), "code-app", "dev")).toBe("admin");
@@ -402,7 +403,8 @@ describe("useNamespaceRoleRead", () => {
     signIn();
     useStore.setState({ whoami: { ...user(["ORG_ADMIN"]), namespaces: ["sealed"], reads_org: true } });
     const { result } = renderHook(() => useNamespaceRoleRead("sealed"));
-    expect(result.current).toMatchObject({ loading: true });
+    // Until the row answers, the reach reads as admin: the role is not held back.
+    expect(result.current).toMatchObject({ role: "admin", loading: true });
     await act(async () => {});
     expect(listMine).toHaveBeenCalledTimes(1);
     expect(result.current).toMatchObject({ role: "none", loading: false });
@@ -415,7 +417,8 @@ describe("useNamespaceRoleRead", () => {
     const settled: WhoAmI[] = [
       { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true },
       { ...user(["ORG_ADMIN"]), reads_org: true },
-      { authenticated: false },
+      // Auth off names its default namespace (`authOffWhoami`) and checks nothing.
+      { authenticated: false, namespaces: ["default"], roles: ["PLATFORM_ADMIN"] },
     ];
     for (const whoami of settled) {
       act(() => useStore.setState({ whoami }));

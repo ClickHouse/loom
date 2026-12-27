@@ -86,9 +86,9 @@ export function hasWriterClaim(whoami: WhoAmI | null): boolean {
 /** `adminOn` holds on `namespace` of `org` by an org or platform admin's own reach alone: no
  *  `*` claim of the token covers it. A `*` claim covers the namespaces of the token's own
  *  org, and of every org on a token of `*` (`AuthorizationClaims.can_access`), so it covers
- *  none of another org a platform admin opened. That reach covers no repository above a
- *  platform admin's read of it (`authz._reach_covers`), so on one the claim counts for
- *  nothing and the rows decide. Auth off checks nothing. */
+ *  none of another org a platform admin opened. That reach covers no repository
+ *  (`authz._reach_covers`), so on one the rows decide, beside a platform admin's read of
+ *  every repository (`authz._platform_repository_read`). Auth off checks nothing. */
 function reachAlone(whoami: WhoAmI | null, namespace: string, org: string): boolean {
   if (!whoami?.authenticated || !adminOn(whoami, namespace)) return false;
   return !((whoami.org === org || whoami.org === "*") && starOnly(whoami, namespace));
@@ -98,7 +98,8 @@ function reachAlone(whoami: WhoAmI | null, namespace: string, org: string): bool
  *  readers (its Access tab, its members dialog): `roleOnNamespace`, but never by an org or
  *  platform admin's own reach (`reachAlone`). There list_mine's row decides (`rowRole`),
  *  and no row is unknown, except for a platform admin, who reads every repository
- *  (`authz._platform_repository_read`) and so holds viewer where the rows give no role. */
+ *  (`authz._platform_repository_read`) and so holds viewer where the rows, once read,
+ *  say nothing of it. A row's "none" is the gate's own answer to that read, and stays. */
 export function roleOnRepository(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
@@ -110,7 +111,7 @@ export function roleOnRepository(
   // No `*` claim covers the repository here: the row is read without the claim's names,
   // which `rowRole` reads for a `*` claim alone.
   const held = mine && row ? rowRole({ ...whoami, namespaces: [] }, row, mine) : null;
-  return (held === null || held === "none") && hasPlatformAdminClaim(whoami) ? "viewer" : held;
+  return mine && held === null && hasPlatformAdminClaim(whoami) ? "viewer" : held;
 }
 
 /** The caller administers `namespace`, whose own grant list (`grants.list`) the screen read,

@@ -124,8 +124,10 @@ export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRo
   const [fetched, setFetched] = useState<{ org: string; rows: MyNamespaceEntry[] | null } | null>(null);
   // list_mine is skipped only where the store holds the rows, or the claim settles the role
   // without them: an admin claim that reaches this namespace (`adminOn`, which reaches no
-  // collection), on a token that names no namespace, whose row could answer no role.
-  const settled = adminOn(whoami, namespace ?? "") && !whoami?.namespaces?.some((n) => n !== "*");
+  // collection), with auth off or on a token that names no namespace, whose row could
+  // answer no role.
+  const settled =
+    adminOn(whoami, namespace ?? "") && !(whoami?.authenticated && whoami.namespaces?.some((n) => n !== "*"));
   const needsFetch = !!whoami && !settled && stored === null;
   useEffect(() => {
     if (!org || !needsFetch) return;
