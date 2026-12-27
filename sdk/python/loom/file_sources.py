@@ -39,6 +39,7 @@ from loom.file_selection import (
 )
 from loom.file_slices import slice_request, slice_sites
 from loom.file_topics import Topic
+from loom.file_traversals import walk_request, walks
 from loom.file_validators import Validation, validation_paths, validator_checks
 from loom.pointers import (
     _DEFINITION_SOURCE,
@@ -363,6 +364,7 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         _source_query(query) is not None
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
+        or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
         or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
         or (_slice_query(query) is not None and all(p.endswith(".go") for p in paths))
         or (escape_request(query) is not None and any(p.endswith(".java") for p in paths))
@@ -563,7 +565,7 @@ def source_catalog(
             for site, operands in order_operands(source, sites[module.path]):
                 orders[site] = frozenset(_terms(operands))
         verified[module.path] = source
-        if catalog._links and module.path.endswith(".go"):
+        if module.path.endswith(".go"):
             scripts[module.path] = source
         if module.path.endswith(".java"):
             java[module.path] = source
@@ -602,6 +604,7 @@ def source_catalog(
         _validators=MappingProxyType(validators),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
+        _walks=MappingProxyType(walks(catalog, scripts)),
     )
 
 
@@ -799,6 +802,7 @@ class SourceCatalog:
     _copies: Mapping[bytes, str] = field(repr=False)
     _slices: Mapping[bytes, str] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
+    _walks: Mapping[bytes, str] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
 
@@ -1117,8 +1121,18 @@ class SourceCatalog:
                 return ()
             return _locations(query, (chosen,))
         if request := _source_query(query):
-            if paths := self._single(query, request):
-                return paths
+            paths = self._single(query, request)
+        # A comment cannot break a tie between two Go walks. Keep other languages' answers.
+        if (
+            self._walks
+            and (not paths or paths[0].endswith(".go"))
+            and (walk := walk_request(query))
+        ):
+            path = self._walks.get(walk)
+            if path is not None:
+                return _locations(query, (path,)) if path else ()
+        if paths:
+            return paths
         if order := _ordering(query, self.catalog):
             site, operands = order
             if site in self._orders and all(
