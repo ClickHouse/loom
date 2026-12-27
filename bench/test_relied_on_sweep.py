@@ -388,23 +388,31 @@ def test_a_document_sweep_searches_documents_and_keys_each_hit_by_its_uri() -> N
 
 
 def test_the_gold_credited_elsewhere_is_scored_alone_on_its_questions() -> None:
-    """Fails when a question with no gold credited elsewhere enters the comparison, or a
-    hit on gold only the asking run credited counts there."""
+    """Fails when a question with no gold credited elsewhere enters the comparison, a hit
+    on gold only the asking run credited counts there, or a search.query hit is placed by
+    its position in the answer instead of its rank in its section, as hit@k ranks it."""
     questions = [
         {"gold_keys": ["a.md", "b.md"], "gold_credited_elsewhere": ["b.md"]},
         {"gold_keys": ["c.md"], "gold_credited_elsewhere": []},
         {"gold_keys": ["d.md"], "gold_credited_elsewhere": ["d.md"]},
+        {"gold_keys": ["e.md"], "gold_credited_elsewhere": ["e.md"]},
     ]
+    sections = {
+        "memory": {"results": [{"memory_key": "m1"}, {"memory_key": "m2"}]},
+        "knowledge": {"results": [{"source_uri": "e.md"}]},
+    }
     rows = [
         score_one(_resp(["a.md", "x.md"]), ["a.md", "b.md"]),
         score_one(_resp(["c.md"]), ["c.md"]),
         score_one(_resp(["x.md", "d.md"]), ["d.md"]),
+        score_one(sections, ["e.md"], "search.query"),
     ]
     labels = elsewhere_labels(ArmScores({}, rows), questions, k=2)
-    assert labels == {"0": ["WRONG"], "2": ["CORRECT"]}
+    assert labels == {"0": ["WRONG"], "2": ["CORRECT"], "3": ["CORRECT"]}
     assert elsewhere_labels(ArmScores({}, rows), questions, k=1) == {
         "0": ["WRONG"],
         "2": ["WRONG"],
+        "3": ["CORRECT"],
     }
 
 

@@ -286,7 +286,7 @@ def elsewhere_labels(
     out: dict[str, list[str]] = {}
     for i, (row, q) in enumerate(zip(scores.rows, questions, strict=True)):
         if gold := q.get(ELSEWHERE):
-            hit = any(g in key for key in row.returned[:k] for g in gold)
+            hit = any(g in key for key in row.keys_within(k) for g in gold)
             out[str(i)] = ["CORRECT" if hit else "WRONG"]
     return out
 

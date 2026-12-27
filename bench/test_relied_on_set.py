@@ -254,8 +254,8 @@ async def test_the_runs_crediting_gold_are_read_within_the_priors_window() -> No
         async def query_one(self, sql: str) -> dict:
             return {"ch_version": "25.8"}
 
-    _, _, runs, _ = await _fetch_documents("acme", None, 7, ["r1"], FakeCH(), prior_days=190)
-    assert runs == {("kb", "kb://acme/a.md"): {"r1", "r2"}}
+    fetched = await _fetch_documents("acme", None, 7, ["r1"], FakeCH(), prior_days=190)
+    assert fetched.crediting_runs == {("kb", "kb://acme/a.md"): {"r1", "r2"}}
     sql, params = reads[-1]
     assert "ts >= now() - toIntervalDay({prior_days:UInt16})" in sql
     assert params["prior_days"] == 190

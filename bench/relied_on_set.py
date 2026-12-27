@@ -63,7 +63,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -235,7 +235,7 @@ def document_pairs(
         (str(c["namespace"]), str(c["run_id"])): {str(k) for k in c["relied_keys"]}
         for c in credited
     }
-    runs_crediting = crediting_runs or {}
+    crediting_runs = crediting_runs or {}
     asked_by: dict[str, set[str]] = defaultdict(set)
     for run, question in queries.items():
         asked_by[question].add(run)
@@ -259,7 +259,7 @@ def document_pairs(
                 row["served_at"],
                 agent=str(row.get("agent") or ""),
                 credited_elsewhere=[
-                    k for k in relied if runs_crediting.get((namespace, k), set()) - asked
+                    k for k in relied if crediting_runs.get((namespace, k), set()) - asked
                 ],
             )
         )
@@ -379,6 +379,16 @@ async def _fetch(
     return [dict(t) for t in traces], [dict(u) for u in used], instrument
 
 
+class DocumentReads(NamedTuple):
+    """What `--kind document` reads: `document_pairs`' served and credited rows and its
+    crediting runs, and the instrument the datasets record."""
+
+    served: list[dict[str, Any]]
+    credited: list[dict[str, Any]]
+    crediting_runs: dict[tuple[str, str], set[str]]
+    instrument: dict[str, Any]
+
+
 async def _fetch_documents(
     org: str,
     namespaces: list[str] | None,
@@ -387,9 +397,7 @@ async def _fetch_documents(
     ch: Any,
     *,
     prior_days: int,
-) -> tuple[
-    list[dict[str, Any]], list[dict[str, Any]], dict[tuple[str, str], set[str]], dict[str, Any]
-]:
+) -> DocumentReads:
     """For each run of `runs`, by namespace: the documents its read receipts say it was
     served, distinct in served order, and the documents it credited; and every run that
     credited each of those documents within the last `prior_days`, the window a search's
@@ -437,12 +445,16 @@ async def _fetch_documents(
         if docs
         else []
     )
-    runs_by_doc = {
-        (str(r["namespace"]), str(r["item_key"])): {str(run) for run in r["runs"]} for r in counted
-    }
     health = await ch.query_one("SELECT version() AS ch_version")
-    instrument = {"ch_version": str((health or {}).get("ch_version") or ""), "kind": "document"}
-    return [dict(r) for r in served], [dict(c) for c in credited], runs_by_doc, instrument
+    return DocumentReads(
+        served=[dict(r) for r in served],
+        credited=[dict(c) for c in credited],
+        crediting_runs={
+            (str(r["namespace"]), str(r["item_key"])): {str(run) for run in r["runs"]}
+            for r in counted
+        },
+        instrument={"ch_version": str((health or {}).get("ch_version") or ""), "kind": "document"},
+    )
 
 
 async def _prior_days_in_force(ch: Any) -> int:
@@ -458,18 +470,22 @@ async def _prior_days_in_force(ch: Any) -> int:
 async def _documents_main(args: argparse.Namespace, namespaces: list[str] | None, ch: Any) -> int:
     queries = read_queries(Path(args.queries))
     prior_days = args.prior_days or await _prior_days_in_force(ch)
-    served, credited, runs_by_doc, instrument = await _fetch_documents(
+    reads = await _fetch_documents(
         args.org, namespaces, args.days, sorted(queries), ch, prior_days=prior_days
     )
     by_ns, dropped = document_pairs(
-        queries, served, credited, min_relied=args.min_relied, crediting_runs=runs_by_doc
+        queries,
+        reads.served,
+        reads.credited,
+        min_relied=args.min_relied,
+        crediting_runs=reads.crediting_runs,
     )
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     print(
         f"relied-on documents: org={args.org} days={args.days} prior_days={prior_days} "
         f"runs={len(queries)} "
-        f"served_runs={len(served)} credited_runs={len(credited)} "
+        f"served_runs={len(reads.served)} credited_runs={len(reads.credited)} "
         f"credits_not_served={dropped} namespaces={len(by_ns)}"
     )
     total = 0
@@ -480,7 +496,7 @@ async def _documents_main(args: argparse.Namespace, namespaces: list[str] | None
             continue
         ds = to_dataset(
             NamespaceSet(args.org, ns, pairs),
-            instrument=instrument,
+            instrument=reads.instrument,
             window_seconds=0,
             days=args.days,
             kind="document",
