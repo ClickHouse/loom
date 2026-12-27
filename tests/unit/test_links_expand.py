@@ -820,10 +820,10 @@ async def _linked(monkeypatch: pytest.MonkeyPatch, op: str) -> list[dict[str, An
 async def test_a_linked_item_masks_the_values_its_own_item_holds_under_a_hidden_class(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    """A linked item reads as `knowledge.get` with `links` masks it for the hit's document:
-    the node's title by the values its own item holds, the edge's attributes by those of
-    the hit's item, each counted once under the surface `search`, in one values read. A
-    request that reads the class is served both whole with no values read."""
+    """A linked item masks the values of a class hidden from the request: the node's title
+    by the values its own item holds, the edge's attributes by those of the hit's item,
+    which asserts the link, each counted once under the surface `search`, in one values
+    read. A request that reads the class is served both whole with no values read."""
     classed = classed_world(monkeypatch, CLASSED)
     classed.value(Q, "ACME-7", ns="pub")
     classed.value(P, "ACME-8", ns="pub")
@@ -862,6 +862,29 @@ async def test_a_linked_edge_is_masked_by_the_item_its_hit_was_placed_at(
     notes = {item["edge"]["relation"]: item["edge"]["attributes"] for item in linked}
     assert notes == {"references": {}, "mentions": {"note": f"about {MASKED}"}}
     assert classed.counted == [("customer_id", "search", 1)]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_edge_is_masked_by_the_item_that_asserts_its_link(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A link the linked document asserts toward the hit's document carries the attributes
+    that document stored: an attribute reads `masked` in the place of a value the
+    asserting item holds under the hidden class and of one the hit's item holds, as the
+    title of its node does, each counted once, in one values read that names both items."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    classed.value(P, "ACME-8", ns="pub")
+    world.doc(Q, title="Call with ACME-7")
+    world.link(Q, Q, P, attributes={"note": "ACME-7 after ACME-8"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert (item["edge"]["from"], item["edge"]["to"]) == (Q, P)
+    assert item["edge"]["attributes"] == {"note": f"{MASKED} after {MASKED}"}
+    assert (item["node"]["address"], item["node"]["title"]) == (Q, f"Call with {MASKED}")
+    assert classed.counted == [("customer_id", "search", 3)]
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P), ("pub", Q)]]
 
 
 async def test_an_expansion_whose_classes_cannot_be_read_expands_no_hit(

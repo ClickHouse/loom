@@ -625,7 +625,8 @@ the title of each document `governance.labelled_list` names (a listed row, a cit
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
-item, an edge by the item the hit's links were read from), and the live broker mask.
+item, an edge by the item the hit's links were read from and by each item that asserts
+it), and the live broker mask.
 A stored live result is masked again on each page read, under the namespace each row is
 filed under, so a class revoked since the call that stored it is honoured. A synthesis
 masks each chunk, and the line a demoting mark leads a section with, before a model reads

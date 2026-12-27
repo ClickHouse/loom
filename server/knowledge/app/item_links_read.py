@@ -2393,11 +2393,11 @@ async def expand(
     expansion; a hit placed nowhere, or whose address no link can name, has none. The
     entity ends of every hit resolve in one `entity_read.resolve_links` call, as the
     hit's item mentions each (`_with_entities`). Each linked item masks the values of a
-    field class hidden from the request as `knowledge.get` with `links` masks it for the
-    hit's document (`field_masking.mask_answers`, in one values read): the node by its own
-    item, the edge by the item the hit was placed at, where that item is stored. The
-    answer retains the proof of every mirrored copy the expansion rests on: each seed's
-    and those its served links rest on (`_admitted`)."""
+    field class hidden from the request (`field_masking.mask_answers`, in one values
+    read): the node by its own item, the edge by the item the hit was placed at, where
+    that item is stored, and by each item that asserts its link, whose attributes it
+    carries. The answer retains the proof of every mirrored copy the expansion rests on:
+    each seed's and those its served links rest on (`_admitted`)."""
     followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
     if not followed:
         return [_UNEXPANDED] * len(hits)
@@ -2444,11 +2444,13 @@ async def expand(
         for link, item in zip(read[seed].links[:limit], built[at].linked, strict=True)
     ]
     await _with_entities(scope.org, linked)
-    # Keyed by where the hit was placed: an edge names no item, so it is masked by the
-    # item its links were read from, which a hit placed at a shadow or a copy does not show.
-    await field_masking.mask_answers(
-        scope.org, [(at, item) for at in seeds for item in built[at].linked], "search"
-    )
+    # An edge names no item. It carries the attributes of the items that assert its link,
+    # so it is masked under each of them, and under the item its links were read from,
+    # where the hit was placed, which a hit placed at a shadow or a copy does not show.
+    # The asserting items go first: the item pass replaces an edge it changes with a copy.
+    asserted = [(owner, s.edge) for s in linked for owner in s.link.owners if owner != s.owner]
+    placed_items = [(at, item) for at in seeds for item in built[at].linked]
+    await field_masking.mask_answers(scope.org, [*asserted, *placed_items], "search")
     # Last, so an expansion that fails serves no linked item and retains no proof.
     source_publication.retain(Proofs(scope.plan, tuple(admitted.values())))
     return [built.get(at, _UNEXPANDED) if at is not None else _UNEXPANDED for at in placed]
