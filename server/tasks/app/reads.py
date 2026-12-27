@@ -41,13 +41,15 @@ from server.tasks.domain import cursors as task_cursors
 from server.tasks.domain.reminders import REMINDER_KIND
 from server.tasks.store import questions as questions_store
 from server.tasks.store import repo as repo
+from server.tasks.store.rows import CHECKED_COLUMNS, LINE_COLUMNS
 
 
 async def handle_task_get(input: TaskGetInput) -> TaskGetOutput:
     task = await repo.fetch_task(input.org, input.task_id)
     if task is None or not await _readable(task):
         return TaskGetOutput(found=False, task=None)
-    return TaskGetOutput(found=True, task=_payload(task))
+    admitted = await per_item.admitted_answers(input.org, (task,))
+    return TaskGetOutput(found=True, task=_payload(task, admitted))
 
 
 async def handle_task_list(input: TaskListInput) -> TaskListOutput:
@@ -95,6 +97,7 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
         )
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
+    admitted = await per_item.admitted_answers(input.org, rows)
     out = []
     for r in rows:
         if input.fields:
@@ -103,19 +106,20 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
                 if k in d:
                     d[k] = _loads(d[k], {})
             # The line's text as the caller reads it; its columns are the server's own.
-            reason, outcome = per_item.task_text(r, d.get("outcome"))
+            reason, outcome = per_item.task_text(r, d.get("outcome"), admitted)
             if "reason" in d:
                 d["reason"] = reason
             if "outcome" in d:
                 d["outcome"] = outcome
-            for k in ("item_set_id", "kept_person"):
-                d.pop(k, None)
+            for k in CHECKED_COLUMNS:
+                if k not in input.fields or k in LINE_COLUMNS:
+                    d.pop(k, None)
             d["task_id"] = str(d.get("task_id", ""))
             out.append(d)
         else:
             # As it is: the transport makes the JSON-mode dump of the answer, and cuts a
             # brief or an outcome its encoder cannot write.
-            out.append(_payload(r).model_dump())
+            out.append(_payload(r, admitted).model_dump())
     return TaskListOutput(tasks=out, truncated=truncated)
 
 
@@ -135,6 +139,10 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
         # it asked about; an unreadable name is left out, never refused.
         subset = await readable_subset(input.org, input.namespace, input.question_namespaces)
         read = subset if input.namespace in input.question_namespaces else subset[1:]
+        left = await per_item.sets_left_out(
+            input.org, lambda: questions_store.question_line_sets(input.org, read)
+        )
+        counted = await questions_store.question_counts(input.org, read, me, left=left)
         questions = [
             QuestionCount(
                 namespace=str(r["namespace"]),
@@ -143,7 +151,7 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
                 n=int(r["n"]),
                 oldest=r.get("oldest"),
             )
-            for r in await questions_store.question_counts(input.org, read, me)
+            for r in counted
         ]
     return TaskCountsOutput(
         counts=[

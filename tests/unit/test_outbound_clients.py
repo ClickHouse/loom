@@ -59,6 +59,7 @@ _CLIENTS = {"AsyncClient", "Client"}
 _HELPERS = {"get", "post", "put", "patch", "delete", "head", "options", "stream", "request"}
 _SENDERS = _CLIENTS | _HELPERS
 _PINNED = {
+    "server/auth/client_metadata.py",
     "server/auth/issuer_keys.py",
     "server/core/webhooks.py",
     "server/knowledge/app/unfurl.py",

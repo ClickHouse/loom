@@ -850,7 +850,9 @@ def rollup(monkeypatch: pytest.MonkeyPatch, db: _DB, ch: _CH) -> dict[str, Any]:
         assert "FROM loom." not in sql  # the fragment reads no table
         return [{"namespace": n} for n in params["admit_names"] if n not in state["hidden"]]
 
-    async def visible_in(org: str, names: list[str]) -> list[str]:
+    async def visible_in(org: str, names: list[str], *, unverified: str = "") -> list[str]:
+        # An org-wide rollup's names are ones Loom finds itself: an unverified one notes.
+        assert unverified == "candidate_admin_unverified"
         state["asked"].append(list(names))
         return [n for n in names if n in state["admin_of"]]
 

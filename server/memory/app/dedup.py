@@ -131,8 +131,9 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
                 seeded_from_msg_id=(cand_row.get("seeded_from_msg_id") or ""),
             )
 
+    # The lineage is served either way; this picks whether it names the candidate.
     if candidate is not None and not await candidate_visible(
-        input.org, input.namespace, candidate.source_kind
+        input.org, input.namespace, candidate.source_kind, hides_answer=False
     ):
         candidate = None
     return MemoryLineageOutput(
@@ -273,8 +274,9 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
         for r in audit_rows
     ]
 
+    # The lineage is served either way; this picks whether it names the candidate.
     if candidate is not None and not await candidate_visible(
-        input.org, input.namespace, candidate.source_kind
+        input.org, input.namespace, candidate.source_kind, hides_answer=False
     ):
         candidate = None
     return MemoryLineageOutput(

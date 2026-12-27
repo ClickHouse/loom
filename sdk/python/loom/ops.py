@@ -9080,6 +9080,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "bulk_per_item": "bulk_per_item",
         "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
@@ -9087,6 +9088,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "recall_per_item": "recall_per_item",
         "working_for": "",
     },
     "conversation.search": {"page": "", "audience": "audience"},
@@ -9517,6 +9519,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
     "procedure.match": {"page": "", "audience": "audience"},
+    "question.ask": {"per_item_outcome": "", "audience": "audience"},
+    "question.answer": {"per_item_outcome": "", "dry_run": "dry_run", "audience": "audience"},
     "run.active": {"my_repos": "", "pr_number": "", "reply_offset": "", "audience": "audience"},
     "run.begin": {"parent_run": "parent_run"},
     "run.complete": {"per_item_outcome": ""},
@@ -9852,7 +9856,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
     "memory.health": {"reply_offset": "", "audience": "audience"},
-    "memory.history": {"reply_offset": "", "audience": "audience"},
+    "memory.history": {"audience": "audience"},
     "memory.import_curated": {"audience": "audience"},
     "memory.inspect": {"reply_offset": "", "audience": "audience"},
     "memory.instructions_plan": {"audience": "audience"},
@@ -9921,8 +9925,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "profile.render": {"reply_offset": "", "audience": "audience"},
     "profile.structured": {"reply_offset": "", "audience": "audience"},
     "profile_schema.get": {"reply_offset": ""},
-    "question.answer": {"audience": "audience"},
-    "question.ask": {"audience": "audience"},
     "requirement.record": {"audience": "audience"},
     "run.compare_revisions": {"reply_offset": ""},
     "run.get": {"reply_offset": "", "audience": "audience"},
@@ -17084,6 +17086,8 @@ class CollectionEntry(TypedDict, total=False):
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
@@ -17146,6 +17150,8 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     working_for: NotRequired[Optional[list[str]]]
     declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     declassify_review: NotRequired[Optional[bool]]
 
 
@@ -17168,6 +17174,8 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     working_for: NotRequired[Optional[list[str]]]
     declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     declassify_review: NotRequired[Optional[bool]]
 
 
@@ -17180,6 +17188,8 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     decision_categories: NotRequired[list[str]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     label_preview: NotRequired[Optional["LabelPreview"]]
     label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
@@ -21529,6 +21539,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
     held_derived: NotRequired[Optional[list["HeldDerived"]]]
+    held_derived_total: NotRequired[Optional[int]]
     added_rows: NotRequired[Optional[list["AddedOutcome"]]]
     added_rows_total: NotRequired[Optional[int]]
     added_erased: NotRequired[Optional[dict[str, int]]]
@@ -38349,9 +38360,6 @@ class MemoryHistoryInput(TypedDict, total=False):
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -38371,9 +38379,6 @@ class MemoryHistoryBody(TypedDict, total=False):
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -38393,6 +38398,7 @@ class MemoryHistoryOutput(TypedDict, total=False):
     rows: Required[list["MemoryHistoryRow"]]
     next_cursor: NotRequired[Optional[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    decision_versions: NotRequired[list["DecisionVersionOut"]]
 
 
 class MemoryHistoryRow(TypedDict, total=False):
@@ -38437,6 +38443,33 @@ class HeldFor(TypedDict, total=False):
 
     start: Required[str]  # date-time as ISO-8601 text
     end: NotRequired[Optional[str]]
+
+
+class DecisionVersionOut(TypedDict, total=False):
+    "One version of a decision, as its sources said it."
+
+    version_id: Required[str]
+    said_at: NotRequired[Optional[str]]
+    current: NotRequired[bool]
+    superseded: NotRequired[bool]
+    statement: NotRequired[str]
+    changed_by: NotRequired[str]
+    lineage: NotRequired[list["LineageOut"]]
+    memory_versions: NotRequired[list[str]]
+    source_gone: NotRequired[bool]
+
+
+class LineageOut(TypedDict, total=False):
+    "One source of a decision version: the document that said it."
+
+    origin: Required[str]
+    source_title: NotRequired[str]
+    speaker: NotRequired[str]
+    said_at: NotRequired[Optional[str]]
+    link: NotRequired[str]
+    offset_ms: NotRequired[Optional[int]]
+    address: NotRequired[str]
+    stance: NotRequired[str]
 
 
 class MemoryImportInput(TypedDict, total=False):
@@ -43131,6 +43164,8 @@ class NamespaceGetOutput(TypedDict, total=False):
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
+    recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     label_settings: NotRequired[Optional["LabelSettingsOut"]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
@@ -47015,6 +47050,7 @@ class ProfileSchemaSetBody(TypedDict, total=False):
 class QuestionAnswerInput(TypedDict, total=False):
     "Answer a question as a writer of the namespace its inbox belongs to; send that"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -47023,12 +47059,14 @@ class QuestionAnswerInput(TypedDict, total=False):
     choice: Required[str]
     text: NotRequired[str]
     note: NotRequired[str]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QuestionAnswerBody(TypedDict, total=False):
     "Answer a question as a writer of the namespace its inbox belongs to; send that"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -47037,14 +47075,19 @@ class QuestionAnswerBody(TypedDict, total=False):
     choice: Required[str]
     text: NotRequired[str]
     note: NotRequired[str]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class QuestionAnswerOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     audience: NotRequired[Optional[str]]
     question_id: Required[str]
     status: Required[Literal["answered"]]
     answer: Required["QuestionAnswer"]
+    dry_run: NotRequired[bool]
     next: NotRequired[str]
     ignored_args: NotRequired[list[str]]
 
@@ -47063,11 +47106,13 @@ class QuestionAnswer(TypedDict, total=False):
     decision_namespace: NotRequired[str]
     decision_record_id: NotRequired[str]
     source_class: NotRequired[str]
+    answered_privately: NotRequired[bool]
 
 
 class QuestionAskInput(TypedDict, total=False):
     "Ask, or with `question_id` read a question asked before and wait for its answer."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -47103,6 +47148,7 @@ class QuestionLinks(TypedDict, total=False):
 class QuestionAskBody(TypedDict, total=False):
     "Ask, or with `question_id` read a question asked before and wait for its answer."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -47124,6 +47170,9 @@ class QuestionAskBody(TypedDict, total=False):
 
 
 class QuestionAskOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     audience: NotRequired[Optional[str]]
     question_id: Required[str]
     inbox: NotRequired[str]
@@ -50072,6 +50121,7 @@ class TaskPayload(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     version: Required[int]
+    kept_for_you: NotRequired[bool]
 
 
 class TaskBlockInput(TypedDict, total=False):

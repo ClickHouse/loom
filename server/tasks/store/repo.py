@@ -45,6 +45,7 @@ from server.settings import settings
 from server.tasks.domain.cursors import BACKFILLED
 from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
 from server.tasks.store.rows import (
+    CHECKED_COLUMNS,
     LINE_SETS_MAX,
     TASK_COLS,
     TASK_FIELDS,
@@ -89,7 +90,7 @@ POLICY_COLS = (
 EVENT_COLS = (
     "org, inbox, namespace, task_id, seq, event, from_status, to_status, actor, "
     "agent, from_subject, fence, version, reason, patch, note, ts, "
-    "user_id, session_id, source_class, item_set_id, kept_person"
+    "user_id, session_id, source_class, item_set_id, kept_person, readers"
 )
 
 # The pages one cursor read takes when its reader is not served the events it reads: then
@@ -153,8 +154,7 @@ def _projection(fields: list[str] | None, all_cols: str, allowed: tuple[str, ...
     if not fields:
         return all_cols
     keep = [f for f in fields if f in allowed and _SAFE_IDENT.match(f)]
-    # The line's columns too: a reader's check reads them (`per_item`).
-    for must in ("org", "inbox", "task_id", "status", "version", "item_set_id", "kept_person"):
+    for must in ("org", "inbox", "task_id", "status", "version", *CHECKED_COLUMNS):
         if must in allowed and must not in keep:
             keep.append(must)
     return ", ".join(keep) if keep else all_cols
@@ -821,21 +821,31 @@ async def labelled_counts(
     namespace: str | None = None,
     inbox: str | None = None,
     me: Sequence[str] = (),
+    readers: Sequence[str] | None = None,
     per_set: bool = True,
     ch: _CHClient | None = None,
 ) -> list[LabelledCountRow]:
     """The labelled lines (an item set and no holder) of `inbox_counts`' groups, per group
     and item set, at most `LINE_SETS_MAX` + 1 pairs; with `per_set` False, per group
     alone (`item_set_id` 0) and unbounded, as `inbox_counts` reads its groups, since a
-    group cut from it would keep its refused lines. A count subtracts those its caller's
-    check refuses, so the statement is a decision's (`ch.decision_settings`)."""
+    group cut from it would keep its refused lines. With `readers` (the caller's
+    identities), also the rows whose readers name none of them, as `hidden` with item set
+    0. A count subtracts the hidden rows and the labelled lines its caller's check refuses,
+    so the statement is a decision's (`ch.decision_settings`)."""
     if pg.enabled():
         return await pg_tasks.labelled_counts(
-            org, namespace=namespace, inbox=inbox, me=me, per_set=per_set
+            org, namespace=namespace, inbox=inbox, me=me, readers=readers, per_set=per_set
         )
     ch = ch or _default_client()
-    where = ["org = {org:String}", "is_deleted = 0", "item_set_id != 0", "kept_person = ''"]
+    where = ["org = {org:String}", "is_deleted = 0", "item_set_id != 0"]
     params: dict[str, Any] = {"org": org, "me": list(me)}
+    hidden = "false"
+    if readers is None:
+        where.append("kept_person = ''")
+    else:
+        params["line_readers"] = list(readers)
+        hidden = "(notEmpty(readers) AND NOT hasAny(readers, {line_readers:Array(String)}))"
+        where.append(f"((kept_person = '' AND empty(readers)) OR {hidden})")
     if namespace:
         where.append("namespace = {ns:String}")
         params["ns"] = namespace
@@ -845,14 +855,14 @@ async def labelled_counts(
     # Aliased `set_id`: an alias named as a column replaces it in WHERE.
     by_set, limit = "toUInt64(0)", ""
     if per_set:
-        by_set, limit = "item_set_id", " LIMIT {lim:UInt32}"
+        by_set, limit = f"if({hidden}, toUInt64(0), item_set_id)", " LIMIT {lim:UInt32}"
         params["lim"] = LINE_SETS_MAX + 1
     rows = await ch.query_all(
         "SELECT inbox, status, blocked_on, (kind != 'question' OR status != 'blocked' "
         "OR q_addressed_to = '' OR has({me:Array(String)}, q_addressed_to))"
-        f" AS for_me, {by_set} AS set_id, count() AS n "
+        f" AS for_me, {by_set} AS set_id, {hidden} AS hidden, count() AS n "
         f"FROM loom.tasks FINAL WHERE {' AND '.join(where)} "
-        f"GROUP BY inbox, status, blocked_on, for_me, set_id{limit}",
+        f"GROUP BY inbox, status, blocked_on, for_me, set_id, hidden{limit}",
         params=params,
         settings=decision_settings(),
     )
@@ -863,6 +873,7 @@ async def labelled_counts(
             blocked_on=str(r["blocked_on"]),
             for_me=int(r["for_me"]),
             item_set_id=int(r["set_id"]),
+            hidden=int(r["hidden"]),
             n=int(r["n"]),
         )
         for r in rows

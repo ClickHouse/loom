@@ -461,7 +461,7 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
         held = _OWN.get(ns)
         return held is not None and Role[held.upper()] >= role
 
-    monkeypatch.setattr(authz.CachedGate, "_admits", admits)
+    monkeypatch.setattr(authz.CachedGate, "_verdict", admits)
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
     return seen
 

@@ -819,7 +819,7 @@ async def speaker_preview(
     keyed = person.with_slack(m.id for m in ids.chat).with_uids(_matched_uids(answered))
     outside = await _left_outside(org, caller, keyed, namespaces, ctx.may_admin)
     mirrors_cut = ctx.counts_mirrors and any(f.cut for f in finders.values())
-    return _output(preview_id, answered, unchecked_ns, {**outside, **added}, mirrors_cut)
+    return _answer(preview_id, answered, unchecked_ns, {**outside, **added}, mirrors_cut)
 
 
 def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> set[str]:
@@ -830,7 +830,7 @@ def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> set[str]:
     return {_uid(m.kind, m.id) for b in answered for m in b.matched_ids if m.kind != sm.CHAT_KIND}
 
 
-def _output(
+def _answer(
     preview_id: str,
     answered: list[SpeakerPreviewNamespace],
     unchecked_ns: list[str],

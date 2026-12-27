@@ -367,6 +367,12 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   `/.well-known/oauth-protected-resource`.
 - Dynamic client registration at `/oauth/register`: public clients, PKCE
   `S256` required.
+- A client may instead present the https URL of its client ID metadata document as
+  its `client_id`, once an org admin registers that URL as a bot with
+  `loom bot create --public-client` ([public clients](../operations/sso.md#public-clients)).
+  A URL that no org registers is answered `invalid_client` and never fetched.
+  After sign-in, the person approves what the bot reads as them, and the token
+  issued for the code carries no refresh token.
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.
@@ -1241,7 +1247,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
 | `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
-| `tasks`, `standard` | 16 | 20,003 | 20.0 | 5,000 |
+| `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,104 | 74.1 | 18,526 |
 | `assistant`, `standard` | 38 | 72,287 | 72.3 | 18,071 |
@@ -1255,7 +1261,7 @@ Other combinations of the selectors:
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
 | `atomic`, `compact` | 11 | 20,360 | 20.4 | 5,090 |
-| `tasks`, `compact` | 16 | 14,884 | 14.9 | 3,721 |
+| `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
 | `assistant`, `compact` | 38 | 57,757 | 57.8 | 14,439 |
@@ -1263,7 +1269,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 703,443 | 703.4 | 175,860 |
+| `all`, `full` | 89 | 703,761 | 703.8 | 175,940 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 171,928 | 171.9 | 42,982 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |

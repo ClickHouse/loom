@@ -448,6 +448,19 @@ class AuthSettings(BaseModel):
     # Lifetime of an OAuth access token, in seconds; at most a day, which bounds access
     # after the IdP deactivates someone (only a refresh asks it).
     oauth_access_token_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    # Longest a fetched public client's metadata document is kept, in seconds: its
+    # Cache-Control max-age is cut to this, and an answer with none is kept a minute.
+    oauth_client_metadata_max_age_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
+    # Seconds a fetch of a public client's metadata document may take, its whole answer read
+    # included; past it the registration or the authorization is refused.
+    oauth_client_metadata_fetch_timeout_s: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=30.0
+    )
+    # Comma-separated hostnames or IP literals, no port (exact, any case; an IDN in either
+    # spelling) whose public client metadata documents may be fetched although they resolve
+    # to a private, loopback or link-local address; each must be in outbound_hosts_allowlist
+    # too. "" = none.
+    oauth_client_metadata_private_hosts: str = ""
     # Seconds a password set-up link stays valid, at most a week (it sets a password once).
     password_link_ttl_seconds: int = Field(default=86400, ge=300, le=7 * 86400)
     # Seconds between passes of the always-on sweep that drops sign-in state
@@ -523,6 +536,18 @@ class AuthSettings(BaseModel):
         return {
             s.strip().lower() for s in (self.oidc_jit_email_domains or "").split(",") if s.strip()
         }
+
+    def oauth_client_metadata_private_host_set(self) -> frozenset[str]:
+        return ascii_host_set(self.oauth_client_metadata_private_hosts)
+
+    @model_validator(mode="after")
+    def _check_client_metadata_private_hosts(self) -> AuthSettings:
+        refusal = host_list_refusal(
+            "LOOM_OAUTH_CLIENT_METADATA_PRIVATE_HOSTS", self.oauth_client_metadata_private_hosts
+        )
+        if refusal:
+            raise ValueError(refusal)
+        return self
 
     @model_validator(mode="after")
     def _check_oidc_backchannel(self) -> AuthSettings:
@@ -3582,14 +3607,14 @@ class KnowledgeSettings(BaseModel):
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "hnsw"
     # The default vector search method of memories: `exact`, `codes_first` (exact on a
-    # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
-    # memory search and the write-time conflict check's candidate read rank a scope with
-    # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
-    # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
-    # `exact`.
-    vector_method_default_memory: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
-        "codes_first"
-    )
+    # table without a codec), `hnsw` or `ivf` (`hnsw` and `ivf` once every live process
+    # serves them). A memory search and the write-time conflict check's candidate read
+    # rank a scope with no `method` row by it, and `hnsw` or `ivf` by the scan: a graph or
+    # clusters are built only for a namespace whose `method` row names them. The main fact
+    # leg reads codes first unless it is `exact`.
+    vector_method_default_memory: Annotated[
+        Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
+    ] = "codes_first"
     # The default vector search method of a code branch's chunks and file cards: `exact`,
     # `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a
     # namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only
@@ -4135,6 +4160,12 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=60, le=604_800
     )
+    # Per-item content recall and automatic reads serve agents, bots, tokens and CLI logins where a
+    # collection's recall_per_item is '': any caller, people (a person's own calls) or off (none).
+    knowledge_recall_per_item_default: Annotated[Literal["any", "people", "off"], LIVE] = "any"
+    # As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys,
+    # memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is ''.
+    knowledge_bulk_per_item_default: Annotated[Literal["any", "people", "off"], LIVE] = "any"
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)

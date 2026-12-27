@@ -127,6 +127,52 @@ def test_overloads_on_one_file_and_conflicting_owners():
 
 
 @pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        ("reader.go", "/.stream::Reader::Read"),
+        ("src/stream-reader.ts", "src.stream-reader::Read"),
+        ("io-core/Reader.java", "io-core.Reader::Reader.Read"),
+    ],
+)
+def test_stored_package_spelling_needs_one_file_at_the_expected_commit(path, name):
+    row = _symbol("Read", name, kind="method")
+    file = _file(path, row, {**row, "tier": "scip"})
+    catalog = _catalog(file)
+    assert catalog.shortlist(name, expected_commit=_HEAD) == (path,)
+    assert not catalog.shortlist(name, expected_commit="b" * 40)
+    assert not catalog.shortlist(name.lower(), expected_commit=_HEAD)
+    assert not _catalog(file, _file("other.go", row)).shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("key", ["Item::Read", "Item.Read"])
+def test_quoted_method_in_another_file_can_share_the_stored_name(key):
+    scope = "src.io-core::Store::"
+    name = scope + "Item::Read"
+    nested = _file("src/io-core.ts", _symbol("Read", name, kind="method"))
+    quoted = _file("src/io-core.js", _symbol(key, scope + key, kind="method"))
+    for files in ((nested, quoted), (quoted, nested)):
+        assert not _catalog(*files).shortlist(name, expected_commit=_HEAD)
+
+
+def test_stored_package_never_guesses_a_suffix_or_another_separator():
+    name = "src.io-core::Reader.Read"
+    catalog = _catalog(_file("io.ts", _symbol("Read", name)))
+    for query in ("io-core::Reader.Read", "src.io-core::Reader::Read", "src.io-core::Read"):
+        assert not catalog.shortlist(query, expected_commit=_HEAD)
+    rival = _file("rival.ts", _symbol("Read", "src.io-core::Reader::Read"))
+    both = _catalog(_file("io.ts", _symbol("Read", name)), rival)
+    assert not both.shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "name", ["../io-core::Read", "/.bad path::Read", "src.io-core::(A, B)::Read"]
+)
+def test_unstructured_text_does_not_gain_a_package_match(name):
+    catalog = _catalog(_file("io.ts", _symbol("Read", name)))
+    assert not catalog.shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "Where is read_frame defined?",
@@ -710,6 +756,69 @@ def test_a_declaration_cannot_settle_which_file_implements_a_contract(kind):
         "Show the implementation of FrameReader",
     ):
         assert catalog.shortlist(query, expected_commit=_HEAD) == ()
+
+
+@pytest.mark.parametrize("suffix", ["ts", "tsx", "mts", "cts"])
+@pytest.mark.parametrize("tier", ["treesitter", "scip"])
+def test_interface_signatures_cannot_supply_an_implementation_file(suffix: str, tier: str):
+    path = f"src/api.{suffix}"
+    api = _file(
+        path,
+        _symbol("readFrame", "src.api::IO::Reader::readFrame", tier=tier),
+        _symbol("Reader", "src.api::IO::Reader", kind="interface"),
+    )
+    catalog = _catalog(api)
+    for name in ("readFrame", "Reader.readFrame", "src.api::IO::Reader::readFrame"):
+        assert catalog.shortlist(f"Where is {name} implemented?", expected_commit=_HEAD) == ()
+        assert catalog.shortlist(f"Which file declares {name}?", expected_commit=_HEAD) == (path,)
+        assert catalog.shortlist(name, expected_commit=_HEAD) == (path,)
+    assert (
+        catalog.shortlist("Show the implementation of Reader.readFrame", expected_commit=_HEAD)
+        == ()
+    )
+
+
+def test_a_lowercase_implementation_request_checks_the_declarations_before_the_filename():
+    contract = _file(
+        "src/types/constructor.ts", _symbol("constructor", "types::constructor", kind="type")
+    )
+    first = _file("src/open.ts", _symbol("constructor", "open::Channel::constructor"))
+    second = _file("src/io.ts", _symbol("constructor", "io::Reader::constructor"))
+    catalog = _catalog(contract, first, second)
+    assert not catalog.shortlist("Which file implements constructor?", expected_commit=_HEAD)
+    assert not catalog.shortlist("Where is constructor implemented?", expected_commit=_HEAD)
+    assert catalog.shortlist(
+        "Where is Channel.constructor implemented?", expected_commit=_HEAD
+    ) == ("src/open.ts",)
+
+
+def test_a_folded_filename_does_not_implement_the_interface_it_declares():
+    reader = _file("src/reader.ts", _symbol("Reader", "src.reader::Reader", kind="interface"))
+    catalog = _catalog(reader)
+    assert catalog.shortlist("Where is reader implemented?", expected_commit=_HEAD) == ()
+    assert catalog.shortlist("Where is Reader defined?", expected_commit=_HEAD) == (
+        "src/reader.ts",
+    )
+
+
+def test_a_lowercase_topic_can_still_refer_to_a_concrete_type():
+    catalog = _catalog(_file("src/buffer.go", _symbol("buffer", "src::buffer", kind="struct")))
+    assert catalog.shortlist("Where is buffer implemented?", expected_commit=_HEAD) == (
+        "src/buffer.go",
+    )
+
+
+def test_a_contract_blocks_only_its_own_methods_at_the_same_path():
+    contract = _symbol("Reader", "api::Reader", kind="interface")
+    other = _symbol("readFrame", "binary::Reader::readFrame")
+    query = "Which file implements Reader.readFrame?"
+    together = _catalog(_file("api.ts", contract, other))
+    apart = _catalog(
+        _file("api.ts", contract),
+        _file("binary.ts", _symbol("readFrame", "api::Reader::readFrame")),
+    )
+    assert together.shortlist(query, expected_commit=_HEAD) == ("api.ts",)
+    assert apart.shortlist(query, expected_commit=_HEAD) == ("binary.ts",)
 
 
 def test_implementation_in_a_qualified_name_does_not_change_a_definition_request():

@@ -40,7 +40,9 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def me(org: str) -> list[str]:
         return [MAYA]
 
-    async def listed(org: str, ns: str, me: list[str], *, limit: int) -> list[dict[str, Any]]:
+    async def listed(
+        org: str, ns: str, me: list[str], *, limit: int, left: Any = None
+    ) -> list[dict[str, Any]]:
         seen["me"], seen["limit"] = me, limit
         return held[:limit]
 

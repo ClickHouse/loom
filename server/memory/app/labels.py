@@ -1042,19 +1042,23 @@ async def line_label(
     stored: Line = NO_LINE,
     kept_for_another: str = LINE_KEPT_FOR_ANOTHER_TEXT,
     items_gone: str = LINE_ITEMS_GONE_TEXT,
+    migration: int = label_scope.LINE_PER_ITEM_MIGRATION,
+    for_person: bool = False,
 ) -> Line:
     """The line a task or run board text write stores: its own outcome (`resolve_outcome`
     over the item reads that attribute it), joined with `stored`, the line of the text the
     write leaves in place (`_joined`), and its item set stored first (`record_items`). A
     write that drew on no item keeps `stored`, which its answer describes (`_left`). 503
     `derivation_pending` when the reads could not be read, `rollout_incomplete` for an
-    attributed line before every live build serves lines
-    (`label_scope.LINE_PER_ITEM_MIGRATION`) and for a line its run labels that read a
-    mirror before every live replica records item entries; 422 past
-    `kept_label_max_items`; 409 `kept_for_another` when its writer does not read
+    attributed line before every live build runs `migration` (by default the one that
+    serves lines, `label_scope.LINE_PER_ITEM_MIGRATION`) and for a line its run labels
+    that read a mirror before every live replica records item entries; 422 past
+    `kept_label_max_items`, and, for a line a person must read (`for_person`: a
+    question), for a withheld outcome, which only its writer identity reads
+    (`cause: label_limit`); 409 `kept_for_another` when its writer does not read
     `stored`'s text and `items_gone` when its items are gone, each saying its keyword's
-    message."""
-    own = await _own_line(ctx)
+    message. Each refusal comes before anything is stored."""
+    own = await _own_line(ctx, migration, for_person=for_person)
     if own.label is None:
         return _left(ctx, stored)
     if stored.item_set_id:
@@ -1109,7 +1113,7 @@ async def _joined(
     return Line(label.item_set_id, _line_holder(ctx, resolved), label)
 
 
-async def _own_line(ctx: WriteContext) -> Line:
+async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
     """`line_label`'s outcome of the write itself, with no stored line."""
     p = ctx.principal
     if p is None:
@@ -1139,7 +1143,11 @@ async def _own_line(ctx: WriteContext) -> Line:
     if resolved.outcome == "none":
         return NO_LINE
     if resolved.outcome != "refused":
-        await machines.require_fleet_cached(label_scope.LINE_PER_ITEM_MIGRATION)
+        await machines.require_fleet_cached(migration)
+    if for_person and resolved.outcome == "withheld":
+        if not ctx.dry_run:
+            metrics.count_write_derived_from_mirror("refused", p.kind)
+        raise PerItemLabelOverLimitError(cause="label_limit")
     label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
     return Line(label.item_set_id, _line_holder(ctx, resolved), label)
 
@@ -1183,25 +1191,38 @@ def _line_holder(ctx: WriteContext, resolved: Resolved) -> str:
     return _writer_identity(ctx) if resolved.outcome == "withheld" else ""
 
 
-def holds_line(kept_person: str) -> bool:
-    """Whether the bound request reads the text of a line kept for `kept_person`: a line
-    kept for no one, the request's person (lower-cased, as a kept line stores it) or its
-    writer identity, and every request with auth off."""
-    if not kept_person or not settings.auth_actually_required():
-        return True
+def line_holders() -> tuple[str, ...] | None:
+    """The identities the bound request holds a kept line by (`_holders`); None with auth
+    off, when every request holds every line, and none for a request with no auth."""
+    if not settings.auth_actually_required():
+        return None
     from server.auth.context import current_auth
 
     auth = current_auth()
-    return auth is not None and _held_by(auth, kept_person)
+    return () if auth is None else _holders(auth)
+
+
+def holds_line(kept_person: str) -> bool:
+    """Whether the bound request reads the text of a line kept for `kept_person`: a line
+    kept for no one, one kept for an identity it holds the line by (`line_holders`), and
+    every line with auth off."""
+    if not kept_person:
+        return True
+    held = line_holders()
+    return held is None or kept_person in held
 
 
 def _held_by(auth: AuthInfo, kept_person: str) -> bool:
-    """Whether `auth` is the holder of a line kept for `kept_person`: its person or its
-    writer identity."""
-    if run_reads.person_read_as(auth).lower() == kept_person:
-        return True
-    writer = run_reads.writer_key(run_reads.principal(auth), auth)
-    return writer.removeprefix(WRITER_KEY_PREFIX) == kept_person
+    """Whether `auth` is the holder of a line kept for `kept_person` (`_holders`)."""
+    return kept_person in _holders(auth)
+
+
+def _holders(auth: AuthInfo) -> tuple[str, ...]:
+    """The identities `auth` holds a kept line by: its person (lower-cased, as a kept line
+    stores it) and its writer identity."""
+    person = run_reads.person_read_as(auth).lower()
+    writer = run_reads.writer_key(run_reads.principal(auth), auth).removeprefix(WRITER_KEY_PREFIX)
+    return tuple(i for i in (person, writer) if i)
 
 
 async def revised_row(org: str, row: Any) -> RevisedRow:

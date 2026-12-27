@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunGetResponse } from "../../api";
 import type { TaskRow } from "../../api/tasks";
+import { ANSWERED_PRIVATELY, QUESTION_KEPT } from "../../lib/labelWords";
 import { axeViolations } from "../../test/axe";
 import { QuestionPanel } from "./QuestionPanel";
 
@@ -357,6 +358,40 @@ describe("QuestionPanel", () => {
     const answer = sectionOf("Answer");
     expect(within(answer).getByText("Three tries")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("an answer the viewer is not served reads as answered privately, with nothing of it", async () => {
+    mount(question({ status: "done", outcome: { answered_privately: true } }));
+    const answer = sectionOf("Answer");
+    expect(within(answer).getByText(ANSWERED_PRIVATELY)).toBeInTheDocument();
+    expect(within(answer).queryByText("Five tries")).toBeNull();
+    expect(readDecision).not.toHaveBeenCalled();
+    expect(await axeViolations(answer)).toEqual([]);
+  });
+
+  it("an answer kept with the question shows its own words and note, and says once where it is kept", async () => {
+    const held = { choice: "other", text: "Retry until the replica answers", note: "Mondays are slow" };
+    mount(question({ status: "done", outcome: { ...held, answered_via: "dashboard", noted: true } }));
+    let answer = sectionOf("Answer");
+    expect(within(answer).getByText("Retry until the replica answers")).toBeInTheDocument();
+    expect(within(answer).getByText("Mondays are slow")).toBeInTheDocument();
+    expect(within(answer).getAllByText(/^Kept with the question/)).toHaveLength(1);
+    expect(readDecision).not.toHaveBeenCalled();
+    cleanup();
+    mount(question({ status: "done", outcome: { ...held, kept_for: "maya@example.com" } }));
+    answer = sectionOf("Answer");
+    expect(within(answer).getAllByText(/^Kept in your own scope/)).toHaveLength(1);
+  });
+
+  // Fails when the person a question is kept for is not told that the inbox's other readers
+  // cannot see it, or when a reader it is not kept for is told so.
+  it("a question kept for the viewer says once where it is kept", () => {
+    mount(question({ kept_for_you: true }));
+    expect(within(sectionOf("For")).getByText(QUESTION_KEPT)).toBeInTheDocument();
+    expect(screen.getAllByText(/^Kept in your own scope/)).toHaveLength(1);
+    cleanup();
+    mount(question());
+    expect(screen.queryByText(QUESTION_KEPT)).toBeNull();
   });
 
   it("a brief it cannot read says so and offers no actions", () => {

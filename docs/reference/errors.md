@@ -893,6 +893,14 @@ HTTP 409, raised as `server.core.errors.ClaimLostError`. 409 — the turn a work
 
 Raised in `server/transport/http.py`.
 
+#### `CLIENT_ID_URL_TAKEN`
+
+HTTP 409, raised as `server.auth.client_metadata.ClientIdUrlTaken`. 409 — another active bot of the org registers the public client's client ID URL: the message names that bot, and nothing was saved. Category `input`, retryable: no.
+
+#### `CLIENT_METADATA_REFUSED`
+
+HTTP 422, raised as `server.auth.client_metadata.ClientMetadataRefused`. 422 — a public client's metadata document was refused, and a registration saves nothing: `reason` names why and the message how to fix it. Category `input`, retryable: no.
+
 #### `CODED_WIDTH_MISMATCH`
 
 HTTP 503, raised as `server.core.errors.CodedWidthMismatchError`. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert. Category `configuration`, retryable: no.
@@ -1559,7 +1567,7 @@ Raised in `server/knowledge/app/source_push_routes.py`.
 
 #### `QUESTION_ANSWERED`
 
-HTTP 409, raised as `server.core.errors.QuestionAnsweredError`. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.QuestionAnsweredError`. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`, empty when none was recorded. Category `input`, retryable: no.
 
 #### `QUESTION_DISMISSED`
 

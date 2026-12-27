@@ -1,6 +1,6 @@
 // The write spool: a fire-and-forget write with no answer that settles it (a
 // refused connection, no answer inside the request bound, a 5xx to send again,
-// a 2xx that cannot be read: `spoolable`, `writeOutcome`) waits here in
+// a 2xx that is not Loom's answer: `spoolable`, `writeOutcome`) waits here in
 // $TMPDIR and is posted again later, with the Idempotency-Key it was first
 // sent with, so a write the server committed whose answer was lost is not
 // stored twice. Only the ops in SPOOLED_OPS opt in.
@@ -30,6 +30,7 @@ import { hookClient } from "./hook-client.mjs";
 import { requestJson, requestTimeoutMs, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
 import { sendCited } from "./run-citation.mjs";
 import { sessionView } from "./session-lineage.mjs";
+import { PROTECTION_ENV, SHELL_ROOT_ENV, sessionProtection } from "./session-protection.mjs";
 import {
   claimFile,
   fileLines,
@@ -367,8 +368,9 @@ function countLost(srv, tid, { tmp, now }) {
 
 /**
  * Keep one write for a later replay: `line` is {srv, tid, op, key,
- * session_id, headers, body, ts_ms} (ts_ms, when the request was sent, defaults
- * to `now`), the request as it was sent. Only those fields are written, with
+ * session_id, client, root, headers, body, ts_ms} (ts_ms, when the request was
+ * sent, defaults to `now`), the request as it was sent, with the client and root
+ * that find its session's flag (sessionOff). Only those fields are written, with
  * `authorization` and any cookie dropped from `headers`. Nothing is written for
  * a line with no `tid` (a token with no jti), one that holds `bearer`, the
  * token the request was sent with (given, never read or written here), one
@@ -393,6 +395,8 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
       op: line.op,
       key: line.key,
       session_id: line.session_id ?? "",
+      client: line.client ?? "",
+      root: line.root ?? "",
       headers,
       body: line.body,
     });
@@ -495,12 +499,15 @@ function verdict(res, line) {
   return "refused";
 }
 
-/** Whether a replay holds the session's lines back: off the record, or a
- *  record it cannot read, or an empty id (fail closed). The "-" of a write whose
- *  host named no session has no record, so it is posted, as the live hook does. */
-function sessionOff(id) {
+/** Whether a replay holds a line back: its session is off the record or flagged by
+ *  the session rule, has a record that cannot be read, or an empty id (fail closed).
+ *  The rule is read for the line's own client and root, not the replayer's. The "-"
+ *  of a write whose host named no session has no record, so it is posted, as the
+ *  live hook does. */
+function sessionOff({ session_id: id, client, root }) {
   try {
-    return !id || sessionView(id).off;
+    if (!id || sessionView(id).off) return true;
+    return sessionProtection(client, id, { env: { [PROTECTION_ENV]: root } }).protected;
   } catch {
     return true;
   }
@@ -522,7 +529,7 @@ function postOp(srv) {
  * over after CLAIM_STALE_MS. Per line: older than REPLAY_MAX_AGE_MS is
  * dropped (`expired`); an op that is not in SPOOLED_OPS is dropped
  * (`refused`); another server's or token's line is kept untouched; a line of a
- * session that is off the record (`isOff(session_id)`, by default the session
+ * session that is off the record (`isOff(line)`, by default the session
  * record, fail closed, read again before each post and before the put-back, so
  * for a line the pass did not reach too) is dropped (`off_record`); one whose op
  * `allowed(op)` refuses is kept; a 2xx ends it, except a usage write the server
@@ -576,9 +583,9 @@ export async function replayWrites({
       const rest = [...kept, ...entries.slice(at)];
       const off = new Map(); // one read a session: up to 2,000 lines wait here
       const back = rest.filter((e) => {
-        const id = e.line.session_id;
+        const id = JSON.stringify([e.line.session_id, e.line.client, e.line.root]);
         if (!mine(e)) return true;
-        if (!off.has(id)) off.set(id, isOff(id) !== false);
+        if (!off.has(id)) off.set(id, isOff(e.line) !== false);
         if (off.get(id)) tally(e, "off_record");
         return !off.get(id);
       });
@@ -639,7 +646,7 @@ export async function replayWrites({
       }
       // Asked again before every post: a pass lasts up to a minute, and a session
       // switched off the record during an earlier post must stop the later lines.
-      if (isOff(line.session_id) !== false) {
+      if (isOff(line) !== false) {
         tally(e, "off_record");
         continue;
       }
@@ -651,7 +658,7 @@ export async function replayWrites({
       // sendCited may post a line again: no post starts past the deadline or off the record.
       const bounded = async (op, body) => {
         const held = { status: 0, body: null, code: "TIMEOUT" };
-        if (isOff(line.session_id) !== false) return held;
+        if (isOff(line) !== false) return held;
         const headers = { ...line.headers, "Idempotency-Key": line.key };
         const bound = requestTimeoutMs();
         // Last, so that the time the reads above took counts.
@@ -668,7 +675,7 @@ export async function replayWrites({
       }
       const v = verdict(res, line);
       if (v === "keep") {
-        if (isOff(line.session_id) === false) break;
+        if (isOff(line) === false) break;
         tally(e, "off_record"); // switched off during the post: the line leaves the disk now
         continue;
       }
@@ -701,8 +708,8 @@ export async function replayWrites({
  * written before the spawn, so a second hook that finds the server up in the
  * same moment mostly sees it; one that does not starts a replayer that finds
  * the spool claimed by the first (claimOf) and exits having posted nothing.
- * The replayer runs without the off-record gate's flag: it checks each
- * line's session itself (replayWrites).
+ * The replayer runs without the off-record gate's flag and the session rule's
+ * roots: it checks each line's session itself (replayWrites).
  */
 export function startReplay({
   tmp = os.tmpdir(),
@@ -729,6 +736,8 @@ export function startReplay({
       LOOM_HOOK_TIMEOUT_MS: String(Math.max(REPLAY_POST_MS, requestTimeoutMs())),
     };
     delete env.LOOM_GATE_OFF;
+    delete env[PROTECTION_ENV];
+    delete env[SHELL_ROOT_ENV];
     return spawn([REPLAYER], JSON.stringify({ v: 1 }), { kind: "write-replay", env, tmp });
   } catch {
     return false;

@@ -1231,6 +1231,52 @@ def keeps_old_graph(
     return detail is not None and serving_graph(value, detail) is not None
 
 
+def reset_version(row: Mapping[str, Any]) -> int | None:
+    """The version of a namespace's `reset` row as the build's state read gives it
+    (`IndexState.reset`): its time in epoch milliseconds, a naive time read as UTC, 0 with
+    no row; None for an erasure's reset whose partition drop is still to come. Its detail
+    is parsed only where it names such a drop."""
+    raw = row.get("detail")
+    if isinstance(raw, str) and DROP_PENDING in raw:
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = None
+    if reset_pending(raw):
+        return None
+    at = row.get("written_at")
+    if not isinstance(at, datetime):
+        return 0
+    aware = at if at.tzinfo else at.replace(tzinfo=UTC)
+    return (aware - EPOCH) // timedelta(milliseconds=1)
+
+
+def clustered_reset(row: Mapping[str, Any]) -> int | None:
+    """The reset a state row names when it is a `ready` `build` row, of any scope, that
+    an `ivf` build wrote (`detail.method` is `ivf`) and no move; None for any other row.
+    The clusters of a class whose copy holds the rows of `ivf` scopes alone serve while
+    it is the namespace's current reset (`reset_version`, `methods.method_from`), and
+    stop at a newer one, whose build begins again. Only the detail of a `ready` build row
+    that names `ivf` is parsed; a read that selects no detail (Postgres's) reads none as
+    clustered, and no such class keeps its state there."""
+    slot = str(row.get("slot") or "")
+    if row.get("value") != READY or (slot != BUILD and not slot.startswith(f"{BUILD}/")):
+        return None
+    raw = row.get("detail")
+    if not isinstance(raw, str) or IVF not in raw:
+        return None
+    try:
+        detail = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(detail, dict) or detail.get("method") != IVF:
+        return None
+    reset = detail.get("reset")
+    if move_of(READY, detail) is not None or not isinstance(reset, int):
+        return None
+    return reset
+
+
 def by_upgrade(row: Mapping[str, Any]) -> bool:
     """Whether a state row is a `method` row, of any scope, that the upgrade wrote: by the
     `by_upgrade` the read selects (Postgres's) or else its `detail`'s `SOURCE`

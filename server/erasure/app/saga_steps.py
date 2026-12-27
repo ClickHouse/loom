@@ -327,8 +327,9 @@ async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_task_events_by_user(org: str, user_id: str) -> int:
-    """The task events filed under the user id, and the lines kept for the user under any
-    spelling the directory ties to them, blanked."""
+    """The task events filed under the user id and the events of the questions kept for
+    the user, and the lines kept for the user on other events, blanked, under any spelling
+    the directory ties to them."""
     return await ledger_steps.delete_task_events_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
@@ -790,9 +791,9 @@ async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
-    """The reminder tasks whose brief names the user and the questions addressed to them
-    or posted by their token, under every spelling the directory ties to them, and the
-    lines kept for the user on other tasks, blanked."""
+    """The reminder tasks whose brief names the user and the questions addressed to them,
+    posted by their token or kept for them, under every spelling the directory ties to
+    them, and the answers and lines kept for the user on other tasks, blanked."""
     return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
@@ -2221,6 +2222,60 @@ async def _step_drop_memory_chunk_vectors_by_ns(
     )
 
 
+# The indexes whose `ivf` builds fill the memory copies: each stamps its fills on its own
+# `build` row.
+_MEMORY_COPY_SPECS: Final = (MEMORY_INDEX, MEMORY_CHUNK_INDEX)
+
+
+async def _step_delete_memory_copies_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The memory copies (`loom.memory_ivf`, `loom.memory_chunk_ivf`) and memory
+    centroids of every namespace whose copies hold a row of the user, or a row in the
+    namespace of a memory row of the user (`steps_index_vectors.memory_copy_namespaces_of_user`),
+    whole, as `_drop_index_by_user` drops an index. Every fill of the org is waited out
+    first, so a batch that read a row before the steps that removed it has committed.
+    Then a reset marks the delete as to come: it stops the namespaces' `ivf` builds, and
+    every read of their clusters (`domain.clustered_reset`) once `SEARCH_HOLD_SECONDS`
+    passed for a read of the state before it. A fill or training stamped before the
+    reset is waited out again, then the rows and centroids go, and a second reset begins
+    each build again from the rows the erasure left. A saga that stopped between the
+    resets finds its namespaces by the first one."""
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, None, sleep)
+    namespaces = sorted(
+        {
+            *await index_vector_steps.memory_copy_namespaces_of_user(org, user_id),
+            *await index_state.pending_drops(MEMORY_INDEX, org),
+        }
+    )
+    if not namespaces:
+        return 0
+    await index_state.request_reset(
+        MEMORY_INDEX, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
+    )
+    await sleep(SEARCH_HOLD_SECONDS)
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, namespaces, sleep)
+    deleted = await memory_steps.delete_memory_copies(org, namespaces)
+    await index_state.request_reset(
+        MEMORY_INDEX, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
+    )
+    return deleted
+
+
+async def _step_delete_memory_copies_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's memory copies and memory centroids, once no fill of its `ivf`
+    builds begun before the steps that removed its memories can write a row back. Its
+    state goes with `memory_vectors.drop`."""
+    names = namespaces_of(namespace)
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, names, sleep)
+    return await memory_steps.delete_memory_copies(org, namespace)
+
+
 async def _step_drop_entity_class_vectors_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
@@ -2664,6 +2719,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The memory chunk index's partitions, after the step that removes the chunks they
     # are copies of, and before `memory.retire`, whose rows name the namespaces.
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
+    # The memory copies of `ivf` scopes, once both kinds of row they copy are gone, and
+    # before `memory.retire`, whose rows name the namespaces.
+    ("memory_copies.delete", _step_delete_memory_copies_by_user),
     ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
@@ -2912,7 +2970,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     # Before the memory index's drop, which deletes the state both indexes keep: the
-    # chunk index's wait reads its `build` row.
+    # waits of the memory copies and the chunk index read their `build` rows.
+    ("memory_copies.delete", _step_delete_memory_copies_by_ns),
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),

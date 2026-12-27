@@ -12,6 +12,7 @@ from typing import Any
 from loom.file_links import Link, connected, read_links
 from loom.file_selection import (
     _complete,
+    _is_package_reference,
     _locations,
     _ordered_anchors,
     definition_reference,
@@ -39,6 +40,25 @@ class _Declaration:
     kind: str
     qualified: str
     name: str
+
+
+def _typescript_contracts(path: str, rows: list[_Declaration]) -> list[_Declaration]:
+    if not path.lower().endswith((".ts", ".tsx", ".mts", ".cts")):
+        return []
+    # Interface method signatures are functions in the listing. Match the full
+    # owner within this file once, even when many namespaces reuse a class name.
+    interfaces = {d.qualified.replace("::", ".") for d in rows if d.kind == "interface"}
+    return [
+        d
+        for d in rows
+        if d.kind in ("interface", "type")
+        or (
+            interfaces
+            and d.kind in ("function", "method")
+            and d.qualified.replace("::", ".").removesuffix("." + d.name.replace("::", "."))
+            in interfaces
+        )
+    ]
 
 
 def _module(path: str, rows: list[_Declaration], file: Mapping[str, Any]) -> Topic:
@@ -69,12 +89,17 @@ class FileCatalog:
     _modules: tuple[Topic, ...] = field(repr=False)
 
     _links: tuple[Link, ...] = field(default=(), repr=False)
+    _contracts: frozenset[_Declaration] = field(default_factory=frozenset, repr=False)
 
-    def _matches(self, name: str) -> list[_Declaration]:
+    def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
+        # A quoted method can include separators and share a qualified name
+        # with a nested declaration under a different key.
+        groups = self._owners.values() if stored else (self._owners.get(leaf, ()),)
         return [
             row
-            for row in self._owners.get(leaf, ())
+            for group in groups
+            for row in group
             if ("." + row.qualified.replace("::", ".")).endswith("." + name)
         ]
 
@@ -123,6 +148,11 @@ class FileCatalog:
             return None
         return DeferredSources(self, paths, read_at_commit)
 
+    def _contract_at(self, path: str, name: str) -> bool:
+        # Topic and passage matching can fold case even for an explicit name.
+        folded = name.lower()
+        return any(d.path == path and d.name.lower() == folded for d in self._contracts)
+
     def _linked(self, anchors: tuple[str, ...]) -> tuple[str, ...]:
         """Use a path for each distinct named endpoint, preserving mention order."""
         if not 2 <= len(anchors) <= 3:
@@ -141,10 +171,16 @@ class FileCatalog:
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
         name, implementation = definition_reference(query)
-        if looks_named(name):
-            matches = self._matches(name.replace("::", "."))
+        # Root packages and hyphenated modules can only match their stored spelling.
+        stored = _is_package_reference(name)
+        if stored or looks_named(name):
+            matches = self._matches(name.replace("::", "."), stored=stored)
+            if stored and not any(d.qualified == name for d in matches):
+                return ()
             # A contract and the code implementing it can live in different files.
-            if implementation and any(d.kind != "function" for d in matches):
+            if implementation and any(
+                d.kind != "function" or d in self._contracts for d in matches
+            ):
                 return ()
             paths = {d.path for d in matches}
             return tuple(paths) if len(paths) == 1 else ()
@@ -163,8 +199,13 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        answer = _locations(query, match(self._modules, query))
-        return answer or _locations(query, connected(query, (), self._owners, self._links))
+        answer = _locations(query, match(self._modules, query)) or _locations(
+            query, connected(query, (), self._owners, self._links)
+        )
+        # A lowercase request can match the filename of the contract itself.
+        if implementation and any(self._contract_at(path, name) for path in answer):
+            return ()
+        return answer
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
@@ -287,6 +328,7 @@ def from_files(
     ):
         return None
     owners: dict[str, list[_Declaration]] = defaultdict(list)
+    contracts: set[_Declaration] = set()
     modules: list[Topic] = []
     by_file: list[list[_Declaration]] = []
     paths: set[str] = set()
@@ -309,6 +351,7 @@ def from_files(
         paths.add(path)
         by_file.append(records)
         if implementation_path(path):
+            contracts.update(_typescript_contracts(path, records))
             modules.append(_module(path, records, row))
             for record in records:
                 owners[record.name].append(record)
@@ -325,4 +368,5 @@ def from_files(
         by_name,
         tuple(modules),
         read_links(files, by_file) if include_links else (),
+        frozenset(contracts),
     )
