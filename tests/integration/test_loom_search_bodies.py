@@ -277,17 +277,31 @@ async def test_a_key_outside_the_vector_pool_still_beats_references_to_it(
             assert more["results"] and all(not r["content_excerpt"] for r in more["results"])
 
 
-@pytest.mark.parametrize("session", ["-", "run/7"])
-@pytest.mark.parametrize("target", ["rota/draft", "rota/approved"])
+@pytest.mark.parametrize(
+    ("session", "key", "alias"),
+    [
+        ("-", "rota/draft", None),
+        ("-", "rota/draft", "rota/approved"),
+        ("run/7", "rota/draft", None),
+        ("run/7", "rota/draft", "rota/approved"),
+        ("-", "/".join(["section"] * 20), None),
+        ("/".join(["part"] * 24), "rota/draft", None),
+    ],
+)
 async def test_a_long_promoted_memory_is_found_only_under_its_shared_key(
-    control_plane_url: str, mint_test_token: Callable[..., str], target: str, session: str
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    key: str,
+    session: str,
+    alias: str | None,
 ) -> None:
+    target = alias or key
     at, writer = _identity(mint_test_token, "passages")
     reader = mint_test_token(
         org=at["org"], namespaces=[at["namespace"]], roles=["viewer"], subject="pilot@loom.test"
     )
     value = _text(_ROTA, 1900)
-    source = dict(at, agent="port", session_id=session, memory_key="rota/draft")
+    source = dict(at, agent="port", session_id=session, memory_key=key)
     async with _client(control_plane_url, writer) as c:
         await _call(
             c,

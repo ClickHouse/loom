@@ -456,6 +456,11 @@ def test_a_chunk_no_row_is_named_for_is_dropped() -> None:
         "live",
         "slash_session",
         "slash_agent",
+        "long_key",
+        "long_session",
+        "other_namespace",
+        "partial_key",
+        "short_identity",
         "missing_entry",
         "renamed",
         "filtered",
@@ -474,10 +479,10 @@ async def test_only_a_passage_of_the_current_shared_copy_can_supply_a_result(
     from server.memory.app.set_chunks import set_chunk_identities
     from server.memory.domain.search_types import SearchQuery
 
-    key = "lesson_a"
+    key = "/".join(["section"] * 20) if state == "long_key" else "lesson_a"
     value = "Read the settlement schedule before issuing an invoice. " * 100
     index, sha = min(set_chunk_identities(value, "semantic", key))
-    chunk = replace(_writer_chunk("u"), chunk_sha256=sha)
+    chunk = replace(_set_chunk(key, 0, 0.9), session_id="memory.set:" + key, chunk_sha256=sha)
     assert index == 0
     row = {
         "agent": "_shared",
@@ -510,6 +515,10 @@ async def test_only_a_passage_of_the_current_shared_copy_can_supply_a_result(
         promoted_from = {
             "slash_session": ["o/n/a/u/run/7/lesson_a"],
             "slash_agent": ["o/n/bot/sub/u/s/lesson_a"],
+            "long_session": ["o/n/a/u/" + "part/" * 24 + key],
+            "other_namespace": ["o/ns/a/u/s/lesson_a"],
+            "partial_key": ["o/n/a/u/s/another_lesson_a"],
+            "short_identity": ["o/n/a/u/lesson_a"],
             "missing_entry": [],
         }.get(state, [f"o/n/a/u/s/{source}"])
         return {
@@ -534,7 +543,7 @@ async def test_only_a_passage_of_the_current_shared_copy_can_supply_a_result(
     )
     rows = await S._set_chunk_rows(Reader(), q, [chunk])
     folded = fold_set_chunks([chunk], rows, shared=True)
-    if state not in {"live", "slash_session", "slash_agent"}:
+    if state not in {"live", "slash_session", "slash_agent", "long_key", "long_session"}:
         assert not rows and not folded
         return
     (hit,) = folded

@@ -19,7 +19,6 @@ from server.core.repo_base import query_all_sliced
 from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import hit_date_key
-from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import (
@@ -451,12 +450,17 @@ async def _set_chunk_rows(
 
 
 def _promoted_under_own_key(q: SearchQuery, key: str, copy: dict[str, Any]) -> bool:
-    # A slash in the session or writer can look like part of the key.
-    # Two writers can share a chunk. Its index and hash must still match
-    # the current shared text before the passage can supply a result.
-    entries = list(copy.get("promoted_from") or [])
-    sources = promotion_keys(entries[:1], q.org, q.namespace)
-    return any(source[-1] == key for source in sources or ())
+    # A writer or session can contain slashes. With a known key, only
+    # the two separators between agent, user and session need checking.
+    entries = copy.get("promoted_from")
+    if not entries or not key or not isinstance(entry := entries[0], str):
+        return False
+    prefix, suffix = f"{q.org}/{q.namespace}/", f"/{key}"
+    return (
+        entry.startswith(prefix)
+        and entry.endswith(suffix)
+        and entry.count("/", len(prefix), -len(suffix)) >= 2
+    )
 
 
 async def _row_values(
