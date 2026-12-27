@@ -1,5 +1,6 @@
 """`search.query` over a named set of namespaces: every section reads the names the
-caller may read; the others, unreadable or unknown alike, are only counted in
+caller may read, the memory section in the request's order and no further than a close
+match; the others, unreadable or unknown alike, are only counted in
 `namespaces_unread_count`, and two requests that differ only in those names answer
 alike, neither naming one in its answer or in a statement it ran (`system.query_log`).
 
@@ -29,6 +30,15 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response
     )
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
     return r
+
+
+def _seed(url: str, mint: Any, org: str, ns: str, key: str, value: str) -> None:
+    """Memory `key` of `ns`, written by a token minted for that namespace: a bot whose run
+    read one namespace cannot declare its write to the next as content from outside Loom."""
+    writer = mint(org=org, namespaces=[ns], roles=["writer"], subject=f"named-writer-{ns}")
+    row = {"org": org, "namespace": ns, "agent": "a", "memory_key": key, "value": value}
+    # `labels: []`: the writer read nothing, so its text is from outside Loom.
+    _post(url, writer, "memory.set", {**row, "labels": []})
 
 
 def _answered(out: dict[str, Any]) -> dict[str, Any]:
@@ -66,25 +76,8 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
         org=org, namespaces=[kb, shared], roles=["viewer"], subject="named-reader"
     )
     for ns in (kb, shared, restricted, other):
-        # A writer per namespace: a bot whose run read one namespace cannot declare its
-        # write to the next as content from outside Loom.
-        writer = mint_test_token(
-            org=org, namespaces=[ns], roles=["writer"], subject=f"named-writer-{ns}"
-        )
-        _post(
-            control_plane_url,
-            writer,
-            "memory.set",
-            {
-                "org": org,
-                "namespace": ns,
-                "agent": "a",
-                "memory_key": f"policy-{ns}",
-                "value": f"The retry budget in {ns} is four attempts",
-                # `labels: []`: the writer read nothing, so its text is from outside Loom.
-                "labels": [],
-            },
-        )
+        value = f"The retry budget in {ns} is four attempts"
+        _seed(control_plane_url, mint_test_token, org, ns, f"policy-{ns}", value)
 
     def search(names: list[str]) -> tuple[dict[str, Any], str]:
         """The answer, and the request id its statements are tagged with."""
@@ -98,18 +91,34 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
         r = _post(control_plane_url, reader, "search.query", body)
         return dict(r.json()), r.headers["X-Request-Id"]
 
-    def both_found() -> tuple[dict[str, Any], str] | None:
-        out, request_id = search([kb, shared, restricted, f"no-such-{tag}"])
-        found = {h.get("namespace") or kb for h in out["memory"]["results"]}
-        return (out, request_id) if found == {kb, shared} else None
+    def memory_of(out: dict[str, Any]) -> set[str]:
+        """The namespaces of the answer's memory hits."""
+        return {h.get("namespace") or kb for h in out["memory"]["results"]}
 
-    out, first = wait_until(both_found, max_wait=30.0, description="both readable rows")
-    assert out["namespaces_unread_count"] == 2
-    again, second = search([kb, shared, other, f"missing-{tag}"])
-    assert _answered(again) == _answered(out)
-    unread = (restricted, f"no-such-{tag}", other, f"missing-{tag}")
-    assert [name for name in unread if name in str(out) or name in str(again)] == []
-    ran = statements_by_call(ch_client, "search.query", [first, second])
+    unknown, missing = f"no-such-{tag}", f"missing-{tag}"
+    unread = (restricted, unknown, other, missing)
+    # The memory section reads the names in the request's order, and a close match in the
+    # first ends it before the second: each readable name leads a search, which serves
+    # that name's row.
+    orders = ((kb, shared), (shared, kb))
+    for first, second in orders:
+        names = [first, second, restricted, unknown]
+        wait_until(
+            lambda names=names, first=first: first in memory_of(search(names)[0]),
+            max_wait=30.0,
+            description=f"the row of {first}",
+        )
+    requests: list[str] = []
+    for first, second in orders:
+        out, asked = search([first, second, restricted, unknown])
+        assert first in memory_of(out), out["memory"]
+        assert memory_of(out) <= {kb, shared}, out["memory"]
+        assert out["namespaces_unread_count"] == 2
+        again, asked_again = search([first, second, other, missing])
+        assert _answered(again) == _answered(out)
+        assert [name for name in unread if name in str(out) or name in str(again)] == []
+        requests += [asked, asked_again]
+    ran = statements_by_call(ch_client, "search.query", requests)
     assert all(ran.values()), "each search runs statements under its request's tag"
     texts = [statement.query for statements in ran.values() for statement in statements]
     assert [name for name in unread if any(name in text for text in texts)] == []
@@ -123,14 +132,8 @@ async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
     home, kb = f"home-{tag}", f"kb-{tag}"
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="named-home")
     for ns in (home, kb):
-        body = {
-            "org": org,
-            "namespace": ns,
-            "agent": "a",
-            "memory_key": f"note-{ns}",
-            "value": f"The deploy freeze in {ns} starts on Friday",
-        }
-        _post(control_plane_url, token, "memory.set", body)
+        value = f"The deploy freeze in {ns} starts on Friday"
+        _seed(control_plane_url, mint_test_token, org, ns, f"note-{ns}", value)
 
     def kb_found() -> dict[str, Any] | None:
         body = {"org": org, "namespace": home, "query": "deploy freeze", "namespaces": [kb]}

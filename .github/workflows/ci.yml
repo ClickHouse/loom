@@ -1650,6 +1650,7 @@ jobs:
           tests/integration/test_compliance_sections.py
           tests/integration/test_compliance_residency.py
           tests/integration/test_compliance_scale.py
+          tests/integration/test_search_namespaces.py
       # A new mirrored assignment needs mirrored sources on, which the server above leaves
       # off as a deployment does by default: the cases that make one run against a second
       # auth-on server on the same database with the setting on.
