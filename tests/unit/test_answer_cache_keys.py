@@ -137,6 +137,7 @@ async def _counted(
         scope,
         "4200",
         id_filter,
+        decision_filter=None,
     )
 
 
@@ -158,7 +159,7 @@ async def test_a_list_count_key_is_as_long_for_a_long_text_as_for_a_short_one(
         if "user_id" in fields:
             assert bound == ReadFilters("namespace", text, text)
         with read_filters_bound(None, bound):
-            await query._handle_memory_list(listing)
+            await query._handle_memory_list(listing, None)
     long, short = (len(repr(key)) for key in query._list_counts_cache._items)
     assert long == short
 

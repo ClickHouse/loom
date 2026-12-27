@@ -1354,8 +1354,9 @@ def test_a_field_an_older_server_ignored_exits_1_with_the_not_applied_line(
         )
     )
     code, out, err = _live(capsys, "query", ADDRESS, "--max-age-s", "0")
-    assert code == 1 and "checkout" in out
-    assert err == NOT_APPLIED_LINE.format(fields="max_age_s", then=THEN_RETRY) + "\n"
+    # The SDK raises for a field of `live.query` the server did not apply: no row is printed.
+    assert (code, out) == (1, "")
+    assert err == f"loom live: {NOT_APPLIED_LINE.format(fields='max_age_s', then=THEN_RETRY)}\n"
     code, _, err = _source(capsys, "add", "port:=9440")
     assert code == 1
     assert err == NOT_APPLIED_LINE.format(fields="port", then=stored_without(["port"])) + "\n"

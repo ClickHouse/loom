@@ -54,7 +54,7 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import remove_turns
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import entity_key, speaker_decisions
+from server.memory.app import decision_purge, entity_key, speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.decision_people import People
 from server.memory.domain.decision_verdicts import Judged, Kept, judged_versions, version_texts
@@ -1282,7 +1282,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "restamp_kept", restamp_kept)
         monkeypatch.setattr(speaker_decisions, "scrub_versions", scrub_versions)
         monkeypatch.setattr(speaker_decisions, "delete_proposals", delete_proposals)
-        monkeypatch.setattr(speaker_decisions, "clear_people", clear_people)
+        monkeypatch.setattr(decision_purge, "clear_people", clear_people)
         monkeypatch.setattr(speaker_decisions, "kept_residue", kept_residue)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)

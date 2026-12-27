@@ -53,8 +53,8 @@ const CONTINUATION_RE =
   /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
 
 // Match the whole request before searchQuery can discard a second instruction.
-// Code cannot report on the current conversation, pull request or test run.
-const STATUS_ONLY = [
+// The index cannot report on a run or carry out a Git or pull request action.
+const WORKFLOW_ONLY = [
   /^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|left(?: to do)?)|what remains|is (?:it|this|everything) (?:done|complete|finished)(?: yet)?)$/,
   /^(?:which|how many) (?:prs|pull requests) are (?:still )?(?:open|left|pending|merged|closed)$/,
   /^show (?:me )?the (?:pr|pull request) (?:link|url)$/,
@@ -62,12 +62,22 @@ const STATUS_ONLY = [
   /^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$/,
   /^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$/,
   /^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull request))? (?:passed|have passed)$/,
+  /^(?:check|show(?: me)?) (?:the )?git status$/,
+  /^(?:commit|push|commit and push) (?:the|my|these|all) changes$/,
+  /^commit(?: (?:the|my|these|all) changes)? and push$/,
+  /^push (?:this|the current) branch$/,
+  /^(?:(?:commit and )?push(?: and|,? then) )?(?:open|create) a (?:draft )?(?:pr|pull request)$/,
+  /^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$/,
 ];
 
-function statusOnly(text) {
+function workflowOnly(text) {
   if (text.length > 128) return false;
-  const line = text.toLowerCase().replace(/^please /, "").replace("’", "'").replace(/[.?!]$/, "");
-  return STATUS_ONLY.some((pattern) => pattern.test(line));
+  const line = text
+    .toLowerCase()
+    .replace(/^please /, "")
+    .replace("’", "'")
+    .replace(/[.?!]$/, "");
+  return WORKFLOW_ONLY.some((pattern) => pattern.test(line));
 }
 
 /** A local code task can still need saved context; supplied-only tasks cannot. */
@@ -196,7 +206,7 @@ export function codeLookup(prompt, token, { compact = false } = {}) {
   }
   // searchQuery can strip a second sentence that names the next task.
   const whole = oneLine(prompt);
-  if (CONTINUATION_RE.test(whole) || statusOnly(whole)) return null;
+  if (CONTINUATION_RE.test(whole) || workflowOnly(whole)) return null;
   const text = searchQuery(prompt);
   const query = text.slice(0, 2000);
   if (compact) {
@@ -238,6 +248,17 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
   if (lookup.op === "code.search") {
     const request = searchBody(repo, lookup.prompt, { topK, token });
     if (lookup.compact) request.rerank = "none";
+    // Length alone can qualify a location question for a bug diagnosis.
+    // The server still checks the intent and the competing definitions.
+    if (
+      request.rerank === PICK &&
+      topK >= 2 &&
+      !request.report &&
+      !/[\r\n]/.test(lookup.prompt) &&
+      /^(?:where|which|find|locate|show)\s/i.test(request.query)
+    ) {
+      request.allow_source_pick = true;
+    }
     return request;
   }
   const name = String(lookup.name || "");
@@ -954,6 +975,20 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   const cap = picked ? Math.min(topK, onWord ? 1 : PICK_CAP) : topK;
   if (overlap && topK === 1 && accept(res, minConfidence, picked)) {
     res = { ...res, results: [compactChoice(body, res, prompt, overlap)] };
+  }
+  // A source pick carries no model confidence. Apply the usual checks
+  // only to the supported definitions, leaving the rest of the page out.
+  const n = res?.retrieval_work?.source_picks;
+  if (!word && body?.allow_source_pick === true && n === 2) {
+    const head = res.results?.slice(0, n);
+    // Keep the rest of the page if the hook hides both definitions.
+    if (
+      head?.length &&
+      head.every((unit) => unit.path === head[0].path) &&
+      head.some((unit) => isPlace(unit, { tests: false, docs: false }, prompt, false))
+    ) {
+      res = { ...res, results: head };
+    }
   }
   const pointers =
     accept(res, minConfidence, picked) && word !== "low"

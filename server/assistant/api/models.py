@@ -36,6 +36,7 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_trust import Origin
 from server.memory.domain.decision_schema import Basis
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
@@ -160,9 +161,9 @@ class AskOptions(BaseModel):
     live: bool | None = Field(
         default=None,
         description=(
-            "Live data in this answer: null offers the named live operations of the "
-            "namespaces it reads, when they hold any; true also has its searches read their "
-            "live sources; false does neither."
+            "Live data in this answer: null offers the named live operations and approved "
+            "composite reads of the namespaces it reads, when they hold any; true also has "
+            "its searches read their live sources; false does neither."
         ),
     )
     charts: bool = Field(
@@ -202,7 +203,10 @@ NO_OPTIONS: Final = AskOptions()
 class _AskFields(PerItemInput, AudienceInput):
     org: str
     namespace: str
-    question: str = Field(
+    # The question and the history are withheld from the ledger row: an answer can keep the
+    # ad hoc statements it cited as memory rows (`live_proven.keep`), whose literals the
+    # model may take from them.
+    question: Annotated[str, LEDGER_WITHHELD] = Field(
         ...,
         min_length=1,
         max_length=MAX_MESSAGE_CHARS,
@@ -210,7 +214,7 @@ class _AskFields(PerItemInput, AudienceInput):
             "The question about this namespace, answered as the caller, at most 20,000 characters."
         ),
     )
-    history: list[AssistantMessage] = Field(
+    history: Annotated[list[AssistantMessage], LEDGER_WITHHELD] = Field(
         default_factory=list,
         max_length=MAX_HISTORY,
         description=(
@@ -491,7 +495,10 @@ class AssistantCitation(BaseModel):
     # against: what the rows answered, never the rows.
     operation: str = Field(
         default="",
-        description="For live: the operation, as <namespace>/<live source>/<operation>.",
+        description=(
+            "For live: the operation, as <namespace>/<live source>/<operation>; for a part of "
+            "a composite read, <namespace>/composite/<name>#<part>."
+        ),
     )
     operation_title: str = Field(
         default="",
@@ -500,7 +507,11 @@ class AssistantCitation(BaseModel):
         ),
     )
     parameter_digest: str = Field(
-        default="", description="For live: the digest of the operation and its bound parameters."
+        default="",
+        description=(
+            "For live: the digest of the operation and its bound parameters; for a part of a "
+            "composite read, the composite's approved digest, which covers no parameters."
+        ),
     )
     fetched_at: datetime | None = Field(
         default=None, description="For live: when the live source read the rows."

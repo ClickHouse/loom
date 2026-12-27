@@ -21,7 +21,7 @@ Same ``ParsedFile`` / ``Symbol`` shapes as the other fast-tier parsers.
   chunk as one skeleton with the bodies elided, like a class; its methods
   are ``…::SseDecoder::push`` — the same name whether the type's inherent
   impl or its trait impl defines them, disambiguated by signature and, for
-  a trait impl, by the trait name in the signature.
+  a trait impl, by the trait and receiver types in the signature.
 * **A trait impl for a type this file defines is an `inherits` edge**
   (struct → trait), the closest shape the edge table has for "implements".
 * **``use`` and ``mod`` declarations are include targets**: ``use
@@ -43,7 +43,9 @@ before have no rows to heal; a fix here is applied by ``loom code backfill
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
@@ -56,6 +58,7 @@ KIND_IMPL = "impl"
 KIND_TRAIT = "trait"
 KIND_MACRO = "macro"
 _MAX_DOC = 2000
+_MAX_IMPL_OWNER = 192  # not a setting: bound the type text copied into each method signature
 _FILE_MODULES = ("mod.rs", "lib.rs", "main.rs")
 _MAX_CANDIDATES_PER_USE = 12
 # a leaf's path repeats every prefix above it: a long prefix times many leaves is a copy each
@@ -142,6 +145,19 @@ def _type_name(node: Any, source: bytes) -> str:
     return node_text(node, source)
 
 
+def _trait_signature(trait: Any, receiver: Any, source: bytes) -> str:
+    """Keep both type paths, including arguments and references, once per impl."""
+    if trait is None or receiver is None:
+        return ""
+    owner = f"{node_text(trait, source)} for {node_text(receiver, source)}"
+    # Bound copies per method. The signature normalizer also drops associated
+    # type bindings as defaults and can alter literal or macro arguments.
+    if len(owner) > _MAX_IMPL_OWNER or re.search(r"""[="!{]|'\s'""", owner):
+        owner = "#" + hashlib.sha256(owner.encode()).hexdigest()
+    # Keep the owner before any '=' in the method's own const expressions.
+    return f"[impl {owner}] "
+
+
 def _signature(fn: Any, source: bytes) -> str:
     params = fn.child_by_field_name("parameters")
     ret = fn.child_by_field_name("return_type")
@@ -188,22 +204,28 @@ class _Walker:
         )
         return qname
 
-    def walk(self, node: Any, scope: tuple[str, ...]) -> None:
+    def walk(self, node: Any, scope: tuple[str, ...], owner: str = "") -> None:
         children = node.named_children
         for i in range(len(children)):
-            self._item(children, i, scope)
+            self._item(children, i, scope, owner)
 
-    def _item(self, siblings: list[Any], i: int, scope: tuple[str, ...]) -> None:
+    def _item(self, siblings: list[Any], i: int, scope: tuple[str, ...], owner: str) -> None:
         node = siblings[i]
         t = node.type
         name_node = node.child_by_field_name("name")
         name = node_text(name_node, self.source) if name_node is not None else ""
         doc = _doc_above(siblings, i, self.source)
         if t == "function_item" and name:
-            self._add(scope, name, "function", _signature(node, self.source), node, doc)
+            self._add(scope, name, "function", owner + _signature(node, self.source), node, doc)
         elif t == "function_signature_item" and name:
             self._add(
-                scope, name, "function", _signature(node, self.source), node, doc, has_body=False
+                scope,
+                name,
+                "function",
+                owner + _signature(node, self.source),
+                node,
+                doc,
+                has_body=False,
             )
         elif t == "struct_item" and name:
             self._add(scope, name, "struct", "", node, doc)
@@ -231,12 +253,12 @@ class _Walker:
         elif t in {"foreign_mod_item", "extern_block"}:
             self._body(node, scope)
 
-    def _body(self, node: Any, scope: tuple[str, ...]) -> None:
+    def _body(self, node: Any, scope: tuple[str, ...], owner: str = "") -> None:
         body = node.child_by_field_name("body") or next(
             (c for c in node.named_children if c.type == "declaration_list"), None
         )
         if body is not None:
-            self.walk(body, scope)
+            self.walk(body, scope, owner)
 
     def _module(self, node: Any, scope: tuple[str, ...], name: str, doc: str) -> None:
         body = node.child_by_field_name("body")
@@ -263,7 +285,8 @@ class _Walker:
             struct_qname = "::".join((self.mod, *scope, type_name))
             if struct_qname in self._types:
                 self.pf.inherits.append((struct_qname, trait_name))
-        self._body(node, (*scope, type_name))
+        owner = _trait_signature(trait_node, type_node, self.source)
+        self._body(node, (*scope, type_name), owner)
 
 
 def _collect_use_paths(arg: Any, source: bytes, above: str, out: dict[str, None]) -> None:

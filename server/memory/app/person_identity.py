@@ -15,7 +15,8 @@ aliases: the one place an alias applies, since no participant stores a key from 
 `addresses` serves each identity one person address, chosen at read among the person
 records the caller can read, so an address never names a record outside the caller's
 reach; `keys_of_address` turns an address back into the keys whose identities count it
-among their candidates, the keys a filter by it matches. A call that looks up the
+among their candidates, the keys a filter by it matches. `identity_of` dispatches a value
+a caller sent to the one of the two its form names. A call that looks up the
 participants of several documents, each alone, shares a `HoldersMemo` between them.
 """
 
@@ -34,7 +35,7 @@ from server.core import instances, keyed_hash
 from server.core.error_summary import error_summary
 from server.identity.app.namespace_ontology import load_entity_kinds, person_kinds
 from server.memory.app import entity_key, entity_read
-from server.memory.domain.entity_kinds import parse_address, verified_join
+from server.memory.domain.entity_kinds import names_entity_address, parse_address, verified_join
 from server.memory.domain.person_identity import (
     HOLDERS_MAX,
     IDENTITIES_MAX,
@@ -289,6 +290,20 @@ async def keys_of_address(org: str, address: str) -> PersonIdentity | None:
     )
 
 
+async def identity_of(
+    org: str, value: str, *, include_inactive: bool = False
+) -> PersonIdentity | None:
+    """The person `value`, a caller's text, names verifiably: an email an account holds
+    verified (`identify_principal`, `include_inactive` keying a deactivated account too),
+    or a person address whose record the caller reads (`keys_of_address`); None for any
+    other value. Raises when the lookup fails: each caller keeps its own answer to that."""
+    if keyed_hash.CONTACT_RE.fullmatch(value):
+        return await identify_principal(org, value, include_inactive=include_inactive)
+    if names_entity_address(value):
+        return await keys_of_address(org, value)
+    return None
+
+
 async def _person_pairs(org: str) -> list[tuple[str, str]]:
     """(namespace, kind) of each person kind of the org in a namespace the caller may
     read; a namespace whose grant cannot be verified is left out and noted
@@ -523,6 +538,7 @@ __all__ = [
     "identify",
     "identify_principal",
     "identities_open",
+    "identity_of",
     "keys_of_address",
     "linked_keys",
 ]

@@ -2397,8 +2397,10 @@ class KnowledgeSourceSync(BaseModel):
     # needed was refused for a reason of the moment, or failed), out_of_time (its model
     # reads ran past the pass's read deadline), too_large_for_pass (it ran out of a
     # whole pass's read time) or failed:<error>; or why documents wait: over_cap,
-    # switched_off, switch_unread, no_model, held, held:<code> or pass_bound. '' when
-    # none.
+    # switched_off, switch_unread, no_model, held, held:<code>, pass_bound or
+    # label:<reason> (label:rollout_incomplete until every live build stores a decision's
+    # label and keeps its removals on its record, label:derivation_pending until the label
+    # state can be read). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -4278,8 +4280,13 @@ class KnowledgeSourceDocument(BaseModel):
     source_uri: str
     # The document's title.
     title: str = ""
+    # The class the document's text is read by: `imported` for a mirrored source's
+    # document and for one that stores none or a class Loom does not know, else the class
+    # the document stores. Over MCP the title and the revision stamp of a copied one are
+    # fenced by it.
+    source_class: str = ""
     # The source's own revision stamp of the ingested copy.
-    source_revision: str = ""
+    source_revision: Annotated[str, CONTENT] = ""
     # When the copy was ingested, ISO UTC.
     ingested_at: str = ""
     # The upstream's id of the document, as an exclusion of it would keep it: the id

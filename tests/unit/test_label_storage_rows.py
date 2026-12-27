@@ -776,7 +776,7 @@ async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
 def stored(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryStore, list[str]]:
     """memory.set over the in-process `loom.memory`, ClickHouse-only, and what it stores in
     order: `label state` for each `labels.record_write`, then each table it inserts into.
-    The blacklist holds one pattern, `secret`, for `c`."""
+    The blacklist holds one pattern, `secret`, for `c`, and no label set carries items."""
     store, events = MemoryStore(), []
     wire_memory_store(monkeypatch, store)
     monkeypatch.setattr(memory_write.pg, "enabled", lambda: False)
@@ -802,8 +802,12 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryStore, list[str]]:
     async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
         events.append("label state")
 
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()
+
     monkeypatch.setattr(store, "insert", inserted)
     monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(labels, "items_of_set", no_items)
     return store, events
 
 
