@@ -710,13 +710,13 @@ async def issue_thread(
     policy: page_step.StepPolicy = page_step.ONCE,
     duplicates: bool = False,
     pulls: bool = False,
-    events: Sequence[str] = (),
+    event_types: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
     """The issue's comments, oldest first, how many it has, and the facts of the issue its
     first page asked: with `duplicates` its latest duplicate marks and unmarks
-    (`timelineItems`), with `events`, timeline item types, the first and the newest of
-    those items with their count (`eventsHead`, `eventsTail`, which `issue_events` reads
-    on from), with `pulls` the pull requests that close it
+    (`timelineItems`), with `event_types`, timeline item types, the first and the newest
+    of those items with their count (`eventsHead`, `eventsTail`, which `issue_events`
+    reads on from), with `pulls` the pull requests that close it
     (`closedByPullRequestsReferences`), which only an installation that reads pull
     requests may ask. The comments are read newest first, a page at a time, until the
     bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so the ones left out
@@ -729,8 +729,8 @@ async def issue_thread(
     flags: dict[str, Any] = {
         k: True for k, on in (("duplicates", duplicates), ("pulls", pulls)) if on
     }
-    if events:
-        flags |= {"events": True, "types": list(events)}
+    if event_types:
+        flags |= {"events": True, "types": list(event_types)}
     pages, total, facts = await _comment_pages(
         inst,
         full_name,
@@ -758,9 +758,10 @@ async def issue_events(
 ) -> tuple[list[dict[str, Any]], int]:
     """The issue's timeline items of `types`, oldest first: its first and its latest
     `keep`, never the pages between, and how many it has. `facts` is what its first
-    comment page answered asked with `events` (`issue_thread`): the first item and the
-    newest EVENT_PAGE with the count; each later query asks the EVENT_PAGE before the
-    earliest read, until `keep` are read or none is left, so `keep` items cost
+    comment page answered asked with `event_types` (`issue_thread`): the first item and
+    the newest EVENT_PAGE with the count; each later query asks the EVENT_PAGE before the
+    earliest read, until `keep` are read or the first item meets them, so an issue with
+    up to EVENT_PAGE + 1 items costs the comment page's query alone, and `keep` items
     ceil(keep / EVENT_PAGE) queries, the comment page's among them."""
     what = "github issue events"
     found = facts.get("eventsTail")
@@ -772,7 +773,8 @@ async def issue_events(
     before = _earlier(found)
     owner, name = github_values.repository(full_name).split("/")
     variables = {"owner": owner, "name": name, "number": number, "types": list(types)}
-    while before is not None and len(tail) < keep:
+    # Once the first item and those read make up the count, no item lies between them.
+    while before is not None and len(tail) < keep and len(head) + len(tail) < total:
         asked = {**variables, "last": min(EVENT_PAGE, keep - len(tail)), "before": before}
         data, _ = await _send(
             "POST",

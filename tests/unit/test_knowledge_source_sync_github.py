@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.clients import github_issues
 from server.core import instances
 from server.core.datetimes import parse_iso_aware
 from server.core.secrets_at_rest import seal
@@ -262,6 +263,22 @@ def test_a_changed_issue_reads_its_comments_and_its_history_in_one_query(
     assert hub.event_queries() == []
 
 
+def test_the_first_change_and_the_newest_page_read_a_history_one_longer_than_a_page(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when the changes between the first and the newest page, none here, are asked
+    with one more query."""
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=1_000)
+    for n in range(github_issues.EVENT_PAGE + 1):
+        hub.event(API, 1, "ReopenedEvent" if n % 2 else "ClosedEvent", at_minute=n + 1)
+    _sync()
+    assert len(hub.event_queries()) == 1
+    text = _upserted(world)["github://acme/api/issues/1"].content
+    assert text.count(" changed status at ") == github_issues.EVENT_PAGE + 1
+    assert "not included" not in text
+
+
 def test_a_long_history_keeps_its_first_and_latest_changes_and_counts_the_rest(
     world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -286,6 +303,30 @@ def test_a_long_history_keeps_its_first_and_latest_changes_and_counts_the_rest(
         "ana changed status at 2026-01-04T11:40:00Z: closed → open"
     ) in text
     assert folded == [500]
+
+
+def test_folded_changes_are_counted_once_their_issue_is_written(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write that failed adds its issue's folded changes to their metric, which
+    the write that succeeds on a later turn adds again."""
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    folded: list[int] = []
+    monkeypatch.setattr(source_sync_github, "record_issue_events_folded", folded.append)
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 10)
+    hub.issue(API, 1, updated=100)
+    for n in range(12):
+        hub.event(API, 1, "ReopenedEvent" if n % 2 else "ClosedEvent", at_minute=n + 1)
+
+    async def _waits(src: Any, doc: Any, **_: Any) -> str:
+        raise RuntimeError("the store did not answer")
+
+    with monkeypatch.context() as m:
+        m.setattr(source_sync_github.native_write, "write_native", _waits)
+        _sync()
+    assert folded == [] and not _upserted(world)
+    _sync()
+    assert folded == [2]
 
 
 def test_no_history_is_read_before_the_gate_or_for_no_fields(

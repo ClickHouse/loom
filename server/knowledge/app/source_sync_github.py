@@ -91,9 +91,11 @@ repository's pull requests lists it whole again, so the earlier ones are written
 `ok`); an installation that does not read pull requests keeps the stored ones and reads
 `missing_permission`, and an item that no longer sets `pulls` retires them by rule. A pull
 request's read takes the issues it closes and its commits, and an issue's comment query
-asks its duplicate marks while its state reason is `duplicate` and, in a repository whose
-pull requests are read, the pull requests that close it; an issue with none of these and
-no comment costs no query (`github.issue_facts`, `github_pulls.change_facts`). An
+asks its duplicate marks while its state reason is `duplicate`, in a repository whose
+pull requests are read the pull requests that close it, and with history fields set the
+first and the newest of the timeline items those fields read (`_history`); an issue with
+none of these and no comment costs no query (`github.issue_facts`,
+`github_pulls.change_facts`). An
 issue stored before documents carried GitHub's node id is fetched again whenever a listing
 names it, and a repository with one is listed whole again once (`ids_status`), so its
 copies keep their id across a transfer. Once the repositories are read, the boards the
@@ -177,10 +179,11 @@ _MECHANISM: Final[Mapping[Why, Mechanism]] = {
 _PAGE_OVERLAP = timedelta(seconds=1)
 # The state keys of a repository's backfills, each one of BACKFILL_STATUSES while it runs.
 _BACKFILL_KEYS: Final = ("pulls_status", "ids_status")
-# A repository's listing cursors and the digest of the ignore lists they list under, which
-# its state records as this build's last turn of it left them (`cursors_left`): a turn of an
-# earlier build during a rolling upgrade, which writes no pull request and no node id,
-# moves them without changing that record.
+# A repository's listing cursors and the digest of the ignore lists and the history fields
+# they list under (`github.revision_digest`, kept under the key `ignore_digest`, which an
+# earlier build reads), which its state records as this build's last turn of it left them
+# (`cursors_left`): a turn of an earlier build during a rolling upgrade, which writes no
+# pull request and no node id, moves them without changing that record.
 _CURSORS: Final = ("stamp", "full_since", "full_listed_at", "ignore_digest")
 CURSORS_LEFT = "cursors_left"
 # The turn statuses that end every read of the turn: its board step reads nothing then.
@@ -201,6 +204,8 @@ class _Repository:
     key: str
     item: Mapping[str, Any]
     state: dict[str, Any]
+    # The digest of its ignore lists and the source's history fields its issues' revisions
+    # carry (`github.revision_digest`).
     digest: str = ""
     # The fields of each written issue's history the turn reads; () reads none.
     history: tuple[str, ...] = ()
@@ -484,7 +489,8 @@ def _follow(repo: _Repository, *, pulls_readable: bool) -> None:
 
 
 def _cursors(state: Mapping[str, Any]) -> dict[str, str]:
-    """The repository's listing cursors and ignore digest (`_CURSORS`), by name."""
+    """The repository's listing cursors and the digest of its ignore lists and history
+    fields (`_CURSORS`), by name."""
     return {k: str(state.get(k) or "") for k in _CURSORS}
 
 
@@ -514,12 +520,14 @@ def _follow_earlier(repo: _Repository) -> None:
 
 
 def _follow_lists(repo: _Repository) -> None:
-    """Record the item's ignore lists by their digest, and take up the stored issues an
-    earlier turn found them leaving out that no turn retired yet (`_ruled_before`). Once
-    the repository has a stamp, a change of the lists changed every issue's revision: a
-    full listing of it starts afresh, so each issue is written again under the lists as
-    they are now, and judged again before any is retired by them. A listing from no stamp
-    names every issue anyway."""
+    """Record the digest of the item's ignore lists and the source's history fields
+    (`github.revision_digest`), and take up the stored issues an earlier turn found the
+    lists leaving out that no turn retired yet (`_ruled_before`). Once the repository has
+    a stamp, a change of the digest changed every issue's revision: a full listing of it
+    starts afresh, so each issue is written again under the lists and fields as they are
+    now. Any change of the digest drops `ruled`, one of the fields alone too, since that
+    listing judges every issue again before any is retired. A listing from no stamp names
+    every issue anyway."""
     state = repo.state
     if str(state.get("ignore_digest") or "") != repo.digest:
         state["ignore_digest"] = repo.digest
@@ -1282,7 +1290,7 @@ async def _write(
                 policy=_step_policy(run, result),
                 duplicates=duplicates,
                 pulls=repo.pulls,
-                events=types,
+                event_types=types,
             )
         except (page_step.PageStuck, github_issues.VendorError) as e:
             return _unread(e, repo, f, result, "comments_unread")
@@ -1318,10 +1326,13 @@ async def _write(
     )
     await sync.require_current(src)
     try:
-        return await _write_document(src, result, f, doc)
+        out = await _write_document(src, result, f, doc)
     except Exception as e:  # noqa: BLE001 — one issue's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+    if out == "written":
+        record_issue_events_folded(composed.events_folded)
+    return out
 
 
 async def _history(
@@ -1348,12 +1359,11 @@ async def _history(
 
 def _count_events(counts: Counter[str], events: int, folded: int) -> None:
     """An issue's field changes read and those its document leaves out, into its
-    repository's counts and the folded ones into their metric."""
+    repository's counts."""
     if events:
         counts["events"] += events
     if folded:
         counts["events_folded"] += folded
-        record_issue_events_folded(folded)
 
 
 def _unread(

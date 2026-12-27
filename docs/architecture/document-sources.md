@@ -5708,8 +5708,11 @@ deployment's operator creates and installs:
   its latest 20 duplicate marks and unmarks while its REST `state_reason` is `duplicate`,
   and, in a repository whose pull requests the turn reads, the first 25 pull requests
   that close it; an installation that does not read pull requests is never asked them,
-  since GitHub then refuses the whole query. So an issue with no comment costs a query
-  when it has one of these to ask. GitHub answers an item that these facts, or a pull
+  since GitHub then refuses the whole query. With history fields set, that page also asks
+  the first timeline item of their types and the newest 100
+  ([issue history](discussion-contract.md#issue-history)). So an issue with no comment
+  costs a query when it has one of these to ask, and with history fields set every
+  changed issue costs one. GitHub answers an item that these facts, or a pull
   request's closing references, name in a repository the installation may not read as
   null, with a `FORBIDDEN` or `NOT_FOUND` error at its path beside the rest of the
   answer. That item is left out and the rest is read (`github_issues._elsewhere`); an

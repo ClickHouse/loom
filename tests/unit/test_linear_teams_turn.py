@@ -304,6 +304,31 @@ def test_an_oldest_page_that_reaches_the_newest_read_counts_the_history_whole(
     assert "→ S0\n\n200 changes between 2026-01-01 and 2026-01-01 are not included." in content
 
 
+def test_folded_changes_are_counted_once_their_issue_is_written(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write that failed adds its issue's folded changes to their metric, which
+    the write that succeeds on a later turn adds again."""
+    folded: list[int] = []
+    monkeypatch.setattr(source_sync_linear_teams, "record_issue_events_folded", folded.append)
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 10)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(12):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+
+    async def _waits(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise RuntimeError("the store did not answer")
+
+    with monkeypatch.context() as m:
+        m.setattr(source_sync_linear_teams.native_write, "write_native", _waits)
+        _sync()
+    assert folded == [] and _uri(1) not in world.docs
+    _sync()
+    assert folded == [2]
+
+
 @pytest.mark.parametrize("off", ["gate", "no_fields"])
 def test_no_history_is_read_before_the_gate_or_for_no_fields(
     world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, off: str

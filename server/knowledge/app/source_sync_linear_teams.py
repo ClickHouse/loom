@@ -848,10 +848,6 @@ async def _write_issue(t: _Turn, node: dict[str, Any], f: dict[str, Any], team_i
         return sync.counted(t.result, False)
     if doc.counts.get("cut_comments"):
         t.result.comments_cut += 1
-    folded = doc.counts.get("events_folded", 0)
-    t.events += len(history.events)
-    t.events_folded += folded
-    record_issue_events_folded(folded)
     extra = {
         source_fields.SOURCE_CONTAINER: team_id,
         source_fields.SOURCE_COMMENT_COUNT: sum(1 for c in comments if not c.get("archivedAt")),
@@ -860,7 +856,13 @@ async def _write_issue(t: _Turn, node: dict[str, Any], f: dict[str, Any], team_i
             *(str(c.get("updatedAt") or "") for c in comments)
         ),
     }
-    return await _write(t, f, _placed(t, doc, team_id), extra)
+    out = await _write(t, f, _placed(t, doc, team_id), extra)
+    if out == "written":
+        folded = doc.counts.get("events_folded", 0)
+        t.events += len(history.events)
+        t.events_folded += folded
+        record_issue_events_folded(folded)
+    return out
 
 
 async def _history(t: _Turn, node: Mapping[str, Any], first: dict[str, Any]) -> IssueHistory:
