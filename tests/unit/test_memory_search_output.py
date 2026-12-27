@@ -1818,7 +1818,7 @@ async def test_a_weak_path_match_cannot_recover_its_text_through_a_later_read(
         sources.extend(hit.memory_key for hit in hits)
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                h.memory_key, f"passage {h.memory_key}", (0, 0)
+                h.memory_key, f"passage {h.memory_key}", (0, 0), "external"
             )
             for h in hits
         }
@@ -2447,6 +2447,9 @@ async def test_a_verified_phrase_never_lends_its_place_to_another_body(
 
     key = "accounts/review"
     text = _verified_path(world, key)
+    (fact,) = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [replace(fact, source_class="asserted")]
+    world.heads[key]["source_class"] = "asserted"
 
     async def read(*args: Any, **kw: Any) -> list[Any]:
         if edit == "absent":
@@ -2467,7 +2470,7 @@ async def test_a_verified_phrase_never_lends_its_place_to_another_body(
         sources.extend(hit.memory_key for hit in hits)
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                h.memory_key, "The source passage.", (0, 0)
+                h.memory_key, "The source passage.", (0, 0), "external"
             )
             for h in hits
         }
@@ -2479,11 +2482,16 @@ async def test_a_verified_phrase_never_lends_its_place_to_another_body(
         _asked(query="AccountSweep", top_k=1, bodies=bodies)
     )
     (hit,) = out.results
-    assert hit.verified and hit.score_components.get("named_match")
+    served_source = bodies == "source" and edit == "same"
+    assert hit.score_components.get("named_match")
+    if served_source:
+        assert not hit.verified and hit.source_class == "external"
+    else:
+        assert hit.verified and hit.source_class == "asserted"
     expected = text + " Also check the time." if bodies == "unit" else "The source passage."
     assert hit.content_excerpt == (expected if edit == "same" else text)
     assert out.bodies_returned == int(edit == "same")
-    assert bool(sources) == (bodies == "source" and edit == "same")
+    assert bool(sources) == served_source
 
 
 @pytest.mark.usefixtures("pages")
