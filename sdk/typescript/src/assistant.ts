@@ -118,7 +118,9 @@ export interface AssistantCitation {
   /** For live: how many rows the call's reply carried; null otherwise. */
   rowCount: number | null;
   /** The quote a doc, memory or live citation ends with, as written; '' for none. A verified
-   *  citation's quote is in the text of the item it matched. */
+   *  citation's quote is in the text of the item it matched, in the form that text holds,
+   *  so a quote copied with a JSON escape such as `\n` that verified as the text it
+   *  encodes carries that text. */
   quote: string;
   /** For a citation of a decision, where it came from, its quote, who decided it and owns
    *  it, and the line to show; null for any other, and from an older server. Its `title`,
@@ -127,8 +129,8 @@ export interface AssistantCitation {
   decision: CitationDecision | null;
 }
 
-/** The decision a verified memory citation names, as the read it matched served it. A text
- *  field the read did not carry is ''. */
+/** The decision a verified memory citation names, read off every read that holds its
+ *  version. A text field none of them carried is ''. */
 export interface CitationDecision {
   /** Where the decision came from: `meeting`, `chat`, `document` or `recorded`. */
   origin: string;
@@ -395,9 +397,10 @@ export interface AnswerFeedback {
   label: AnswerLabel;
   labeler_kind: string;
   recorded_at: string;
-  /** The review drafts (open knowledge reports on the items the answer cited) the label
-   *  holds, filed now or by an earlier send of it; 0 for any label but a person's `wrong`,
-   *  and absent from an older server. */
+  /** The review drafts (knowledge reports on the items the answer cited) this send filed or
+   *  found on the items that pass every check now; an item skipped counts none, even when an
+   *  earlier send filed its draft. 0 for any label but a person's `wrong`, and absent from
+   *  an older server. */
   drafts_opened?: number;
   /** True when the label waits for the admins of the answer's namespace as an answer report
    *  (a person's thumbs-down with a note); absent from an older server. */

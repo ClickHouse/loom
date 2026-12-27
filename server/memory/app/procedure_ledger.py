@@ -122,9 +122,8 @@ async def unfolded(
             "steps": int(r.get("steps_taken") or 0),
             "duration_ms": int(r.get("duration_ms") or 0),
             "tokens": int(r.get("tokens") or 0),
-            "ts": (
-                format_ts(r["ts"]) if isinstance(r.get("ts"), datetime) else str(r.get("ts") or "")
-            ),
+            # The one spelling a fold stores as the row's watermark.
+            "ts": format_ts(r["ts"]),
         }
         for r in rows
     ]

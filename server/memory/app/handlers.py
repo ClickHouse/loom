@@ -129,6 +129,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.search_types import NotesRead
+from server.memory.domain.sensitive_retention import lapsed
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
@@ -750,14 +751,7 @@ async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None
     row = await memory_repo.get_by_id(
         memory_id, org=org, namespace=namespace, fresh=True, scope=request_scope()
     )
-    if row is None:
-        return None
-    expires_at = row.expires_at
-    if (
-        row.sensitivity == "high"
-        and expires_at
-        and expires_at.replace(tzinfo=None) <= naive_utc_now()
-    ):
+    if row is None or lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
         return None
     return row
 
@@ -1375,14 +1369,19 @@ async def handle_memory_delete(
     the removed value that no other served row of the key inside the request's read scope
     holds are retired, as memory.delete_version retires them.
 
+    A delete served a person's kept version removes that version alone. While a version of
+    its key stays live, the shared one, only the kept version's own vectors and chunks go:
+    the key's run ledger, record and summaries are the shared version's.
+
     With `reach_own_kept` (the memory.delete op), a caller that reads as a person also
     deletes its own row of the key that a write kept for that person under the same agent
     and session, filed under the person's user (`_own_kept_row`), beside the user's row or
     alone when that user holds none, whether or not the client made the call on its own
-    (`X-Loom-Read: automatic`). Alone, it takes the versions of the user's key the caller
-    is not served with it, as a delete of a missing key does. A delete made in process (the
-    forget step of memory.set_from_messages, a session's superseded procedures,
-    memory.apply) reaches no kept row.
+    (`X-Loom-Read: automatic`). That row is a kept version, so it goes alone, as above.
+    Alone, it takes the versions of the user's key the caller is not served with it, as a
+    delete of a missing key does. A delete made in process (the forget step of
+    memory.set_from_messages, a session's superseded procedures, memory.apply) reaches no
+    kept row.
 
     Every refusal (a 4xx: the head at another version, a lock, a row that is not the
     caller's, a memory only a person may delete) is raised before the first tombstone is
@@ -1402,15 +1401,17 @@ async def handle_memory_delete(
     if delete_scope is None:
         return _nothing_deleted(input.user_id)
     # The key's versions under the target and its derived shadow: the caller deletes the
-    # one it is served, its own writes included, and the rest go with it unannounced. Over
-    # the wire, a caller that reads as a person deletes its own kept row of the key too,
-    # which only an automatic read at `true` serves (`_own_kept_row`): the row is that
-    # caller's own write.
+    # one it is served, its own writes included, and the rest but a kept version go with it
+    # unannounced. Over the wire, a caller that reads as a person deletes its own kept row
+    # of the key too, which only an automatic read at `true` serves (`_own_kept_row`): the
+    # row is that caller's own write.
     own = writer_actor() or ""
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # A strong read: a delete right after a set must not no-op on a replica lag miss.
         pair = await labels.key_pair(identity, input.memory_key, scope=delete_scope, own_actor=own)
-    existing, unserved, asked = pair.served, list(pair.hidden), identity
+    # A kept version is its person's: a delete served none never removes one unseen.
+    existing, unserved, asked = pair.served, list(pair.unserved()), identity
+    served_kept = pair.serves_kept
     if existing is None and identity.agent != "*" and expected_version is None:
         # A delete names a key, not the identity that wrote it (hooks write under their own
         # agent/session; a chat client deleting the key holds another), and an exact-identity
@@ -1424,8 +1425,8 @@ async def handle_memory_delete(
         )
         pair = await labels.key_pair(wide, input.memory_key, scope=delete_scope, own_actor=own)
         # '-' opens the wide form's user axis; another user's row is not ours.
-        ours = [r for r in pair.hidden if same_user(r, identity)]
-        existing = pair.served
+        ours = [r for r in pair.unserved() if same_user(r, identity)]
+        existing, served_kept = pair.served, pair.serves_kept
         if existing is not None and not same_user(existing, identity):
             existing = None
         unserved, asked = _distinct_heads([*unserved, *ours]), wide
@@ -1438,6 +1439,7 @@ async def handle_memory_delete(
     kept_alone = existing is None and kept_row is not None
     if kept_alone:
         existing, kept_row, delete_scope = kept_row, None, request_scope()
+        served_kept = True
     held_by = None if existing is None else _identity_of(existing)
     if held_by is not None and held_by != identity:
         # A read under the wildcard agent holds one head a name, maybe another identity's:
@@ -1455,16 +1457,21 @@ async def handle_memory_delete(
         return _nothing_deleted(input.user_id, held, session)
     if expected_version is not None:
         assert_head_at(existing, expected_version)
-    # Every refusal, of either row, before the first tombstone.
-    removals = [(existing, pair, await _removable(existing, pair))]
+    # Every refusal, of either row, before the first tombstone. The caller's own kept row
+    # holds its person's kept entry (`_own_kept_row`): a kept version, which goes alone.
+    removals = [(existing, pair, served_kept, await _removable(existing, pair, kept=served_kept))]
     if kept_row is not None:
         kept_pair = await labels.key_pair(
             _identity_of(kept_row), input.memory_key, scope=request_scope(), own_actor=own
         )
-        removals.append((kept_row, kept_pair, await _removable(kept_row, kept_pair)))
+        removals.append(
+            (kept_row, kept_pair, True, await _removable(kept_row, kept_pair, kept=True))
+        )
     done = [
-        await _tombstone_key(row, others, row_pair, only_its_chunks=expected_version is not None)
-        for row, row_pair, others in removals
+        await _tombstone_key(
+            row, others, row_pair, only_its_chunks=expected_version is not None, kept=kept
+        )
+        for row, row_pair, kept, others in removals
     ]
     if kept_alone and unserved:
         # The user named holds only versions the caller is not served: they go as a delete
@@ -1478,40 +1485,73 @@ async def handle_memory_delete(
     )
 
 
-async def _removable(existing: Any, pair: Pair[Any]) -> list[Any]:
+async def _removable(existing: Any, pair: Pair[Any], *, kept: bool) -> list[Any]:
     """The versions of `existing`'s key under the other name (`pair`) that a delete of it
     removes with it, once every refusal of the delete is raised: a lock, a row that is not
     the caller's, a memory only a person may delete. A version the caller is not served
-    stays, unnamed."""
+    stays, unnamed, and so does every other version when `existing` is a `kept` one."""
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
     # Before the removal's record: replayed, it would delete a row this call may not.
-    others = list(pair.others(existing.namespace))
+    # A delete of a kept version removes that one alone: the shared version stays for
+    # every other reader.
+    others = list(pair.others(existing.namespace, kept=kept))
     await protection_gate.refuse_early([existing, *pair.admitted(others)], "delete")
     return await protection_gate.left_to(others, "delete")
 
 
 async def _tombstone_key(
-    existing: Any, others: Sequence[Any], pair: Pair[Any], *, only_its_chunks: bool
+    existing: Any, others: Sequence[Any], pair: Pair[Any], *, only_its_chunks: bool, kept: bool
 ) -> tuple[int, int, int]:
     """Tombstone `existing` and `others` (`_removable`) inside the key's governance removal:
-    the tombstone's version, and the summaries citing the key it retired and downgraded."""
+    the tombstone's version, and the summaries citing the key it retired and downgraded.
+    A person's `kept` version takes only its own vectors and chunks while its key stays
+    live."""
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
     async with _removal("memory.delete", existing, {"ids": _ids([existing, *others])}):
         await _write_tombstone_row(existing, version=version, refuse_value=True)
+        # A kept version deleted beside a live version of its key leaves the key's own
+        # state, its run ledger, its record and the summaries built from it, to that one.
+        key_live = kept and await _key_still_live(existing)
         try:
             await _retire_followers(
-                existing, version=version, op="memory.delete", only_its_chunks=only_its_chunks
+                existing,
+                version=version,
+                op="memory.delete",
+                only_its_chunks=only_its_chunks,
+                key_live=key_live,
             )
         finally:
             # The tombstone is in: a retry finds no live row and returns found=False, so
             # the event is recorded whatever fails while retiring what was derived from it.
             if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
                 note_webhook_shape()
-        tombstoned, downgraded = await _retire_other_names(existing, others, pair)
+        # A kept delete removes nothing else (`others` is empty).
+        tombstoned, downgraded = (
+            (0, 0) if key_live else await _retire_other_names(existing, others, pair)
+        )
     return version, tombstoned, downgraded
+
+
+async def _key_still_live(existing: Any) -> bool:
+    """Whether the key of `existing`, a kept version just tombstoned, still has a live
+    version under its target or the target's shadow, whoever it is stored under: the
+    shared one every other reader reads. A failed read answers that it has, so nothing
+    the key still rests on is retired on a guess."""
+    import server.memory.store as memory_repo
+
+    try:
+        live = await memory_repo.live_source_keys(
+            existing.org, existing.namespace, [existing.memory_key]
+        )
+    except Exception as e:  # noqa: BLE001 — the tombstone stands; the key's state stays
+        log.warning(
+            "memory.delete: key liveness of %s unread: %s", existing.memory_key, error_summary(e)
+        )
+        return True
+    return bool(live)
 
 
 async def _retire_other_names(
@@ -2429,13 +2469,15 @@ async def _retire_followers(
     op: str,
     only_its_chunks: bool = False,
     keep_runs: bool = False,
+    key_live: bool = False,
 ) -> None:
     """Retire what follows the row a tombstone at `version` removed, the summaries of its
     key aside: its vectors, its chunks, a procedure's run ledger at its key (unless
     `keep_runs`: a caller that may keep another row at the key leaves the ledger to its
     purge, which takes the procedure's own runs) and a decision's record. The ledger and
     the record are the key's, written under its target whichever name the row is stored
-    under."""
+    under, so with `key_live` (a person's kept version removed while the shared one
+    stays) both stay."""
     import server.memory.store as memory_repo
 
     await _retire_searched(existing, version=version, only_its_chunks=only_its_chunks)
@@ -2444,9 +2486,10 @@ async def _retire_followers(
 
     target = naming.target_of(existing.namespace)
     # A procedure's run ledger goes with it, unless the caller leaves it to its purge of
-    # the key (`keep_runs`). Best-effort: the tombstone above is the erasure of record; a
-    # ledger failure is logged, not raised, and namespace erasure sweeps it anyway.
-    if existing.memory_type == "procedural" and not keep_runs:
+    # the key (`keep_runs`) or the key stays live (`key_live`). Best-effort: the tombstone
+    # above is the erasure of record; a ledger failure is logged, not raised, and namespace
+    # erasure sweeps it anyway.
+    if existing.memory_type == "procedural" and not (keep_runs or key_live):
         try:
             await memory_repo.delete_procedure_runs_by_key(
                 existing.org, target, existing.memory_key
@@ -2459,9 +2502,10 @@ async def _retire_followers(
                 error_summary(e),
             )
     # A kind's record is retired once its writer's row is gone, or reads of the record
-    # (a run's decisions on run.get) keep serving the text the writer deleted; under
-    # Postgres the tombstone's publication retires it (`pg_publish.retire_kind_records`).
-    if existing.memory_type in KIND_TYPES and not pg.enabled():
+    # (a run's decisions on run.get) keep serving the text the writer deleted, but not
+    # while the key's shared version stays (`key_live`); under Postgres the tombstone's
+    # publication retires it (`pg_publish.retire_kind_records`).
+    if existing.memory_type in KIND_TYPES and not key_live and not pg.enabled():
         try:
             await memory_repo.tombstone_kind_records(
                 existing.org,
@@ -3069,12 +3113,7 @@ async def handle_memory_get_by_id(
     if row is None:
         return _not_served()
     # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
-    expires_at = row.expires_at
-    if (
-        row.sensitivity == "high"
-        and expires_at
-        and expires_at.replace(tzinfo=None) <= naive_utc_now()
-    ):
+    if lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
         return _not_served()
     await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"

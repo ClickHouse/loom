@@ -203,6 +203,9 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
         world.calls.append(("serving", sorted(docs)))
         return {k: Serving(True, 2, None, None) for k in docs if k in world.deleted}
 
+    async def heads_answer(org: str) -> None:
+        world.calls.append(("heads_answer", org))
+
     async def definitions(
         org: str, ns: str, mention: str, *, file: str, limit: int
     ) -> tuple[list[Definition], bool]:
@@ -253,6 +256,7 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
     monkeypatch.setattr(covering.check_state, "check_states", check_states)
     monkeypatch.setattr(covering.pg, "enabled", lambda: world.postgres)
     monkeypatch.setattr(covering.pg_documents, "serving", serving)
+    monkeypatch.setattr(covering.pg_documents, "heads_answer", heads_answer)
     monkeypatch.setattr(covering.memory_links, "symbol_definitions", definitions)
     monkeypatch.setattr(covering.memory_links, "file_candidates", file_definitions)
     return world

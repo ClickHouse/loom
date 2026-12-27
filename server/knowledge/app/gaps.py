@@ -178,7 +178,6 @@ async def erasure_since(
     the namespaces its entity step reaches (`scopes.may_cover_links`). An unreadable
     ledger or directory counts as one. Under the Postgres authority a caller inside a
     transaction passes its connection (`conn`) for the ledger and directory reads."""
-    from server.auth.aliases import spellings
     from server.erasure.app import ledger_reads
     from server.erasure.domain.scopes import may_cover, may_cover_links
 
@@ -195,27 +194,19 @@ async def erasure_since(
             skip_abandoned=True,
             conn=conn,
         )
-        asker_spellings: set[str] | None = None
+        users: set[str] = set()
         for r in rows:
             value = str(r["scope_value"])
-            if r["scope_type"] != "user_id":
-                if covers(str(r["scope_type"]), value, namespace):
-                    return True
-                continue
-            if askers is None:
+            if r["scope_type"] == "user_id":
+                users.add(value.lower())
+            elif covers(str(r["scope_type"]), value, namespace):
                 return True
-            if asker_spellings is None:
-                # Read once, on the first user erasure; the directory matches any case.
-                asker_spellings = set()
-                for asker in {a.lower() for a in askers}:
-                    found = await spellings(org, asker, conn=conn)
-                    asker_spellings |= {sp.lower() for sp in found}
-            if value.lower() in asker_spellings:
-                return True
+        if askers is None:
+            return bool(users)
+        return await ledger_reads.names_a_person(org, users, askers, conn=conn)
     except Exception as e:  # noqa: BLE001 — unknown ledger: counted as an erasure, fail closed
         log.warning("knowledge gaps: erasure ledger unreadable for %s: %s", org, e)
         return True
-    return False
 
 
 def _sensitive(query: str) -> bool:

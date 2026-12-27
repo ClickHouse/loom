@@ -20,7 +20,12 @@ every write over such a row (`label_scope.PER_ITEM_WRITE_MIGRATION`) a build's r
 consolidation, declassification or copy of the row would store a version without them,
 served to every reader of the target; so the check refuses while a shadow row's label set
 carries items, and under the Postgres memory authority while any label set carries
-items. Below the release that records per-item reads
+items. Below the release that leaves a person's kept version beside the shared version
+of its key (`label_scope.KEPT_SIDES_MIGRATION`) a build reads such a kept version as its
+key's other version and removes it with its next write or delete of the shared one, so
+the check refuses while a kept version in a shadow stands beside a live row of its target
+under the same row key, and under the Postgres memory authority while any label set holds
+a kept entry. Below the release that records per-item reads
 (`label_scope.PER_ITEM_MIGRATION`) a build's document purge leaves the item reads of a
 purged document, and under the Postgres memory authority its erasures and retention sweep
 leave every item read, so the check warns while any exists; that build also refuses the
@@ -33,11 +38,15 @@ authority while a task or an unsent task event does. Below the release that read
 question's line and readers (`label_scope.QUESTION_READERS_MIGRATION`) a build would
 serve a question asked or answered after a per-item read to every reader of its inbox, so
 the check refuses while a question or its event carries a line with items or readers, or
-a question holds an answer its row's line does not cover. Every line reads with the
-deployment's credentials: ClickHouse, and the registered bots, the working-memory blocks,
-the thread heads, the label sets, the item reads, the tasks and the unsent task events
-from Postgres under the Postgres authority, which holds them there. It needs no running
-server (docs/operations/upgrades.md).
+a question holds an answer its row's line does not cover. Below the release whose link
+target checks carry removals (`link_checks.LINK_CHECK_LABELS_MIGRATION`) a build that has
+the table (`link_checks.LINK_CHECKS_MIGRATION`) rewrites a check row without them and its
+unresolved report counts links some admins may not see, so the check refuses while a
+check row carries a removal; a rollback to a build without the table truncates it
+instead. Every line reads with the deployment's credentials: ClickHouse, and the
+registered bots, the working-memory blocks, the thread heads, the label sets, the item
+reads, the tasks and the unsent task events from Postgres under the Postgres authority,
+which holds them there. It needs no running server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -54,6 +63,8 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.label_scope import (
     CARRYING_DERIVED,
     DERIVED_LABEL_MIGRATION,
+    KEPT_SIDES_MIGRATION,
+    KEPT_SUFFIX,
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
@@ -62,10 +73,12 @@ from server.core.label_scope import (
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
+    PERSON_ENTRY_PREFIX,
     QUESTION_READERS_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.memory.domain.trust import subject_of
 from server.settings import settings
 from server.tasks.domain.questions import ANSWER_SET
@@ -204,6 +217,12 @@ SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL
 # their view, so each link is counted once, in `item_links`.
 _DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE}))
 
+# Whether a link target check carries a removal, its link's or its target holders': row
+# metadata alone.
+_CHECK_REMOVALS = """
+SELECT count() AS n FROM (SELECT 1 FROM loom.link_target_checks
+WHERE notEmpty(reach_removed) OR notEmpty(holder_removed) LIMIT 1)"""
+
 # The live working-memory blocks stored in a derived shadow, by identity alone, never their
 # content: each key's newest row under that name, unless a tombstone. `total` counts every
 # one past the limit.
@@ -267,6 +286,33 @@ _PG_QUESTION_LINE = (
     "SELECT 1 FROM loom.tasks WHERE kind = 'question' "
     f"AND (item_set_id <> 0 OR strpos(outcome, '{_HELD_ANSWER}') > 0) LIMIT 1"
 )
+
+# The keyed tables a kept version stands beside the shared version of its key in, each
+# with its row key past the namespace and what keeps a row live: a memory, a
+# working-memory block and a document, which is one row at its address whatever its user.
+_UNDELETED = "tombstoned_at IS NULL"
+_KEPT_SIDES = (
+    ("loom.memory", "agent, user_id, session_id, memory_key", _UNDELETED),
+    ("loom.working_memory", "agent, user_id, session_id, run_id, block_key", _UNDELETED),
+    ("loom.documents", "source_uri", "superseded_at IS NULL"),
+)
+# The live rows of one of those tables that a live kept version in its namespace's shadow
+# stands beside under the same row key: row metadata alone.
+_KEPT_BESIDE = """
+SELECT count() AS n
+FROM {table} FINAL
+WHERE {live} AND (org, namespace, {keys}) IN (
+    SELECT org, substring(namespace, 1, length(namespace) - length({suffix:String})), {keys}
+    FROM {table} FINAL
+    WHERE {live} AND endsWith(namespace, {suffix:String})
+      AND arrayExists(e -> startsWith(e, {person:String}) AND endsWith(e, {kept:String}),
+                      input_namespaces))"""
+# Whether a label set holds a kept entry, in the Postgres twin.
+_PG_KEPT_LABEL_SET = f"""
+SELECT 1 FROM loom.label_sets
+WHERE EXISTS (
+    SELECT 1 FROM unnest(input_namespaces) e WHERE e LIKE '{PERSON_ENTRY_PREFIX}%{KEPT_SUFFIX}')
+LIMIT 1"""
 
 # The shadow rows of one labelled table by label set: row metadata alone.
 _SHADOW_ROWS_BY_SET = """
@@ -350,8 +396,9 @@ def _target_line(target_schema: int) -> Line:
         f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, derived rows carry "
         f"removals from {DERIVED_LABEL_MIGRATION}, a label's per-item entries are checked "
         f"from {PER_ITEM_LABEL_MIGRATION}, per-item reads are recorded from "
-        f"{PER_ITEM_MIGRATION}, and task and run board lines carry items from "
-        f"{LINE_PER_ITEM_MIGRATION}",
+        f"{PER_ITEM_MIGRATION}, task and run board lines carry items from "
+        f"{LINE_PER_ITEM_MIGRATION}, and link target checks carry removals from "
+        f"{LINK_CHECK_LABELS_MIGRATION}",
     )
 
 
@@ -525,6 +572,24 @@ def _derived_state_line(query: Query, heads: Callable[[], int] | None) -> Line:
     return ("rollback_derived_state", PASS, "no derived row carries removals")
 
 
+def _check_removals_line(query: Query) -> Line:
+    """FAIL while a link target check carries a removal: an older build rewrites the row
+    without it, and its unresolved report counts the link for every admin."""
+    try:
+        found = int(query(_CHECK_REMOVALS, {})[0]["n"])
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_link_check_labels", FAIL, f"could not read the link target checks: {e}")
+    if not found:
+        return ("rollback_link_check_labels", PASS, "no link target check carries removals")
+    return (
+        "rollback_link_check_labels",
+        FAIL,
+        "Link target checks carry removals. A build below migration "
+        f"{LINK_CHECK_LABELS_MIGRATION} rewrites them without, and its unresolved report "
+        "would count links some admins may not see. Roll forward instead.",
+    )
+
+
 def _pg_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """`sql` on the Postgres twin, where the label sets, the item reads and the bots live
     under its authority."""
@@ -584,6 +649,40 @@ def _per_item_line(query: Query, pg_query: Query | None, target_schema: int) -> 
         "rollback_per_item_rows",
         FAIL,
         f"{found}{risk}. Erase those rows first, or roll forward instead.",
+    )
+
+
+def _kept_beside(table: str, keys: str, live: str) -> str:
+    """`_KEPT_BESIDE` over one of `_KEPT_SIDES`."""
+    return _KEPT_BESIDE.replace("{table}", table).replace("{keys}", keys).replace("{live}", live)
+
+
+def _kept_sides_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a live kept version in a shadow stands beside a live row of its target
+    under the same row key, for a target below `KEPT_SIDES_MIGRATION`: that build reads the
+    kept version as its key's other version, and its next write or delete of the shared
+    one removes it. Under the Postgres memory authority (`pg_query`) ClickHouse may not yet
+    hold a row Postgres committed, so the line FAILs while any label set holds a kept
+    entry."""
+    params = {"suffix": naming.SHADOW_SUFFIX, "person": PERSON_ENTRY_PREFIX, "kept": KEPT_SUFFIX}
+    try:
+        if pg_query is None:
+            rows = sum(int(query(_kept_beside(*side), params)[0]["n"]) for side in _KEPT_SIDES)
+            found = f"{rows} kept version(s) stand beside the shared version of their key"
+            held = rows > 0
+        else:
+            found = "label sets hold kept entries, so kept versions may stand beside shared ones"
+            held = bool(pg_query(_PG_KEPT_LABEL_SET, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_kept_sides", FAIL, f"could not read the kept versions: {e}")
+    if not held:
+        return ("rollback_kept_sides", PASS, "no kept version stands beside a shared one")
+    return (
+        "rollback_kept_sides",
+        FAIL,
+        f"{found}; a build below migration {KEPT_SIDES_MIGRATION} reads each as its key's "
+        "other version and removes it with its next write or delete of the shared one. "
+        "Roll forward instead, or share or delete those kept versions first.",
     )
 
 
@@ -724,15 +823,16 @@ def rollback_checks(
     statement is a decision read with sequential consistency; a line whose read fails FAILs
     (the registered bots', the per-item reads' and the context flag's WARNs say they could
     not read them, and list none), so the check never passes on an unread store. The bot
-    writers', the labelled state's and the derived rows' reads wait up to
-    `doctor_rollback_scan_timeout_s` seconds, as does the working-memory blocks' read on
-    ClickHouse, the per-item rows' and reads', the task lines' and the question lines';
-    the registry's reads wait 10 seconds. `query`, `bots`, `pg_heads` (the Postgres thread
-    heads that carry removals) and `pg_query` (the label sets, the item reads, the bots
-    that keep contexts apart, the tasks and the unsent task events under the Postgres
-    authority) stand in for ClickHouse, the bot registry and Postgres in tests."""
+    writers', the labelled state's, the derived rows' and the link target checks' reads
+    wait up to `doctor_rollback_scan_timeout_s` seconds, as does the working-memory
+    blocks' read on ClickHouse, the per-item rows', the kept versions' and the per-item
+    reads', the task lines' and the question lines'; the registry's reads wait 10 seconds.
+    `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals) and
+    `pg_query` (the label sets, the item reads, the bots that keep contexts apart, the
+    tasks and the unsent task events under the Postgres authority) stand in for
+    ClickHouse, the bot registry and Postgres in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= QUESTION_READERS_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= KEPT_SIDES_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -752,13 +852,20 @@ def rollback_checks(
             lines.append(_derived_state_line(scan, pg_heads))
         if target_schema < PER_ITEM_WRITE_MIGRATION:
             lines.append(_per_item_line(scan, pg_read, target_schema))
+        lines.append(_kept_sides_line(scan, pg_read))
         if target_schema < PER_ITEM_MIGRATION:
             lines.append(_item_reads_line(scan, pg_read))
             lines.append(_isolating_line(registry, pg_read))
         if target_schema < LINE_PER_ITEM_MIGRATION:
             lines.append(_task_lines_line(scan, pg_read))
-        # Below every target: a build that reads task lines serves a question whatever its
-        # readers, and an answer whose line its row does not take leaves none on a
-        # question asked with no line, so only the outcome's `answer_set` shows it.
-        lines.append(_question_lines_line(scan, pg_read))
+        # Below the question release, whether or not the target reads task lines: a build
+        # that reads them serves a question whatever its readers, and an answer whose line
+        # its row does not take leaves none on a question asked with no line, so only the
+        # outcome's `answer_set` shows it.
+        if target_schema < QUESTION_READERS_MIGRATION:
+            lines.append(_question_lines_line(scan, pg_read))
+        # A build without the table neither rewrites nor reports a check row: a rollback
+        # to it truncates the table (docs/operations/upgrades.md).
+        if LINK_CHECKS_MIGRATION <= target_schema < LINK_CHECK_LABELS_MIGRATION:
+            lines.append(_check_removals_line(scan))
     return lines

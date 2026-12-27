@@ -18,7 +18,7 @@ from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.label_scope import LabelScope
-from server.core.naming import is_shadow, key_names, named, target_of
+from server.core.naming import ANONYMOUS_IDS, is_shadow, key_names, named, shadow_of, target_of
 from server.core.per_item_scope import OwnKept
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
@@ -2437,6 +2437,168 @@ async def evidence_marks(
     )
 
 
+# The rows of some keys under the plain filter of a namespace and its derived shadow, one per
+# key, set of the label columns `label_scope.admits` tests and state, live or deleted: a key
+# answers as many rows as it has label sets, however many users and sessions hold it. Each
+# carries its newest version (`newest`: an aggregate aliased to its own column is refused)
+# and, when deleted, its newest deletion (`deleted_at`, NULL for the live rows).
+_KEY_LABELS_SQL = """
+        SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
+               max(version) AS newest, max(tombstoned_at) AS deleted_at
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND /*label*/
+          AND memory_key IN {keys:Array(String)}
+        GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
+                 isNull(tombstoned_at)
+        LIMIT {lim:UInt32}
+        """
+# The same per writer of a key, for the `(agent, user_id, memory_key)` bound: one row per
+# writer, key, label set and state, however many sessions hold it, no user answered as '-'
+# (`uid`).
+_WRITER_LABELS_SQL = """
+        SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
+               label_set_id, reach_removed, input_namespaces,
+               max(version) AS newest, max(tombstoned_at) AS deleted_at
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND /*label*/
+          AND (agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}
+        GROUP BY agent, uid, memory_key, namespace, label_set_id, reach_removed,
+                 input_namespaces, isNull(tombstoned_at)
+        LIMIT {lim:UInt32}
+        """
+# The label sets read for one slice of keys. More than these raise, since a set left out
+# could hide a key the caller reads, or show one it does not.
+_KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
+
+
+class WriterKey(NamedTuple):
+    """A memory key at its writer, whatever the session: what a chunk names of the row it
+    was cut from."""
+
+    agent: str
+    user_id: str
+    memory_key: str
+
+
+class HiddenKeys(NamedTuple):
+    """Of some keys, those a live row holds (`live`), and those the request reads none of
+    the rows it judges them by (`hidden`, `_judged`)."""
+
+    hidden: set[str]
+    live: set[str]
+
+
+class _Judged(NamedTuple):
+    """Whether a live row holds a key, or a writer's key, and whether the request's label
+    scope admits each row the key is judged by (`label_scope.judged_rows`)."""
+
+    live: bool
+    admitted: list[bool]
+
+
+async def hidden_keys(
+    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
+) -> HiddenKeys:
+    """Of `keys`, those a live row of the namespace or of its derived shadow holds, whatever
+    its status (`live`), and those the request's label scope admits none of the rows there
+    it judges them by (`hidden`): a key's live rows, else its newest deleted one, so a
+    deleted row stays hidden from a caller who could not read it. A key no row holds is not
+    hidden: a typed link can name a session's digest, or a key never written. Reads as
+    `_judged`."""
+    if not keys:
+        return HiddenKeys(set(), set())
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    judged = await _judged(
+        org, namespace, _KEY_LABELS_SQL, params, "keys", _key, ch=ch, step="hidden_keys"
+    )
+    return HiddenKeys(
+        {k for k, j in judged.items() if not any(j.admitted)},
+        {k for k, j in judged.items() if j.live},
+    )
+
+
+async def withheld_writer_keys(
+    org: str, namespace: str, writer_keys: Collection[WriterKey], *, ch: _CHClient | None = None
+) -> set[WriterKey]:
+    """Of `writer_keys`, those the request's label scope leaves out a row of, of the rows in
+    the namespace or its derived shadow it judges them by: a writer's live rows of the key,
+    else its newest deleted one. '' and '-' are both no user, answered as '-'. A writer's
+    rows of a key in several sessions are judged together: a chunk names its writer and key,
+    and not always the session of the row it was cut from. A writer key no row holds is not
+    withheld. Reads as `_judged`."""
+    if not writer_keys:
+        return set()
+    bound = {
+        (agent, spelled, key)
+        for agent, user, key in writer_keys
+        for spelled in ((user,) if named(user) else ANONYMOUS_IDS)
+    }
+    params: dict[str, Any] = {"org": org, "writers": sorted(bound)}
+    judged = await _judged(
+        org,
+        namespace,
+        _WRITER_LABELS_SQL,
+        params,
+        "writers",
+        _writer_key,
+        ch=ch,
+        step="withheld_writer_keys",
+    )
+    return {w for w, j in judged.items() if not all(j.admitted)}
+
+
+def _key(row: dict[str, Any]) -> str:
+    return str(row["memory_key"])
+
+
+def _writer_key(row: dict[str, Any]) -> WriterKey:
+    return WriterKey(str(row["agent"]), str(row["uid"]), str(row["memory_key"]))
+
+
+async def _judged[K](
+    org: str,
+    namespace: str,
+    sql: str,
+    params: dict[str, Any],
+    sliced: str,
+    group: Callable[[dict[str, Any]], K],
+    *,
+    ch: _CHClient | None,
+    step: str,
+) -> dict[K, _Judged]:
+    """Each key, or writer's key, of the label sets `sql` answers (`_KEY_LABELS_SQL`,
+    `_WRITER_LABELS_SQL`), as `group` names it, with `params[sliced]` bound a slice at a
+    time, judged by its live rows, else by its newest deleted one
+    (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
+    reads every row of the namespace and its derived shadow under the plain filter, a
+    deleted one included, serves none, and reads ClickHouse's copy under the Postgres
+    authority, as memory.keys does. The request's read scope is not tested: both callers,
+    memory.export_evidence and memory.backlinks, refuse a request bound below the
+    namespace, as the transports do first. Raises past `_KEY_LABELS_MAX` label sets in a
+    slice."""
+    every = label_scope.every_row(namespace, shadow_of(namespace))
+    sql = label_scope.fill(sql, every, params)
+    with query_step_tag(step), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
+        )
+    held: dict[K, list[dict[str, Any]]] = {}
+    # The shadow's rows last, as `naming.key_names` orders a key's names: of two deleted at
+    # one version, the shadow's is judged.
+    for r in sorted(rows, key=lambda r: is_shadow(str(r["namespace"]))):
+        held.setdefault(group(r), []).append(r)
+    label = await label_scope.scope(org, [namespace])
+    out: dict[K, _Judged] = {}
+    for k, of in held.items():
+        judged = label_scope.judged_rows(of, deleted_column="deleted_at", version_column="newest")
+        out[k] = _Judged(
+            judged[0]["deleted_at"] is None, [label_scope.admits(r, label) for r in judged]
+        )
+    return out
+
+
 async def high_memory_ids(
     org: str,
     namespace: str,
@@ -2680,25 +2842,79 @@ def _identity_where(
     identity: Identity,
     where: list[str],
     params: dict[str, Any],
-    own_kept: OwnKept | None,
-    label: LabelScope,
+    own_kept: OwnKept | None = None,
+    label: LabelScope | None = None,
 ) -> OwnKept | None:
     """The identity axes `list_by_namespace` and `count_by_namespace` share: `*` on an axis
     drops it from WHERE; a user they name takes the caller's own kept rows beside it with
-    `own_kept` (`user_sql`) where the read reads them (`own_kept_read`). The kept rows
-    read, which then answer one row per key (`_rows_sql`); None when none are."""
+    `own_kept` (`user_sql`) where the read reads them under `label` (`own_kept_read`), and
+    is read alone without them (`_one_version_per_key`'s picks). The kept rows read, which
+    then answer one row per key (`_rows_sql`); None when none are."""
     if identity.agent != "*":
         where.append("agent = {agent:String}")
         params["agent"] = identity.agent
-    if identity.user_id == "*":
+    if identity.user_id == "*" or label is None:
         own_kept = None
     else:
         own_kept = own_kept_read(own_kept, label, identity.namespace)
+    if identity.user_id != "*":
         where.append(user_sql(identity.user_id, identity.namespace, own_kept, params))
     if identity.session_id != "*":
         where.append("session_id = {sid:String}")
         params["sid"] = identity.session_id
     return own_kept
+
+
+def _one_version_per_key(
+    label: LabelScope, identity: Identity, scope: ReadFilters, params: dict[str, Any]
+) -> list[str]:
+    """The condition `list_by_namespace` and `count_by_namespace` share that keeps one live
+    version of a key under an identity where the request may read two: a person's kept
+    version under the target's shadow and the shared one. A key with a live version of a
+    kept set the request reads (`label_scope.kept_read`; of any set, in a shadow whose sets
+    were read short) keeps the version `get_by_key` serves (`WILDCARD_KEY_ORDER`), picked
+    among its live versions before any filter, and the other is left out. Every other row
+    passes, a deleted one too. No condition for a request that reads no kept set."""
+    kept = label_scope.kept_read(label, identity.namespace)
+    if kept is not None and not kept:
+        return []
+    keyed = [
+        "org = {org:String}",
+        label_scope.namespaces_sql(label, params),
+        "status != 'rejected'",
+        "tombstoned_at IS NULL",
+        f"(memory_key, agent, user_id, session_id) IN ({_kept_keys(identity, kept, params)})",
+    ]
+    _identity_where(identity, keyed, params)
+    keyed.extend(scope_where(scope, params))
+    # Each name holds one row of a key under an identity, so past the version served a
+    # key has at most one live version: the one left out.
+    return [
+        "(tombstoned_at IS NOT NULL"
+        " OR (namespace, memory_key, agent, user_id, session_id, version) NOT IN ("
+        " SELECT namespace, memory_key, agent, user_id, session_id, version"
+        f" FROM loom.memory FINAL WHERE {' AND '.join(keyed)}"
+        f" ORDER BY {WILDCARD_KEY_ORDER}"
+        " LIMIT 1, 1 BY memory_key, agent, user_id, session_id))"
+    ]
+
+
+def _kept_keys(identity: Identity, kept: frozenset[int] | None, params: dict[str, Any]) -> str:
+    """The identity and key of each live version under the target's shadow whose label set
+    `kept` holds (any set when None: the shadow's sets were read short), for
+    `_one_version_per_key`: it picks the keys that keep one version and serves no row, so a
+    row it reads past the request's condition only leaves out a version that condition
+    admits."""
+    held = ["org = {org:String}", "namespace = {kv_shadow:String}", "tombstoned_at IS NULL"]
+    params["kv_shadow"] = shadow_of(identity.namespace)
+    if kept is not None:
+        held.append("label_set_id IN {kv_sets:Array(UInt64)}")
+        params["kv_sets"] = sorted(kept)
+    _identity_where(identity, held, params)
+    return (
+        "SELECT memory_key, agent, user_id, session_id FROM loom.memory FINAL"
+        f" WHERE {' AND '.join(held)}"
+    )
 
 
 # A deleted row, or one past an expiry that deletes it, which the sweep has not reached yet:
@@ -2807,6 +3023,9 @@ async def list_by_namespace(
     """List active memories under (org, namespace, agent, user, session); with
     `own_kept`, a user it names takes the caller's own kept rows beside it (`user_sql`).
 
+    A key the request reads two live versions of under one identity, a person's kept
+    version and the shared one, lists the one memory.get serves (`_one_version_per_key`).
+
     Filters:
       - memory_type: exact match (e.g. "preference", "procedural")
       - pinned_only: only rows where pinned=1
@@ -2891,6 +3110,7 @@ async def list_by_namespace(
         params["repo_tags"] = list(repo_tags)
     own_kept = _identity_where(identity, where, params, own_kept, label)
     where.extend(scope_where(scope, params))
+    where.extend(_one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,
@@ -3184,7 +3404,9 @@ async def live_keys(
     """The identity and key of every row memory.list serves with every identity at "*" and
     superseded and duplicate rows included, as one statement reads them, under the same
     label scope: no deleted row, no rejected row and no proposed row, which is on trial.
-    At most `limit` + 1, so a caller can tell it was cut."""
+    A key live under both names of one identity (a person's kept version beside the shared
+    one) is named once, as the list serves one of them. At most `limit` + 1, so a caller
+    can tell it was cut."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
@@ -3203,6 +3425,7 @@ async def live_keys(
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY agent, user_id, session_id, memory_key
+        LIMIT 1 BY agent, user_id, session_id, memory_key
         LIMIT {{limit:UInt32}}
         """,
         params=params,
@@ -3281,6 +3504,7 @@ async def count_by_namespace(
         where.append("status != 'proposed'")  # as list_by_namespace
     own_kept = _identity_where(identity, where, params, own_kept, label)
     where.extend(scope_where(scope, params))
+    where.extend(_one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,

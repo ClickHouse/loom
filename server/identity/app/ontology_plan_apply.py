@@ -978,10 +978,12 @@ async def _plan(
         for p in planned
     ]
     planned = ontology_plan.apply_expect(planned, expect)
-    terms = ontology_layers.merge(rows.own, rows.org)
-    types_accepted = sum(1 for _ in terms.accepted("entity_type"))
+    working = await _working(input, planned, rows)
+    # counted before the first row is checked over the view, whose terms lay the scope's
+    # rows on the shared base rather than merge every org row again
+    types_accepted = sum(1 for _ in working.terms.accepted("entity_type"))
     bindings = _Bindings(org, ns, claim)
-    writes, planned = await _checked(input, planned, rows, stored, view, read, actor, bindings)
+    writes, planned = await _checked(input, planned, working, stored, view, read, actor, bindings)
     return _Plan(planned, stored, rows.org, writes, view, shown, types_accepted, mismatch, opts)
 
 
@@ -1064,10 +1066,23 @@ async def _refusals(
     return out
 
 
+async def _working(input: OntologyFileInput, planned: Sequence[Planned], rows: _Rows) -> PlanView:
+    """The view a plan's rows are checked over (`_checked`): the rows read, laid on the
+    shared view of the org layer's (`onto.base_of`), with the entity types the plan adds."""
+    added = frozenset(
+        p.key[1] for p in planned if p.key[0] == "entity_type" and p.action == "add" and p.writes
+    )
+    layer: Layer = "org" if input.namespace == ORG_LAYER else "namespace"
+    base = await onto.base_of(input.org, rows.own, rows.org, layer=layer)
+    return PlanView(
+        [dict(r) for r in rows.own], types_added=added, org=rows.org, layer=layer, base=base
+    )
+
+
 async def _checked(
     input: OntologyFileInput,
     planned: list[Planned],
-    rows: _Rows,
+    working: PlanView,
     stored: Mapping[Key, dict[str, Any]],
     view: onto.RefView,
     read: _Read,
@@ -1075,17 +1090,9 @@ async def _checked(
     bindings: _Bindings,
 ) -> tuple[list[_Write], list[Planned]]:
     """Each row the plan writes, built and checked as a register would, in write order,
-    over the rows read with every row checked before it; one a check refuses becomes a
-    refused row. The facet fields a rule may project are read once for every row: here
-    only for a rule Loom holds that the file does not state (`_read`)."""
-    added = frozenset(
-        p.key[1] for p in planned if p.key[0] == "entity_type" and p.action == "add" and p.writes
-    )
-    layer: Layer = "org" if input.namespace == ORG_LAYER else "namespace"
-    base = await onto.base_of(input.org, rows.own, rows.org, layer=layer)
-    working = PlanView(
-        [dict(r) for r in rows.own], types_added=added, org=rows.org, layer=layer, base=base
-    )
+    over the rows read (`working`) with every row checked before it; one a check refuses
+    becomes a refused row. The facet fields a rule may project are read once for every
+    row: here only for a rule Loom holds that the file does not state (`_read`)."""
     label = _source_label(input)
     writes: list[_Write] = []
     refused: dict[Key, Refusal] = {}

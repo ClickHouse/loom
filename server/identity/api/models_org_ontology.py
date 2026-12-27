@@ -9,7 +9,8 @@ namespace."""
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from collections.abc import Mapping
+from typing import Annotated, Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel, Field, create_model
 
@@ -18,6 +19,8 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyOutput,
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
+    OrgChange,
+    VocabularyDelivery,
     _OntologyEntry,
 )
 from server.identity.api.models_ontology_files import (
@@ -42,17 +45,23 @@ def _org_input(
     drop: tuple[str, ...] = (),
     *,
     fitted: bool = False,
+    described: Mapping[str, str] | None = None,
     **extra: Any,
 ) -> Any:
     """`model` without `namespace` and the fields `drop` names, plus `extra` (one that
     `model` declares replaces it in place), in the field order of `model`: an org op's
     input, which the org layer's reserved namespace completes into `model`
     (`org_ontology`). It keeps the bases of `model` that hold no `namespace` (the per-item
-    and audience fields the transports read), and every field its bounds. A read whose
-    reply the transport fits (`fitted`) keeps the reply budget and the fields a cut reply
-    continues by, as `model` takes them; any other op takes none, as its reply is not
-    fitted. Like `model` it ignores a key it does not declare, so the `namespace` and
-    `agent` every client sends with its identity are not refused."""
+    and audience fields the transports read), whose fields it inherits rather than copies,
+    so a census keyed by the declaring class (`content.field_key`) reads them as the shared
+    ones; every field keeps its bounds. A read whose reply the transport fits (`fitted`)
+    keeps the reply budget and the fields a cut reply continues by, as `model` takes them;
+    any other op takes none, as its reply is not fitted. A field `described` names keeps its
+    type, bounds and default from `model`, with the org's meaning given there. Like `model`
+    it ignores a key it does not declare, so the `namespace` and `agent` every client sends
+    with its identity are not refused. It names `model` as `fields_from`: the input has no
+    class statement of the fields it copies, so the generated reference reads their
+    meanings from the comments `model` holds."""
     budget: tuple[type[BaseModel], ...] = () if fitted else (ReplyChars,)
     held = [
         b
@@ -64,13 +73,19 @@ def _org_input(
     ]
     bases = tuple(b for b in held if not any(o is not b and issubclass(o, b) for o in held))
     resume = () if fitted else ReplyResume.model_fields
+    inherited = {n for b in bases for n in b.model_fields}
     fields: dict[str, Any] = {
         n: (f.annotation, f)
         for n, f in model.model_fields.items()
-        if n != "namespace" and n not in drop and n not in resume
+        if n != "namespace" and n not in drop and n not in resume and n not in inherited
     }
+    for n, text in (described or {}).items():
+        f = model.model_fields[n]
+        # the assigned Field merges over the annotation's: only the description changes
+        fields[n] = (Annotated[f.annotation, f], Field(description=text))
     fields.update(extra)  # a field `model` declares keeps its place
-    return create_model(name, __base__=cast(Any, bases), __doc__=doc, **fields)
+    source: Any = (ClassVar[type[BaseModel]], model)  # a class attribute, not a field
+    return create_model(name, __base__=cast(Any, bases), __doc__=doc, fields_from=source, **fields)
 
 
 OrgRegisterOntologyInput = _org_input(
@@ -85,7 +100,25 @@ OrgRegisterOntologyInput = _org_input(
     saving it.""",
     # above the org there is only the seed, which a build fixes
     drop=("if_match_inherited_sha256",),
-    dry_run=(bool, Field(default=False)),
+    # code_refs and entity are kept rather than dropped: the input ignores a key it does not
+    # declare, so a sent ref or spec would be lost unseen instead of refused
+    described={
+        "code_refs": "Refused (422 org_field_not_allowed) when it holds a ref: code refs "
+        "resolve per namespace, so add them in each namespace that follows the term.",
+        "entity": "Refused (422 org_field_not_allowed) when set: an entity spec ties records "
+        "stored per namespace, so set it in each namespace that follows the term.",
+        "if_match_sha256": "The sha256 org.list_ontology served for the term, or 'absent' for "
+        "a term the org sets nothing of: refused (409) when it changed since; null checks "
+        "nothing.",
+    },
+    dry_run=(
+        bool,
+        Field(
+            default=False,
+            description="Check the term as a save would and answer where it reaches (reach), "
+            "without saving it.",
+        ),
+    ),
 )
 
 OrgListOntologyInput = _org_input(
@@ -93,11 +126,18 @@ OrgListOntologyInput = _org_input(
     "OrgListOntologyInput",
     """List the org's vocabulary: its own terms, which every namespace of the org
     inherits, and its use and hiding of the seed relations. Org admins only. with_reach also
-    counts the namespaces that copy, hide or shadow each term, reading the whole org's
-    vocabulary.""",
+    counts, on each term the org layer holds a row of, the namespaces that copy, hide or
+    shadow it, reading the whole org's vocabulary.""",
     drop=("origin", "counts"),
     fitted=True,
-    with_reach=(bool, Field(default=False)),
+    with_reach=(
+        bool,
+        Field(
+            default=False,
+            description="Also count, on each listed term the org layer holds a row of, the "
+            "namespaces that copy, hide or shadow it; reads the whole org's vocabulary.",
+        ),
+    ),
 )
 
 # The org layer inherits from the seed alone, whose default is not used, so it holds no
@@ -113,7 +153,14 @@ OrgSetInheritedOntologyInput = _org_input(
     facts use it by default; a namespace that chose its own keeps it. Org admins only;
     dry_run previews and answers where the change reaches.""",
     drop=("if_match_inherited_sha256",),
-    action=(OrgInheritedAction, Field()),
+    action=(
+        OrgInheritedAction,
+        Field(
+            # one line: the TypeScript SDK's JSDoc of the field is its first 160 characters
+            description="follow drops the org's copy; hide and show turn the relation off and "
+            "on across the org; the memory-facts actions set its use where a namespace chose none.",
+        ),
+    ),
 )
 
 OrgExportOntologyInput = _org_input(
@@ -201,28 +248,59 @@ class Reach(BaseModel):
     lines: list[str] = Field(default_factory=list)
 
 
-class OrgRegisterOntologyOutput(NamespaceRegisterOntologyOutput):
-    # True when nothing was saved.
+# A base of each org output that echoes `namespace`, so the reference words it for the org
+# layer rather than as the namespace an op is sent.
+class _OrgLayerEcho(BaseModel):
+    # Always `_org`, the reserved namespace that holds the org layer's terms.
+    namespace: str
+
+
+class OrgRegisterOntologyOutput(_OrgLayerEcho, NamespaceRegisterOntologyOutput):
+    # The entry as org.list_ontology now serves it, for a decision relation's name the org's
+    # own row (listed with origin `org`).
+    entry: _OntologyEntry | None = None
+    # Digest of the entry now stored, as org.list_ontology serves it.
+    sha256: str = "absent"
+    # On a seed relation: whether the saved row follows the seed's relation fields or
+    # keeps a copy of them; null on the org's own terms.
+    layer_effect: Literal["follows", "copies"] | None = None
+    # True when nothing was saved: entry, sha256 and layer_effect then answer what the save
+    # would store, and written is false.
     dry_run: bool = False
     # With dry_run, where the change reaches; null otherwise.
     reach: Reach | None = None
 
 
-class OrgSetInheritedOntologyOutput(NamespaceSetInheritedOntologyOutput):
+class OrgSetInheritedOntologyOutput(_OrgLayerEcho, NamespaceSetInheritedOntologyOutput):
+    # The term as org.list_ontology serves it after the change (with dry_run, as it would).
+    entry: _OntologyEntry
     # With dry_run, where the change reaches; null otherwise.
     reach: Reach | None = None
 
 
 class OrgOntologyEntry(_OntologyEntry):
-    # With with_reach, the namespaces that copy, hide or shadow the term; null otherwise.
+    # With with_reach, on a term the org layer holds a row of, the namespaces that copy,
+    # hide or shadow it; null otherwise.
     copied_in: NamespaceSample | None = None
     hidden_in: NamespaceSample | None = None
     shadowed_in: NamespaceSample | None = None
 
 
-class OrgListOntologyOutput(NamespaceListOntologyOutput):
+class OrgListOntologyOutput(_OrgLayerEcho, NamespaceListOntologyOutput):
     # The matching terms, ordered by kind, then name.
     entries: list[OrgOntologyEntry]  # type: ignore[assignment]
+    # Whether agents are told the org's terms, as in a namespace with no term of its own,
+    # once per answer; null under a `kind` or a `status` other than accepted, which read
+    # only some of them.
+    delivery: VocabularyDelivery | None = None
+    # Always null: the org list takes no `counts`.
+    type_counts: dict[str, int] | None = None
+    # Always false: the org layer inherits from the seed alone.
+    org_layer: bool = False
+    # Always empty, as the org layer inherits no org term.
+    org_changes: list[OrgChange] = Field(default_factory=list)
+    # Always 0, as org_changes is empty.
+    org_changes_total: int = 0
     # With with_reach: false when the namespaces hold too many distinct spellings to check
     # shadowing.
     shadow_checked: bool = True
@@ -233,12 +311,22 @@ class OrgPlanRow(PlanRow):
     reach_lines: list[str] = Field(default_factory=list)
 
 
-class OrgPlanOntologyOutput(NamespacePlanOntologyOutput):
+# A base of the org plan's and apply's outputs: the apply subclasses the namespace apply,
+# not the org plan, so the field both word for the org layer lives here once.
+class _OrgPlanEcho(_OrgLayerEcho):
+    # Always null: an org plan's reach says where a type is a namespace's first
+    # (first_type_in).
+    first_types: str | None = None
+
+
+class OrgPlanOntologyOutput(_OrgPlanEcho, NamespacePlanOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
-    # Where the plan reaches, over every row.
+    # Where the plan reaches, over every row; null when no row changes a term.
     reach: Reach | None = None
 
 
-class OrgApplyOntologyOutput(NamespaceApplyOntologyOutput):
+class OrgApplyOntologyOutput(_OrgPlanEcho, NamespaceApplyOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
+    # Where the apply reaches, over every row, read before it wrote; null when no row
+    # changes a term.
     reach: Reach | None = None

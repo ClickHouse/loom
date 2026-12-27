@@ -91,6 +91,7 @@ from server.knowledge.app import (
     field_masking,
     hidden_reads,
     hidden_visible,
+    item_links_write,
     key_outputs,
     legal_holds,
     link_targets,
@@ -2393,15 +2394,20 @@ async def _labelled(
     (`labels.stored_under`); each document under the other name than the one the write is
     stored under that the caller is served is judged as this write over it
     (`_judge_removed`), so a write stored apart from a protected or mirrored document is
-    refused as a write over it is; a label that names a namespace addresses the body to
-    the target's derived shadow (`_apart`, which refuses `replaces`), and the label's
-    columns go on the body (`_label_columns`)."""
+    refused as a write over it is, but a kept write removes none and no write removes a
+    kept document (`Pair.others`), and a write that would land on the other side of the
+    address under its own name is refused (`labels.refuse_over_other_side`); a label that
+    names a namespace addresses the body to the target's derived shadow (`_apart`, which
+    refuses `replaces`), and the label's columns go on the body (`_label_columns`)."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person
         label = write_labels.stored_under(label, person)
     store_in = write_labels.store_namespace(input.namespace, label)
-    elsewhere = tuple(d for d in pair.live if d.namespace != store_in)
+    # A kept document leaves the shared one as it was, and no document removes a kept one.
+    head = next((d for d in pair.live if d.namespace == store_in), None)
+    write_labels.refuse_over_other_side(pair, head, label, document=True)
+    elsewhere = pair.others(store_in, kept=write_labels.is_kept(label))
     await _judge_removed(input.org, pair.admitted(elsewhere), ctx.op.name)
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
@@ -2539,7 +2545,12 @@ async def _supersede_other_name(org: str, stored_in: str, source_uri: str) -> No
                 )
                 if kept is None or head is None or head.version >= kept.version:
                     return
-                if label_scope.admits(head, await label_scope.scope(org, [target])):
+                scope = await write_labels.with_capped_kept(
+                    org, await label_scope.scope(org, [target]), [head]
+                )
+                if label_rules.on_kept_side(head, scope):
+                    return  # a person's kept document stays beside the shared one
+                if label_scope.admits(head, scope):
                     await _judge_removed(org, [head], KNOWLEDGE_UPSERT)
                 await _remove_unserved(org, [head])
     except Exception as e:  # noqa: BLE001 — the published revision stands; reads resolve the pair
@@ -2895,12 +2906,13 @@ async def handle_knowledge_delete(
             pair = await source_claims.document_pair(org, input.namespace, uri)
             served = pair.served
             if served is None:
-                await _remove_hidden(org, pair.hidden)
+                await _remove_hidden(org, pair.unserved())
                 if any(doc.namespace == input.namespace for doc in pair.hidden):
                     # The address's chunks there are the hidden document's, not orphans.
                     return _delete_answer(None, deleted=False, chunks=0)
                 return await _delete(input, review_route, input.namespace)
-            others = pair.others(served.namespace)
+            # A delete served a kept document removes that one alone, and none removes one.
+            others = pair.others(served.namespace, kept=pair.serves_kept)
             removed = pair.admitted(others)
             # The check before the claim read the target's head alone. A served document
             # under the shadow, deleted or removed with the one deleted, is checked on its
@@ -2915,7 +2927,7 @@ async def handle_knowledge_delete(
             if out.outcome != "conflict":
                 # The delete has landed: a failure over a document the caller is not served
                 # stays out of the answer, one over a served document fails the call.
-                await _remove_hidden(org, pair.hidden)
+                await _remove_hidden(org, [] if pair.serves_kept else pair.unserved())
                 await _remove_unserved(org, removed)
             return out
 
@@ -3365,7 +3377,8 @@ async def _store_edit(
 
 async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
     """Store `live` again with the label columns `label` in its own namespace, its
-    revision's chunks relabelled at the new version, under the source's claim: a
+    revision's chunks relabelled at the new version and the links, facet values and record
+    it owns after it (`item_links_write.relabel_owner`), under the source's claim: a
     declassified document whose label still names a namespace. False, writing nothing,
     when another write has the source's claim, taken without waiting as a move takes its
     claims, or when the head moved since `live` was read. The target's regression suites
@@ -3397,6 +3410,7 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
             )
         except PublicationPending:  # committed: the delivery worker publishes it
             pass
+        await item_links_write.relabel_owner(org, ns, uri, label)
     return True
 
 

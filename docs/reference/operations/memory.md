@@ -423,11 +423,11 @@ What points at one memory: its version chain, the digests whose lineage names it
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `memory_key` | `str` | Echo of the requested key. |
-| `found` | `bool` | True when the key has at least one stored version. |
+| `found` | `bool` | True when the key has at least one stored version; a key whose rows you do not read answers as one nothing names, false with nothing listed or counted. |
 | `versions` | `list[_BacklinkVersion]` | The key's versions, newest first, with status and write time. |
-| `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first. |
-| `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation. |
-| `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation. |
+| `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first; one whose text its source rows no longer prove, or one of whose source rows you do not read, is left out. |
+| `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
+| `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation, left out as `links_in` are. |
 | `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
@@ -567,11 +567,11 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `seed` | `str` | The key sent. |
 | `seed_decision` | `DecisionRow \| None` | The seed's decision record, when the seed is a decision; else null. |
-| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop and key. |
+| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop, key, namespace and version. |
 | `edges` | `list[ChainEdge]` | The edges whose two ends are both shown, newest first. |
 | `suggested` | `list[ChainSuggestion]` | Pending suggestions about the shown nodes; never part of the path or its depth. |
 | `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
-| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
+| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or the decision leg at what the walks left of them a side, or a hop held more edges, or a node more decision links, than one read takes. |
 
 ## `memory.change_request_decide`
 
@@ -1242,10 +1242,10 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links. |
-| `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id. |
-| `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`. |
-| `has_more` | `bool` | True when more rows exist past this page. |
+| `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links to the rows you read; a chunk of a row you do not read is left out. |
+| `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id; a digest of a row you do not read is left out. |
+| `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
+| `has_more` | `bool` | True when more items you read exist past this page; a page reads on past the items it leaves out, so when another follows it holds `limit` items, those in `held_high` included. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
 | `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |
 | `own` | `bool` | True when `edges` holds the caller's own rows alone, as `own` asked. |
@@ -2275,7 +2275,7 @@ A namespace's table of contents, read from structure alone: row counts by type, 
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows_by_type` | `dict[str, int]` | Count of live, active rows per `memory_type`; document chunks are not counted. |
 | `sessions` | `list[_OutlineSession]` | Sessions with a digest, newest first: date, the digest's first sentence, its key-fact count and how many memory keys it compressed. |
-| `sessions_total` | `int` | Number of live session digests in the namespace; 0 when `sessions_limit` is 0. |
+| `sessions_total` | `int` | Number of live session digests in the namespace, or for a caller whose label scope leaves out rows of it, of the digests it reads, counted to one past `sessions_limit`; 0 when `sessions_limit` is 0. |
 | `hubs` | `list[_OutlineHub]` | The entities with the most graph edges, with their degree. |
 | `communities` | `list[_OutlineCommunity]` | Top-level entity communities from the most recent community pass; empty when no pass has run. |
 | `profile_chars` | `int` | Length of `user_id`'s newest profile row; 0 when there is none or `user_id` is `-`. |
@@ -3668,9 +3668,12 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
 | `entity_types` | `dict[str, str] \| None` | `None` | The types of the entities the new value names, as MemorySetInput.entity_types; None keeps the types of the entities the new value still names, `{}` clears them. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
+| `per_item_outcome` | `Literal['auto', 'labelled']` | `'auto'` | labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `updated` | `bool` | False when memory_id has no live row in a namespace the caller can write that is not soft-deleted, or the caller can write more than one holding a live row of it (a restored namespace keeps the ids; use memory.update by key there). |
 | `new_version` | `int` | Nanosecond version of the written row; 0 when nothing was written. |
 | `content_sha256` | `str` | SHA-256 of the just-written value |

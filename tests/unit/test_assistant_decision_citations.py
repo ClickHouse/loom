@@ -1,7 +1,8 @@
 """A verified decision citation's fields and its one line are read off the decision reads
 the citation matched: its origin; its quote's speaker, said time, offset and link, from
-the read whose quote is fullest; its source title; and its decision maker and owner, with
-their bases, from the read that names them."""
+the read whose quote is fullest; its source title; and its decision maker and owner field
+by field: the name from the first read that names them, the basis from the first that
+serves one, and resolved when any read carries their address."""
 
 from __future__ import annotations
 
@@ -434,7 +435,8 @@ def test_a_person_s_basis_comes_from_a_read_that_serves_it() -> None:
     fields = _cited(projected, full).fields
     assert (fields["decision_maker_basis"], fields["decision_maker_resolved"]) == ("field", False)
     assert fields["line"].endswith('; decided by "Ana Diaz" (unconfirmed)')
-    # An address still wins over a basis alone, and of equals the first read gives them.
+    # The person resolves when any read carries their address, and the basis still comes
+    # from the first read that serves one.
     resolved = _decided(
         decision_maker="Ana Diaz",
         decision_maker_basis="stated",
@@ -443,6 +445,29 @@ def test_a_person_s_basis_comes_from_a_read_that_serves_it() -> None:
     assert _cited(full, resolved).fields["decision_maker_resolved"] is True
     asserted = _decided(decision_maker="Ana Diaz", decision_maker_basis="asserted")
     assert _cited(full, asserted).fields["decision_maker_basis"] == "field"
+
+
+def test_a_person_s_basis_and_address_may_come_from_two_reads() -> None:
+    """Fails when a person's basis and address come from one whole read, so that a read
+    with the address and no basis hides the lead basis another read of the same version
+    serves."""
+    hit = decision_reads.searched(
+        quote=FOUND["quote"],
+        memory_key="decision:0a1b",
+        version=7,
+        origin="meeting",
+        decision_maker="Ana Diaz",
+        decision_maker_basis="asserted",
+    )
+    projected = _decided(decision_maker="Ana Diaz", decision_maker_address="entity:person/ana")
+    assert "decision_maker_basis" not in projected
+    for reads in ((hit, projected), (projected, hit)):
+        fields = _cited(*reads).fields
+        assert (fields["decision_maker_basis"], fields["decision_maker_resolved"]) == (
+            "asserted",
+            True,
+        )
+        assert fields["line"].endswith("; decided by Ana Diaz (unconfirmed)")
 
 
 def test_a_person_never_leaves_its_quotes_or_its_line() -> None:

@@ -1,7 +1,9 @@
-"""The rows a read leaves after its answer, sent in one batch per process.
+"""The rows a read or a checked citation leaves after its answer, sent in one batch per
+process.
 
 A receipted answer's `loom.read_receipts` or `loom.read_receipts_private` rows
-(`read_receipts`) and a read's `loom.memory_exposures` row (`exposure_ledger`) queue here.
+(`read_receipts`), a read's `loom.memory_exposures` row (`exposure_ledger`) and a checked
+citation's `loom.citation_credits` rows (`citation_credits`) queue here.
 One sender per process waits half a second, then sends what each table queued in one
 insert, one table after the other. The rows therefore hold one ClickHouse connection and
 take at most two inserts a table a second whatever the read rate; the batches grow with

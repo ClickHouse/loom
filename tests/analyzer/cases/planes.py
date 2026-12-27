@@ -857,6 +857,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await K.retire_versions(ORG, NS, [("doc://a", 5)], embedding_models=["m"], when=_DT, ch=ch)
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
+    # A label credit's read of whether the request may read a live document, label only.
+    await D.admitted_heads(ORG, NS, ["doc://a"], columns=(), ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     # What a write's label reads of the documents it cites.
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
@@ -2284,6 +2286,16 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
+async def _citation_credit_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The reads of citation credits: the distinct citers of each item, and the items a
+    run was served in a namespace and credited none of."""
+    from server.knowledge.store import citation_credits
+
+    items = [("memory", NS, "k1"), ("document", NS, "doc://a")]
+    await citation_credits.credit_counts(ORG, items, days=30, ch=ch)
+    await citation_credits.uncited_for_run(ORG, NS, "run-1", ch=ch)
+
+
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The session-run ledger reads: the run under an id, the sessions of a run, the idle
     sweep's two legs, a run's spend over its window, the items its receipts name, and the
@@ -3480,12 +3492,13 @@ _DECISION_EDGE_ROWS = rows_by_substring(
 async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements on the proposals a source stated
     (`server.memory.store.decision_proposals`): a key's pending ones, every one it stores
-    and a document's, a new proposal, and a state change over the version read with its
-    read-back."""
+    and their ids, a document's, a new proposal, and a state change over the version read
+    with its read-back."""
     from server.memory.store import decision_proposals as store
 
     await store.pending_of(ORG, NS, ["k1"], ch=ch)
     await store.stored_of(ORG, NS, ["k1"], ch=ch)
+    await store.ids_of(ORG, NS, ["k1"], ch=ch)
     await store.of_document(ORG, NS, ["a.md"], ch=ch)
     proposal = store.Proposal(
         key=(NS, "loom-decisions", "-", "-", "k1"),
@@ -5064,6 +5077,14 @@ def cases() -> list[Case]:
             "read_receipts.revision_reads",
             "server.memory.store.receipt_reads",
             _revision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "citation_credits.reads",
+            "server.knowledge.store.citation_credits",
+            _citation_credit_reads,
             {},
         )
     )

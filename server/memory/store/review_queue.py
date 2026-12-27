@@ -23,6 +23,12 @@ per key), which ClickHouse evaluates again at each reference and so is reference
 `x` reads the other kinds' FINAL arms once, into a scalar array that its three references
 unnest; `xe` is referenced twice (`xk`, `mine`), over the few keys of the other kinds.
 
+The live edge `e` and `xe` take for a key is its newest one that names no proposal as its
+version, else a proposal's (`decision_filters.not_proposal_sql`, a read of the proposals'
+key columns). A proposal's edge supports a change waiting for a reviewer and never speaks
+for the decision, so the page selects and counts a decision a later source proposes to
+change by the source that speaks for it, the one the handler serves it by.
+
 No statement aliases anything `AS memory_id`: the alias would shadow the UUID column in
 WHERE, ORDER BY and LIMIT BY. The id is served as `mid`.
 
@@ -47,6 +53,7 @@ from typing import Any, Final, NamedTuple
 from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.memory.domain.decision_filters import not_proposal_sql
 from server.memory.domain.decision_people import UNCONFIRMED_BASES
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -113,6 +120,11 @@ _MARKED_AFTER: Final = (
 _LEAD_BASES: Final = ("decision_maker_basis", "owner_basis")
 # The time each kind of `x` is ordered and windowed by, as `at`.
 _ROW_AT: Final = "toDateTime64(ifNull(valid_at, created_at), 3, 'UTC')"
+# The order that picks a key's live edge: one naming no proposal first, then the newest.
+_EDGE_ORDER: Final = (
+    f"memory_key, {not_proposal_sql('namespace = {ns:String}')} DESC,"
+    " item_time DESC NULLS LAST, doc_namespace, source_uri"
+)
 
 
 def _strings(values: tuple[str, ...]) -> str:
@@ -207,8 +219,8 @@ class MarkedPage(NamedTuple):
 
 
 def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
-    """`n`, `e` and `m`: the live edges in the window, one per key, and the unattested
-    extractor rows they name."""
+    """`n`, `e` and `m`: the live edges in the window, one per key (`_EDGE_ORDER`), and
+    the unattested extractor rows they name."""
     key = _KEY if f.memory_key else ""
     return [
         f"""n AS (
@@ -221,7 +233,7 @@ def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
            check_flags != '[]' AS has_flags, {_SPOKE}
     FROM loom.decision_sources FINAL
     WHERE {_LIVE_EDGES}{narrow}
-    ORDER BY memory_key, item_time DESC NULLS LAST, doc_namespace, source_uri
+    ORDER BY {_EDGE_ORDER}
     LIMIT 1 BY memory_key
 )""",
         f"""m AS (
@@ -238,9 +250,9 @@ def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
 
 def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     """`x`, `xe` and `xm`: the identities holding the other kinds, the live edge of each
-    mined one, and their decision rows. `x` reads its arms once, into one array: ClickHouse
-    runs a WITH subquery again at each place that names it, and `xe`, `xm` and `xk` each
-    name `x`, while it computes a scalar subquery once."""
+    mined one (`_EDGE_ORDER`), and their decision rows. `x` reads its arms once, into one
+    array: ClickHouse runs a WITH subquery again at each place that names it, and `xe`,
+    `xm` and `xk` each name `x`, while it computes a scalar subquery once."""
     key = _KEY if f.memory_key else ""
     arms = "\n    UNION ALL\n    ".join(_X_ARMS[k].replace(_KEY_AT, key) for k in kinds)
     return [
@@ -259,7 +271,7 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     FROM loom.decision_sources FINAL
     WHERE {_LIVE}{narrow}
       AND memory_key IN (SELECT memory_key FROM x WHERE {_EXTRACTOR})
-    ORDER BY memory_key, item_time DESC NULLS LAST, doc_namespace, source_uri
+    ORDER BY {_EDGE_ORDER}
     LIMIT 1 BY memory_key
 )""",
         f"""xm AS (

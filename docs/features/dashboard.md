@@ -1666,7 +1666,12 @@ against it, one sentence per edge, newest first, each end with its kind and stat
 > exp:latency-run (experiment, done) refutes hyp:ledger-latency (hypothesis, refuted): "p99
 > rose to 80 ms with FINAL" (14 Dec, alice).
 
-Each sentence ends with **Open**, which opens the memory at the far end of the edge.
+From a mined decision the section also follows its lineage
+([a decision's history](tasks-and-decisions.md#a-decisions-history)): the decisions of
+other scopes it restates or revises, named `<key> in <namespace>`, and the versions it
+went through, named `<key> as said <day>`. Each sentence ends with **Open**, which opens
+the memory at the far end of the edge when that end is a memory of this namespace; a
+sentence whose far end is a decision of another namespace or a version offers none.
 **Show what rests on it** turns the section to the memories that rest on this one, under
 the heading **What rests on it**; pressed again, it turns back. Suggestions nobody accepted
 are listed apart under **Suggested (not accepted)** and are never drawn as an edge. A
@@ -3486,8 +3491,8 @@ other failure says "Not recorded:" with the server's words and the request id. Y
 is kept with the conversation in this browser, so a reload shows the pressed thumb; the
 note is not. An answer whose record the server did not keep, or from a server that records
 none, shows no thumbs ([answer feedback](../architecture/assistant.md#answer-feedback)).
-Nor does a conversation History opens while chat is not set up: it is read-only and keeps
-no label.
+A conversation that History opens while chat is not set up shows none either: it is
+read-only and keeps no label.
 
 ### A page's address and its namespace
 
@@ -4967,7 +4972,9 @@ operation.
   in the dashboard, the thumbs under an Ask AI answer and the feedback dialog
   ([answer feedback](#answer-feedback));
   `loom call assistant.feedback.submit run_id=<run id> label=wrong`. Not served over MCP:
-  only a person labels an answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
+  the person who read an answer labels it with their own credential, and a token with no
+  person behind it labels over HTTP as `automation`
+  ([answer feedback](../architecture/assistant.md#answer-feedback)).
 
 ## Operations the dashboard uses
 

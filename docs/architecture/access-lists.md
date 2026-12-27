@@ -213,10 +213,10 @@ there too. No count moves with a copy it leaves out: a hidden copy is not counte
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
 catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
 document) asks only the read check, so a reader who holds the link still opens the
-document. A source profile's dry run (`knowledge.source.update` with `dry_run`) draws
-copies its caller did not name, so it keeps a mirrored copy of its sample under the same
-filter, once, at the check that admits the copy: the proof it retains renews the read
-check before the answer is sent, not this filter.
+document. A source profile's dry run (`knowledge.source.update` with `dry_run`) takes its
+sample of a mirrored source from the listing's selection, which applies this filter where
+it admits each copy: the proof the dry run retains renews the read check before the
+answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
@@ -241,8 +241,9 @@ checks is one it draws: the other end of a link, the item that asserts a link or
 a search hit that `expand.links` reads and a candidate of `not_linked`. It keeps such a
 copy under the same filter, once, at the check that admits the copy
 (`item_links_read.visible`), after the read check and before any source is asked about the
-copy, so no `recheck_unavailable` is counted for a copy it leaves out. That check is the
-one behind `knowledge.get` with `links`, the links a derived rule computes, a search's
+copy, so no `recheck_unavailable` is counted for a copy it leaves out. The candidate bound
+of `not_linked` counts the copies that check keeps. That check is the one behind
+`knowledge.get` with `links`, the links a derived rule computes, a search's
 `expand.links`, `linked_to` and `not_linked`, a tracker read's edges, the code plane's
 closure, the bisect's read of an issue's causes, an entity suggestion's example, the dry
 run of an entity decision and a link audit's sample. A link whose asserter or other end

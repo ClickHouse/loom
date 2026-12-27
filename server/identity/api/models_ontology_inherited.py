@@ -47,8 +47,11 @@ class NamespaceSetInheritedOntologyInput(PerItemInput, AudienceInput):
 class NamespaceSetInheritedOntologyOutput(AudienceEcho):
     org: str
     namespace: str
+    # Kind of the term (echoes the request).
     kind: str
+    # Name of the term (echoes the request).
     name: str
+    # The action asked (echoes the request).
     action: Action
     # The term as list_ontology serves it after the change (with dry_run, as it would).
     entry: _OntologyEntry
@@ -63,6 +66,7 @@ class NamespaceSetInheritedOntologyOutput(AudienceEcho):
     # The spellings (aliases, inverse) a memory-facts action starts or stops reading as the
     # relation; empty when the relation is hidden or its use stays as it was.
     folds: list[str] = Field(default_factory=list)
+    # True when the change was only previewed (echoes the request).
     dry_run: bool = False
 
 

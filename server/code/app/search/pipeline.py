@@ -65,6 +65,17 @@ def _uses_preview_index(st: _SearchState, bodies: str, vector_model: str) -> boo
     )
 
 
+class _OrderOptions(TypedDict):
+    """The ranking and window stages must agree on the requested order."""
+
+    query: str
+    top_k: int
+    path_prefix: str
+    sort_by: str
+    min_fan_in: int
+    exclude_unit_ids: list[str] | None
+
+
 class _PageOptions(TypedDict):
     """Options for both ranked results and the page served when no units matched."""
 
@@ -139,6 +150,7 @@ async def search(
     result = CodeSearchResult(
         preview_reader=preview_reader,
         path_prefix=path_prefix,
+        page_offset=page_offset,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
     # Only the vector leg can use a second model from the deployment's allowlist.
@@ -153,8 +165,8 @@ async def search(
     # Reranking and preview delegation need the original question.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
-    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-    by_score = plain and sort_by == "score" and not min_fan_in
+    plain = not (focus_paths or delivered_ranges or user_recent_dirs)
+    by_score = plain and not exclude_unit_ids and sort_by == "score" and not min_fan_in
     prioritized = path_prefix or report or extra_terms or kind_prior or track_path
     unmodified = by_score and connectivity == "off" and not prioritized
     custom = pr_leg_before or allow_source_pick or vector_model or vector_shortlist
@@ -230,20 +242,25 @@ async def search(
     )
     # Judge each namespace's code under its own endpoint policy, even in a fan-out.
     with endpoint_posture.carrying([(org, ns)]):
+        order = _OrderOptions(
+            query=query,
+            top_k=top_k,
+            path_prefix=path_prefix,
+            sort_by=sort_by,
+            min_fan_in=min_fan_in,
+            exclude_unit_ids=exclude_unit_ids,
+        )
         ranked = await _rank_units(
             repo,
             org,
             ns,
             st,
             fused,
-            query=query,
+            **order,
             rerank_query=asked,
-            top_k=top_k,
-            min_fan_in=min_fan_in,
-            sort_by=sort_by,
             kind_prior=kind_prior,
             connectivity=connectivity,
-            path_prefix=path_prefix,
+            allow_directed=plain and not prioritized and bodies in ("auto", "none"),
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
@@ -256,12 +273,7 @@ async def search(
             ns,
             st,
             ranked,
-            query=query,
-            top_k=top_k,
-            path_prefix=path_prefix,
-            sort_by=sort_by,
-            min_fan_in=min_fan_in,
-            exclude_unit_ids=exclude_unit_ids,
+            **order,
             focus_paths=focus_paths,
             delivered_ranges=(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None

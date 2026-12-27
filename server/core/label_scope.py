@@ -50,6 +50,7 @@ from typing import Any, Final, Literal, NamedTuple, cast, get_args
 from pydantic import BaseModel
 
 from server.core import ch_params, collection_tree, naming, readiness, set_ids
+from server.core.hashing import sha256_value
 from server.core.per_item_scope import Rows
 from server.core.principals import EVERYONE, PUBLIC
 from server.core.set_ids import pg_int64
@@ -99,6 +100,11 @@ LINE_PER_ITEM_MIGRATION: Final = 466
 # (schemas/migrations/468_question_readers.sql): a question, or its answer, carries an item
 # once every live build reads a question's line and readers.
 QUESTION_READERS_MIGRATION: Final = 468
+# The gate of kept versions (schemas/migrations/477_kept_sides_gate.sql): a write drawn
+# from per-item reads is stored only once every live build runs it, since a build below
+# it reads a person's kept version beside a shared one as its key's other version and
+# removes it with its next write or delete of the shared one.
+KEPT_SIDES_MIGRATION: Final = 477
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -202,6 +208,9 @@ DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
         "loom.item_link_ends": "carries_removals",
         "loom.document_facets": "carries_removals",
         "loom.item_derivations": "carries_removals",
+        # A link's target check: the link row's removals, and in `holder_removed` those of
+        # the rows that hold its target, which decide per reader whether it resolves.
+        "loom.link_target_checks": "carries_removals",
     }
 )
 # The derived tables that carry `label_set_id` and `reach_removed`.
@@ -267,6 +276,13 @@ def kept_entry(person: str) -> str:
 def is_kept_entry(entry: str) -> bool:
     """Whether a label entry is a kept person entry (`user:<P>#kept`)."""
     return is_person_entry(entry) and entry.endswith(KEPT_SUFFIX)
+
+
+def holds_kept(entries: Iterable[str]) -> bool:
+    """Whether a label of `entries` is a kept one: it holds a kept entry, its person's or a
+    writer identity's. A row of such a label is its person's own version of its key,
+    beside the version every other reader reads."""
+    return any(is_kept_entry(e) for e in entries)
 
 
 # The writer identities a kept entry names in place of a person, for a write whose writer
@@ -933,20 +949,24 @@ class LabelScope:
     collection limit of its clamp refuses (`ItemsChecked.clamped`): they are read on the
     rows `own_actor`, the request's writer, wrote, by a statement over a table that names
     its writer (`OWN_ACTOR_COLUMNS`), and are no part of `shadows`, so a reader of the
-    readable sets alone never serves them. `org` and `admit` (what the request holds) let
-    the term of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the
-    same rule in SQL over `loom.label_sets`; without `admit` (the sets are not stored in
-    ClickHouse) a term binds the ids the scope holds, and a capped shadow serves only
-    those. `shadows_unread` says the label sets, or the grant of a namespace one names,
-    could not be read, so `shadows` may lack a set the request reads: a read serves fewer
-    rows, while a caller that keeps the readable sets past the request (an erasure's plan)
-    refuses instead. `uncounted` says the request's audience cut label sets of a shadow
-    whose rows no read counts, so each read that takes the scope reads partial for the
-    audience. The condition reads neither, so `cache_key` leaves both out.
-    `kept_person_entries` maps a shadow to the kept person entries its readable sets carry,
-    those read on the reader's own rows alone included, which those sets' ids fix: a read
-    takes the caller's own kept rows only from a shadow whose sets hold its entry, or a
-    capped one (`memory.store.sql.own_kept_read`)."""
+    readable sets alone never serves them. `loaded` maps each shadow the loader read to the
+    id of every set it loaded, and `kept` to those whose entries hold a kept entry, readable
+    by the request or not: a keyed write never removes a version of one of them in passing
+    (`server.memory.domain.labels.pair_of`), and a set a shadow's `loaded` lacks is read by
+    its id before a pair is split. `org` and `admit` (what the request holds) let the term
+    of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in
+    SQL over `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a
+    term binds the ids the scope holds, and a capped shadow serves only those.
+    `shadows_unread` says the label sets, or the grant of a namespace one names, could not
+    be read, so `shadows` may lack a set the request reads: a read serves fewer rows, while
+    a caller that keeps the readable sets past the request (an erasure's plan) refuses
+    instead. `uncounted` says the request's audience cut label sets of a shadow whose rows
+    no read counts, so each read that takes the scope reads partial for the audience. The
+    condition reads none of `shadows_unread`, `uncounted`, `loaded` and `kept`, so
+    `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
+    entries its readable sets carry, those read on the reader's own rows alone included,
+    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
+    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -962,6 +982,8 @@ class LabelScope:
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
     kept_person_entries: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    loaded: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    kept: Mapping[str, frozenset[int]] = field(default_factory=dict)
 
     @property
     def narrows(self) -> bool:
@@ -1023,7 +1045,8 @@ class LabelScope:
         are the sets read on the reader's own rows and the writer they bind (`own_only`,
         `own_actor`). The mode itself is not: a caller that caches by the key and reads
         under another mode than `admitted`, by its `per_item` or a block's ceiling, keys on
-        that mode as well."""
+        that mode as well. It holds no set, only tuples, strings, numbers, booleans and
+        None, so its JSON is the same in every process."""
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),
@@ -1038,10 +1061,20 @@ class LabelScope:
             self.own_actor,
         )
 
+    @property
+    def digest(self) -> str:
+        """`cache_key` hashed, the same in every process: what a store that every process
+        shares keys a read's answer on. A stored answer outlives the build that counted it,
+        so a change to what a condition admits under an unchanged key raises the store's
+        kind (`mentor.KIND`)."""
+        return sha256_value(self.cache_key)
+
 
 def _admit_key(admit: AdmitContext) -> tuple[Any, ...]:
-    """What `_admitted_sql` binds of `admit`, for `LabelScope.cache_key`."""
-    return (tuple(sorted(admit.allowed)), admit.persons, admit.writer_entry)
+    """What `_admitted_sql` binds of `admit`, for `LabelScope.cache_key`: its entries and
+    its person entries, each sorted, and its writer identity's kept entry."""
+    exact, prefix = admit.persons
+    return tuple(sorted(admit.allowed)), (tuple(sorted(exact)), prefix), admit.writer_entry
 
 
 def _column(column: str, alias: str) -> tuple[str, str]:
@@ -1427,6 +1460,17 @@ def reads_shadows(
     return [shadow.name for shadow in _readable_shadows(scope, targets, mode, writer)]
 
 
+def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
+    """The kept sets of `target`'s shadow the request reads: a key with a version of one
+    may hold two versions the request reads under one identity, its person's kept version
+    and the shared one. None when the shadow's sets were read short (`capped`), so its
+    term may admit a kept set the loader did not reach."""
+    shadow = naming.shadow_of(target)
+    if shadow in scope.capped:
+        return None
+    return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
+
+
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
 # condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
 # `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,
@@ -1642,7 +1686,7 @@ def foreign_per_item(row: object, scope: LabelScope, own_actor: str) -> bool:
     """Whether `row`, a row a read serves under `scope`, is per-item content another
     principal wrote: a row of a target's shadow, written by an actor other than
     `own_actor`, whose label set carries items (`LabelScope.per_item`) or whose label
-    holds a person's kept entry."""
+    holds a person's kept entry (`holds_kept`)."""
     get = _getter(row)
     namespace = str(get("namespace", "") or "")
     if not naming.is_shadow(namespace) or str(get("actor", "") or "") == own_actor:
@@ -1650,18 +1694,20 @@ def foreign_per_item(row: object, scope: LabelScope, own_actor: str) -> bool:
     label = int(get("label_set_id", 0) or 0)
     if label in scope.per_item.get(namespace, ()):
         return True
-    return any(is_kept_entry(str(e)) for e in get("input_namespaces", ()) or ())
+    return holds_kept(str(e) for e in get("input_namespaces", ()) or ())
 
 
-def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:
+def judged_rows[R: Mapping[str, Any]](
+    rows: Sequence[R], *, deleted_column: str, version_column: str = "version"
+) -> list[R]:
     """The rows `admits` judges one key or address by, of its newest row under each name
     it is held under (`naming.key_names`): its live rows, those with no stamp in
-    `deleted_column`, else its newest deleted one, the later in `rows` of two at one
-    version. A tombstone carries the label of the row it replaced, so a row deleted or
-    moved stays hidden from a caller who could not read it, and a live row under the other
-    name outranks it."""
+    `deleted_column`, else its newest deleted one by `version_column`, the later in `rows`
+    of two at one version. A tombstone carries the label of the row it replaced, so a row
+    deleted or moved stays hidden from a caller who could not read it, and a live row under
+    the other name outranks it."""
     live = [row for row in rows if row.get(deleted_column) is None]
-    return live or sorted(rows, key=lambda row: int(row["version"]))[-1:]
+    return live or sorted(rows, key=lambda row: int(row[version_column]))[-1:]
 
 
 def present(namespace: str) -> str:
@@ -2054,7 +2100,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
-                "loom.link_target_checks",
                 "loom.address_alias_owners",
                 "loom.document_facet_items",
             ),
@@ -2121,6 +2166,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.agent_run_claims",
                 "loom.agent_runs",
                 "loom.agent_spend_hourly",
+                "loom.citation_credits",
                 "loom.code_hook_events",
                 "loom.code_run_links",
                 "loom.code_search_outcome",

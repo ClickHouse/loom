@@ -155,7 +155,8 @@ class AskOptions(BaseModel):
         default=None,
         description=(
             "Namespaces to read besides the home namespace (`@me`: your personal "
-            "collection); omitted reads its default answer set, [] the home namespace only."
+            "collection); omitted reads the home namespace's default answer set, [] the "
+            "home namespace only."
         ),
     )
     live: bool | None = Field(
@@ -290,7 +291,7 @@ class CitationDocSet(BaseModel):
 
 
 class CitationDecision(BaseModel):
-    """The decision a verified memory citation names, as the read it matched served it."""
+    """The decision a verified memory citation names, read off every read that holds its version."""
 
     origin: Origin = Field(
         description="Where the decision came from: meeting, chat, document or recorded."
@@ -384,7 +385,7 @@ class AssistantCitation(BaseModel):
     # encodes as a JSON string's body (`quotes.held_form`); one a provider citation span
     # verified carries the read text the span cites. It sets no length bound: an MCP
     # answer fences it, and a fenced string runs longer than the text it holds.
-    quote: str = ""
+    quote: Annotated[str, CONTENT] = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""
@@ -549,10 +550,10 @@ class AssistantUsage(BaseModel):
 
 
 class AssistantCompletion(BaseModel):
-    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and
-    whether its run takes a label.
+    """How an answer ran, and whether its run takes a label.
 
-    Sent once the answer ended and its checks passed."""
+    Its cost, time, usage, steps, tool calls, ids and outcome, sent once the answer ended
+    and its checks passed."""
 
     cost_usd: float | None = Field(
         ge=0,
@@ -916,9 +917,9 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
-    # Review drafts (knowledge reports on the items the answer cited) this submit filed or
-    # found, whatever their state, on the items still at their cited version in a
-    # namespace the labeler reads; 0 for any label but a person's wrong.
+    # Review drafts this submit filed or found, whatever their state, on the cited items that
+    # pass every check now: still at their cited version, in a namespace the labeler reads
+    # whose rules admit the call; 0 for any label but a person's wrong.
     drafts_opened: int = 0
     # True when the label waits for the home namespace's admins as an answer report.
     answer_report: bool = False

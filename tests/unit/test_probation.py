@@ -44,6 +44,19 @@ def test_probation_holds_only_unattested_external_rows() -> None:
     assert probation.is_probationary(hits[0]) and not probation.is_probationary(hits[1])
 
 
+def test_a_raw_turn_is_held_by_the_class_its_evidence_row_stores() -> None:
+    """No attestation covers an evidence row: a turn that stores `external` is held, and
+    one that stores no class Loom knows is held behind a memory that names `external`."""
+    assert probation.turn_is_probationary("external")
+    assert probation.turn_is_probationary("external", behind_external=True)
+    for stored in ("imported", "asserted", "extracted", "observed", "derived"):
+        assert not probation.turn_is_probationary(stored)
+        assert not probation.turn_is_probationary(stored, behind_external=True)
+    for stored in ("", "mystery"):
+        assert not probation.turn_is_probationary(stored)
+        assert probation.turn_is_probationary(stored, behind_external=True)
+
+
 def test_rank_expression_carries_the_term_in_the_correctness_tail() -> None:
     from pathlib import Path
 

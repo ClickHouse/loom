@@ -483,10 +483,12 @@ def test_the_callers_kept_rows_are_its_persons_and_its_writers(
 def deleting(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A delete whose key lookups answer `user_row` (the named user's) and `kept` (the
     caller's own kept row); `steps` records each refusal check and each tombstone, in
-    order."""
+    order, and `kept` whether each row's user was removed as a kept version."""
     from server.memory.domain.labels import Pair
 
-    state = SimpleNamespace(user_row=None, kept=_kept_row(memory_key="k"), hidden=(), steps=[])
+    state = SimpleNamespace(
+        user_row=None, kept=_kept_row(memory_key="k"), hidden=(), steps=[], kept_of={}
+    )
 
     async def key_pair(identity: Any, key: str, **kw: Any) -> Any:
         row = state.user_row if identity.user_id == "-" and identity.agent != "*" else None
@@ -502,12 +504,14 @@ def deleting(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         assert own_kept == ANA
         return state.kept
 
-    async def removable(existing: Any, pair: Any) -> list[Any]:
+    async def removable(existing: Any, pair: Any, *, kept: bool) -> list[Any]:
         state.steps.append(("check", existing.user_id))
+        state.kept_of[existing.user_id] = kept
         return []
 
-    async def tombstone_key(existing: Any, others: Any, pair: Any, **kw: Any) -> Any:
+    async def tombstone_key(existing: Any, others: Any, pair: Any, *, kept: bool, **kw: Any) -> Any:
         state.steps.append(("tombstone", existing.user_id))
+        assert state.kept_of[existing.user_id] is kept
         return (len(state.steps), 1, 0)
 
     monkeypatch.setattr(handlers.labels, "key_pair", key_pair)
@@ -545,6 +549,8 @@ async def test_a_delete_takes_the_callers_kept_row_with_the_users_row(
         ("tombstone", "Ana"),
     ]
     assert (out.tombstoned, out.version, out.dependents_tombstoned) == (True, 3, 2)
+    # The kept row is a kept version: it goes alone, leaving the key's shared version.
+    assert deleting.kept_of == {"-": False, "Ana": True}
 
 
 @pytest.mark.asyncio
@@ -557,6 +563,7 @@ async def test_a_delete_takes_the_kept_row_alone_where_the_user_holds_none(
     out = await handlers.handle_memory_delete_op(body)
     assert deleting.steps == [("check", "Ana"), ("tombstone", "Ana")]
     assert out.tombstoned is True
+    assert deleting.kept_of == {"Ana": True}
 
 
 @pytest.mark.asyncio
@@ -627,7 +634,7 @@ async def test_a_delete_of_a_key_the_user_holds_too_leaves_the_get_nothing(
     local = LocalCH(ddl("memory"), *ROWS)
     tombstoned: list[tuple[str, str]] = []
 
-    async def removable(existing: Any, pair: Any) -> list[Any]:
+    async def removable(existing: Any, pair: Any, **kw: Any) -> list[Any]:
         return []
 
     async def tombstone_key(existing: Any, others: Any, pair: Any, **kw: Any) -> Any:

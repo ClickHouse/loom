@@ -17,16 +17,19 @@ for the listing afterwards), and the ops it recommends. The namespace facts that
 count labelled rows count those the caller's label scope reads, resolved before the
 agent's read under the reach the token's profile is counted under (`_keyed_reach`:
 its audience claim, else the audience its request reads for), as its code facts are.
-The agent's read is cached per (org, namespace, agent) and that scope's
-`cache_key`, every plain scope as one key. A read under a plain scope, which every
-reader of the namespace reads the same rows under, is stored for the deployment in
-`loom.stored_advice` (`stored_advice.get`): one `settings.mentor_ttl_seconds` old is
-read again by one process at a time while the others serve it until it is twice that
-age, and one with a step that failed serves only the process that made it. A process
-keeps the read, and the profile as each token is told it (under that token's claims,
-the audience it is counted for and the host org of its request), for the TTL at most.
-A scope or a reach that cannot be resolved counts no labelled row: those facts are left
-out and named in `skipped`. A failed read is None, held briefly, never raised.
+The agent's read is cached per (org, namespace, agent) and that scope's digest
+(`LabelScope.digest`), every plain scope as one key, and stored for the deployment under
+the same key (`stored_advice.get`): a read under a plain scope, which every reader of
+the namespace reads the same rows under, in `loom.stored_advice`, and one under any
+other scope in `loom.scoped_advice`, so only a reader with that scope is served it. One
+`settings.mentor_ttl_seconds` old is read again by one process at a time while the
+others serve it until it is twice that age, and one with a step that failed serves only
+the process that made it. A read with no scope, or under a scope past the org's removals
+bound (`summary_unread`), is not stored. A process keeps the read, and the profile as
+each token is told it (under that token's claims, the audience it is counted for and the
+host org of its request), for the TTL at most. A scope or a reach that cannot be
+resolved counts no labelled row: those facts are left out and named in `skipped`. A
+failed read is None, held briefly, never raised.
 
 Three channels read it: `context.pack` renders up to three hints as its
 `mentor` section; both transports attach one `hint` to a successful
@@ -125,8 +128,10 @@ PACK_CHARS = 480
 MUTE_AFTER_SESSIONS = 5
 # A failed profile read is remembered this long (bounded by the TTL).
 FAILURE_TTL_SECONDS = 300
-# The agent's read in `loom.stored_advice`. Raise the number when a body's fields change or
-# a fact counts something else (rules read a missing fact as 0); a test pins the shape.
+# The agent's read in `loom.stored_advice` and `loom.scoped_advice`. Raise the number when a
+# body's fields change (rules read a missing fact as 0) or a fact counts something else, as
+# when a label condition admits other rows under an unchanged scope digest; a test pins the
+# shape.
 KIND = "mentor_read/1"
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
 REPOS_FACT = "repos"
@@ -153,11 +158,8 @@ class _Kept:
     read: _AgentRead
 
 
-# The label scope an agent's read counted labelled rows under (`_scope_key`): None for
-# none, `()` for a plain scope, otherwise the scope's `cache_key`.
-type _ScopeKey = tuple[Any, ...] | None
-# (org, namespace, agent, window seconds, the label scope's key)
-type _ReadKey = tuple[str, str, str, int, _ScopeKey]
+# (org, namespace, agent, window seconds, the label scope's key: `_scope_key`, or None)
+type _ReadKey = tuple[str, str, str, int, str | None]
 
 
 @dataclass
@@ -596,12 +598,12 @@ async def _with_process_facts(profile: MentorProfile) -> MentorProfile:
 
 async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
     """Read the agent under `scope` and keep the read, with this process's own facts
-    (`_with_process_facts`). A read under a plain scope is the deployment's, stored once for
-    every process (`stored_advice.get`); one under any other scope is this process's own.
-    A failed one, one made with no scope and one under a scope that left out every row
-    carrying a removal it does not hold (`summary_unread`: the org holds more than
-    `label_removals_max`) are remembered for `FAILURE_TTL_SECONDS` at most. Its statements
-    carry their own tag and the org's quota key. Never raises."""
+    (`_with_process_facts`). The read is the deployment's, stored once for every process
+    whose reader has the scope (`stored_advice.get`, under the key's scope), except one
+    made with no scope and one under a scope that left out every row carrying a removal it
+    does not hold (`summary_unread`: the org holds more than `label_removals_max`): those
+    are this process's own and, like a failed one, remembered for `FAILURE_TTL_SECONDS` at
+    most. Its statements carry their own tag and the org's quota key. Never raises."""
     org, namespace, agent, window_seconds, _ = key
     ch.set_query_tag("insights.mentor_read")
     ch.set_quota_key(org_quota_key(org))
@@ -611,15 +613,16 @@ async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
     compute = functools.partial(_compute, org, namespace, agent, window_seconds, scope=scope)
     parse = functools.partial(_agent_profile, org, namespace, agent, window_seconds)
     try:
-        if scope is not None and scope.plain:
-            advice_key = stored_advice.AdviceKey(org, namespace, KIND, agent, window_seconds)
+        if scope is not None and not scope.summary_unread:
+            advice_key = stored_advice.AdviceKey(
+                org, namespace, KIND, agent, window_seconds, _scope_key(scope)
+            )
             advice = await stored_advice.get(advice_key, compute, parse, ttl_s=ttl, retry_s=retry_s)
             read, life = advice.value, advice.keep_s
         else:
             computed_at = naive_utc_now_ms()
             body, _ = await compute()
-            read = parse(body, computed_at)
-            life = ttl if scope is not None and not scope.summary_unread else retry_s
+            read, life = parse(body, computed_at), retry_s
         profile = await _with_process_facts(read)
     except Exception as exc:  # noqa: BLE001 — advisory; the caller must not fail on it
         log.warning("mentor profile %s/%s/%s failed: %s", org, namespace, agent, exc)
@@ -629,14 +632,12 @@ async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
     return agent_read
 
 
-def _scope_key(scope: LabelScope | None) -> _ScopeKey:
+def _scope_key(scope: LabelScope) -> str:
     """The part of an agent read's key that names the label scope it counted labelled
-    rows under: None for none, `()` for a plain scope (every reader of the namespace reads
-    the same rows under it, whatever else the scope holds), otherwise its `cache_key`,
-    which two scopes that render different conditions never share."""
-    if scope is None:
-        return None
-    return () if scope.plain else scope.cache_key
+    rows under, in this process and in the store: '' for a plain scope (every reader of
+    the namespace reads the same rows under it, whatever else the scope holds), otherwise
+    its digest, which two scopes that render different conditions never share."""
+    return "" if scope.plain else scope.digest
 
 
 async def _agent_read(
@@ -645,7 +646,7 @@ async def _agent_read(
     """The agent's read for this window under `scope`, made once per TTL for each scope
     key. Callers with one key that ask while it runs wait for the one read, so their
     entries are built from the same one. Never raises."""
-    key: _ReadKey = (*identity, window_seconds, _scope_key(scope))
+    key: _ReadKey = (*identity, window_seconds, None if scope is None else _scope_key(scope))
     read = _reads.get(key)
     if read is not None:
         return read
