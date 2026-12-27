@@ -226,6 +226,18 @@ def test_a_scope_serves_its_clusters_only_from_its_own_ready_build_of_the_curren
         assert state.generation == 0
 
 
+def test_a_scanned_ivf_scope_names_building_unless_its_ivf_is_the_class_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a scope that follows an `ivf` class default, which no build begins for,
+    # is named as building, or a set `ivf` whose build has not served is not.
+    asked = methods.method_from(_state(_METHOD), NS, "memory", "shared")
+    assert asked.graph_skip() == vi.SKIP_BUILDING
+    monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
+    default = methods.method_from(_state(), NS, "memory", "shared")
+    assert (default.configured, default.source, default.graph_skip()) == ("ivf", "default", None)
+
+
 def test_the_chunk_copy_reads_its_own_build_row() -> None:
     chunks = {**_built(), "slot": f"{vi.BUILD}/memory/chunks"}
     values = _state(_METHOD, chunks)
