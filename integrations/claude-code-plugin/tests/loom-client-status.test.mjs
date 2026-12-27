@@ -152,13 +152,14 @@ test("the code hook's lines follow pointers, each named `code hook: <line>`", as
     const result = await withEnv(none, () =>
       clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, pointers, codeHook: { cwd: dir } }),
     );
-    assert.deepEqual(result.checks.map((c) => c.name).slice(-4), [
+    assert.deepEqual(result.checks.map((c) => c.name).slice(-5), [
       "flush",
       "pointers",
       "code hook: checkout",
       "code hook: reporting",
+      "code hook: thresholds",
     ]);
-    assert.deepEqual(result.checks.at(-2), {
+    assert.deepEqual(result.checks.at(-3), {
       name: "code hook: checkout",
       grade: "PASS",
       detail: "not inside a git checkout: the hook judges nothing here",

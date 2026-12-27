@@ -66,6 +66,7 @@ import {
   postBoundedResult,
   redactHead,
   resolveServerUrl,
+  resolveToken,
 } from "./loom-client.mjs";
 import {
   DEFAULT_OUTLINE_BUDGET,
@@ -249,7 +250,11 @@ async function lookUpCheckout(call, deadline) {
   if (repo?.indexed && repo.namespace) return { repo: { ...repo, root, off }, miss: null };
   // The hook is off by choice: no notice and no tally for a lookup that was not asked.
   if (off) return { repo: null, miss: null };
-  return { repo: null, miss: missOf(root, repo) };
+  const miss = missOf(root, repo);
+  // No token means the lookup never asked. That is not "not indexed": the
+  // index notice would tell the session to run `loom code init`.
+  if (!resolveToken()) return { repo: null, miss: { ...miss, reason: "no_token" } };
+  return { repo: null, miss };
 }
 
 const TALLY_FILE = "shunt-tally.json";

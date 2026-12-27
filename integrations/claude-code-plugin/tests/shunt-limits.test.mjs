@@ -1,5 +1,6 @@
 // The code hook's line thresholds and the one notice a session gets when a
 // checkout is not in the index (lib/code-shunt.mjs).
+import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
