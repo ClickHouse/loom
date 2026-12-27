@@ -1074,9 +1074,10 @@ says; then:
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment within a day of the start of step 4's `--apply`: the recovery worker's first
-   pass then still reads every erasure the reconcile left to it. For a cell step 3 closed,
-   reopen it with `loom cell limit --cell <cell> --open` with the router operator
-   credential, after attach for a cell that is still attaching
+   pass then still reads every erasure a reconcile of a ClickHouse restore or a replay of
+   the governance journal left to it. For a cell step 3 closed, reopen it with
+   `loom cell limit --cell <cell> --open` with the router operator credential, after attach
+   for a cell that is still attaching
    ([when to reopen](../architecture/cells.md#restoring-a-cell)).
 6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
    ingest again each source it names under "to ingest again": a knowledge document's chunks
