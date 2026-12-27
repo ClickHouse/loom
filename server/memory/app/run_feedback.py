@@ -24,13 +24,13 @@ from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
-from server.memory.api.models_labels import PerItemOutcome
 from server.memory.api.models_procedure import ProcedureRecordRunInput
 from server.memory.app import ops as memory_ops
 from server.memory.app import procedure as procedure_handlers
 from server.memory.app import run_reads
 from server.memory.app import write as write_mod
 from server.memory.app.provenance import label_actor
+from server.memory.domain.labels import Outcome as PerItemOutcome
 from server.memory.store import usage as usage_store
 from server.memory.store import usage_credit
 from server.memory.store.usage import (

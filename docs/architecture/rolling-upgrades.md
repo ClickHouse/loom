@@ -22668,26 +22668,6 @@ in ClickHouse as before.
      `tests/unit/test_per_item_ready.py`, `tests/unit/test_doctor_rollback.py`,
      `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
-919. **A task outcome or run line carries an item only once every live build serves its
-     line** (migration 458; `label_scope.LINE_PER_ITEM_MIGRATION`). Migration 458 adds
-     `item_set_id` and `kept_person` to `loom.tasks`, `loom.task_events`,
-     `loom.run_state`, `loom.agent_runs`, `loom.run_intents` and `loom.run_checks`, and
-     Postgres migration 177 to its `loom.tasks`, whose labelled lines Postgres migration
-     178 indexes concurrently (`tasks_per_item`), so no task write waits on the build.
-     N-1 reads those rows without the columns, so it would serve a kept line's text to
-     every reader and write the next version of a row without its line. N stores a line
-     that carries an item only once `machines.fleet_at` says every live process runs
-     migration 458, as well as rule 917's three; before that the write is refused 503
-     `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored, so no such line
-     exists while N-1 serves. A rollback below migration 458 is refused by
-     `loom doctor --rollback-to` while a task, task event, run, run intent, run board row
-     or run check carries a line with items, or an unsent outbox event does
-     (`rollback_task_lines`). N-1 ignores `per_item_outcome` on `task.complete`,
-     `task.fail`, `task.wont_do`, `task.progress`, `run.progress`, `run.complete` and
-     `run.intent` and names it in `ignored_args`; an event's line rides the Postgres
-     outbox's JSON row, so no outbox column is needed. `tests/unit/test_task_lines.py`
-     and `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
-     not check this rule.
 
 929. **`knowledge.citations.check` checks a draft and answers each citation with a state**
      (no migration, nothing stored; wire change). N takes `text`, `user_id` and
@@ -22710,6 +22690,28 @@ in ClickHouse as before.
      draft](../features/knowledge.md#checking-a-draft)).
      `tests/unit/test_citation_check.py` and `tests/unit/test_citation_check_text.py`
      check N's side; the mixed-version gate does not check this rule.
+930. **A task outcome or run line carries an item only once every live build serves its
+     line** (migration 464; `label_scope.LINE_PER_ITEM_MIGRATION`). Migration 464 adds
+     `item_set_id` and `kept_person` to `loom.tasks`, `loom.task_events`,
+     `loom.run_state`, `loom.agent_runs`, `loom.run_intents` and `loom.run_checks`, and
+     Postgres migration 179 to its `loom.tasks`, whose labelled lines Postgres migration
+     180 indexes concurrently (`tasks_per_item`), so no task write waits on the build. N-1
+     reads those rows without the columns, so it would serve a kept line's text to every
+     reader and write the next version of a row without its line. N stores a line that
+     carries an item only once `machines.fleet_at` says every live process runs migration
+     464, as well as rule 928's three; before that the write is refused 503 `OVERLOADED`,
+     reason `rollout_incomplete`, and nothing is stored, so no such line exists while N-1
+     serves. Until every live process runs migration 435, a line of a bot, or of a person
+     into a namespace that labels people's writes, whose run read an access mirror is
+     refused the same way, as such a memory write is. A rollback below migration 464 is
+     refused by `loom doctor --rollback-to` while a task, task event, run, run intent, run
+     board row or run check carries a line with items, or an unsent outbox event does
+     (`rollback_task_lines`). N-1 ignores `per_item_outcome` on `task.complete`,
+     `task.fail`, `task.wont_do`, `task.progress`, `run.progress`, `run.complete` and
+     `run.intent` and names it in `ignored_args`; an event's line rides the Postgres
+     outbox's JSON row, so no outbox column is needed. `tests/unit/test_task_lines.py` and
+     `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 930. **A decision is mined with removals only once every live build keeps them on its
      record** (`464_decision_removals_gate.sql`, no statement;

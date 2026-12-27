@@ -41,7 +41,7 @@ RUN_INTENT_COLUMNS: tuple[str, ...] = (
     "source_class",
     "branch",
     "summary",
-    # The line `summary` was stored with (migration 458).
+    # The line `summary` was stored with (migration 464).
     "item_set_id",
     "kept_person",
     "subagent",

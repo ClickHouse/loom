@@ -1049,9 +1049,11 @@ async def line_label(
     write that drew on no item keeps `stored`, which its answer describes (`_left`). 503
     `derivation_pending` when the reads could not be read, `rollout_incomplete` for an
     attributed line before every live build serves lines
-    (`label_scope.LINE_PER_ITEM_MIGRATION`); 422 past `kept_label_max_items`; 409
-    `kept_for_another` when its writer does not read `stored`'s text and `items_gone`
-    when its items are gone, each saying its keyword's message."""
+    (`label_scope.LINE_PER_ITEM_MIGRATION`) and for a line its run labels that read a
+    mirror before every live replica records item entries; 422 past
+    `kept_label_max_items`; 409 `kept_for_another` when its writer does not read
+    `stored`'s text and `items_gone` when its items are gone, each saying its keyword's
+    message."""
     own = await _own_line(ctx)
     if own.label is None:
         return _left(ctx, stored)
@@ -1090,9 +1092,7 @@ async def _joined(
     if (stored_items := whole.get(stored.item_set_id)) is None:
         # No set stores the items that are left beside the write's.
         raise PreconditionFailedError(items_gone, reason="items_gone")
-    if not held and not (await namespace_labels.items_admitted(ctx.org, stored_items)).issuperset(
-        stored_items
-    ):
+    if not held and not await _caller_admitted(ctx.org, stored_items):
         # Labelled text a list refuses its writer: a join kept for the writer would serve it.
         raise PreconditionFailedError(kept_for_another, reason="kept_for_another")
     label = cast(LabelSet, own.label)
@@ -1115,14 +1115,22 @@ async def _own_line(ctx: WriteContext) -> Line:
     if p is None:
         return NO_LINE
     try:
-        (read, _), token = await asyncio.gather(
+        (read, own_run), token = await asyncio.gather(
             _once(
                 ("run", ctx.org, run_reads.request_run(), p.family, False, True),
                 lambda: _run_reads(ctx, p, person_reads=False, items=True),
             ),
-            _once(("token", ctx.org, p.token_id, ctx.audience), lambda: _token_reads(ctx, p)),
+            _once(
+                ("token", ctx.org, p.token_id, ctx.audience, True),
+                lambda: _token_reads(ctx, p, items=True),
+            ),
         )
         found = await item_evidence(ctx, read, token)
+        if not found.recorded and (token.mirror_reads or (own_run and read.mirror_reads)):
+            # Until every live replica records item entries a mirror read may have none: a
+            # line its run labels waits for them, as a memory write does (`rules.compute`).
+            if p.rule == "bot" or await _labels_person_writes(ctx):
+                raise machines.rollout_refusal()
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     if found.truncated:
@@ -1485,10 +1493,7 @@ async def _evidence(
     read once for every entry of the call. An ingest op's implicit `labels: []` stands only
     when neither the request's run nor its token's run recorded a read; otherwise those
     reads label the write."""
-    person_reads = p.rule == "person" and await _once(
-        ("person_writes", ctx.org, ctx.target),
-        lambda: namespace_labels.label_person_writes(ctx.org, ctx.target),
-    )
+    person_reads = p.rule == "person" and await _labels_person_writes(ctx)
     # A person's run labels a write only where the target labels people's writes; an op
     # that stores content reads it for the items it read wherever it writes.
     labels_run = p.rule == "bot" or person_reads
@@ -1559,6 +1564,14 @@ async def _evidence(
     facts = await target_facts(ctx, names, person_reads=person_reads)
     found = await item_evidence(ctx, raw, tok, cit) if items else rules.ItemEvidence()
     return ev, facts, dataclasses.replace(found, cited=await _cited_items(ctx.org, rows))
+
+
+async def _labels_person_writes(ctx: WriteContext) -> bool:
+    """Whether the write's target labels people's writes, read once per call."""
+    return await _once(
+        ("person_writes", ctx.org, ctx.target),
+        lambda: namespace_labels.label_person_writes(ctx.org, ctx.target),
+    )
 
 
 async def _run_reads(

@@ -28,6 +28,8 @@ from server.knowledge.app import item_check
 from server.memory.api.models_labels import WITHHELD_MESSAGES, Withheld
 from server.memory.app import labels
 from server.memory.app.labels import NO_LINE, Line
+from server.memory.domain.labels import MirrorRead
+from server.memory.domain.run_reads import BeginRow
 from server.settings import settings
 from server.tasks.api import models_task as wire
 from server.tasks.api.models_run import RunCompleteInput, RunGetInput, RunReflection, RunSummary
@@ -40,7 +42,17 @@ from tests.unit import test_per_item_write as written
 from tests.unit import test_run_ledger as run_ledger
 from tests.unit import test_run_writers_carry_columns as run_writers
 from tests.unit import test_task_inbox as inbox_tests
-from tests.unit.test_per_item_write import BOT, P1, PERSON, World, _ctx, _item
+from tests.unit.test_per_item_write import (
+    BOT,
+    MIRROR,
+    P1,
+    PERSON,
+    SINCE,
+    World,
+    _ctx,
+    _item,
+    _record,
+)
 
 # The faked world, records and readers of the write tests.
 world = written.world
@@ -97,6 +109,46 @@ async def test_no_line_carries_an_item_before_every_build_serves_lines(
     person_read(1)
     with pytest.raises(OverloadedError) as e:
         await _line()
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    assert world.stored_sets == []
+
+
+@pytest.mark.parametrize(
+    ("writer", "person_writes", "refused"),
+    [(BOT, False, True), (PERSON, True, True), (PERSON, False, False)],
+    ids=["bot", "person_labelled", "person_unlabelled"],
+)
+async def test_a_line_whose_run_read_a_mirror_waits_while_items_are_not_recorded(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    writer: Any,
+    person_writes: bool,
+    refused: bool,
+) -> None:
+    """Fails when a line whose run read a mirror is stored before every live replica
+    records item entries: the read may have recorded none, so the line would carry no
+    item and be served to every reader. As a memory write is, it is refused 503
+    `rollout_incomplete`, storing nothing, for a bot and for a person into a namespace
+    that labels people's writes; a person's line into any other namespace stores none."""
+
+    async def family_of_run(org: str, run_id: str, **_: Any) -> BeginRow:
+        return BeginRow(labels.run_reads.principal(writer).family, SINCE)
+
+    async def label_person_writes(org: str, namespace: str) -> bool:
+        return person_writes
+
+    monkeypatch.setattr(labels.run_context, "claimed_run", lambda: "r1")
+    monkeypatch.setattr(labels.run_reads, "family_of_run", family_of_run)
+    monkeypatch.setattr(labels.namespace_labels, "label_person_writes", label_person_writes)
+    key = "run:r1"
+    read = frozenset({MirrorRead(key, MIRROR, SINCE)})
+    world.records[key] = _record(key, entries=(MIRROR,), mirror_reads=read)
+    world.recorded = False
+    if not refused:
+        assert await _line(writer) == NO_LINE
+        return
+    with pytest.raises(OverloadedError) as e:
+        await _line(writer)
     assert e.value.extra["reason"] == "rollout_incomplete"
     assert world.stored_sets == []
 
@@ -323,7 +375,8 @@ async def test_a_labelled_line_its_writer_is_not_admitted_to_is_not_joined(
     _stored_sets(monkeypatch, {S5: (_item(5),)})
     person_read(1)
 
-    async def items_admitted(org: str, items: Any) -> frozenset[Any]:
+    async def items_admitted(org: str, items: Any, *, read: bool = True) -> frozenset[Any]:
+        assert not read, "a write's check of the line it joins is no read"
         return frozenset(items) - {_item(5)}
 
     monkeypatch.setattr(labels.namespace_labels, "items_admitted", items_admitted)
@@ -419,7 +472,7 @@ def checked(monkeypatch: pytest.MonkeyPatch) -> dict[int, tuple[Any, ...]]:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     _stored_sets(monkeypatch, sets)
 
-    async def items_admitted(org: str, items: Any) -> frozenset[Any]:
+    async def items_admitted(org: str, items: Any, *, read: bool = True) -> frozenset[Any]:
         return frozenset(i for i in items if i == _item(1))
 
     monkeypatch.setattr(per_item.namespace_labels, "items_admitted", items_admitted)
@@ -1223,7 +1276,6 @@ async def test_a_reflection_cites_the_run_it_reflects_on(
     memory.set's do, which refuses the bot's."""
     from server.memory.app import run_feedback, run_reads
     from server.memory.app import write as write_mod
-    from server.memory.domain.run_reads import BeginRow
 
     def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> labels.WriteContext:
         return _ctx(writer, op, **kw)

@@ -2929,13 +2929,16 @@ refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A 
 before this one names `per_item_outcome` in `ignored_args`, on the bulk ops too, where it
 is a top-level field.
 
-A build before `label_scope.LINE_PER_ITEM_MIGRATION` (migration 458) reads a task row, a
+A build before `label_scope.LINE_PER_ITEM_MIGRATION` (migration 464) reads a task row, a
 task event, a run, a run intent, a run board row and a run check without their line, so it
 would serve a kept line's text and copy a row forward without its line: a task write, a
 run board write, a `run.complete` or a `run.intent` whose line carries an item is refused
 503 `OVERLOADED`, reason `rollout_incomplete`, until every live process runs it, and
-nothing is stored. `loom doctor --rollback-to` refuses a rollback below it while a task,
-task event, run, run intent, run board row or run check carries a line with items
+nothing is stored. While some live process records no item entries
+(`run_reads.items_recorded`), a line of a bot, or of a person into a namespace that labels
+people's writes, whose run read an access mirror is refused the same way, as such a memory
+write is. `loom doctor --rollback-to` refuses a rollback below it while a task, task
+event, run, run intent, run board row or run check carries a line with items
 (`rollback_task_lines`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every

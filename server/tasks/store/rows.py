@@ -173,7 +173,7 @@ class TaskRow(TypedDict, total=False):
     updated_at: datetime
     version: int
     is_deleted: int
-    # The line of the row's outcome and reason (migration 458): its item set, 0 for none,
+    # The line of the row's outcome and reason (migration 464): its item set, 0 for none,
     # and the one identity that reads their text, '' for every reader its items admit.
     item_set_id: int
     kept_person: str
@@ -403,7 +403,7 @@ class RunLedgerRow(TypedDict, total=False):
     summary: str
     # The requirements run.begin was given, as a JSON list of `{id, text}`.
     requirements: str
-    # The line of `final_response` and `summary` (migration 458): its item set, 0 for
+    # The line of `final_response` and `summary` (migration 464): its item set, 0 for
     # none, and the one identity that reads their text, '' for every reader its items admit.
     item_set_id: int
     kept_person: str
@@ -504,7 +504,7 @@ class RunIntentRow(TypedDict):
     source_class: str
     branch: str
     summary: str
-    # The line of `summary` (migration 458), as on a task row.
+    # The line of `summary` (migration 464), as on a task row.
     item_set_id: int
     kept_person: str
     subagent: str

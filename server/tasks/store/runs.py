@@ -90,7 +90,7 @@ RUN_COLUMNS = (
     # it read them, or a grade or a close would clear them.
     "summary",
     "requirements",
-    # The line `final_response` and `summary` were stored with (migration 458), carried
+    # The line `final_response` and `summary` were stored with (migration 464), carried
     # with them by every write of the row.
     "item_set_id",
     "kept_person",
