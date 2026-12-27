@@ -153,7 +153,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `path` | `str` | `''` | Answer in `files` only this file, with its text; a path the skill does not hold answers no file, and empty (the default) lists every file. |
 | `revision` | `int` | `0` | The revision of a namespace's skill to read; 0 (the default) reads the published one. |
 | `history` | `bool` | `False` | Fill `history` with every act recorded on a namespace's skill; default false. |
-| `include_reviews` | `bool` | `False` | Include the approvals of this revision in a writer's history read. |
+| `include_reviews` | `bool` | `False` | A writer can request the approvals of this revision without requesting its history. |
 | `known_as_of` | `datetime \| None` | `None` | A record time: read the revision of a namespace's skill that was published at that time. |
 | `include_evidence` | `bool` | `False` | Answer `evidence`, `evidence_count` and `evidence_withheld` for the answered revision of a namespace's skill; default false reads none. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -194,7 +194,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `evidence` | `list[SkillEvidenceEntry]` | With `include_evidence`: the entries in namespaces the caller may read, in the stored order, each as `{position, kind, namespace, id, available}`. |
 | `evidence_withheld` | `bool` | With `include_evidence`: true when an entry was left out of `evidence` because the caller may not read its namespace. |
 | `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first, each decision with its note; empty for a caller who may not write to the namespace. |
-| `approvals` | `list[SkillApproval]` | With history and include_reviews, the approvals of this revision alone. |
+| `approvals` | `list[SkillApproval]` | With include_reviews, the approvals of this revision alone for a writer. |
 | `can_approve` | `bool` | Whether this caller can approve another person's draft. |
 | `can_publish_approved` | `bool` | Whether this author can publish the revision an administrator approved. |
 | `recorded_at` | `datetime \| None` | With `known_as_of`: when the answered revision became the published one. |
