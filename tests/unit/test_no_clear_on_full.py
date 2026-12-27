@@ -262,6 +262,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/run_reads.py::_logged": "code-keyed: one time per cause the code names (a literal at a call of `refuse`, or a `RunReadsIncompleteReason`, alone or after `unmarked:`)",
     "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
     "server/memory/app/search/user_contradicted.py::_LOADING": _IN_FLIGHT,
+    "server/memory/app/vector_ivf_build.py::_swept": _CODE_KEYED,
     "server/memory/app/worklist.py::_next": _IN_FLIGHT,
     "server/memory/app/worklist.py::_running": _IN_FLIGHT,
     "server/memory/app/worklist.py::_waiting": _IN_FLIGHT,

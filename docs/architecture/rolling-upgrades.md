@@ -22062,7 +22062,8 @@ in ClickHouse as before.
      `hnsw`, which N-1 refuses (`method_unavailable`) and reads as the scan
      (`method_not_served`). N's `vector_method_default_memory` takes `hnsw`, which N-1's
      field does not: N-1 would ignore such an override and keep its own default, so N
-     refuses a save of it until the same mark (`setting_gates.FLEET_GATED`). The
+     refuses a save of it while a process below the setting's gate is live
+     (`setting_gates.FLEET_GATED`, migration 469 by rule 938). The
      migration writes `default` over each memory `method` row
      the index worker wrote `hnsw` in its own name, which both builds read as the class
      default and turn the index off for. A rollback needs nothing beyond rule 886's:
@@ -22872,7 +22873,33 @@ in ClickHouse as before.
      `tests/unit/test_question_lines.py` and `tests/unit/test_doctor_rollback.py` check
      N's side; the mixed-version gate does not check this rule.
 
-938. **A procedure read serves a field its row holds in another shape by its default,
+938. **A memory scope whose method is `ivf` reads its namespace's coded copy**
+     (`469_memory_ivf.sql`: `loom.memory_ivf` and `loom.memory_chunk_ivf`;
+     `vector_copy.MEMORY_COPY_MIGRATION`): N serves `ivf` for the memory class. It copies
+     each memory version and chunk it writes in a namespace whose memory `method` row
+     says `ivf` into the copies, its `ivf` builds fill, cluster and keep them, and its
+     searches read them. N-1 reads and writes neither table, serves a memory `ivf` row as
+     the scan (`method_not_served`), writes memories and chunks with no copy row, and its
+     erasure has no `memory_copies.delete` step. So while a process below migration 469
+     is live, as one read of the heartbeats kept 30 seconds says
+     (`instances.fleet_at_cached`), no memory `ivf` build begins, N's searches read no
+     copy (the scan, named `unverified`), `knowledge.vector_search_set` refuses to write a
+     memory `ivf` with 503 `rollout_incomplete`, and a save of
+     `vector_method_default_memory` as `ivf` or `hnsw` is refused
+     (`setting_gates.FLEET_GATED`): a setting has one gate migration, so the `hnsw`
+     default waits for 469 as well, past rule 903's 450. A memory scope serves its
+     clusters only while its `build` row is the `ivf` build's own and `ready` under the
+     namespace's current reset, so a reset N-1 writes (an erasure, a provider rebuild)
+     stops N's clustered reads until N's build is ready again. Before a rollback, set
+     each memory scope that names `ivf` to another method and wait for both copies to
+     hold no row, which the build's hourly sweep deletes: N-1's erasure does not reach
+     them. `tests/unit/test_memory_vector_copy.py` checks
+     that the gate names the migration that creates the tables, and
+     `tests/unit/test_setting_gates.py` the default's gate. The mixed-version gate does
+     not check this rule: it runs every build with its workers off, so no `ivf` build of
+     N begins beside N-1.
+
+939. **A procedure read serves a field its row holds in another shape by its default,
      and a fork into another namespace stores a copy's class** (no migration; no field
      added). On `procedure.match`, `procedure.list` and `procedure.locate` N reads a
      row's `revision` as the integer it holds from 1 to 4294967295 and 1 for anything

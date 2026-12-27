@@ -476,6 +476,32 @@ def _assert_declaration_owner(question: str, owner: str, caller: str):
     assert local.shortlist(question, expected_commit=_COMMIT) == ("src/core.py",)
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is readFrame implemented for binary packets?",
+        "Which file implements Reader for binary packets?",
+    ],
+)
+def test_source_corroboration_cannot_turn_an_interface_into_an_implementation(question: str):
+    path = "src/reader.ts"
+    sources = {path: "export interface Reader { readFrame(binaryPackets: string): number }\n"}
+    row = _row(path, sources[path])["declarations"][0]
+    catalog = _catalog(
+        sources,
+        declarations=[
+            {**row, "name": "Reader", "qualified_name": "src.reader::Reader", "kind": "interface"},
+            {**row, "name": "readFrame", "qualified_name": "src.reader::Reader::readFrame"},
+        ],
+    )
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert eager is not None and deferred is not None
+    for client in (catalog, eager, deferred):
+        assert client.shortlist(question, expected_commit=_COMMIT) == ()
+        assert client.shortlist("Which file declares Reader?", expected_commit=_COMMIT) == (path,)
+
+
 def test_a_reference_to_an_unresolved_symbol_is_not_its_declaration():
     local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
     assert local is not None

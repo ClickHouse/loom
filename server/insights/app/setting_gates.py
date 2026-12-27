@@ -30,7 +30,7 @@ from server.core.vectors.index.ivf import CENTROIDS_MIGRATION
 from server.erasure.domain.keep_out import KEEP_OUT_BEFORE_GATE, KEEP_OUT_UIDS_MIGRATION
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
 from server.memory.domain.read_receipts import RECEIPT_COMMIT_MIGRATION
-from server.memory.domain.vector_index import KEY_LEG_MIGRATION
+from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.settings import (
     AUDIT_READS_REQUIRED_SETTING,
     DOCUMENTS_METHOD_DEFAULT_SETTING,
@@ -93,10 +93,13 @@ FLEET_GATED: dict[str, Gate] = {
         name: Gate(lambda: per_item_scope.LIMITS_MIGRATION, lambda limit: limit == "any")
         for name in PER_ITEM_DEFAULT_SETTINGS
     },
-    # A process before the memory key leg's migration has no `hnsw` in its field, so it
-    # ignores the override and keeps its own default: one started with `exact` would scan
-    # at full precision where the others read the codes first.
-    MEMORY_METHOD_DEFAULT_SETTING: Gate(lambda: KEY_LEG_MIGRATION, lambda method: method != "hnsw"),
+    # A process before the memory copies' migration has no `ivf` in its field, and one
+    # before the key leg's none of `hnsw`, so it ignores the override and keeps its own
+    # default: one started with `exact` would scan at full precision where the others read
+    # the codes first. Both wait for the later migration, which follows the other.
+    MEMORY_METHOD_DEFAULT_SETTING: Gate(
+        lambda: MEMORY_COPY_MIGRATION, lambda method: method not in ("hnsw", "ivf")
+    ),
 }
 
 # What each outbound host setting holds where `enforce` is in force with no allowlist

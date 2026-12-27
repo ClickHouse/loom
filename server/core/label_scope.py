@@ -1927,6 +1927,10 @@ _INDEX_COPY = (
     "a graph index copy of base rows: each candidate is read again on its base row, whose "
     "read applies the label condition, and no shadow is indexed"
 )
+_CLUSTERED_COPY = (
+    "a coded copy of base rows that a clustered read proposes keys from: each candidate is "
+    "read again on its base row, whose read applies the label condition"
+)
 _DERIVED_FROM_ITEM = (
     "derived from the items it points at or describes; a reader is checked on those items"
 )
@@ -2021,6 +2025,8 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         "loom.memory_chunk_vectors": _INDEX_COPY,
         "loom.memory_chunk_vectors_staging": _INDEX_COPY,
+        "loom.memory_ivf": _CLUSTERED_COPY,
+        "loom.memory_chunk_ivf": _CLUSTERED_COPY,
         "loom.vector_centroids": (
             "the cluster centres a vector read routes a query by, each the mean of a cluster "
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "

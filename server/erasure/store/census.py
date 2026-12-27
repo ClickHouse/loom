@@ -1276,6 +1276,11 @@ _CENSUS: tuple[Substrate, ...] = (
         "memory_chunk_vectors.drop",
         "memory_chunk_vectors.drop",
     ),
+    # The coded copies of memory's `ivf` scopes: a copy of each indexed search document's
+    # and memory chunk's vector under its identity and key. Their step deletes every row
+    # of a namespace in scope, as the index drops do, so any row counts.
+    Substrate("loom.memory_ivf", UID, "memory_copies.delete", "memory_copies.delete"),
+    Substrate("loom.memory_chunk_ivf", UID, "memory_copies.delete", "memory_copies.delete"),
     # The shared graph tables of the conversation and entity classes, and their staging
     # tables: a copy of each indexed turn's, digest's and entity row's vector under its
     # identity, base table, key and version. Their steps drop whole partitions, so every
@@ -1547,6 +1552,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # rows to `memory_vectors.drop`. Its census rows are `loom.memory_chunk_vectors` and
     # its staging table.
     "memory_chunk_vectors.drop": ("loom.memory_vector_state",),
+    # The memory index's reset rows a user erasure writes around its delete of the memory
+    # copies, whose census rows are `loom.memory_ivf` and `loom.memory_chunk_ivf`.
+    "memory_copies.delete": ("loom.memory_vector_state",),
     # The same for each class with a shared graph table, whose `build` row's cursor and
     # recall sample are base rows' keys, which can encode a user id or an entity's text:
     # a user or session erasure deletes that row of each namespace whose index it drops.

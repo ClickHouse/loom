@@ -46,7 +46,9 @@ EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_inter
 
 # Tables a restamp rewrites (an ALTER UPDATE) even with lightweight updates on: a patch
 # part there turns off the codes-first vector read.
-REWRITE_TABLES = frozenset({"loom.memory_embeddings", "loom.chunks", "loom.chunk_ivf"})
+REWRITE_TABLES = frozenset(
+    {"loom.memory_embeddings", "loom.chunks", "loom.chunk_ivf", "loom.memory_ivf"}
+)
 
 
 def stamped_clauses() -> bool:
