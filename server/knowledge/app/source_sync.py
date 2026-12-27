@@ -1582,10 +1582,10 @@ async def _sync_turn(
         return None
     except mirror_readiness.NotServing:
         # Readiness turned not green since the pass read it, which a connected or crawl
-        # source's standing reads again at each write: a wait, as for a source the pass
-        # held back (`_readiness_held`). The turn ends there, its sync state as it was
-        # unless it was already written, so no file of it is given up, and the source
-        # turns at a later pass.
+        # source's standing reads again before each upstream request and at each write: a
+        # wait, as for a source the pass held back (`_readiness_held`). The turn ends
+        # there, its sync state as it was unless it was already written, so no file of it
+        # is given up, and the source turns at a later pass.
         await source_passes.record(recorded)
         log.info("knowledge_source_sync: %s waits for mirror readiness", _cursor_of(src))
         return None

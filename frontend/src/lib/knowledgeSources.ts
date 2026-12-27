@@ -3628,7 +3628,7 @@ export const SLACK_PRIVATE_WORDS = {
   namespaceHint: "Includes people who are not members of the channel.",
   /** Under the choice where the list does not offer member access: sign-in is on, so the
    *  deployment has mirrored sources off or not ready on every server yet. */
-  membersOff: "Members of each channel needs mirrored sources, which this deployment has off or not ready yet.",
+  membersOff: "Members of each channel needs mirrored sources, which are off or not ready yet on this deployment.",
   /** The same, on a deployment that runs without sign-in. */
   membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
@@ -4680,7 +4680,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which this deployment has off or not ready yet";
+    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -6922,7 +6922,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
-  mirroredOff: "Needs mirrored sources, which this deployment has off or not ready yet",
+  mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

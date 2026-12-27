@@ -846,7 +846,7 @@ describe("assigning a source to a worker subject from Add a source", () => {
       await choose();
       await waitFor(() => expect(sent("/v1/ops.capabilities")).toHaveLength(1));
       expect(describedBy(mirroredRadio())).toBe(
-        "Needs mirrored sources, which this deployment has off or not ready yet",
+        "Needs mirrored sources, which are off or not ready yet on this deployment",
       );
       await userEvent.click(mirroredRadio());
       expect(mirroredRadio()).not.toBeChecked();

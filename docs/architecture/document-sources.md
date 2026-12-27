@@ -1107,13 +1107,15 @@ store transcript made since replaces it there. A Drive copy keeps the file's rev
 store that answers 429 or a turn that holds the lease puts the job back to wait
 (`rate_limited`, `source_busy`) without spending an attempt, and so does a governance
 gate that cannot decide yet (a control, rule, exclusion, suppression, hold or opt-out
-read that failed, or the org at its documents limit) or a credential checkout that does
-not answer in time. A `source_busy` wait starts at a minute and doubles while the source
-stays busy, to an hour. A write the gate refuses fails the job `write_refused`. A
-required regression suite that holds the copy's text is no wait, since it holds until an
-administrator records results: it fails the job `checks_required`, which the next listing
-that names the item records held (above). An item gone or changed at the store cancels it
-(`source_changed`); a refused credential fails it (`credential_invalid`).
+read that failed, or the org at its documents limit), a credential checkout that does
+not answer in time, or a connected source's checkout while mirror readiness is not green
+([mirror readiness](#mirror-readiness)). A `source_busy` wait starts at a minute and
+doubles while the source stays busy, to an hour. A write the gate refuses fails the job
+`write_refused`. A required regression suite that holds the copy's text is no wait, since
+it holds until an administrator records results: it fails the job `checks_required`,
+which the next listing that names the item records held (above). An item gone or changed
+at the store cancels it (`source_changed`); a refused credential fails it
+(`credential_invalid`).
 
 **Mirrored sources.** A mirrored source's job is a mirror row, run inside the private
 scope: its quota and ledger rows are the mirror's, it takes no share of the namespace's
@@ -4034,7 +4036,8 @@ source's media job waits (`source_busy`) with its transcript kept. A connected o
 source's standing reads readiness again at each check, among them the one before each
 upstream request of its checkout and a write's commit guard: a turn that finds it no
 longer green, in a read or a write, ends there with its sync state as it was and no file
-given up, and a media job waits as it does before its write. Requests are refused as with
+given up, and a media job that finds it so while it reads its media or writes its copy
+waits as it does before either, its attempt not spent. Requests are refused as with
 the switch off: a connected or crawl source's access rule answers `unavailable` with
 `mirrored_sources_off`; a member-access add, a recording add for its attendees and a
 worker's mirrored assignment are refused with that reason; and a connected add answers as

@@ -339,6 +339,11 @@ class DriveMedia:
     async def open(
         self, src: KnowledgeSource, ref: MediaSourceRef, *, job: Mapping[str, Any]
     ) -> AsyncIterator[SourceStream]:
+        """The file's stream at the listed revision. A connected checkout reads the source's
+        standing, and so mirror readiness, again before each request: readiness that
+        turned not green since `_drive_token` is the wait it is there (SourceBusy). The
+        check once the body ends raises it inside the extraction's `SourceReadFailed`,
+        on which the transcribe stage waits too (`ingest_run._source_stopped`)."""
         with _scope(src):
             try:
                 token = await _drive_token(src)
@@ -347,6 +352,8 @@ class DriveMedia:
                 raise deferred_of(e) from e
             except gdrive.NotFound:
                 raise SourceMediaGone() from None
+            except mirror_readiness.NotServing as e:
+                raise SourceBusy() from e
             if meta.get("trashed") or str(meta.get("modifiedTime") or "") != ref.revision:
                 raise SourceMediaGone()
             async with contextlib.AsyncExitStack() as stack:
@@ -358,6 +365,8 @@ class DriveMedia:
                     raise deferred_of(e) from e
                 except gdrive.NotFound:
                     raise SourceMediaGone() from None
+                except mirror_readiness.NotServing as e:
+                    raise SourceBusy() from e
                 yield body
 
     async def write(
