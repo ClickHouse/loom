@@ -158,6 +158,8 @@ class _Registry:
         self.turn_busy = False
         # The sync state by source name, as written or seeded.
         self.states: dict[str, dict[str, str]] = {}
+        # The name of each live source read.
+        self.source_reads: list[str] = []
 
     def put(
         self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
@@ -196,6 +198,7 @@ class _Registry:
         return any(domain.is_assigned(row) and row.active for row in self.rows.values())
 
     async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        self.source_reads.append(name)
         row = self.rows.get(name)
         return row if row is not None and row.active else None
 
@@ -709,6 +712,25 @@ def test_an_mcp_call_keeps_the_digest_the_source_holds_under_the_lease(
     registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
     assert asyncio.run(person()).changed
     assert decode_assigned_source(registry.rows["notes"])[0].profile_digest == DIGEST
+
+
+def test_a_served_mcp_assignment_reads_the_source_once_under_the_lease(
+    registry: _Registry,
+) -> None:
+    """Fails when an MCP assignment that keeps its digest reads the source it changes
+    more than once under the lease: the binding check's read is the one the plan uses."""
+    _assign()
+    change = _body(items=[{"id": "page-1"}])
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
+
+    async def call() -> Any:
+        with _as(HOST), over_http(False):
+            assert await assigned.assign_person_fields(change) == ()
+            registry.source_reads.clear()
+            return await assigned.handle_knowledge_source_worker_assign(change)
+
+    assert asyncio.run(call()).changed
+    assert registry.source_reads == ["notes"]
 
 
 def _set_paused(paused: bool, caller: Any) -> Any:

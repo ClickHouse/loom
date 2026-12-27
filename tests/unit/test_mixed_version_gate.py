@@ -6411,3 +6411,93 @@ def test_a_stateless_client_is_served_by_n_and_falls_back_on_a_base_build(
     assert fell_back == (
         ["tools/list"] if base_serves else ["tools/list", "initialize", "tools/list"]
     )
+
+
+class _Snapshots:
+    """A replica over the rows of one store, by (namespace, key): a write with `labels` is
+    stored in the namespace's derived shadow under an entry for each, a snapshot names its
+    namespace, and a restore copies its rows into the target, each with its entries unless
+    `drops`, answering `counts`."""
+
+    def __init__(
+        self,
+        tree: Path,
+        rows: dict[tuple[str, str], tuple[str, list[str]]],
+        *,
+        drops: bool = False,
+        counts: dict[str, int] | None = None,
+    ) -> None:
+        self.tree, self.rows, self.drops, self.counts = tree, rows, drops, counts or {}
+        self.labelled: list[str] = []
+
+    def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        from server.core.naming import shadow_of, target_of
+
+        if op == "memory.set":
+            entries = [f"{n}#0" for n in body.get("labels", [])]
+            self.labelled += body.get("labels", [])
+            at = shadow_of(body["namespace"]) if entries else body["namespace"]
+            self.rows[(at, body["memory_key"])] = (body["value"], entries)
+            return {}
+        if op == "namespace.snapshot":
+            return {"source": body["namespace"]}
+        if op == "namespace.restore":
+            source, target = body["payload"]["source"], body["target_namespace"]
+            for (ns, key), (value, entries) in list(self.rows.items()):
+                if target_of(ns) == source:
+                    kept = [] if self.drops else entries
+                    self.rows[(shadow_of(target) if kept else target, key)] = (value, kept)
+            return {"restored": True, "counts": self.counts}
+        assert op == "memory.get", op
+        value = self.rows.get((body["namespace"], body["memory_key"]), (None, []))[0]
+        return {"found": value is not None, "value": value}
+
+
+@pytest.mark.parametrize(
+    ("carried", "old", "new", "failures"),
+    [
+        pytest.param(True, {}, {}, [], id="each-restores-the-label"),
+        pytest.param(False, {}, {}, [], id="base-without-derived-labels"),
+        pytest.param(
+            True, {}, {"drops": True}, ["N restores the labelled row N-1 took"], id="n-drops"
+        ),
+        pytest.param(
+            True, {"drops": True}, {}, ["N-1 restores the labelled row N took"], id="base-drops"
+        ),
+        pytest.param(
+            True,
+            {},
+            {"counts": {"written_as_content": 1}},
+            ["N restores a snapshot N-1 took, each row by its stored version"],
+            id="n-writes-content",
+        ),
+    ],
+)
+def test_a_snapshot_restores_on_the_other_build_with_its_label_entries(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: bool,
+    old: dict[str, Any],
+    new: dict[str, Any],
+    failures: list[str],
+) -> None:
+    """Fails when a build restores the other's labelled row without the entries the source
+    row holds, or N writes a row of an N-1 file as its caller's content. Beside a base
+    build without the derived label columns, which refuses a snapshot of a labelled row,
+    no labelled row is written."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if carried:
+        (migrations / "420_derived_label_columns.sql").write_text("SELECT 1;\n")
+    rows: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        mixed_version,
+        "sql",
+        lambda _port, _q, p: ",".join(sorted(rows.get((p["ns"], p["key"]), ("", []))[1])),
+    )
+    base, head = _Snapshots(tmp_path, rows, **old), _Snapshots(tmp_path, rows, **new)
+    scenario = mixed_version.Scenario(base, head, head, 0)  # type: ignore[arg-type]
+    scenario.snapshot_restore_across()
+    assert [f.partition(" with its entries")[0] for f in scenario.failures] == failures
+    assert bool(base.labelled) is bool(head.labelled) is carried

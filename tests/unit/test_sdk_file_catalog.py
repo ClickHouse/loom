@@ -246,6 +246,8 @@ def test_a_module_and_its_declarations_must_agree_on_a_topic():
         "Which module validates a batch and stores its digest in the current ledger?",
         "What decodes a record and scans its header for ledger entries?",
         "Find the processor that normalizes records then sends them to the ledger.",
+        "Find the reconciliation process that checks each ledger for duplicates.",
+        "Locate the high-priority dispatch which sends records to a ledger.",
         "Which component prepares the output or appends it into an existing ledger?",
     ],
 )
@@ -262,6 +264,7 @@ def test_a_destination_alone_cannot_establish_the_module(question: str) -> None:
         "Which module validates a batch and updates the ledger in place?",
         "How do I write records to the ledger?",
         "Ledger and event handling",
+        "Find the ledger formatter that accepts a payment.",
         "Which file declares Ledger?",
     ],
 )
@@ -269,6 +272,12 @@ def test_a_direct_mention_can_still_identify_the_module(question: str) -> None:
     ledger = _file("pkg/ledger.py", _symbol("Ledger", "pkg.ledger::Ledger", kind="class"))
     catalog = _catalog(ledger, _file("pkg/writer.py", _symbol("process")))
     assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/ledger.py",)
+
+
+def test_a_declaration_can_support_the_subject_even_if_the_filename_comes_later():
+    module = _file("pkg/ledger.py", _symbol("ledger"), _symbol("reconciliation"))
+    query = "Find the reconciliation process that checks each ledger for duplicates."
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("pkg/ledger.py",)
 
 
 def test_another_filename_or_directory_can_be_the_more_specific_topic():

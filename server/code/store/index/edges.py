@@ -134,6 +134,35 @@ class EdgesMixin(CodeRepoBase):
                 out.setdefault(str(r["path"]), []).append(r)
         return out
 
+    async def compiler_calls_at_sites(
+        self, org: str, ns: str, sites: list[tuple[str, int]]
+    ) -> list[dict[str, Any]]:
+        """Read other compiler destinations at a bounded set of incoming call sites."""
+        if not sites or len(sites) > 64 or sum(len(p.encode()) for p, _ in sites) > 32_768:
+            return []
+        rows = await self._ch.query_all(
+            """
+            SELECT path, line, tier, edge_kind, from_symbol_id, to_symbol_id,
+                   argMax(from_qualified_name, version) AS from_qualified_name,
+                   argMax(to_qualified_name, version) AS to_qualified_name,
+                   toString(argMax(indexed_commit, version)) AS indexed_commit,
+                   argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges,
+                   argMax(confidence, version) AS confidence,
+                   argMax(tombstoned_at IS NULL, version) AS is_live
+            FROM loom.code_edges
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tier = 'scip' AND edge_kind = 'calls'
+              AND path IN {paths:Array(String)}
+              AND (path, line) IN {sites:Array(Tuple(String, UInt32))}
+            GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
+            HAVING is_live = 1
+            LIMIT 257
+            """,
+            {"org": org, "ns": ns, "paths": sorted({p for p, _ in sites}), "sites": sites},
+        )
+        # A cut could hide another receiver for the same invocation.
+        return rows if len(rows) <= 256 else []
+
     async def member_edges_at_locations(
         self, org: str, ns: str, sites: list[tuple[str, int]], member: str
     ) -> list[dict[str, Any]]:

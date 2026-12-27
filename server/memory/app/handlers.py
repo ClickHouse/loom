@@ -125,6 +125,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.search_types import NotesRead
+from server.memory.domain.sensitive_retention import lapsed
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
@@ -726,14 +727,7 @@ async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None
     row = await memory_repo.get_by_id(
         memory_id, org=org, namespace=namespace, fresh=True, scope=request_scope()
     )
-    if row is None:
-        return None
-    expires_at = row.expires_at
-    if (
-        row.sensitivity == "high"
-        and expires_at
-        and expires_at.replace(tzinfo=None) <= naive_utc_now()
-    ):
+    if row is None or lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
         return None
     return row
 
@@ -2944,12 +2938,7 @@ async def handle_memory_get_by_id(
     if row is None:
         return _not_served()
     # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
-    expires_at = row.expires_at
-    if (
-        row.sensitivity == "high"
-        and expires_at
-        and expires_at.replace(tzinfo=None) <= naive_utc_now()
-    ):
+    if lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
         return _not_served()
     await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"

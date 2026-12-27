@@ -48,11 +48,13 @@ def _org_input(
     `model` declares replaces it in place), in the field order of `model`: an org op's
     input, which the org layer's reserved namespace completes into `model`
     (`org_ontology`). It keeps the bases of `model` that hold no `namespace` (the per-item
-    and audience fields the transports read), and every field its bounds. A read whose
-    reply the transport fits (`fitted`) keeps the reply budget and the fields a cut reply
-    continues by, as `model` takes them; any other op takes none, as its reply is not
-    fitted. Like `model` it ignores a key it does not declare, so the `namespace` and
-    `agent` every client sends with its identity are not refused."""
+    and audience fields the transports read), whose fields it inherits rather than copies,
+    so a census keyed by the declaring class (`content.field_key`) reads them as the shared
+    ones; every field keeps its bounds. A read whose reply the transport fits (`fitted`)
+    keeps the reply budget and the fields a cut reply continues by, as `model` takes them;
+    any other op takes none, as its reply is not fitted. Like `model` it ignores a key it
+    does not declare, so the `namespace` and `agent` every client sends with its identity
+    are not refused."""
     budget: tuple[type[BaseModel], ...] = () if fitted else (ReplyChars,)
     held = [
         b
@@ -64,10 +66,11 @@ def _org_input(
     ]
     bases = tuple(b for b in held if not any(o is not b and issubclass(o, b) for o in held))
     resume = () if fitted else ReplyResume.model_fields
+    inherited = {n for b in bases for n in b.model_fields}
     fields: dict[str, Any] = {
         n: (f.annotation, f)
         for n, f in model.model_fields.items()
-        if n != "namespace" and n not in drop and n not in resume
+        if n != "namespace" and n not in drop and n not in resume and n not in inherited
     }
     fields.update(extra)  # a field `model` declares keeps its place
     return create_model(name, __base__=cast(Any, bases), __doc__=doc, **fields)

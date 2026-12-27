@@ -348,6 +348,33 @@ value. Both characters must occur in one branch chain. A mode in the
 question must select the lookup table in that chain. Without the Java
 parser this check supplies no suggestion.
 
+For Python classes with the same name, `include_links=True` lets the
+source index check a constructor call across files. For example, “Where
+does `GroupCode` insert its default check before custom rules, and why
+can the suffix `~pilot` skip the regular expression?” asks for two
+locations. The client checks the import, insertion at index zero, literal
+exception and guarded pattern match. Inspect both files to confirm how
+the application uses the check.
+
+For a Java trace, the input and result types can describe a call
+without naming either file to inspect. With the Python SDK's `scip`
+extra, the source catalog can suggest a caller and a static helper.
+It checks the imports, declaration spans and parameter types. The
+caller must return the call with its argument unchanged. The helper
+must return a constant of the named class under a matching condition.
+A question about restoring a setting needs a matching getter and a
+setter in `finally`. Inspect both files to check the runtime behavior.
+Missing syntax support or ambiguous calls leave the choice to live search.
+
+For a Rust library, the Python SDK's `scip` extra can help trace two
+operations past public methods in `src/lib.rs`. For example, “How does
+the writer store the checksum and how does the reader check the offset?”
+can point to the modules that receive the calls. The client checks
+arguments and imports, then follows up to two calls inside each module.
+Both modules must mention both details in code. If matching types lead
+to different file pairs, use live search. Inspect the files to confirm
+how the code runs.
+
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided
