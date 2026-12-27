@@ -24,8 +24,16 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 # --- limits (defensive caps; a procedure graph is small by construction) ---
-MAX_NODES = 256  # a real tool-catalog graph is 131 nodes
-MAX_EDGES = 1024
+# not a setting: a stored graph of more nodes is one no read serves and a write refuses
+# (`within_stored_bound`). A real tool-catalog graph is 131 nodes.
+MAX_NODES = 256
+MAX_EDGES = 1024  # not a setting: `MAX_STORED_EDGES` is derived from it
+# not a setting: the most edges of a graph `procedure.add` or `procedure.revise` wrote,
+# whatever folds followed: the `MAX_EDGES` a write accepts and, from an earlier build's
+# fold with no bound, one for each ordered pair of `MAX_NODES` nodes. A stored graph
+# past either number came another way; no read serves it and a write refuses its row
+# (`within_stored_bound`), so a change to either needs a rolling-upgrade rule.
+MAX_STORED_EDGES = MAX_NODES * MAX_NODES + MAX_EDGES
 MAX_PATH = 128
 # not a setting: a write over a procedure refuses a row that holds more `runs` than this
 # bounded trace log keeps (aggregate run_stats survives truncation), so a change either
@@ -100,8 +108,10 @@ class GraphEdge(BaseModel):
 
 
 class ProcedureGraph(BaseModel):
-    nodes: list[GraphNode] = Field(default_factory=list)
-    edges: list[GraphEdge] = Field(default_factory=list)
+    # fail_fast: a list is refused at its first entry in another shape, so a stored graph
+    # of thousands of them costs one entry's errors and not each one's.
+    nodes: list[GraphNode] = Field(default_factory=list, fail_fast=True)
+    edges: list[GraphEdge] = Field(default_factory=list, fail_fast=True)
 
 
 class RunTrace(BaseModel):
@@ -230,6 +240,14 @@ def check_counts(graph: ProcedureGraph) -> None:
             "a node's run count or an edge's weight is no finite number from "
             f"-{COUNT_MAX} to {COUNT_MAX}"
         )
+
+
+def within_stored_bound(nodes: int, edges: int) -> bool:
+    """Whether a graph of `nodes` nodes and `edges` edges is within the bound of a stored
+    graph: no more nodes than a write accepts (`MAX_NODES`) and no more edges than
+    `MAX_STORED_EDGES`. It takes the two counts, so a caller asks it of what a row holds
+    before the graph's model reads a node or an edge."""
+    return nodes <= MAX_NODES and edges <= MAX_STORED_EDGES
 
 
 def _nodes_without_terminal_path(graph: ProcedureGraph) -> set[str]:
@@ -401,12 +419,13 @@ def localize(
     counts revisits, and flags `looping` when the active node itself has been
     visited before, listing the untaken `exits` from it.
 
-    A stored graph can hold more nodes and edges than a write accepts, so the
-    context lists what a graph a write accepts can hold and no more: `MAX_NODES`
-    entry ids, `MAX_NODES` ids of the proven path, and `MAX_EDGES` transitions
-    over all the layers, the layer that reaches the bound cut there. That bounds
-    the `exits` and the rendered text with them, and cuts nothing of a graph
-    within those bounds, which `merge_runs` keeps a graph a write accepted in."""
+    A stored graph can hold more edges than a write accepts (`MAX_STORED_EDGES`),
+    so the context lists what a graph a write accepts can hold and no more, of
+    whatever graph it is handed: `MAX_NODES` entry ids, `MAX_NODES` ids of the
+    proven path, and `MAX_EDGES` transitions over all the layers, the layer that
+    reaches the bound cut there. That bounds the `exits` and the rendered text
+    with them, and cuts nothing of a graph within those bounds, which
+    `merge_runs` keeps a graph a write accepted in."""
     hops = max(1, min(int(hops), 4))
     nodes = {n.id: n for n in graph.nodes}
     active = find_node(graph, at or "")
@@ -977,6 +996,7 @@ __all__ = [
     "render_local_context",
     "normalize_graph",
     "check_counts",
+    "within_stored_bound",
     "steps_to_graph",
     "merge_runs",
     "dominant_path",
@@ -985,6 +1005,7 @@ __all__ = [
     "is_template_ready",
     "MAX_NODES",
     "MAX_EDGES",
+    "MAX_STORED_EDGES",
     "MAX_RUNS_KEPT",
     "MAX_ATTR",
     "COUNT_MAX",

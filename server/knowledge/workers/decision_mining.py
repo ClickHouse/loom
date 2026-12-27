@@ -34,6 +34,8 @@ def outcome(result: MiningPassResult) -> dict[str, int | str]:
         "failed": result.failed,
         "skipped": result.skipped,
         "waiting": result.waiting,
+        "queued": result.queued,
+        "left_out": result.left_out,
         "mining_held_notice": result.held_notice,
         "mining_held_no_entry": result.held_no_entry,
         "stop": result.stop,

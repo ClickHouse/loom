@@ -143,7 +143,7 @@ _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
 def _live_writer_record(writers: str) -> str:
     """The newest active record whose writer is among `writers` under the key."""
     return f"""
-SELECT identity_agent, user_id, session_id, record_json, created_at
+SELECT identity_agent, user_id, session_id, record_json, created_at, source_class
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}
@@ -177,7 +177,7 @@ _ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_KIND_RECORDS = f"""
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
-  record_json, created_at
+  record_json, created_at, source_class
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
   AND memory_key IN {{keys:Array(String)}}
@@ -192,7 +192,8 @@ LIMIT {{lim:UInt32}}"""
 # versions are rows of one record id, so FINAL keeps each record's last status.
 _KIND_RECORD_HISTORY = """
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
-  record_json, created_at, toString(status) AS state, valid_at, valid_to, version
+  record_json, created_at, toString(status) AS state, valid_at, valid_to, version,
+  source_class
 FROM loom.memory_records FINAL
 WHERE org = {org:String} AND /*label*/ AND schema_name = {schema:String}
   AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
@@ -507,6 +508,9 @@ class KindRecord(NamedTuple):
     valid_to: datetime | None = None
     # The stored version read: a rewrite of the record names it (`RecordChange`).
     version: int = 0
+    # The class the record stores, by which a row a settle writes from it is stored
+    # (`decision.kept_class`); '' for a record that stores none.
+    source_class: str = ""
 
 
 class WriterRecord(NamedTuple):
@@ -517,6 +521,9 @@ class WriterRecord(NamedTuple):
     session_id: str
     record_json: str
     created_at: datetime
+    # The class the record stores, by which a version written over it is stored
+    # (`decision.kept_class`); '' for a record that stores none.
+    source_class: str
 
 
 class RecordHistory(NamedTuple):
@@ -847,6 +854,7 @@ async def active_kind_records(
             str(r["rid"]),
             str(r["record_json"]),
             r["created_at"],
+            source_class=str(r["source_class"]),
         )
         for r in rows
     ]
@@ -886,6 +894,7 @@ async def kind_record_history(
                 r["valid_at"],
                 r["valid_to"],
                 int(r["version"]),
+                str(r["source_class"]),
             )
             for r in rows
         ),
@@ -1205,8 +1214,8 @@ async def live_writer_record(
     ch: _CHClient | None = None,
 ) -> WriterRecord | None:
     """The newest active decision record under `memory_key` whose writer still has a live
-    decision row there, read with that writer, or None; under Postgres the key's head while
-    its writer's row is live."""
+    decision row there, read with that writer and the class it stores, or None; under
+    Postgres the key's head while its writer's row is live."""
     if pg.enabled():
         row = await pg_records.live_writer_head(org, namespace, SCHEMA_NAME, memory_key)
     else:
@@ -1220,6 +1229,7 @@ async def live_writer_record(
         row["session_id"],
         row["record_json"],
         row["created_at"],
+        str(row["source_class"]),
     )
 
 

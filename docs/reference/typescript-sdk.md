@@ -204,13 +204,15 @@ value (a character outside printable ASCII) is not sent.
 `automaticPerItem` is what a read the client makes on its own sends as `include_per_item`
 (`agent.automaticRead`), `"own"` by default. At `"own"` and `false` a document search
 serves no document read through its own access list; at `true` it serves every one the
-caller's per-item check admits, within each collection's `recall_per_item` limit. Any
-other value throws a `LoomError` of category `input` when
-the client is built. A knowledge reader whose answer left out per-item documents the
-caller may read emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`)
-per reader class, or logs a warning where there is no `process`. The LangGraph store and
-the OpenAI Agents session read back at `true` a row kept for the token's person under any
-user. A store or session emits a process warning of type `LoomKeptWriteWarning`
+caller's per-item check admits, within each collection's `recall_per_item` limit. Of the
+memory rows drawn from such documents, `"own"` serves the ones the caller wrote, `false`
+none, and `true` every one the check admits, within the same limit, and the caller's own
+ones past it. Any other value throws a `LoomError` of category `input` when the client is
+built. A knowledge reader whose answer left out per-item documents the caller may read
+emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`) per reader
+class, or logs a warning where there is no `process`. The LangGraph store and the OpenAI
+Agents session read back at `true` a row kept for the token's person under any user. A
+store or session emits a process warning of type `LoomKeptWriteWarning`
 (`KEPT_WRITE_WARNING`) at each save the answer kept where it does not read it back, or
 logs one: in another namespace, or under another user than it reads under, below `true`
 for the LangGraph store and the OpenAI Agents session, and at every setting for the

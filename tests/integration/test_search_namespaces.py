@@ -1,11 +1,9 @@
 """`search.query` over a named set of namespaces: every section reads the names the
 caller may read; the others, unreadable or unknown alike, are only counted in
 `namespaces_unread_count`, and two requests that differ only in those names answer
-alike, neither naming one in its answer. Each name is checked as a read of its own: the
-grant lookup of that check is the one statement of a search that names an unread name
-(`system.query_log`). The memory section reads every readable name, where the fan-out of
-a scoped token that names none ends its vector search of the question at a tier and says
-so on its leg.
+alike, neither naming one in its answer nor in a content query (`system.query_log`).
+The memory section reads every readable name, where the fan-out of a scoped token that
+names none ends its vector search of the question at a tier and says so on its leg.
 
 Telling an unreadable name from a readable one needs a server that checks bearers
 (`LOOM_AUTH_REQUIRED=true`); with auth off every name is readable and the cases that
@@ -35,15 +33,6 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response
     return r
 
 
-def _seed(url: str, mint: Any, org: str, ns: str, key: str, value: str) -> None:
-    """Memory `key` of `ns`, written by a token minted for that namespace: a bot whose run
-    read one namespace cannot declare its write to the next as content from outside Loom."""
-    writer = mint(org=org, namespaces=[ns], roles=["writer"], subject=f"named-writer-{ns}")
-    row = {"org": org, "namespace": ns, "agent": "a", "memory_key": key, "value": value}
-    # `labels: []`: the writer read nothing, so its text is from outside Loom.
-    _post(url, writer, "memory.set", {**row, "labels": []})
-
-
 def _answered(out: dict[str, Any]) -> dict[str, Any]:
     """What two answers that read the same namespaces must share: each section's hits in
     order, the coverage legs without the time each took, and the unread count. A
@@ -54,9 +43,7 @@ def _answered(out: dict[str, Any]) -> dict[str, Any]:
         for name in ("memory", "knowledge", "profile", "conversations")
         if (section := (out.get(name) or {}).get("results"))
     }
-    # `tier` is a time too: `cold` once a statement of the leg took long enough.
-    timed = ("ms", "tier")
-    legs = [{k: v for k, v in leg.items() if k not in timed} for leg in out["coverage"]["legs"]]
+    legs = [{k: v for k, v in leg.items() if k != "ms"} for leg in out["coverage"]["legs"]]
     return {
         "hits": hits,
         "legs": legs,
@@ -65,12 +52,32 @@ def _answered(out: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _seed(url: str, mint_test_token: Any, org: str, ns: str, key: str, value: str) -> None:
+    """Write each sample under its own identity. A write records a read, after
+    which a bot cannot declare an external source in a different namespace."""
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"seed-{ns}")
+    _post(
+        url,
+        writer,
+        "memory.set",
+        {
+            "org": org,
+            "namespace": ns,
+            "agent": "a",
+            "memory_key": key,
+            "value": value,
+            "labels": [],
+        },
+    )
+
+
+@pytest.mark.parametrize("explain", [False, True])
 async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, explain: bool
 ) -> None:
     """Fails when a section reads a name the caller cannot read, when an unreadable or
-    unknown name is named in the answer or in the text of a statement the search ran
-    other than its read check's grant lookup, or when the answer tells the two apart."""
+    unknown name appears in the answer or in a query beyond the access check,
+    or when the answer tells the two apart."""
     if not await auth_on(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org, tag = unique_org("named-set"), uuid.uuid4().hex[:6]
@@ -79,48 +86,64 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
         org=org, namespaces=[kb, shared], roles=["viewer"], subject="named-reader"
     )
     for ns in (kb, shared, restricted, other):
-        value = f"The retry budget in {ns} is four attempts"
-        _seed(control_plane_url, mint_test_token, org, ns, f"policy-{ns}", value)
+        _seed(
+            control_plane_url,
+            mint_test_token,
+            org,
+            ns,
+            f"policy-{ns}",
+            f"The retry budget in {ns} is four attempts",
+        )
 
     def search(names: list[str]) -> tuple[dict[str, Any], str]:
         """The answer, and the request id its statements are tagged with."""
-        # `explain`: a fact of the addressed namespace leads the answer and holds a less
-        # similar hit back (`home_fact_leads`); under `explain` every hit is served.
         body = {
             "org": org,
             "namespace": kb,
             "query": "retry budget attempts",
             "namespaces": names,
             "coverage": "full",
-            "explain": True,
+            "explain": explain,
         }
         r = _post(control_plane_url, reader, "search.query", body)
         return dict(r.json()), r.headers["X-Request-Id"]
 
-    unknown, missing = f"no-such-{tag}", f"missing-{tag}"
-
     def both_found() -> tuple[dict[str, Any], str] | None:
-        out, request_id = search([kb, shared, restricted, unknown])
+        out, request_id = search([kb, shared, restricted, f"no-such-{tag}"])
         found = {h.get("namespace") or kb for h in out["memory"]["results"]}
-        return (out, request_id) if found == {kb, shared} else None
+        if found == {kb, shared}:
+            return out, request_id
+        # A leading answer from home can hold back the other readable hit.
+        # The explanation must show both rows.
+        if (
+            not explain
+            and found == {kb}
+            and _memory_leg(out).get("held_back")
+            == {
+                "count": 1,
+                "reason": "home_fact_leads",
+            }
+        ):
+            return out, request_id
+        return None
 
     out, first = wait_until(both_found, max_wait=30.0, description="both readable rows")
     assert out["namespaces_unread_count"] == 2
-    again, second = search([kb, shared, other, missing])
+    again, second = search([kb, shared, other, f"missing-{tag}"])
     assert _answered(again) == _answered(out)
-    unread = (restricted, unknown, other, missing)
+    unread = (restricted, f"no-such-{tag}", other, f"missing-{tag}")
     assert [name for name in unread if name in str(out) or name in str(again)] == []
     ran = statements_by_call(ch_client, "search.query", [first, second])
-    assert all(ran.values()), "each search runs statements under its request's tag"
-    # Each name is checked as a read of its own, and that check's grant lookup names it:
-    # a statement that names a namespace the search leaves unread reads the grants alone.
-    named = [
-        statement
-        for statements in ran.values()
-        for statement in statements
-        if any(name in statement.query for name in unread)
-    ]
-    assert [s.query for s in named if s.tables != {"loom.namespace_grants"}] == []
+    for statements in ran.values():
+        # A caller can gain access through a grant. Only the lookup of the
+        # caller's role can name a namespace the search must leave out.
+        texts = [
+            s.query
+            for s in statements
+            if not (s.kind == "Select" and s.tables == {"loom.namespace_grants"})
+        ]
+        assert texts, "each search runs statements beyond its grant checks"
+        assert [name for name in unread if any(name in text for text in texts)] == []
 
 
 async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
@@ -131,8 +154,14 @@ async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
     home, kb = f"home-{tag}", f"kb-{tag}"
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="named-home")
     for ns in (home, kb):
-        value = f"The deploy freeze in {ns} starts on Friday"
-        _seed(control_plane_url, mint_test_token, org, ns, f"note-{ns}", value)
+        _seed(
+            control_plane_url,
+            mint_test_token,
+            org,
+            ns,
+            f"note-{ns}",
+            f"The deploy freeze in {ns} starts on Friday",
+        )
 
     def kb_found() -> dict[str, Any] | None:
         body = {"org": org, "namespace": home, "query": "deploy freeze", "namespaces": [kb]}
@@ -172,21 +201,15 @@ async def test_a_scoped_tokens_search_names_the_namespaces_its_vector_search_end
     org, tag = unique_org("token-tier"), uuid.uuid4().hex[:6]
     first, later = f"first-{tag}", f"later-{tag}"
     for ns in (first, later):
-        body = {
-            "org": org,
-            "namespace": ns,
-            "agent": "a",
-            "memory_key": f"note-{ns}",
-            # Each namespace's own sentence: one text in both would be served once.
-            "value": f"The cache warm-up in {ns} takes nine minutes",
-            # A seed from outside Loom: with auth on, a bot's write declares where its
-            # content comes from.
-            "labels": [],
-        }
-        # Each row under a token of its own: a write is a read of its namespace, and
-        # `labels: []` after a read of another namespace is refused.
-        seeder = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"seed-{ns}")
-        _post(control_plane_url, seeder, "memory.set", body)
+        # Each namespace's own sentence. One text in both would be served once.
+        _seed(
+            control_plane_url,
+            mint_test_token,
+            org,
+            ns,
+            f"note-{ns}",
+            f"The cache warm-up in {ns} takes nine minutes",
+        )
     token = _scoped_token(org, first, later)
     # The question is the first row's own text, so that row's match is past the stop.
     asked = {

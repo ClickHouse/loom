@@ -995,7 +995,7 @@ async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
     from server.memory.app import link_ends
-    from server.memory.store import operator_edges, reads
+    from server.memory.store import operator_edges, reads, shared
 
     # memory.keys' one read of the namespace, and the write fence's reads before an insert:
     # the versions above, then the column hashes of a copy and the row it copies
@@ -1019,6 +1019,7 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)
     # memory.search's guidance heads, then the procedure fields of its procedural heads
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    await shared.guidance_heads(ORG, [(NS, "k")])
     await reads.procedure_fields({(ORG, NS, AGENT, "-", "-", "k"): 1})
     # memory.search's date window: the served rows' dates, read before the cut
     await reads.row_dates([(ORG, NS, AGENT, "-", "-", "k")])
@@ -1681,6 +1682,16 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         "repo:0123456789",
         scope=own if c["narrowed"] else WHOLE_NAMESPACE,
         prefixes=["01234567-89ab"] if c["prefixes"] else (),
+        ch=ch,
+    )
+    # Two shadows' sets that carry items.
+    await instructions.locate_per_item_keys(
+        ORG,
+        {f"{NS}~derived": frozenset({21, 22}), "n2~derived": frozenset({23})},
+        "repo:0123456789",
+        user_id="u1",
+        scope=own if c["narrowed"] else WHOLE_NAMESPACE,
+        cap=20,
         ch=ch,
     )
     await instructions.refs_for_repo(ORG, "0123456789", ch=ch)

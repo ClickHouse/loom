@@ -1665,6 +1665,40 @@ def test_a_merged_head_the_statement_would_leave_out_is_not_listed(
     assert found.undecided == 4
 
 
+def test_a_drafted_documents_decisions_read_no_row_whose_label_carries_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drafted document reaches readers no item's list was checked for, so every read of
+    its decisions runs under a `none` per-item ceiling. Fails when one may let in a row
+    whose label carries items, such as a decided decision stored in the trunk's derived
+    shadow under a set every item's list admits the caller to."""
+    from server.core import label_scope
+    from server.memory.app import for_file
+    from server.memory.store import code_plane_reads as reads
+    from server.memory.store import records as records_store
+
+    key = "decision:00000000000000d0"
+    _scope_world(monkeypatch, [_decision_row(key)], [_record(key)], undecided=1)
+    lets_in: list[bool] = []
+
+    def noting(read: Any) -> Any:
+        async def noted(*args: Any, **kw: Any) -> Any:
+            lets_in.append(label_scope.lets_in_per_item())
+            return await read(*args, **kw)
+
+        return noted
+
+    for module, name in (
+        (reads, "scope_decided"),
+        (reads, "scope_undecided_count"),
+        (for_file, "current_file_rows"),
+        (records_store, "active_decision_records"),
+    ):
+        monkeypatch.setattr(module, name, noting(getattr(module, name)))
+    assert [d.key for d in _in_scope().listed] == [key]
+    assert lets_in == [False] * 4
+
+
 def test_the_line_text_is_the_active_record(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.domain.decision_statement import memory_value
 

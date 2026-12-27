@@ -786,3 +786,62 @@ def test_a_later_branch_can_match_before_removal(operation, question):
     ):
         assert view and view.shortlist(question, expected_commit=_HEAD) == (_PATH,)
         assert view.shortlist(_ASK, expected_commit=_HEAD) == (_PATH,)
+
+
+_INCOMING = (
+    "Our path pattern lacks an extension, but a request with one matches. "
+    "Could you point out where the matcher trims the extension from the request path "
+    "before testing it?"
+)
+
+
+@pytest.mark.parametrize(
+    "old,new,ok",
+    [
+        ("point out", "show me", True),
+        ("testing it", "checking it", True),
+        ("testing it", "comparing the path", True),
+        ("trims the extension", "trims the fragment", False),
+        ("request path", "input path", False),
+        ("request path", "pattern path", False),
+        ("request path", "request label", False),
+        ("request path", "path request", False),
+        ("request with", "input with", False),
+        ("trims", "never trims", False),
+        ("before", "after", False),
+        ("testing it", "testing the request", False),
+    ],
+)
+def test_a_qualified_value_must_come_from_the_reported_input(old, new, ok):
+    catalog, sources = _files(_DISPATCH)
+    query = _INCOMING.replace(old, new)
+    assert old in _INCOMING
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(query, expected_commit=_HEAD) == ((_PATH,) if ok else ())
+
+
+@pytest.mark.parametrize(
+    "parameter,argument,ok",
+    [
+        ("other *service.Response", "other", False),
+        ("other *request.Response", "other", False),
+        ("other *service.Response", "input", True),
+        ("request *service.Message", "request", True),
+    ],
+)
+def test_the_qualified_value_comes_from_the_actual_extraction_argument(parameter, argument, ok):
+    source = _DISPATCH.replace("ctx *Context", parameter).replace(
+        "readPath(input)", f"readPath({argument})"
+    )
+    catalog, sources = _files(source)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(_INCOMING, expected_commit=_HEAD) == (
+            (_PATH,) if ok else ()
+        )
+        assert local.shortlist(_ASK, expected_commit=_HEAD) == (_PATH,)
