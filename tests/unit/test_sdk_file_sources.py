@@ -84,6 +84,7 @@ def _writers(
     wrong_span=False,
     overload=False,
     rival="flush();",
+    extra="",
 ):
     source = (
         "public class QueueWriter {\n"
@@ -96,6 +97,7 @@ def _writers(
         f"      {action}\n"
         "    }\n"
         "  }\n"
+        f"{extra}"
         "}\n"
     )
     other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
@@ -1988,3 +1990,114 @@ def test_concatenation_preserves_the_meaning_of_the_prohibition(sentence, answer
     assert local.shortlist(_REPEAT, expected_commit=_COMMIT) == (
         ("src/stream.ts",) if answers else ()
     )
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "when it receives",
+        "from the moment it sees",
+        "from the point it encounters",
+        "from the moment it receives",
+    ],
+)
+@pytest.mark.parametrize("active", ["trigger", "trip", "hit"])
+@pytest.mark.parametrize("order", [True, False])
+def test_an_event_in_a_trace_cannot_change_the_named_limit(event, active, order):
+    first = "How can an incoming item " + active + " the record quota during writeItem?"
+    then = f"Could you trace the batch writer {event} an item to the check that throws?"
+    question = " ".join((first, then) if order else (then, first))
+    local, sources = _writers()
+    assert local.catalog.source_paths_for(question, expected_commit=_COMMIT)
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    for method in (deferred.shortlist, local.shortlist):
+        assert method(question, expected_commit=_COMMIT) == (_BATCH,)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("receives", "never receives"),
+        ("receives", "ignores"),
+        ("item to the", "outgoing item to the"),
+        ("incoming", "outgoing"),
+        ("writer", "reader"),
+        ("quota", "timeout"),
+        ("trip", "skip"),
+        ("trip", "not trip"),
+        ("during writeItem", "during flush"),
+        ("trace", "trace tests of"),
+        ("throws", "throws and logs"),
+        ("the moment", "the second"),
+        ("check that throws", "check that never throws"),
+        ("item to", "item away from"),
+    ],
+)
+def test_trace_observation_has_to_agree_with_the_report_and_direction(a, b):
+    q = "How can an incoming item trip the record quota during writeItem? Could you trace the batch writer from the moment it receives an item to the check that throws?"
+    local, _ = _writers()
+    assert a in q
+    assert not local.shortlist(q.replace(a, b), expected_commit=_COMMIT)
+
+
+_EVENT = (
+    "How can an incoming item trip the record quota during writeItem? "
+    "Could you trace the batch writer from the moment it receives an item to the check that throws?"
+)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "an exception",
+        "an incoming record",
+        "the last batch",
+        "the record quota",
+        "an outgoing item",
+        "an exception and an item",
+        "nothing",
+        "an item from an exception",
+    ],
+)
+def test_an_argument_from_the_error_cannot_replace_the_received_input(change):
+    local, sources = _writers()
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    q = _EVENT.replace("receives an item", "receives " + change)
+    for option in (local, deferred):
+        assert not option.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "reader, call",
+    [
+        ("return chars[offset++];", "read()"),
+        (
+            "int end=offset; while(true){if(offset==end) return -1; return chars[offset++];}",
+            "read()",
+        ),
+        ("int[] chars={0}; return chars[0];", "read()"),
+        ("return chars[offset++];", "read(true)"),
+        ("int ch = chars[offset++]; if (ch == '(') return 0; return ch;", "read()"),
+    ],
+)
+def test_a_delimiter_in_the_reader_does_not_prove_which_input_reaches_the_check(reader, call):
+    local, sources = _writers(
+        call="int type = token();\n    switch(type) {\n      case READ_ITEM:\n        reserve(Queue.INCOMING_ITEM);\n    }",
+        extra=(
+            "  private static final int READ_ITEM = 1;\n"
+            "  private int selected;\n"
+            f"  private int read() {{{reader}}}\n"
+            "  private int token() {\n"
+            f"    int c = {call};\n"
+            "    switch (c) {\n      case '(': \n        selected = READ_ITEM;\n        return selected;\n"
+            "      default: return 0;\n    }\n  }\n"
+        ),
+        action='throw new LimitException("Opening parenthesis");',
+    )
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert not selector.shortlist(q, expected_commit=_COMMIT)

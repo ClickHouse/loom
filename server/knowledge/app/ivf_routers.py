@@ -12,12 +12,18 @@ writes of a namespace that miss share one load, which reads the generation in on
 response under a pool slot, never behind the stream slots that downloads hold
 (`vector_centroids.read_generation`).
 
-With no serving generation, while `ivf` does not serve (a `method` row of another
-method, unless a move from `ivf` to it is still checked, or a move to `ivf` whose check
-has not passed), with every index turned off for the deployment (the memory budget at
-0) or when the row or the centroids cannot be read, there are no centroids: a read
-scans the whole coded copy as one cluster and a writer stores its rows in the fresh
-tier (`cid` 0), which every read probes. Nothing here fails a read or a write.
+A namespace whose graph is asked for (`MethodState.asks_graph`: its `method` row says
+`hnsw`, or it follows the class default and its graph's build was asked for) routes by
+its generation too, once its clusters build named one (`vector_ivf_build`): its writers
+file their rows into its clusters, and a search its graph cannot serve reads them.
+
+With no serving generation, while neither `ivf` serves nor the graph is asked for (a
+`method` row of another method, unless a move from `ivf` to it is still checked, or a
+move to `ivf` whose check has not passed), with every index turned off for the
+deployment (the memory budget at 0) or when the row or the centroids cannot be read,
+there are no centroids: a read scans the whole coded copy as one cluster and a writer
+stores its rows in the fresh tier (`cid` 0), which every read probes. Nothing here fails
+a read or a write.
 """
 
 from __future__ import annotations
@@ -30,14 +36,16 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
 async def serving_value(org: str, namespace: str) -> str:
     """The value of the namespace's `generation` row while `ivf` serves by its `method`
-    row (`methods.method_from`): set, or moved from until the move's check passes; from
-    the org's cached state. '' with none, for another method, whose reads route by no
-    cluster, or when the state cannot be read."""
+    row (`methods.method_from`): set, or moved from until the move's check passes; or
+    while the namespace's graph is asked for (`MethodState.asks_graph`), whose clusters a
+    search its graph cannot serve reads (`MethodState.generation`); from the org's cached
+    state. '' with none, for another method or a class default no build reads, whose
+    reads route by no cluster, or when the state cannot be read."""
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
     if values is None:
         return ""
     held = methods.method_from(values, namespace, "documents")
-    if held.source == "default" or held.serving != vi.IVF:
+    if not (held.asks_graph() or (held.serving == vi.IVF and held.source != "default")):
         return ""
     return values.get((namespace, methods.GENERATION_SLOT), "")
 

@@ -1098,6 +1098,29 @@ async def test_no_read_of_the_binding_serves_a_request_a_class_is_hidden_from(
     assert (fetched, checked.names, searched.sent) == ([], [], [])
 
 
+# --- a restricted tracker namespace that declares no audience ------------------------------
+
+
+@pytest.mark.parametrize("read", sorted(_READS))
+async def test_no_read_of_the_binding_serves_a_restricted_namespace_with_no_audience(
+    monkeypatch: pytest.MonkeyPatch, world, fetched, checked, searched, read: str
+) -> None:
+    """Each read is refused at its admission with `AudienceRequired` naming the audience:
+    no read scope is built, and no statement, link read, in-process document read or
+    search runs for the request."""
+    from server.tracker.domain.errors import AudienceRequired
+
+    tl.bind(monkeypatch, tl.loom_row(spec=SPEC, restricted=True))
+    gate = tl.install(monkeypatch, Gate(respond=items))
+    gate.restricted.add(tl.NAMESPACE)
+    with pytest.raises(AudienceRequired) as refused:
+        await _READS[read](_source())
+    assert refused.value.lacking == ["audience"]
+    assert (gate.scopes, gate.statements) == ([], [])
+    assert (world.pages, world.head_reads) == ([], [])
+    assert (fetched, checked.names, searched.sent) == ([], [], [])
+
+
 # --- a binding's health ------------------------------------------------------------------
 
 

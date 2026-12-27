@@ -178,6 +178,7 @@ def test_context_pack_section_order_is_independent_of_completion_order(
                         temporal_anchor="",
                         valid_at="",
                         memory_type="decision",
+                        _row_identity=("a", "-", "-"),
                     ),
                 ],
                 abstain=False,
@@ -191,7 +192,9 @@ def test_context_pack_section_order_is_independent_of_completion_order(
 
     async def _records(*a: Any, **k: Any) -> Any:
         await asyncio.sleep(delay["decisions"])
-        return {"d1": {"scenario": "pick a store", "outcome": "clickhouse", "stage": "decided"}}
+        # The record as its read returns it: with its writer, the hit's row's, and class.
+        rec = {"scenario": "pick a store", "outcome": "clickhouse", "stage": "decided"}
+        return {"d1": {**rec, "_identity": ("a", "-", "-"), "_source_class": "asserted"}}
 
     monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
     monkeypatch.setattr(
