@@ -72,7 +72,6 @@ async def _symbol_shaped_route(
         path_prefix,
         limit,
         work,
-        symbol_prefix=path_prefix if bodies in ("preview", "paths") else "",
     )
     found = [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in rows]
     if bodies == "preview":
@@ -162,8 +161,6 @@ async def _exact_rows(
     path_prefix: str,
     limit: int,
     work: dict[str, Any],
-    *,
-    symbol_prefix: str,
 ) -> tuple[list[dict[str, Any]], str]:
     """(the rows `token` names, how it names them): by its spelling in the symbol table,
     by that in upper case, then by a path in the file table, which can name a file with
@@ -174,7 +171,7 @@ async def _exact_rows(
     if names_symbol(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg") as sp:
-            rows = await _symbol_rows(repo, org, ns, token, symbol_prefix)
+            rows = await _symbol_rows(repo, org, ns, token, path_prefix)
             span_attrs(sp, results=len(rows))
         if file and all(r["kind"] in AFTER_DEFINITIONS for r in rows):
             mentions = rows
@@ -187,7 +184,7 @@ async def _exact_rows(
     if folded := _case_folded_symbol_spelling(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg", spelling=folded) as sp:
-            rows = await _symbol_rows(repo, org, ns, folded, symbol_prefix)
+            rows = await _symbol_rows(repo, org, ns, folded, path_prefix)
             span_attrs(sp, results=len(rows))
         if rows:
             return rows, f"exact symbol-table match on the upper-case spelling {folded!r}"
