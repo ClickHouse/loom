@@ -553,6 +553,19 @@ existing indexes need that stage re-derived before missing source becomes readab
 
 ### Symbols and edges
 
+A file edit can leave parser symbol rows unchanged. When the symbol stage
+keeps rows, a successful parse can write a `declaration_digest` on the file
+row. The digest covers the file path, revision, Git blob ID and the sorted
+identities, names, kinds and spans of all parser declarations a complete
+`code.files` listing can return. A listing can use an earlier parser row only
+if the complete set matches, before it combines parser and compiler rows.
+
+The digest certifies declaration metadata alone. Compiler rows and call
+links still require their own revision checks. A snapshot import clears the
+local digest. A writer that omits the column leaves it empty, so a reader
+requires matching revisions. A reader that ignores the column can withhold
+the optional declarations on a revision mismatch.
+
 A call edge keeps its line key for adjacency. For ordinary calls the parser records
 one `site_ranges` entry per distinct call expression in that row, including nested
 calls. The same holds for a call the resolver declined. Each entry is a half-open

@@ -69,6 +69,9 @@ def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
             if not sid or sid in seen:
                 return {}
             seen.add(sid)
+            # A current declaration does not certify a call site at an older revision.
+            if row["indexed_commit"] != file["indexed_commit"]:
+                continue
             j = positions.get((row["qualified_name"], row["start_line"], row["end_line"]))
             if j is not None and not test:
                 # The listing has already checked name, kind, path and revision.

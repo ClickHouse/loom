@@ -467,6 +467,31 @@ def connected(listing):
     return repo, edge
 
 
+@pytest.mark.parametrize("retained", [ROOT, MODULE])
+async def test_verified_metadata_cannot_supply_an_older_link_endpoint(connected, retained):
+    from server.code.app.index import declaration_digest
+    from server.code.domain.extract.treesitter import ParsedFile, Symbol
+
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    symbol = rows[retained][0]
+    parsed = Symbol(symbol["qualified_name"], symbol["name"], "function", "()", retained, 1, 4)
+    symbol.update(symbol_id=parsed.id, indexed_commit="b" * 40)
+    live = repo.file_rows_for_paths.return_value[retained]
+    live["blob_sha"] = "d" * 40
+    live["declaration_digest"] = declaration_digest.parsed(
+        ParsedFile(path=retained, lang="python", symbols=[parsed]),
+        live["indexed_commit"],
+        live["blob_sha"],
+    )
+    out = await _call(include_declarations=True, include_links=True)
+    assert all(r["declarations"] and "links" not in r for r in out.files)
+    assert "declaration_digest" not in out.model_dump_json()
+    repo.edges_for_symbols.assert_not_awaited()
+    rows[retained].append({**symbol, "tier": "scip"})
+    assert (await _call(include_declarations=True)).files == repo.list_files.return_value[0]
+
+
 async def test_file_links_use_only_positions_in_the_returned_declarations(connected):
     repo, edge = connected
     repo.edges_for_symbols.return_value.extend(
