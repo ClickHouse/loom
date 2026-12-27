@@ -138,9 +138,9 @@ to start: at most 256 ids. The transitions ahead are at most 1,024 over all hops
 first of a stored graph that holds more, and the proven path (`dominant_next`) at most
 256 ids: the caps of a graph `procedure.add` and `procedure.revise` accept, so a graph
 they wrote is listed whole, and one an earlier build's runs grew past 1,024 edges is cut
-there. A stored graph of more than 256 nodes, or of more edges than a build can have
-written, is [in another shape](#a-stored-procedure-in-another-shape): `procedure.locate`
-matches no node of it and lists no entry.
+there. A stored graph of more than 256 nodes or 66,560 edges is
+[in another shape](#a-stored-procedure-in-another-shape): `procedure.locate` matches no
+node of it and lists no entry.
 
 ### Learning from runs
 
@@ -204,8 +204,8 @@ its default and the rest of the row as it is:
 - a run count (`total`, `ok`) that is no integer from 0 to 9223372036854775807 reads as 0;
 - a `graph` its model refuses, one that holds a node's run count or an edge's weight that
   is no finite number from -9223372036854775807 to 9223372036854775807, or one of more
-  nodes or edges than a build can have written, is not served on a match, and
-  `procedure.locate` matches no node of it and lists no entry.
+  than 256 nodes or 66,560 edges, is not served on a match, and `procedure.locate` matches
+  no node of it and lists no entry.
 
 `procedure.evolve`, `procedure.revise` and `procedure.fork` over such a row are refused,
 whichever of the five fields it is (`revision`, `steps`, `tags`, `metadata`, `graph`), so
@@ -213,16 +213,19 @@ no version is written over a row the reads serve by a default: each answers 422
 `VALIDATION_FAILED`, reason `procedure_unreadable`, names the `fields` at fault and writes
 nothing. A run count read as 0 refuses no write.
 
-A build can have written a graph of at most 256 nodes and 66,560 edges. No write adds a
-node to the 256 that `procedure.add` and `procedure.revise` accept. They accept 1,024
-edges, and an earlier build's fold adds an edge for each transition a run took that the
-graph lacks, with no bound: at most one for each ordered pair of the 256 nodes, 65,536
-more. A graph an earlier build's runs grew past 1,024 edges is therefore read and written
-as any other, and a `graph` of more than 256 nodes or 66,560 edges is in another shape. A
-row with no `graph` is walked in the linear graph of its `steps` by `procedure.locate` and
-by the three writes, and more than 256 steps make no graph a build wrote:
-`procedure.locate` lists no entry for such a row and the writes refuse it with `steps` in
-`fields`, while a match serves the steps as the row holds them.
+A graph that `procedure.add` or `procedure.revise` wrote holds at most 256 nodes and
+66,560 edges, whatever runs were folded into it. No write adds a node to the 256 those two
+accept. They accept 1,024 edges, and an earlier build's fold adds an edge for each
+transition a run took that the graph lacks, with no bound: at most one for each ordered
+pair of the 256 nodes, 65,536 more. A graph an earlier build's runs grew past 1,024 edges
+is therefore in Loom's shape, and a `graph` of more than 256 nodes or 66,560 edges is in
+another. A row with no `graph` is walked in the linear graph of its `steps` by
+`procedure.locate` and by the three writes, and more than 256 steps make a graph past that
+bound: `procedure.locate` lists no entry for such a row and the writes refuse it with
+`steps` in `fields`, while a match serves the steps as the row holds them. `memory.set`
+stores a procedure body of any number of steps, and an earlier build's `procedure.evolve`
+or `procedure.fork` over one of more than 256 stored the linear graph of them: that
+`graph` is past the bound too.
 
 The row also holds the bookkeeping records its writes keep. An evolve and a revise read
 them, and a fork copies no row they refuse, so the three ops refuse a row that holds one
@@ -258,7 +261,8 @@ same way ([corrections](../../architecture/corrections.md#checks-at-submission))
 row's writer writes it again in Loom's shape: with `procedure.add` when a name makes its
 key (`procedure_<slug of name>`), and with `memory.set` of the value otherwise. A row
 copied from outside Loom is written again by the import that copied it: `procedure.add`
-would store it as the caller's own text.
+would store it as the caller's own text. A procedure of more than 256 steps or nodes is
+written again as several, each within the bound.
 
 ### Whose procedures a pack carries
 

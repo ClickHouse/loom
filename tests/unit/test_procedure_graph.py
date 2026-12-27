@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import pydantic
 import pytest
 
 from server.memory.domain.procedure_graph import (
@@ -691,14 +692,24 @@ def test_a_stored_graph_is_within_its_bound_up_to_each_count_and_not_one_past_it
     """A stored graph holds at most the nodes a write accepts and, in edges, what a write
     accepts beside one for each ordered pair of those nodes, which covers every edge a
     fold with no bound adds: one for each transition between two nodes that the graph
-    lacks. One node or one edge more is no graph a build wrote."""
+    lacks. One node or one edge more is a graph no procedure write and its folds leave."""
     from server.memory.domain.procedure_graph import MAX_STORED_EDGES, within_stored_bound
 
-    assert MAX_STORED_EDGES == MAX_NODES * MAX_NODES + MAX_EDGES
+    assert (MAX_NODES, MAX_EDGES, MAX_STORED_EDGES) == (256, 1024, 66_560)
     assert within_stored_bound(0, 0) and within_stored_bound(MAX_NODES, MAX_EDGES)
     assert within_stored_bound(MAX_NODES, MAX_STORED_EDGES)
     assert not within_stored_bound(MAX_NODES + 1, 0)
     assert not within_stored_bound(MAX_NODES, MAX_STORED_EDGES + 1)
+
+
+def test_a_graph_is_refused_at_the_first_entry_in_another_shape_of_each_list():
+    """The model refuses a list of nodes or edges at its first entry in another shape, so a
+    stored graph of thousands of them costs one entry's errors. Fails when the model
+    reads every entry: the errors then name each index."""
+    with pytest.raises(pydantic.ValidationError) as refused:
+        ProcedureGraph.model_validate({"nodes": [{}] * 3, "edges": [{}] * 3})
+    named = {error["loc"][:2] for error in refused.value.errors()}
+    assert named == {("nodes", 0), ("edges", 0)}
 
 
 # --- localize / render --------------------------------------

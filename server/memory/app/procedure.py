@@ -247,8 +247,9 @@ def served_graph(value: dict[str, Any]) -> ProcedureGraph | None:
     """The graph a procedure's `value` holds, read through the graph's model, or none for
     a value that holds no graph, one the model refuses, one with a number no answer
     serves, which a write refuses in a caller's graph too (`check_counts`), or one of
-    more nodes or edges than a build can have written (`within_stored_bound`). The two
-    lengths are read first, so the model reads no node or edge of a graph past them."""
+    more nodes or edges than a procedure write and the folds over it leave
+    (`within_stored_bound`). The two lengths are read first, so the model reads no node
+    or edge of a graph past them."""
     held = value.get("graph")
     listed = _mapping(held)
     if not within_stored_bound(_length(listed.get("nodes")), _length(listed.get("edges"))):
@@ -265,8 +266,8 @@ def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
     """The graph `procedure.locate` and a write over the row walk: the one a procedure's
     `value` holds (`served_graph`) and, for a value that holds none, the linear graph of
     its steps. None where the graph it holds cannot be read, where its steps are more
-    than a stored graph holds nodes (`within_stored_bound`), which no build wrote, or
-    where the graph's model refuses its steps (one longer than a node's text)."""
+    than a stored graph holds nodes (`within_stored_bound`), or where the graph's model
+    refuses its steps (one longer than a node's text)."""
     if value.get("graph") is not None:
         return served_graph(value)
     steps = served_strings(value.get("steps"))

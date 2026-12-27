@@ -967,8 +967,10 @@ def test_the_reads_serve_a_graph_within_the_stored_bound(
 def test_a_write_over_a_graph_within_the_stored_bound_stores_its_version(
     monkeypatch: pytest.MonkeyPatch, write: str, edges: int
 ) -> None:
-    """No write over such a row is refused: an evolve and a fork store the graph with
-    every edge it holds, and a revise keeps it whole as the accepted graph."""
+    """No write over such a row refuses it as a row in another shape: the version an
+    evolve and a fork hand to the memory write holds the graph with every edge it holds,
+    and a revise keeps it whole as the accepted graph. The memory write is a stub here:
+    what it refuses of a row is its own to check."""
     run, sets = _a_write(monkeypatch, write, {"graph": _grown(edges)})
     run()
     (written,) = sets
@@ -1034,10 +1036,10 @@ def test_a_graph_past_the_stored_bound_is_answered_none_before_its_model_reads_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The lengths are read first: a graph past the stored bound, and the steps of a row
-    with no graph that are more than a graph holds nodes, are answered none with no node,
-    edge or step read. Fails when the size check runs after the graph's model, or after
-    the linear graph of the steps is built, which walks a graph of any size before the
-    row is refused."""
+    with no graph that are more than a graph holds nodes, are answered none before the
+    graph's model reads a node or an edge and before the linear graph of the steps is
+    built. Fails when the size check runs after either, which walks a graph of any size
+    before the row is refused."""
 
     class _Read(Exception):
         """The graph's model, or the linear graph of the steps, was reached."""

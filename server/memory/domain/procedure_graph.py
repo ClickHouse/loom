@@ -28,14 +28,16 @@ from pydantic import BaseModel, Field
 # (`within_stored_bound`). A real tool-catalog graph is 131 nodes.
 MAX_NODES = 256
 MAX_EDGES = 1024  # not a setting: `MAX_STORED_EDGES` is derived from it
-# not a setting: an upper bound on the edges of a stored graph a build wrote. A write
-# accepts `MAX_EDGES`, which can hold one transition twice. This build's fold adds none
-# past that (`_count_run`); an earlier build's has no bound and adds one for each
-# transition between two nodes that the graph lacks, so at most one for each ordered
-# pair of `MAX_NODES` nodes. No fold adds a node. A stored graph of more nodes than
-# `MAX_NODES` or more edges than this is none Loom wrote: no read serves it and a write
-# refuses its row (`within_stored_bound`), so a change to either number, either way,
-# needs a rolling-upgrade rule, as `MAX_RUNS_KEPT`'s does.
+# not a setting: an upper bound on the edges of a stored graph that `procedure.add` or
+# `procedure.revise` wrote, whatever folds followed. A write accepts `MAX_EDGES`, which
+# can hold one transition twice. This build's fold adds none past that (`_count_run`);
+# an earlier build's has no bound and adds one for each transition between two nodes
+# that the graph lacks, so at most one for each ordered pair of `MAX_NODES` nodes. No
+# fold adds a node. A stored graph of more nodes than `MAX_NODES` or more edges than
+# this came another way (`memory.set` of the value, or an earlier build's evolve or
+# fork of a row of more steps): no read serves it and a write refuses its row
+# (`within_stored_bound`), so a change to either number, either way, needs a
+# rolling-upgrade rule, as `MAX_RUNS_KEPT`'s does.
 MAX_STORED_EDGES = MAX_NODES * MAX_NODES + MAX_EDGES
 MAX_PATH = 128
 # not a setting: a write over a procedure refuses a row that holds more `runs` than this
@@ -111,8 +113,10 @@ class GraphEdge(BaseModel):
 
 
 class ProcedureGraph(BaseModel):
-    nodes: list[GraphNode] = Field(default_factory=list)
-    edges: list[GraphEdge] = Field(default_factory=list)
+    # fail_fast: a list is refused at its first entry in another shape, so a stored graph
+    # of thousands of them costs one entry's errors and not each one's.
+    nodes: list[GraphNode] = Field(default_factory=list, fail_fast=True)
+    edges: list[GraphEdge] = Field(default_factory=list, fail_fast=True)
 
 
 class RunTrace(BaseModel):
